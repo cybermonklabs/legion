@@ -72,7 +72,6 @@ func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	st.Pool().UseProject(project)
 	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](st.Pool(), pointTally{}).WithClock(clocktest.New(epoch))
 	before := sent.len()
 	if _, err := r.Apply(ctx, "s", "add-before-take", tallyEvent{Kind: "add", N: 5}); !errors.Is(err, pg.ErrNoEpoch) {
@@ -105,7 +104,7 @@ func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 		if strings.Contains(sql, "pg_advisory_xact_lock_shared(1208002") {
 			gated++
 		}
-		if strings.Contains(sql, "legion_take_exclusive") {
+		if strings.Contains(sql, "legion_take_exclusive(") || strings.Contains(sql, "legion_take_trees(") {
 			barriers++
 		}
 	}

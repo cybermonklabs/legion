@@ -234,6 +234,18 @@ func realTools(path string) (string, error) {
 		if !found {
 			continue
 		}
+		if tool.name == "git" {
+			// The declared launcher invokes the musl loader. Probing /proc would return the
+			// loader, not a Git command. Match the file as Guard can run again through its link.
+			if declared := os.Getenv("LEGION_TEST_GIT"); filepath.IsAbs(declared) {
+				selected, selectedErr := os.Stat(onPath)
+				pinned, pinnedErr := os.Stat(declared)
+				if selectedErr == nil && pinnedErr == nil && os.SameFile(selected, pinned) {
+					targets[tool.name] = declared
+					continue
+				}
+			}
+		}
 		binary, err := runningBinary(work, path, onPath, tool.args, tool.env)
 		if err != nil {
 			return "", fmt.Errorf("fixtureenv: %w", err)

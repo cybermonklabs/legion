@@ -207,6 +207,7 @@ go_test(
         "exclusive-if-local",
         "x86_64",
     ],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -296,6 +297,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testoutbox",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",
@@ -397,6 +399,8 @@ go_test_part(
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
+# Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
+# and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -407,6 +411,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    tools = ["tmux"],
 )
 
 # keep
@@ -424,6 +429,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
@@ -444,6 +450,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -461,6 +468,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -478,6 +486,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads

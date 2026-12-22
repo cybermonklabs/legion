@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Shared no-agent plugin-gate setup for real daemon process proofs.
-# daemon_rig_plugin ROOT HOME_DIR OMP_PATH TOKEN_PATH PROJECT
-# ROOT supplies the plugin manifests and contract for the binary being booted.
+# daemon_rig_plugin ROOT HOME_DIR OMP_PATH TOKEN_PATH PROJECT [CONTRACT]
+# ROOT supplies the plugin manifests. A caller using a prebuilt daemon may supply its validated
+# contract; otherwise, read the contract from ROOT too.
 daemon_rig_plugin() {
-  local root=$1 home_dir=$2 omp=$3 token=$4 project=$5 plugins contract
+  local root=$1 home_dir=$2 omp=$3 token=$4 project=$5 plugins contract=${6:-}
   mkdir -p "$home_dir"
   (umask 077 && printf 'e2e-operator-%s\n' "$project" >"$token")
   cat >"$omp" <<'EOF'
@@ -30,7 +31,9 @@ EOF
   chmod 0755 "$omp"
   plugins="$home_dir/.omp/plugins/node_modules/@sjawhar"
   mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-  contract=$(bash "$root/scripts/daemon-contract.sh")
+  if [ -z "$contract" ]; then
+    contract=$(bash "$root/scripts/daemon-contract.sh")
+  fi
   jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
     "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
   jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"

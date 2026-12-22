@@ -508,9 +508,12 @@ type Store interface {
 	// ClearStackedCheckWaits clears the wait of each of issue's pull requests, whichever task's row
 	// holds it: an issue that leaves at a status other than done owes no production check.
 	ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue string) error
-	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
-	// each with the branch of the row that holds it.
+	// StackedCheckWaits is a project-wide read of closes waiting for this repository and branch.
+	// It does not run under a tree-scoped write.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaitsOf returns issue's standing waits on its pull requests of repo, in branch
+	// order. A fact under a tree-scoped write uses this read for its own issue.
+	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
@@ -1668,6 +1671,10 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
+	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
+	// asks for the same wait, merge and commits. The row found is held until tx ends, as
+	// OutboxWaiting holds its own.
+	StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error)
 	// UnfinishedLanes is each (issue, effective lane) with a row of project still in the outbox,
 	// by issue then lane, a lane this build does not run included.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)

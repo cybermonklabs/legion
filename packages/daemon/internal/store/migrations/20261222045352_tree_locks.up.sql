@@ -60,6 +60,10 @@
 --   if fence is null or fence = '' then
 --     return null;
 --   end if;
+--   if tg_op = 'TRUNCATE' then
+--     raise exception using errcode = 'LGT01',
+--       message = format('legion tree fence: TRUNCATE on %s requires the exclusive barrier', tg_table_name);
+--   end if;
 --   held := string_to_array(substr(fence, length('trees:') + 1), ',');
 --   foreach rec in array case tg_op when 'INSERT' then array[to_jsonb(new)] when 'DELETE' then array[to_jsonb(old)]
 --                               else array[to_jsonb(old), to_jsonb(new)] end loop
@@ -164,6 +168,11 @@ declare
 begin
   if fence is null or fence = '' then
     return null;
+  end if;
+  -- TRUNCATE is table-wide, even with an exclusive barrier for one project.
+  if tg_op = 'TRUNCATE' then
+    raise exception using errcode = 'LGT01',
+      message = format('legion tree fence: cannot TRUNCATE %s under a scoped write fence', tg_table_name);
   end if;
   if starts_with(fence, 'exclusive:') then
     projects := string_to_array(substr(fence, length('exclusive:') + 1), ',');

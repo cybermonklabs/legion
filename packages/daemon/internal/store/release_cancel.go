@@ -844,6 +844,25 @@ func pairUnrecordedWakesWithNoRelease(ctx context.Context, tx pgx.Tx, project, i
 	return nil
 }
 
+var dropWakesUnderReleaseClaimPredicate = startNamesClaim("w.claim")
+
+var dropWakesUnderReleaseCandidates = `outbox.issue = $2 and outbox.id > $5 and ` + wakeStartRow + `
+		and exists (select 1 from pod_resumes w where w.project = $1 and w.issue = $2 and w.id > $3 and w.claim = any($4)
+			and ` + dropWakesUnderReleaseClaimPredicate + `)`
+
+var dropWakesUnderReleaseSQL = `with woken as (
+			delete from pod_resumes where project = $1 and issue = $2 and id > $3 and claim = any($4) returning id, claim, role),
+		started as (
+			delete from outbox using woken w where outbox.issue = $2 and outbox.id > $5 and ` + wakeStartRow + `
+				and ` + dropWakesUnderReleaseClaimPredicate + ` and outbox.id = any($6) and ` + outboxReadable + `
+			returning outbox.id, w.claim as claim, outbox.payload->>'wakeKind' as kind,
+				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
+				coalesce(outbox.payload->'retroWake' = 'true'::jsonb, false) as retro_wake,
+				coalesce(outbox.payload->>'waitId', '') as wait_id)
+		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false), coalesce(s.wait_id, '')
+		from woken w left join started s on s.claim = w.claim
+		order by w.id desc, s.id desc`
+
 // dropWakesUnderRelease deletes what a wake of each of claims left while the release stood: the
 // claim's resumes above wake, the mark's wake_row, and the starts of that claim above last, the
 // release's last row, that have a wake's own shape (wakeStartRow). A root architect's entry start
@@ -869,25 +888,11 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 	if len(claims) == 0 {
 		return nil, nil
 	}
-	locked, err := outboxread.LockReadable(ctx, tx, `outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+`
-		and exists (select 1 from pod_resumes w where w.project = $1 and w.issue = $2 and w.id > $3 and w.claim = any($4)
-			and `+startNamesClaim("w.claim")+`)`, project, issue, wake, claims, last)
+	locked, err := outboxread.LockReadable(ctx, tx, dropWakesUnderReleaseCandidates, project, issue, wake, claims, last)
 	if err != nil {
 		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 	}
-	rows, err := tx.Query(ctx, `with woken as (
-			delete from pod_resumes where project = $1 and issue = $2 and id > $3 and claim = any($4) returning id, claim, role),
-		started as (
-			delete from outbox using woken w where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+`
-				and `+startNamesClaim("w.claim")+` and outbox.id = any($6) and `+outboxReadable+`
-			returning outbox.id, w.claim as claim, outbox.payload->>'wakeKind' as kind,
-				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
-				coalesce(outbox.payload->'retroWake' = 'true'::jsonb, false) as retro_wake,
-				coalesce(outbox.payload->>'waitId', '') as wait_id)
-		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false), coalesce(s.wait_id, '')
-		from woken w left join started s on s.claim = w.claim
-		order by w.id desc, s.id desc`,
-		project, issue, wake, claims, last, locked.IDs)
+	rows, err := tx.Query(ctx, dropWakesUnderReleaseSQL, project, issue, wake, claims, last, locked.IDs)
 	if err != nil {
 		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 	}

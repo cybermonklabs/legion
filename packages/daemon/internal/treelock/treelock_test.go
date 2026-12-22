@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_treelock_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_treelock_test", func() int { return testwait.Run(m) }))
+}
 
 type treeLockObserver struct {
 	*metrics.Registry

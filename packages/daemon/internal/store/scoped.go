@@ -53,11 +53,11 @@ func transactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	if pg.FirstDeclared(ctx) {
 		return pg.ErrFirstUnsent
 	}
-	if joinedMode := pg.JoinedAccessMode(ctx); joinedMode != "" {
-		if mode == pgx.ReadOnly {
-			mode = joinedMode
+	if options, joining := pg.CommitOptions(ctx); joining {
+		if mode != pgx.ReadOnly {
+			options = pgx.TxOptions{}
 		}
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{AccessMode: mode}, scopedWrite(what, scope, body, nil, nil))
+		return pg.TransactRaw(ctx, pool, options, scopedWrite(what, scope, body, nil, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	// The fact this write applies counts here alone: a write its handlers open is no fact.
@@ -122,7 +122,7 @@ func transactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 // projects whose barriers the attempt's take held, nil where it took none. An exclusive
 // attempt's wait, which the minute line reports, runs from its request for the gate to the end of
 // its exclusive take (treelock.WithExclusiveWait): in a single daemon the gate is where it waits.
-func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, write func(context.Context, pgx.Tx) error) ([]string, error) {
+func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, body func(context.Context, pgx.Tx) error) ([]string, error) {
 	if scope.Kind == treelock.KindExclusive || treelock.Serial() {
 		var endWait func()
 		ctx, endWait = treelock.WithExclusiveWait(ctx)
@@ -137,7 +137,7 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 	}
 	defer release()
 	var taken []string
-	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: mode}, scopedWrite(what, scope, write, release, &taken))
+	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: mode}, scopedWrite(what, scope, body, release, &taken))
 	return taken, err
 }
 

@@ -360,6 +360,23 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 	return row, true, nil
 }
 
+// StackedCarryReadWaiting locks a readable row of the same read until tx ends.
+// All the read's fields must match. Extra noncritical keys do not change its identity;
+// an unreadable row does not suppress a new read of this issue.
+func (s *Postgres) StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error) {
+	payload, err := json.Marshal(read)
+	if err != nil {
+		return false, fmt.Errorf("encode the stacked carry read of %s: %w", issue, err)
+	}
+	const sameRead = `issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		and payload @> $3::jsonb`
+	locked, err := outboxread.LockReadable(ctx, tx, sameRead, issue, string(OutboxKindStackedCarryRead), string(payload))
+	if err != nil {
+		return false, fmt.Errorf("read whether the stacked carry read of %s on %s waits to run: %w", issue, read.Base, err)
+	}
+	return len(locked.IDs) != 0, nil
+}
+
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
 // backing off or held — by issue then lane: the lanes the runner starts. Each row's lane is its
 // effective lane (EffectiveLane), read here from its stored lane and its kind rather than mapped

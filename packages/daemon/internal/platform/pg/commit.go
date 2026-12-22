@@ -352,13 +352,13 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
-// JoinedAccessMode reports the access mode a join on ctx must use, or "" when no transaction
-// body is active.
-func JoinedAccessMode(ctx context.Context) pgx.TxAccessMode {
+// CommitOptions gives the options of the open transaction whose body still runs on ctx.
+// A nested read uses these options to join without changing the transaction's access or isolation.
+func CommitOptions(ctx context.Context) (pgx.TxOptions, bool) {
 	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
-		return access(scope.options)
+		return scope.options, true
 	}
-	return ""
+	return pgx.TxOptions{}, false
 }
 
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
@@ -542,14 +542,20 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	if isolation(options) != isolation(s.options) || access(options) != access(s.options) {
 		return ErrJoinOfOtherOptions
 	}
+	// A raw join can send statements the typed opener cannot classify.
+	if own, _ := s.tx.(*storeTx); own != nil && own.writeTracker != nil {
+		if _, typed := pool.(typedBegins); !typed {
+			*own.writeTracker = true
+		}
+	}
 	return inSavepoint(ctx, s, s.tx, write)
 }
 
 // Savepoint runs write under a savepoint of tx, a raw transaction of ctx's TransactRaw, so that a
 // part of a body that fails leaves the transaction as that part found it and the body can go on:
-// write's rows are rolled back and the hooks it registered on ctx's scope (OnCommit,
-// OnCommitOutcomeUnknown) are cut where it fails, and both are kept where it succeeds, as a joined
-// write's are (join). A rollback or a release that fails is answered beside write's error, and on
+// write's rows are rolled back and the hooks it registered on ctx's scope and their OnCommitOnce
+// keys are cut where it fails, and kept where it succeeds, as a joined write's are (join).
+// A rollback or a release that fails is answered beside write's error, and on
 // a scoped ctx it keeps the transaction from committing (ErrSavepointNotEnded).
 func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	scope := scopeOf(ctx)
@@ -562,20 +568,19 @@ func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, t
 // inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
 // savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
 // each on the commit's context (commitContext), as join says. scope, where not nil, is the open
-// transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
-// the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
+// transaction's: the hooks write registered on it and their OnCommitOnce keys are cut when the
+// write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
 // transaction commits nothing. join and Savepoint run every savepoint through it.
 func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	savepoint, err := parent.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	registered, first, uncertain, before, once := 0, 0, 0, 0, 0
-	releasing := false
+	var registered, first, uncertain, before, once int
+	var releasing bool
 	if scope != nil {
-		registered, first, uncertain = len(scope.hooks), len(scope.first), len(scope.unknown)
-		before, once = len(scope.beforeRelease), len(scope.once)
-		releasing = scope.releasing
+		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
+		once, releasing = len(scope.once), scope.releasing
 	}
 	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
 	// them too.
@@ -643,8 +648,8 @@ func layerOf(pool BeginPool) *Pool {
 	return nil
 }
 
-// ProjectNamer is a pool that names the project whose barrier its transactions take
-// (store.Pool.UseProject). A wrapper of such a pool names the project of the pool it wraps.
+// ProjectNamer is a pool that names the project whose barrier its transactions take.
+// A wrapper of such a pool names the project of the pool it wraps.
 type ProjectNamer interface{ Project() string }
 
 // ProjectOf is the project pool names (ProjectNamer), or "" for a pool that names none, on which

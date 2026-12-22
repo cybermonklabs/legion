@@ -31,6 +31,7 @@ func unchangedCases() []unchangedCase {
 		causeRequired:    {drop: []string{"status"}},
 		causeCombination: {set: map[string]string{"kind": `"reassert"`, "reason": `"moved"`}},
 		causeUndecodable: setKey("closeGeneration", `1.5`),
+		causeAlias:       aliasKey("status"),
 	}
 	mergeForwardCauses := map[unreadableCause]causeEdit{
 		causeCrit:        critEdit,
@@ -40,6 +41,7 @@ func unchangedCases() []unchangedCase {
 		causeGrammar:     setKey("role", `"Not A Role"`),
 		causeCombination: setKey("step", `"hold"`),
 		causeUndecodable: setKey("pullRequest", `1.5`),
+		causeAlias:       aliasKey("head"),
 	}
 	stateCauses := map[unreadableCause]causeEdit{
 		causeCrit:        critEdit,
@@ -48,6 +50,7 @@ func unchangedCases() []unchangedCase {
 		causeRequired:    {drop: []string{"run"}},
 		causeGrammar:     setKey("issue", `"probe unknown word"`),
 		causeCombination: setKey("changes", `[{"field":"phase","role":"implementer","old":null,"new":"planning"}]`),
+		causeAlias:       aliasKey("run"),
 	}
 	taskBranchCauses := map[unreadableCause]causeEdit{
 		causeCrit:        critEdit,
@@ -55,6 +58,7 @@ func unchangedCases() []unchangedCase {
 		causeRequired:    {drop: []string{"task"}},
 		causeGrammar:     setKey("heads", `{"legion/LEGION-1.a":"probe unknown word"}`),
 		causeUndecodable: setKey("attempt", `1.5`),
+		causeAlias:       aliasKey("task"),
 	}
 	noEnumNoCombination := map[unreadableCause]string{
 		causeEnum:        "a task branch holds no enumerated value",
@@ -72,6 +76,7 @@ func unchangedCases() []unchangedCase {
 				causeType:        setKey("issue", `5`),
 				causeGrammar:     setKey("sandboxUid", `" uid-1"`),
 				causeCombination: setKey("controller", `true`),
+				causeAlias:       aliasKey("issue"),
 			},
 			cannot: map[unreadableCause]string{
 				causeEnum:        "a gateway class names no enumerated value",
@@ -111,6 +116,7 @@ func unchangedCases() []unchangedCase {
 				causeRequired:    {drop: []string{"count"}},
 				causeCombination: setKey("root", `"LEGION-1"`),
 				causeUndecodable: setKey("count", `1.5`),
+				causeAlias:       aliasKey("count"),
 			},
 			cannot: map[unreadableCause]string{causeGrammar: "an intake-gave-up notice holds no word of a grammar"},
 			due:    time.Minute,
@@ -381,6 +387,7 @@ func unchangedCases() []unchangedCase {
 				causeEnum:     setKey("steps", `["probe-unknown-word"]`),
 				causeType:     setKey("project", `5`),
 				causeRequired: {drop: []string{"project"}},
+				causeAlias:    aliasKey("project"),
 			},
 			cannot: map[unreadableCause]string{
 				causeGrammar:     "a gated-steps publish holds no word of a grammar",
@@ -397,7 +404,12 @@ func unchangedCases() []unchangedCase {
 			owner: "internal/record/store_outbox_queue.go:EnqueueProjectController", name: "a registration makes the readable publication due",
 			kind: record.OutboxKindProjectControllerPublish, issue: projectPerRow,
 			payload: func(*unchangedEnv, string) record.OutboxPayload { return record.ProjectControllerPublish{} },
-			causes:  map[unreadableCause]causeEdit{causeCrit: critEdit, causeType: {whole: `[]`}},
+			causes: map[unreadableCause]causeEdit{
+				causeCrit: critEdit,
+				causeType: {whole: `[]`},
+				// The publication has no fields of its own; the decoder also reads the top-level crit key.
+				causeAlias: {set: map[string]string{"crit": `[]`}, aliasOf: "crit"},
+			},
 			cannot: map[unreadableCause]string{
 				causeEnum:        "a controller publication holds no key",
 				causeRequired:    "a controller publication holds no key",
@@ -423,6 +435,7 @@ func unchangedCases() []unchangedCase {
 				causeType:        setKey("issue", `5`),
 				causeRequired:    {drop: []string{"issue"}},
 				causeCombination: setKey("gates", `[{"step":"spec","artifactId":"artifact-1","holds":null},{"step":"spec","artifactId":"artifact-2","holds":null}]`),
+				causeAlias:       aliasKey("issue"),
 			},
 			cannot: map[unreadableCause]string{
 				causeGrammar:     "a design-gates publish holds no word of a grammar",
@@ -525,6 +538,7 @@ func unchangedCases() []unchangedCase {
 				causeRequired:    {drop: []string{"point"}},
 				causeCombination: setKey("due", `-1`),
 				causeUndecodable: setKey("id", `1.5`),
+				causeAlias:       aliasKey("point"),
 			},
 			cannot: map[unreadableCause]string{causeGrammar: "a core point holds no word of a grammar"},
 			run: func(t *testing.T, env *unchangedEnv, readable unchangedRow, _ []unchangedRow) {
@@ -571,6 +585,7 @@ func unchangedCases() []unchangedCase {
 				causeType:        setKey("reason", `5`),
 				causeRequired:    {drop: []string{"reason"}},
 				causeUndecodable: setKey("look", `1.5`),
+				causeAlias:       aliasKey("reason"),
 			},
 			cannot: map[unreadableCause]string{
 				causeEnum:        "a check wake holds no enumerated value",
@@ -594,6 +609,7 @@ func unchangedCases() []unchangedCase {
 				causeRequired:    {drop: []string{"body"}},
 				causeGrammar:     setKey("artifact", `{"name":"Not A Slug","content":"words"}`),
 				causeCombination: setKey("hook_prompts", `{"role":"tester","paragraphs":[]}`),
+				causeAlias:       aliasKey("hook_prompts"),
 			},
 			cannot: map[unreadableCause]string{
 				causeEnum:        "a message holds no enumerated value",
@@ -692,6 +708,7 @@ func unchangedCases() []unchangedCase {
 				causeCrit:     critEdit,
 				causeType:     setKey("issue", `5`),
 				causeRequired: {drop: []string{"issue"}},
+				causeAlias:    aliasKey("issue"),
 			},
 			cannot: map[unreadableCause]string{
 				causeEnum:        "a role-holders publish holds the issue alone",

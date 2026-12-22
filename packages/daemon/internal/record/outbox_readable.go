@@ -126,6 +126,7 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindAttestationRecord}:                                                                      {"generation", "task", "attester", "place", "source_head", "read_head", "verdict"},
 	{Kind: OutboxKindPullRequestLinkRead}:                                                                    {"repo", "number"},
 	{Kind: OutboxKindPullRequestBranchRead}:                                                                  {"repo", "number", "generation", "branches"},
+	{Kind: OutboxKindStackedCarryRead}:                                                                       {"repo", "branch", "base", "after", "commit", "number", "head"},
 	{Kind: OutboxKindMergeRead}:                                                                              {"issue", "generation", "requester", "request"},
 	{Kind: OutboxKindAgentMessage}:                                                                           {"role", "session", "text"},
 	{Kind: OutboxKindCorePoint}:                                                                              {"core", "project", "id", "obligation", "point"},

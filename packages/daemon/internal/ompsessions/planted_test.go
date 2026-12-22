@@ -263,14 +263,11 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				t.Fatalf("%s: %v", statement, err)
 			}
 		}
-		// The reader's Conn is opened as ConnectURL opens one (pg.DialSessionStore), in the query
-		// mode ConnectURL gave db.conn, so it sends as the client sends whatever mode ConnectURL sets,
-		// and each connection it opens in place of one is the client's own reopen.
+		// Use the session-store dial with a tracer that survives reopen.
 		config := db.admin.Config().Copy()
 		config.User, config.Password = reader, password
 		trace := &tracer{}
 		config.Tracer = trace
-		config.DefaultQueryExecMode = raw(db.conn).Config().DefaultQueryExecMode
 		dialled, err := pg.DialSessionStore(ctx, config, nil)
 		if err != nil {
 			t.Fatal(err)

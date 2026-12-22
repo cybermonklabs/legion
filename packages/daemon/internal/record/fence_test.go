@@ -165,6 +165,64 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	}
 }
 
+func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('TEST-1', 'TEST-1', 'TEST', 'local', 'implementing', 1, 'in_progress', 'A', 1),
+		       ('OTHER-1', 'OTHER-1', 'OTHER', 'remote', 'implementing', 1, 'in_progress', 'A', 1);
+		insert into issue_holds (issue, held_at) values ('TEST-1', now()), ('OTHER-1', now())`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	trees, none := treelock.ForTrees("TEST-1"), treelock.None()
+	for _, tc := range []struct {
+		name    string
+		scope   *treelock.Scope
+		prepare string
+		passes  bool
+	}{
+		{"held tree TEST-1", &trees, "", false},
+		{"no held tree", &none, "", false},
+		{"the older daemon's exclusive take", nil, `select legion_take_exclusive('TEST')`, true},
+		{"nothing taken", nil, "", true},
+	} {
+		if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, tc.prepare, `truncate issue_holds`), tc.passes); verdict != "" {
+			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
+		}
+	}
+
+	// The scoped exclusive take can delete TEST's hold but must not truncate OTHER's.
+	tx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select legion_take_exclusive('TEST', '{}'::text[])`); err != nil {
+		t.Fatalf("take TEST's exclusive barrier: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `delete from issue_holds where issue = 'TEST-1'`); err != nil {
+		t.Fatalf("delete TEST's hold under its exclusive barrier: %v", err)
+	}
+	err = pgx.BeginFunc(ctx, tx, func(attempt pgx.Tx) error {
+		_, err := attempt.Exec(ctx, `truncate issue_holds`)
+		return err
+	})
+	if verdict := fenceVerdict(err, false); verdict != "" {
+		t.Fatalf("truncate issue_holds with TEST's exclusive barrier: %s", verdict)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the local delete: %v", err)
+	}
+	var held []string
+	if err := st.Pool().QueryRow(ctx, `select array_agg(issue order by issue) from issue_holds`).Scan(&held); err != nil {
+		t.Fatalf("read the remaining holds: %v", err)
+	}
+	if !slices.Equal(held, []string{"OTHER-1"}) {
+		t.Errorf("remaining holds = %v, want only OTHER-1", held)
+	}
+}
+
 func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -388,8 +446,8 @@ func outboxRow(kind, issue string) string {
 		values ('` + kind + `', '` + issue + `', '{}', 0, now(), '')`
 }
 
-// openTables are the store's tables that no write fence trigger holds, each with the reason a write
-// of any tree may write them: none holds a row of one tree's state.
+// openTables are the store's tables without a row-level write fence, each with the reason rows
+// may be written without tree keys.
 var openTables = map[string]string{
 	"processed_events":            "the intake's mark of each event it applied, by source and event id",
 	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
@@ -412,36 +470,46 @@ var openTables = map[string]string{
 	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
-// Every table of the store either carries the write fence, a <table>_tree_fence trigger that calls
-// legion_tree_fence, or is one of openTables, with its reason. A migration that adds a table must
-// give it the trigger of its class, or a row here: a table of one tree's state with neither is
-// written by facts of other trees with nothing refusing them, and the read check, which takes the
-// tables of tree state from those triggers (sqlcheck.Load), cannot see its reads either. A table
-// openTables names that has a trigger, or that no longer exists, fails too. The control is a
-// planted migration that adds a table keyed by issue with no trigger.
+// Each table outside openTables has both write-fence triggers. The read check uses row triggers
+// to find tree state. Listener reports need no row trigger, but keep the statement trigger:
+// a table-wide truncate would remove every project's report.
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
-	rows, err := st.Pool().Query(context.Background(), `select c.relname::text from pg_class c
-		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
-		  and not exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
-		    where t.tgrelid = c.oid and t.tgname = c.relname || '_tree_fence' and p.proname = 'legion_tree_fence')
+	rows, err := st.Pool().Query(t.Context(), `select c.relname::text,
+		  exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+		    where t.tgrelid = c.oid and t.tgname = c.relname || '_tree_fence' and p.proname = 'legion_tree_fence'),
+		  exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+		    where t.tgrelid = c.oid and t.tgname = c.relname || '_truncate_fence' and p.proname = 'legion_tree_fence'
+		      and t.tgtype = 34) -- BEFORE (2) | TRUNCATE (32); no FOR EACH ROW (1)
+		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
 		order by 1`)
 	if err != nil {
-		t.Fatalf("list the tables with no fence trigger: %v", err)
+		t.Fatalf("list the tables and their fence triggers: %v", err)
 	}
-	unfenced, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type tableFence struct {
+		Table         string
+		Row, Truncate bool
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowToStructByPos[tableFence])
 	if err != nil {
-		t.Fatalf("list the tables with no fence trigger: %v", err)
+		t.Fatalf("read the tables and their fence triggers: %v", err)
 	}
-	for _, table := range unfenced {
-		if _, ok := openTables[table]; !ok {
-			t.Errorf("table %s has no %s_tree_fence trigger and openTables gives no reason it may stay open: give it the trigger of its fence class, or a row there", table, table)
+	for _, table := range tables {
+		_, open := openTables[table.Table]
+		if open && table.Row {
+			t.Errorf("openTables names %s, which has a row fence trigger", table.Table)
+		}
+		if !open && !table.Row {
+			t.Errorf("table %s has no %s_tree_fence trigger and openTables gives no reason it may stay open", table.Table, table.Table)
+		}
+		if want := !open || table.Table == "listener_reports"; table.Truncate != want {
+			t.Errorf("table %s has %s_truncate_fence BEFORE TRUNCATE trigger = %t, want %t", table.Table, table.Table, table.Truncate, want)
 		}
 	}
 	for table, reason := range openTables {
-		if !slices.Contains(unfenced, table) {
-			t.Errorf("openTables names %s (%s), which carries a fence trigger or is not a table of the store: remove its row", table, reason)
+		if !slices.ContainsFunc(tables, func(fence tableFence) bool { return fence.Table == table }) {
+			t.Errorf("openTables names %s (%s), which is not a table of the store", table, reason)
 		}
 	}
 }

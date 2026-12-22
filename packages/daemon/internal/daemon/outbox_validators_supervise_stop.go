@@ -97,7 +97,7 @@ func (r *outbox) validateUnreservedTreeClose(ctx context.Context, row record.Out
 	}
 	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
 		if !found {
-			return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
+			return r.dropSupervise(ctx, row, payload, "the store holds no claim of its role")
 		}
 		// The close belongs to the linger it expired (workflow.StopActs). Once re-admission ends
 		// that linger, a close still backing off could retire the claim of the tree's new run.
@@ -155,7 +155,7 @@ func (r *outbox) validateRetireLook(ctx context.Context, row record.OutboxRow, p
 		if !found {
 			r.log.Info("outbox look retirement finished without acting: the store holds no claim of the check's role", "row", row.ID,
 				"issue", read.issue.Key, "role", payload.Role, "look", payload.CheckLook)
-			return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of the check's role")
+			return r.dropSupervise(ctx, row, payload, "the store holds no claim of the check's role")
 		}
 		read.act = func(ctx context.Context) error { return r.retireLookTask(ctx, row, payload, read.issue, machine) }
 		return read, outboxkit.Verdict{}, nil
@@ -167,7 +167,7 @@ func (r *outbox) validateRetireLook(ctx context.Context, row record.OutboxRow, p
 func (r *outbox) validateRetireTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
 	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
 		if !found {
-			return r.dropSupervise(ctx, row, payload, "this daemon supervises no claim of its role")
+			return r.dropSupervise(ctx, row, payload, "the store holds no claim of its role")
 		}
 		read.act = func(ctx context.Context) error { return r.retireStoppedTask(ctx, row, payload, read.issue, machine) }
 		return read, outboxkit.Verdict{}, nil

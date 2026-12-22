@@ -2,9 +2,11 @@ kind: Added
 body: >-
   The store migration 20261222035058_tree_fence adds the write fence: a trigger on each table that
   holds tree state refuses, with SQLSTATE LGT01, a row that a transaction holding tree keys writes
-  outside the trees it holds, and every reader of tree state across the whole project refuses under
-  a tree scope. No write takes a tree scope yet, so nothing is refused: each row written costs one
-  read of a transaction setting. The migration's header holds its way back.
+  outside the trees it holds. A tree scope also refuses truncation of a fenced table.
+  Readers of tree state across the whole project refuse under a tree scope. No production write
+  takes a tree scope yet. Each row written to a fenced table queues an after-row trigger event
+  and runs one PL/pgSQL call that returns when it sees the fence is unset. The migration's header
+  holds its way back.
 time: 2026-12-12T14:09:48Z
 custom:
     Issue: INFRA-9065

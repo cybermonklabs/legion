@@ -25,6 +25,9 @@ func WithGate(gate Gate) Option {
 	return func(o *options) { o.gate = gate }
 }
 
+// GateProject names the project whose leader epoch each write holds, or "" on an ungated pool.
+func (p *Pool) GateProject() string { return p.gate.Project }
+
 // Epoch is the leader epoch a take gave its project, and the epoch before it, 0 for the first.
 type Epoch struct {
 	Project         string
