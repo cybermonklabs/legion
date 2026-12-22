@@ -1232,6 +1232,8 @@ export function createLegionTool(deps: {
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
+        "If Dispatch refuses the close because a check has not passed, close_root answers 409 CLOSE_CHECKS_NOT_PASSING and names the checks. " +
+        "Record each check's pass, or change the issue's Verification document, before calling close_root again. " +
         "Do what the refusal's own message says. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
