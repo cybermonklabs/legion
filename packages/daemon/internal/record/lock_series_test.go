@@ -9,18 +9,22 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/lockobserve"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+const seriesLockDelay = 300 * time.Millisecond
+
+var errSeriesRollback = errors.New("roll back the lock series transaction")
 
 type seriesObserver struct {
 	mu           sync.Mutex
 	waits, holds map[string][]time.Duration
 }
 
-func (o *seriesObserver) LockWaited(label string, _ int64, _ bool, d time.Duration, took bool) {
+func (o *seriesObserver) LockWaited(label string, d time.Duration, took bool) {
 	if took {
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -28,14 +32,6 @@ func (o *seriesObserver) LockWaited(label string, _ int64, _ bool, d time.Durati
 	}
 }
 
-func (o *seriesObserver) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
-	start := time.Now()
-	return func(key int64, pair bool, outcome lockobserve.Outcome) {
-		if outcome == lockobserve.Taken {
-			o.LockWaited(label, key, pair, time.Since(start), true)
-		}
-	}
-}
 func (o *seriesObserver) LockHeld(label string, d time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -49,6 +45,23 @@ func (o *seriesObserver) values(label string) (int, int, time.Duration) {
 		wait = o.waits[label][0]
 	}
 	return len(o.waits[label]), len(o.holds[label]), wait
+}
+
+func openSeriesStore(t *testing.T) (*store.Store, *seriesObserver) {
+	t.Helper()
+	obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
+	return migratedStore(t, pg.WithLockObserver(obs)), obs
+}
+
+func backendPID(tx pgx.Tx) int32 { return int32(tx.Conn().PgConn().PID()) }
+
+func waitForSeriesBlocker(t *testing.T, ctx context.Context, p *store.Pool, waiter, holder int32) {
+	t.Helper()
+	testwait.WithinPolling(t, 4*time.Second, testwait.Poll, "PostgreSQL waiter blocked by the record lock holder", func() bool {
+		var blocked bool
+		must(t, p.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2))", holder, waiter).Scan(&blocked))
+		return blocked
+	})
 }
 
 func TestEachLockRecordsWaitAndHold(t *testing.T) {
@@ -85,7 +98,7 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				st := migratedStore(t)
+				st, obs := openSeriesStore(t)
 				records := NewStore()
 				var id int64
 				if row.payload != nil {
@@ -101,15 +114,13 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 				defer func() { _ = holder.Rollback(ctx) }()
 				_, err = holder.Exec(ctx, row.lock)
 				must(t, err)
-				obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
-				st.Pool().SetLockObserver(obs)
 				pid := make(chan int32, 1)
 				entered := make(chan struct{})
 				finish := make(chan struct{})
 				done := make(chan error, 1)
 				go func() {
 					done <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-						pid <- int32(tx.Conn().PgConn().PID())
+						pid <- backendPID(tx)
 						if err := row.call(ctx, records, tx, id); err != nil {
 							return err
 						}
@@ -120,7 +131,7 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 							return ctx.Err()
 						}
 						if rollback {
-							return errors.New("rollback")
+							return errSeriesRollback
 						}
 						return nil
 					})
@@ -133,19 +144,11 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				for {
-					var waiting bool
-					err := st.Pool().QueryRow(ctx, "select exists(select 1 from pg_stat_activity where pid=$1 and "+lockwaittest.WaitingOn("advisory")+")", backend).Scan(&waiting)
-					must(t, err)
-					if waiting {
-						break
-					}
-					if ctx.Err() != nil {
-						t.Fatal(ctx.Err())
-					}
-					time.Sleep(10 * time.Millisecond)
+				waitForSeriesBlocker(t, ctx, st.Pool(), backend, backendPID(holder))
+				time.Sleep(seriesLockDelay)
+				if takes, holds, _ := obs.values(row.label); takes != 0 || holds != 0 {
+					t.Fatalf("blocked: takes=%d holds=%d, want none", takes, holds)
 				}
-				time.Sleep(300 * time.Millisecond)
 				must(t, holder.Commit(ctx))
 				select {
 				case <-entered:
@@ -154,12 +157,12 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				if takes, holds, wait := obs.values(row.label); takes != 1 || holds != 0 || wait < 300*time.Millisecond {
+				if takes, holds, wait := obs.values(row.label); takes != 1 || holds != 0 || wait < seriesLockDelay {
 					t.Fatalf("open: takes=%d holds=%d wait=%s", takes, holds, wait)
 				}
 				close(finish)
 				err = <-done
-				if (err != nil) != rollback {
+				if (!rollback && err != nil) || (rollback && !errors.Is(err, errSeriesRollback)) {
 					t.Fatalf("ended: %v", err)
 				}
 				if takes, holds, _ := obs.values(row.label); takes != 1 || holds != 1 {
@@ -171,9 +174,7 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 }
 
 func TestCatchUpLocksCountDistinctIssuesAndNotReentrantTakes(t *testing.T) {
-	st := migratedStore(t)
-	obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
-	st.Pool().SetLockObserver(obs)
+	st, obs := openSeriesStore(t)
 	err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []string{"LEGION-1", "LEGION-2", "LEGION-1"} {
 			if err := LockCatchUps(ctx, tx, issue); err != nil {
@@ -194,43 +195,78 @@ func TestCatchUpLocksCountDistinctIssuesAndNotReentrantTakes(t *testing.T) {
 }
 
 func TestCatchUpRowAndIssueUseTheSameLockKey(t *testing.T) {
-	st := migratedStore(t)
-	records := NewStore()
-	ctx := context.Background()
-	var id int64
-	inTx(t, st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow("LEGION-208", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "tree", CatchUp: &CatchUp{Generation: 1, Launch: 1}}, time.Now())
-		must(t, err)
-		id, err = records.EnqueueID(ctx, tx, row)
-		must(t, err)
-	})
-	obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
-	st.Pool().SetLockObserver(obs)
-	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockCatchUps(ctx, tx, "LEGION-208"); err != nil {
-			return err
+	for _, rowFirst := range []bool{false, true} {
+		name := "issue_then_row"
+		if rowFirst {
+			name = "row_then_issue"
 		}
-		if _, _, err := records.ClaimRow(ctx, tx, id, time.Now(), time.Minute); err != nil {
-			return err
-		}
-		if err := LockCatchUps(ctx, tx, "LEGION-209"); err != nil {
-			return err
-		}
-		if takes, holds, _ := obs.values("catch_up"); takes != 2 || holds != 0 {
-			return fmt.Errorf("open: takes=%d holds=%d, want two keys and no ended holds", takes, holds)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if takes, holds, _ := obs.values("catch_up"); takes != 2 || holds != 2 {
-		t.Fatalf("ended: takes=%d holds=%d, want two each", takes, holds)
+		t.Run(name, func(t *testing.T) {
+			st, obs := openSeriesStore(t)
+			records := NewStore()
+			ctx := context.Background()
+			var id int64
+			inTx(t, st, func(tx pgx.Tx) {
+				row, err := NewOutboxRow("LEGION-208", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "tree", CatchUp: &CatchUp{Generation: 1, Launch: 1}}, time.Now())
+				must(t, err)
+				id, err = records.EnqueueID(ctx, tx, row)
+				must(t, err)
+			})
+			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				direct := func() error { return LockCatchUps(ctx, tx, "LEGION-208") }
+				byRow := func() error {
+					_, claimed, err := records.ClaimRow(ctx, tx, id, time.Now(), time.Minute)
+					if err == nil && !claimed {
+						return errors.New("due catch-up row was not claimed")
+					}
+					return err
+				}
+				first, second := direct, byRow
+				if rowFirst {
+					first, second = byRow, direct
+				}
+				if err := first(); err != nil {
+					return err
+				}
+				// Check the actual key before the other path can take it and
+				// make an incorrect first take appear correct.
+				if held, err := catchUpKeyHeld(ctx, tx, "LEGION-208"); err != nil || !held {
+					return fmt.Errorf("first take held the issue's PostgreSQL key=%t: %v", held, err)
+				}
+				if err := second(); err != nil {
+					return err
+				}
+				if takes, holds, _ := obs.values("catch_up"); takes != 1 || holds != 0 {
+					return fmt.Errorf("same key: takes=%d holds=%d, want one take and no ended hold", takes, holds)
+				}
+				if err := LockCatchUps(ctx, tx, "LEGION-209"); err != nil {
+					return err
+				}
+				if held, err := catchUpKeyHeld(ctx, tx, "LEGION-209"); err != nil || !held {
+					return fmt.Errorf("distinct issue's PostgreSQL key held=%t: %v", held, err)
+				}
+				if takes, holds, _ := obs.values("catch_up"); takes != 2 || holds != 0 {
+					return fmt.Errorf("distinct key: takes=%d holds=%d, want two takes and no ended hold", takes, holds)
+				}
+				return nil
+			})
+			must(t, err)
+			if takes, holds, _ := obs.values("catch_up"); takes != 2 || holds != 2 {
+				t.Fatalf("ended: takes=%d holds=%d, want two each", takes, holds)
+			}
+		})
 	}
 }
 
+func catchUpKeyHeld(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from pg_locks
+		where pid = pg_backend_pid() and locktype = 'advisory' and objsubid = 1 and granted
+		and (classid::bigint << 32 | objid::bigint) = hashtext('legion.outbox.catch-up:' || $1)::bigint)`, issue).Scan(&held)
+	return held, err
+}
+
 func TestDeletedCatchUpRowRecordsNoLock(t *testing.T) {
-	st := migratedStore(t)
+	st, obs := openSeriesStore(t)
 	records := NewStore()
 	ctx := context.Background()
 	var id int64
@@ -242,8 +278,6 @@ func TestDeletedCatchUpRowRecordsNoLock(t *testing.T) {
 		_, err = tx.Exec(ctx, "delete from outbox where id = $1", id)
 		must(t, err)
 	})
-	obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
-	st.Pool().SetLockObserver(obs)
 	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, claimed, err := records.ClaimRow(ctx, tx, id, time.Now(), time.Minute)
 		if err != nil {
@@ -251,6 +285,13 @@ func TestDeletedCatchUpRowRecordsNoLock(t *testing.T) {
 		}
 		if claimed {
 			return errors.New("deleted row was claimed")
+		}
+		var locks int
+		if err := tx.QueryRow(ctx, "select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted").Scan(&locks); err != nil {
+			return err
+		}
+		if locks != 0 {
+			return fmt.Errorf("deleted row took %d advisory locks in PostgreSQL, want none", locks)
 		}
 		return nil
 	})
@@ -267,7 +308,7 @@ func TestDeletedCatchUpRowRecordsNoLock(t *testing.T) {
 func TestCatchUpRowDeletedWhileItsClaimWaits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	st := migratedStore(t)
+	st, obs := openSeriesStore(t)
 	records := NewStore()
 	var id int64
 	inTx(t, st, func(tx pgx.Tx) {
@@ -281,13 +322,11 @@ func TestCatchUpRowDeletedWhileItsClaimWaits(t *testing.T) {
 	defer func() { _ = holder.Rollback(ctx) }()
 	_, err = holder.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:LEGION-208'))")
 	must(t, err)
-	obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
-	st.Pool().SetLockObserver(obs)
 	pid := make(chan int32, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			pid <- int32(tx.Conn().PgConn().PID())
+			pid <- backendPID(tx)
 			_, claimed, err := records.ClaimRow(ctx, tx, id, time.Now(), time.Minute)
 			if err != nil {
 				return err
@@ -306,21 +345,7 @@ func TestCatchUpRowDeletedWhileItsClaimWaits(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	for {
-		var waiting bool
-		err := st.Pool().QueryRow(ctx, "select exists(select 1 from pg_stat_activity where pid=$1 and "+lockwaittest.WaitingOn("advisory")+")", backend).Scan(&waiting)
-		must(t, err)
-		if waiting {
-			break
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("claim returned before waiting: %v", err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitForSeriesBlocker(t, ctx, st.Pool(), backend, backendPID(holder))
 	_, err = holder.Exec(ctx, "delete from outbox where id = $1", id)
 	must(t, err)
 	must(t, holder.Commit(ctx))
@@ -333,9 +358,7 @@ func TestCatchUpRowDeletedWhileItsClaimWaits(t *testing.T) {
 }
 
 func TestCatchUpLocksRollbackOnlyTheJoinedKeys(t *testing.T) {
-	st := migratedStore(t)
-	obs := &seriesObserver{waits: map[string][]time.Duration{}, holds: map[string][]time.Duration{}}
-	st.Pool().SetLockObserver(obs)
+	st, obs := openSeriesStore(t)
 	err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := LockCatchUps(ctx, tx, "LEGION-1"); err != nil {
 			return err
@@ -344,10 +367,18 @@ func TestCatchUpLocksRollbackOnlyTheJoinedKeys(t *testing.T) {
 			if err := LockCatchUps(ctx, tx, "LEGION-2"); err != nil {
 				return err
 			}
-			return errors.New("rollback savepoint")
+			return errSeriesRollback
 		})
-		if err == nil {
-			return errors.New("joined rollback succeeded")
+		if !errors.Is(err, errSeriesRollback) {
+			return fmt.Errorf("joined rollback: %w", err)
+		}
+		for _, row := range []struct {
+			issue string
+			held  bool
+		}{{"LEGION-1", true}, {"LEGION-2", false}} {
+			if held, err := catchUpKeyHeld(ctx, tx, row.issue); err != nil || held != row.held {
+				return fmt.Errorf("after savepoint rollback PostgreSQL holds %s=%t, want %t: %v", row.issue, held, row.held, err)
+			}
 		}
 		if takes, holds, _ := obs.values("catch_up"); takes != 2 || holds != 1 {
 			return fmt.Errorf("after savepoint rollback: takes=%d holds=%d", takes, holds)

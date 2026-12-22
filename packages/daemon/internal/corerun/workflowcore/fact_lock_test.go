@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -27,6 +31,195 @@ import (
 // gateProbeBound is how long the carrier's probe waits for a shared request of the pool's fact gate
 // to show as waiting, a bound on the scheduler, not a wait the test needs to pass.
 const gateProbeBound = 10 * time.Second
+
+type coreProjectLockObserver struct {
+	*metrics.Registry
+	holds atomic.Int32
+}
+
+func (o *coreProjectLockObserver) LockHeld(label string, held time.Duration) {
+	if label == "core_project" {
+		o.holds.Add(1)
+	}
+	o.Registry.LockHeld(label, held)
+}
+
+func (o *coreProjectLockObserver) sample(t *testing.T, family string) float64 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	o.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	prefix := family + `{lock="core_project",project="` + o.Project() + `"} `
+	for line := range strings.SplitSeq(response.Body.String(), "\n") {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			n, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("parse %s sample: %v", prefix, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("missing %s sample", prefix)
+	return 0
+}
+
+func TestEachLockRecordsWaitAndHold(t *testing.T) {
+	// The real runner takes the project barrier, so do not overlap the timing cases.
+	t.Run("core_project", func(t *testing.T) {
+		rollback := errors.New("roll back after applying the report")
+		for _, end := range []struct {
+			name string
+			err  error
+		}{{"commit", nil}, {"rollback", rollback}} {
+			t.Run(end.name, func(t *testing.T) {
+				testCoreProjectLockWaitAndHold(t, end.err)
+			})
+		}
+	})
+}
+
+func testCoreProjectLockWaitAndHold(t *testing.T, endErr error) {
+	t.Helper()
+	const project = "LEGION"
+	r, report := planned(t)
+	obs := &coreProjectLockObserver{Registry: metrics.New(project, metrics.BuildInfo{}, metrics.Sets{})}
+	r.facts = store.NewPool(r.pool, pg.WithLockObserver(obs))
+	r.facts.UseProject(project)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	// Seed outside the holder so LockComposition reaches its row-locking read, not its insert.
+	if _, err := r.pool.Exec(ctx, `insert into core_obligation_tables (core, project, state)
+		values ($1, $2, '{"Table":{"LastEffect":0}}') on conflict (core, project) do nothing`, workflowcore.Name, project); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	var now int64
+	if err := holder.QueryRow(ctx, `select now from core_obligation_tables where core = $1 and project = $2 for update`,
+		workflowcore.Name, project).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	holderPID := int32(holder.Conn().PgConn().PID())
+	applying := make(chan int32, 1)
+	applied := make(chan struct{})
+	finish := make(chan struct{})
+	done := make(chan error, 1)
+	runner := r.runner()
+	event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
+	go func() {
+		done <- store.TransactScoped(ctx, r.facts, "apply a report for timing", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			applying <- int32(tx.Conn().PgConn().PID())
+			first, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+			if err != nil {
+				return err
+			}
+			if !first.Spent || first.Repeat {
+				return fmt.Errorf("first apply: spent=%v repeat=%v, want a newly spent report", first.Spent, first.Repeat)
+			}
+			// The real apply checks for a repeat after it takes the project row. Both calls
+			// therefore reach the same row lock, but the transaction must record one take.
+			again, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+			if err != nil {
+				return err
+			}
+			if !again.Repeat || again.At != first.At {
+				return fmt.Errorf("second apply: repeat=%v time=%d, want a repeat of the first apply at %d", again.Repeat, again.At, first.At)
+			}
+			close(applied)
+			select {
+			case <-finish:
+				return endErr
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var waiterPID int32
+	select {
+	case waiterPID = <-applying:
+	case err := <-done:
+		t.Fatalf("transaction returned before applying: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	blocked := func() bool {
+		var waiting bool
+		// PostgreSQL can report the tuple wait as a transaction ID wait. Match the
+		// actual blocker and the apply's FOR UPDATE relation lock in this database.
+		if err := holder.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2::int)) and exists (
+			select from pg_locks where pid = $2 and granted and locktype = 'relation'
+			and database = (select oid from pg_database where datname = current_database())
+			and relation = 'core_obligation_tables'::regclass and mode = 'RowShareLock')`,
+			holderPID, waiterPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	}
+	testwait.WithinPolling(t, testpg.BarrierWaitBound, testwait.Poll, "the apply to wait on the project row", func() bool {
+		select {
+		case <-applied:
+			t.Fatal("the apply finished while the project row was still locked")
+		case err := <-done:
+			t.Fatalf("transaction returned before waiting on the project row: %v", err)
+		default:
+		}
+		return blocked()
+	})
+	const waitFamily = "legion_lock_wait_seconds_total"
+	const takesFamily = "legion_lock_takes_total"
+	obs.SampleLockWaits()
+	first := obs.sample(t, waitFamily)
+	const extraWait = 300 * time.Millisecond
+	time.Sleep(extraWait)
+	if !blocked() {
+		t.Fatalf("backend %d no longer waits on the project row held by backend %d", waiterPID, holderPID)
+	}
+	obs.SampleLockWaits()
+	second := obs.sample(t, waitFamily)
+	if second-first < extraWait.Seconds() {
+		t.Fatalf("core_project wait grew from %g to %g seconds while blocked, want at least %s of growth", first, second, extraWait)
+	}
+	if takes, holds := obs.sample(t, takesFamily), obs.holds.Load(); takes != 0 || holds != 0 {
+		t.Fatalf("blocked: takes=%g ended holds=%d, want neither", takes, holds)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-applied:
+	case err := <-done:
+		t.Fatalf("apply after releasing the project row: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if wait, takes, holds := obs.sample(t, waitFamily), obs.sample(t, takesFamily), obs.holds.Load(); wait < second || takes != 1 || holds != 0 {
+		t.Fatalf("open after re-entry: wait=%g takes=%g ended holds=%d, want wait >= %g, one take and no ended hold", wait, takes, holds, second)
+	}
+	close(finish)
+	select {
+	case err := <-done:
+		if !errors.Is(err, endErr) {
+			t.Fatalf("ending the transaction: %v, want %v", err, endErr)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if takes, holds := obs.sample(t, takesFamily), obs.holds.Load(); takes != 1 || holds != 1 {
+		t.Fatalf("ended: takes=%g ended holds=%d, want one each", takes, holds)
+	}
+	if held := obs.sample(t, "legion_lock_hold_seconds_total"); held <= 0 {
+		t.Fatalf("ended: held seconds=%g, want a positive hold duration", held)
+	}
+	want := 1
+	if endErr != nil {
+		want = 0
+	}
+	if n := r.count(`select count(*) from core_events where core = $1 and subject = $2 and key = $3`, workflowcore.Name, issueKey, report.Key); n != want {
+		t.Fatalf("committed reports = %d, want %d", n, want)
+	}
+}
 
 // gateCheckingEngine checks, while the real carrier runs, what the apply holds, from outside it: a
 // connection of its own is refused the project barrier shared and legion.apply_fact, the key every

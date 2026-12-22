@@ -3,13 +3,19 @@ package treelock_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -18,6 +24,184 @@ import (
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_treelock_test", m.Run)) }
+
+type treeLockObserver struct {
+	*metrics.Registry
+	label string
+	holds atomic.Int32
+}
+
+func (o *treeLockObserver) LockHeld(label string, held time.Duration) {
+	if label == o.label {
+		o.holds.Add(1)
+	}
+	o.Registry.LockHeld(label, held)
+}
+
+func (o *treeLockObserver) sample(t *testing.T, family string) float64 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	o.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	prefix := family + `{lock="` + o.label + `",project="` + testpg.Project + `"} `
+	for line := range strings.SplitSeq(response.Body.String(), "\n") {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			n, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("parse %s sample: %v", prefix, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("missing %s sample", prefix)
+	return 0
+}
+
+func TestEachLockRecordsWaitAndHold(t *testing.T) {
+	// Do not run these cases in parallel: an exclusive take also acquires the older fact lock.
+	const root = "TEST-701"
+	for _, row := range []struct {
+		name, label, key, mode, holderSQL string
+		namespace                         int32
+		scope                             treelock.Scope
+	}{
+		{"tree", "tree", "tree/" + root, "ExclusiveLock", `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`,
+			1208003, treelock.ForTrees(root)},
+		{"barrier", "barrier", testpg.Project, "ExclusiveLock", `select pg_advisory_xact_lock_shared(1208004, hashtext($1))`,
+			1208004, treelock.Exclusive()},
+		{"no_tree", "tree", testpg.Project, "ShareLock", `select pg_advisory_xact_lock(1208004, hashtext($1))`,
+			1208004, treelock.None()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rollback := errors.New("roll back after taking the lock")
+			for _, end := range []struct {
+				name string
+				err  error
+			}{{"commit", nil}, {"rollback", rollback}} {
+				t.Run(end.name, func(t *testing.T) {
+					obs := &treeLockObserver{Registry: metrics.New(testpg.Project, metrics.BuildInfo{}, metrics.Sets{}), label: row.label}
+					pool := testpg.CloneStore(t, "legion_treelock_test", pg.WithLockObserver(obs)).Pool()
+					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+					defer cancel()
+					holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = holder.Rollback(context.Background()) }()
+					holderKey := row.key
+					if row.name == "tree" {
+						holderKey = root
+					}
+					if _, err := holder.Exec(ctx, row.holderSQL, holderKey); err != nil {
+						t.Fatal(err)
+					}
+					holderPID := int32(holder.Conn().PgConn().PID())
+					entered := make(chan int32, 1)
+					finish := make(chan struct{})
+					done := make(chan error, 1)
+					go func() {
+						done <- store.TransactScoped(ctx, pool, "take a lock for timing", row.scope, func(ctx context.Context, tx pgx.Tx) error {
+							// Another caller in the same scope must not start another wait or hold.
+							if err := treelock.Take(ctx, tx, row.scope); err != nil {
+								return fmt.Errorf("take the same scope again: %w", err)
+							}
+							if row.name == "no_tree" {
+								var locks int
+								if err := tx.QueryRow(ctx, `select count(*) from pg_locks
+									where pid = pg_backend_pid() and locktype = 'advisory'`).Scan(&locks); err != nil {
+									return err
+								}
+								if locks != 1 {
+									return fmt.Errorf("no-tree scope holds %d advisory locks, want only the shared barrier", locks)
+								}
+							}
+							entered <- int32(tx.Conn().PgConn().PID())
+							select {
+							case <-finish:
+								return end.err
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						})
+					}()
+
+					// Look through the holder connection for this exact two-part key in this clone;
+					// a wait on the older fact lock, or on another database, is not this wait.
+					blockedPID := func() int32 {
+						var pid int32
+						if err := holder.QueryRow(ctx, `select coalesce(min(pid), 0) from pg_locks
+							where database = (select oid from pg_database where datname = current_database())
+							and locktype = 'advisory' and objsubid = 2 and not granted
+							and classid = $1::int::oid and objid = hashtext($2)::oid and mode = $3
+							and $4::int = any(pg_blocking_pids(pid))`, row.namespace, row.key, row.mode, holderPID).Scan(&pid); err != nil {
+							t.Fatal(err)
+						}
+						return pid
+					}
+					var waiter int32
+					testwait.WithinPolling(t, testpg.BarrierWaitBound, testwait.Poll, "the transaction to wait on the fixture's key", func() bool {
+						select {
+						case pid := <-entered:
+							t.Fatalf("backend %d took the scope while backend %d held its key", pid, holderPID)
+						case err := <-done:
+							t.Fatalf("transaction returned before waiting on backend %d: %v", holderPID, err)
+						default:
+						}
+						waiter = blockedPID()
+						return waiter != 0
+					})
+					const waitFamily = "legion_lock_wait_seconds_total"
+					const takesFamily = "legion_lock_takes_total"
+					obs.SampleLockWaits()
+					first := obs.sample(t, waitFamily)
+					const extraWait = 300 * time.Millisecond
+					time.Sleep(extraWait)
+					if pid := blockedPID(); pid != waiter {
+						t.Fatalf("after %s, backend waiting on the key = %d, want %d", extraWait, pid, waiter)
+					}
+					obs.SampleLockWaits()
+					second := obs.sample(t, waitFamily)
+					if second-first < extraWait.Seconds() {
+						t.Fatalf("%s wait grew from %g to %g seconds while blocked, want at least %s of growth", row.label, first, second, extraWait)
+					}
+					if takes, holds := obs.sample(t, takesFamily), obs.holds.Load(); takes != 0 || holds != 0 {
+						t.Fatalf("blocked: takes=%g ended holds=%d, want neither", takes, holds)
+					}
+					if err := holder.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case pid := <-entered:
+						if pid != waiter {
+							t.Fatalf("backend that acquired the lock = %d, want the observed waiter %d", pid, waiter)
+						}
+					case err := <-done:
+						t.Fatalf("transaction returned before entering its body: %v", err)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+					if wait, takes, holds := obs.sample(t, waitFamily), obs.sample(t, takesFamily), obs.holds.Load(); wait < second || takes != 1 || holds != 0 {
+						t.Fatalf("open: wait=%g takes=%g ended holds=%d, want wait >= %g, one take and no ended hold", wait, takes, holds, second)
+					}
+					close(finish)
+					select {
+					case err := <-done:
+						if !errors.Is(err, end.err) {
+							t.Fatalf("ending the transaction: %v, want %v", err, end.err)
+						}
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+					if takes, holds := obs.sample(t, takesFamily), obs.holds.Load(); takes != 1 || holds != 1 {
+						t.Fatalf("ended: takes=%g ended holds=%d, want one each", takes, holds)
+					}
+					if held := obs.sample(t, "legion_lock_hold_seconds_total"); held <= 0 {
+						t.Fatalf("ended: held seconds=%g, want a positive hold duration", held)
+					}
+				})
+			}
+		})
+	}
+}
 
 // runnerHeld is ctx carrying a held record of one transaction of project, opened at iso, marked as
 // the runner's: the test's own transaction stands for one store.TransactScoped opened.

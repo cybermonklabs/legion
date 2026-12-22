@@ -38,9 +38,9 @@ func emptyStore(t *testing.T) *store.Store {
 // migratedStore is a store on a database carrying every migration, cloned from the package's
 // template rather than migrated here. emptyStore stays an empty, unmigrated database: the tests
 // that apply part of the migration set by hand and count what Migrate then applies need one.
-func migratedStore(t *testing.T) *store.Store {
+func migratedStore(t *testing.T, opts ...pg.Option) *store.Store {
 	t.Helper()
-	return testpg.CloneStore(t, "legion_record_test")
+	return testpg.CloneStore(t, "legion_record_test", opts...)
 }
 
 // inTx runs fn in one transaction on st, counted in facts as the daemon's transactions that write

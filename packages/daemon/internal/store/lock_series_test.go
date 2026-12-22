@@ -3,334 +3,470 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/lockobserve"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const testFactLockSQL = lockobserve.FactSQL
+const lockSeriesDelay = 300 * time.Millisecond
+
+var errLockSeriesRollback = errors.New("roll back the lock series transaction")
+
+func openObservedStore(t *testing.T, dsn string, observer pg.LockObserver) *Store {
+	t.Helper()
+	st, err := OpenGated(context.Background(), dsn, pg.Gate{}, nil, pg.WithLockObserver(observer))
+	if err != nil {
+		t.Fatalf("open the lock test database: %v", err)
+	}
+	st.Pool().UseProject(testProject)
+	t.Cleanup(st.Close)
+	return st
+}
 
 type lockEvent struct {
 	label    string
-	key      int64
-	pair     bool
 	duration time.Duration
 	took     bool
 }
+
 type lockRecorder struct {
 	mu           sync.Mutex
 	waits, holds []lockEvent
 }
 
-func (r *lockRecorder) LockWaited(label string, key int64, pair bool, d time.Duration, took bool) {
+var _ pg.LockObserver = (*lockRecorder)(nil)
+
+func (r *lockRecorder) LockWaited(label string, d time.Duration, took bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.waits = append(r.waits, lockEvent{label: label, key: key, pair: pair, duration: d, took: took})
+	r.waits = append(r.waits, lockEvent{label: label, duration: d, took: took})
 }
 
-func (r *lockRecorder) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
-	start := time.Now()
-	return func(key int64, pair bool, outcome lockobserve.Outcome) {
-		if outcome == lockobserve.Taken {
-			r.LockWaited(label, key, pair, time.Since(start), true)
-		}
-	}
-}
 func (r *lockRecorder) LockHeld(label string, d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.holds = append(r.holds, lockEvent{label: label, duration: d, took: true})
+	r.holds = append(r.holds, lockEvent{label: label, duration: d})
 }
-func (r *lockRecorder) counts() (int, int) {
+
+func (r *lockRecorder) events(label string) (waits, holds []lockEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.waits), len(r.holds)
-}
-
-type startingLockRecorder struct {
-	*lockRecorder
-	starting chan struct{}
-}
-
-func (r *startingLockRecorder) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
-	start := time.Now()
-	r.starting <- struct{}{}
-	return func(key int64, pair bool, outcome lockobserve.Outcome) {
-		if outcome == lockobserve.Taken {
-			r.LockWaited(label, key, pair, time.Since(start), true)
+	for _, event := range r.waits {
+		if event.label == label {
+			waits = append(waits, event)
 		}
+	}
+	for _, event := range r.holds {
+		if event.label == label {
+			holds = append(holds, event)
+		}
+	}
+	return waits, holds
+}
+
+func requireLockCounts(t *testing.T, obs *lockRecorder, label string, wantWaits, wantHolds int) {
+	t.Helper()
+	waits, holds := obs.events(label)
+	if len(waits) != wantWaits || len(holds) != wantHolds {
+		t.Fatalf("%s: waits=%+v holds=%+v, want %d waits and %d holds", label, waits, holds, wantWaits, wantHolds)
 	}
 }
 
-type keyObservation struct {
-	key  advisoryKey
-	took bool
-}
-
-type keyRecorder struct {
-	lockRecorder
-	keys []keyObservation
-}
-
-func (r *keyRecorder) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
-	start := time.Now()
-	return func(value int64, pair bool, outcome lockobserve.Outcome) {
-		r.keys = append(r.keys, keyObservation{advisoryKey{value: value, pair: pair}, outcome == lockobserve.Taken})
-		if outcome == lockobserve.Taken {
-			r.LockWaited(label, value, pair, time.Since(start), true)
-		}
+func TestPauseLockUsesPostgresPairAndDistinguishesLockSpaces(t *testing.T) {
+	ctx := context.Background()
+	obs := &lockRecorder{}
+	st := openObservedStore(t, emptyDatabase(t), obs)
+	const label = "pause_issue"
+	if pg.KeyPauseIssue.Label() != label {
+		t.Fatalf("pause label = %q, want %q", pg.KeyPauseIssue.Label(), label)
 	}
-}
-
-func TestObserverReceivesActualKeyAndDistinguishesLockSpaces(t *testing.T) {
-	st := emptyStore(t)
-	observer := &keyRecorder{}
-	st.Pool().SetLockObserver(observer)
-	err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		for _, step := range []struct {
-			label string
-			pair  bool
-			sql   string
-		}{
-			{"apply_fact", false, "select k, pg_advisory_xact_lock(k) from (select 4::bigint as k) keys"},
-			{"catch_up", false, "select k, pg_advisory_xact_lock(k) from (select (2 + 2)::bigint as k) keys"},
-			{"pause_issue", true, "select 4::bigint, pg_advisory_xact_lock(0::int, 4::int)"},
-		} {
-			if err := takeXactLock(ctx, tx, step.label, step.pair, step.sql); err != nil {
+	// Take a bigint whose bit pattern is exactly the two int32 halves. A repeat
+	// of the registry take still counts once, and PostgreSQL holds both spaces.
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(
+			(hashtext('legion.pause.issue')::bigint << 32) | (hashtext('LEGION-1')::bigint & 4294967295))`); err != nil {
+			return err
+		}
+		for range 2 {
+			if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
 				return err
 			}
 		}
-		var locks int
-		if err := tx.QueryRow(ctx, "select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and classid = 0 and objid = 4 and objsubid in (1, 2)").Scan(&locks); err != nil {
+		var spaces []int32
+		if err := tx.QueryRow(ctx, `select array_agg(objsubid order by objsubid) from pg_locks
+			where pid = pg_backend_pid() and locktype = 'advisory' and granted
+			and classid::bigint = (hashtext('legion.pause.issue')::bigint & 4294967295)
+			and objid::bigint = (hashtext('LEGION-1')::bigint & 4294967295)`).Scan(&spaces); err != nil {
 			return err
 		}
-		if locks != 2 {
-			t.Errorf("PostgreSQL holds %d matching keys, want one in each space", locks)
+		if len(spaces) != 2 || spaces[0] != 1 || spaces[1] != 2 {
+			return fmt.Errorf("PostgreSQL lock spaces = %v, want bigint (1) and int32 pair (2)", spaces)
 		}
+		requireLockCounts(t, obs, label, 1, 0)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []keyObservation{{advisoryKey{value: 4}, true}, {advisoryKey{value: 4}, false}, {advisoryKey{value: 4, pair: true}, true}}
-	if !slices.Equal(observer.keys, want) {
-		t.Fatalf("observed keys = %+v, want %+v", observer.keys, want)
-	}
-	if takes, holds := observer.counts(); takes != 2 || holds != 2 {
-		t.Fatalf("takes=%d holds=%d, want two each", takes, holds)
-	}
-}
-
-func TestPauseLockReportsPostgresPairKey(t *testing.T) {
-	st := emptyStore(t)
-	ctx := context.Background()
-	var first, second int32
-	if err := st.Pool().QueryRow(ctx, "select hashtext('legion.pause.issue'), hashtext('LEGION-1')").Scan(&first, &second); err != nil {
-		t.Fatal(err)
-	}
-	want := int64(uint64(uint32(first))<<32 | uint64(uint32(second)))
-	observer := &keyRecorder{}
-	st.Pool().SetLockObserver(observer)
-	err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
-			return err
-		}
-		var held bool
-		if err := tx.QueryRow(ctx, "select exists(select 1 from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid=$1 and objid=$2 and objsubid=2)", int64(uint32(first)), int64(uint32(second))).Scan(&held); err != nil {
-			return err
-		}
-		if !held {
-			return errors.New("PostgreSQL did not hold the expected two-key lock")
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(observer.keys) != 1 || observer.keys[0] != (keyObservation{advisoryKey{value: want, pair: true}, true}) {
-		t.Fatalf("observed keys = %+v, want pair %d", observer.keys, want)
-	}
+	requireLockCounts(t, obs, label, 1, 1)
 }
 
 func TestTryLockCountsARefusal(t *testing.T) {
 	t.Run("merge_read", testMergeReadLockCountsARefusal)
 	t.Run("project", testProjectLockCountsARefusal)
+	t.Run("claim_index_build", testClaimIndexBuildCountsARefusal)
+}
+
+func requireBigintLock(t *testing.T, ctx context.Context, p *Pool, pid int32, key int64) {
+	t.Helper()
+	var held bool
+	if err := p.QueryRow(ctx, `select exists(select 1 from pg_locks
+		where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
+		and (classid::bigint << 32 | objid::bigint) = $2::bigint)`, pid, key).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		t.Fatalf("PostgreSQL backend %d did not hold bigint key %d", pid, key)
+	}
+}
+
+func requireTryEvents(t *testing.T, obs *lockRecorder, label string, wantHolds int, took ...bool) {
+	t.Helper()
+	waits, holds := obs.events(label)
+	if len(waits) != len(took) || len(holds) != wantHolds {
+		t.Fatalf("%s: waits=%+v holds=%+v, want immediate outcomes %v and %d holds", label, waits, holds, took, wantHolds)
+	}
+	for i, want := range took {
+		if waits[i].took != want || waits[i].duration != 0 {
+			t.Fatalf("%s: try %d = %+v, want took=%t and zero wait", label, i, waits[i], want)
+		}
+	}
 }
 
 func testMergeReadLockCountsARefusal(t *testing.T) {
-	ctx := context.Background()
-	st := emptyStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	obs := &lockRecorder{}
+	st := openObservedStore(t, emptyDatabase(t), obs)
 	var key int64
 	if err := st.Pool().QueryRow(ctx, "select hashtext('legion.merge_read')::bigint").Scan(&key); err != nil {
 		t.Fatal(err)
 	}
-	obs := &lockRecorder{}
-	st.Pool().SetLockObserver(obs)
 	first, ok, err := st.Pool().TakeMergeReadSlot(ctx)
 	if err != nil || !ok {
 		t.Fatalf("first take: %v, %v", ok, err)
 	}
 	defer first.Release(ctx)
-	_, ok, err = st.Pool().TakeMergeReadSlot(ctx)
-	if err != nil || ok {
-		t.Fatalf("second take: %v, %v", ok, err)
-	}
-	obs.mu.Lock()
-	defer obs.mu.Unlock()
-	if len(obs.waits) != 2 || obs.waits[0].key != key || obs.waits[1].key != key || obs.waits[0].pair || obs.waits[1].pair || obs.waits[0].duration != 0 || obs.waits[1].duration != 0 || obs.waits[1].label != "merge_read" || obs.waits[1].took {
-		t.Fatalf("waits = %+v", obs.waits)
-	}
-}
-
-func TestEachLockRecordsWaitAndHold(t *testing.T) {
-	t.Run("fact_turn", testFactTurnRecordsWaitAndHold)
-	t.Run("pause_issue", testPauseLockRecordsWaitAndHold)
-	t.Run("migrate_commit", testMigrationLockRecordsWaitAndHold)
-	t.Run("migrate_rollback", testMigrationLockRecordsRollback)
-}
-
-func testFactTurnRecordsWaitAndHold(t *testing.T) {
-	ctx := context.Background()
-	st := emptyStore(t)
-	obs := &lockRecorder{}
-	started := &startingLockRecorder{lockRecorder: obs, starting: make(chan struct{}, 2)}
-	st.Pool().SetLockObserver(started)
-	release, err := st.Pool().FactTurn(ctx)
-	if err != nil {
+	var pid int32
+	if err := first.Transact(ctx, func(_ context.Context, tx pgx.Tx) error {
+		pid = backendPID(tx)
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	<-started.starting
-	taken := make(chan func(), 1)
-	go func() {
-		next, err := st.Pool().FactTurn(ctx)
-		if err != nil {
-			taken <- nil
-			return
-		}
-		taken <- next
-	}()
-	<-started.starting
-	time.Sleep(300 * time.Millisecond)
-	release()
-	next := <-taken
-	if next == nil {
-		t.Fatal("second turn failed")
+	requireBigintLock(t, ctx, st.Pool(), pid, key)
+	second, ok, err := st.Pool().TakeMergeReadSlot(ctx)
+	if ok {
+		defer second.Release(ctx)
 	}
-	waits, holds := obs.counts()
-	if waits != 2 || holds != 1 {
-		t.Fatalf("before release: waits=%d holds=%d", waits, holds)
+	if err != nil || ok {
+		t.Fatalf("second take while first session holds the key: %v, %v", ok, err)
 	}
-	next()
-	next()
-	waits, holds = obs.counts()
-	if waits != 2 || holds != 2 {
-		t.Fatalf("after release: waits=%d holds=%d", waits, holds)
+	requireTryEvents(t, obs, "merge_read", 0, true, false)
+	first.Release(ctx)
+	first.Release(ctx)
+	requireTryEvents(t, obs, "merge_read", 1, true, false)
+	third, ok, err := st.Pool().TakeMergeReadSlot(ctx)
+	if err != nil || !ok {
+		t.Fatalf("take after release: %v, %v", ok, err)
 	}
-	obs.mu.Lock()
-	defer obs.mu.Unlock()
-	if obs.waits[1].duration < 300*time.Millisecond {
-		t.Fatalf("wait=%s", obs.waits[1].duration)
-	}
-}
-
-func TestAReentrantTakeCountsOneHold(t *testing.T) {
-	st := emptyStore(t)
-	obs := &lockRecorder{}
-	st.Pool().SetLockObserver(obs)
-	for _, rollback := range []bool{false, true} {
-		beforeW, beforeH := obs.counts()
-		err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
-				return err
-			}
-			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
-				return err
-			}
-			w, h := obs.counts()
-			if w != beforeW+1 || h != beforeH {
-				return errors.New("wrong counts before transaction ends")
-			}
-			if rollback {
-				return errors.New("rollback")
-			}
-			return nil
-		})
-		if (err != nil) != rollback {
-			t.Fatalf("transaction = %v, rollback=%v", err, rollback)
-		}
-		w, h := obs.counts()
-		if w != beforeW+1 || h != beforeH+1 {
-			t.Fatalf("ended: waits=%d holds=%d", w, h)
-		}
-	}
+	third.Release(ctx)
+	requireTryEvents(t, obs, "merge_read", 2, true, false, true)
 }
 
 func testProjectLockCountsARefusal(t *testing.T) {
-	ctx := context.Background()
-	st := emptyStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	obs := &lockRecorder{}
+	st := openObservedStore(t, emptyDatabase(t), obs)
 	var key int64
 	if err := st.Pool().QueryRow(ctx, "select hashtextextended('legion.daemon:LEGION', 0)").Scan(&key); err != nil {
 		t.Fatal(err)
 	}
-	obs := &lockRecorder{}
-	st.Pool().SetLockObserver(obs)
-	first, err := st.TakeProject(ctx, "LEGION", ProjectLockOptions{IdleBound: time.Minute})
+	options := ProjectLockOptions{IdleBound: time.Minute}
+	first, err := st.TakeProject(ctx, "LEGION", options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Release(ctx) }()
-	if _, err := st.TakeProject(ctx, "LEGION", ProjectLockOptions{IdleBound: time.Minute}); !errors.Is(err, ErrProjectHeld) {
-		t.Fatalf("second take: %v", err)
+	requireBigintLock(t, ctx, st.Pool(), first.ServerPID(), key)
+	second, err := st.TakeProject(ctx, "LEGION", options)
+	if second != nil {
+		defer func() { _ = second.Release(ctx) }()
 	}
-	obs.mu.Lock()
-	defer obs.mu.Unlock()
-	if len(obs.waits) != 2 || obs.waits[0].key != key || obs.waits[1].key != key || obs.waits[0].pair || obs.waits[1].pair || obs.waits[0].duration != 0 || obs.waits[1].duration != 0 || obs.waits[0].label != "project" || !obs.waits[0].took || obs.waits[1].label != "project" || obs.waits[1].took {
-		t.Fatalf("waits = %+v", obs.waits)
+	if !errors.Is(err, ErrProjectHeld) {
+		t.Fatalf("second take while first session holds the key: %v", err)
+	}
+	requireTryEvents(t, obs, "project", 0, true, false)
+	for range 2 {
+		if err := first.Release(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireTryEvents(t, obs, "project", 1, true, false)
+	third, err := st.TakeProject(ctx, "LEGION", options)
+	if err != nil {
+		t.Fatalf("take after release: %v", err)
+	}
+	if err := third.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireTryEvents(t, obs, "project", 2, true, false, true)
+}
+
+func testClaimIndexBuildCountsARefusal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	obs := &lockRecorder{}
+	st := openObservedStore(t, migratedStoreTemplate.Clone(t, "legion_lock_series"), obs)
+	if _, err := st.Pool().Exec(ctx, "drop index claims_architect"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(4849322681856246872)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BuildClaimIndexes(ctx); !errors.Is(err, ErrClaimIndexBuildHeld) {
+		t.Fatalf("build with a conflicting session: %v, want ErrClaimIndexBuildHeld", err)
+	}
+	requireTryEvents(t, obs, "claim_index_build", 0, false)
+	var present bool
+	if err := st.Pool().QueryRow(ctx, "select to_regclass('claims_architect') is not null").Scan(&present); err != nil {
+		t.Fatal(err)
+	}
+	if present {
+		t.Fatal("the refused build created claims_architect")
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("build after release: %v", err)
+	}
+	requireTryEvents(t, obs, "claim_index_build", 1, false, true)
+	var valid bool
+	if err := st.Pool().QueryRow(ctx, "select indisvalid from pg_index where indexrelid = 'claims_architect'::regclass").Scan(&valid); err != nil || !valid {
+		t.Fatalf("claims_architect valid=%v: %v", valid, err)
 	}
 }
 
-func TestJoinedRollbackReleasesItsLockObservation(t *testing.T) {
-	st := emptyStore(t)
+func TestEachLockRecordsWaitAndHold(t *testing.T) {
+	t.Run("fact_turn/shared", func(t *testing.T) { testFactGateRecordsWaitAndHold(t, false) })
+	t.Run("fact_turn/exclusive", func(t *testing.T) { testFactGateRecordsWaitAndHold(t, true) })
+	t.Run("pause_issue", testPauseLockRecordsWaitAndHold)
+	t.Run("leader", testLeaderLockRecordsWaitAndHold)
+	t.Run("leader_opening", testLeaderOpeningRecordsWaitAndHold)
+	t.Run("leader_take_epoch", testTakeEpochRecordsWaitAndHold)
+	t.Run("migrate_commit", func(t *testing.T) { testMigrationLockRecordsWaitAndHold(t, false) })
+	t.Run("migrate_rollback", func(t *testing.T) { testMigrationLockRecordsWaitAndHold(t, true) })
+}
+
+func testFactGateRecordsWaitAndHold(t *testing.T, exclusive bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	obs := &lockRecorder{}
-	st.Pool().SetLockObserver(obs)
-	err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
-				return err
+	st := openObservedStore(t, emptyDatabase(t), obs)
+	pool := st.Pool()
+	// A shared waiter meets an exclusive holder; an exclusive waiter meets a
+	// shared holder. There is no SQL lock for this in-process gate.
+	release, err := pool.FactGate(ctx, !exclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	type result struct {
+		release func()
+		err     error
+	}
+	answered := make(chan result, 1)
+	go func() {
+		next, err := pool.FactGate(ctx, exclusive)
+		answered <- result{next, err}
+	}()
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "one fact gate waiter", func() bool {
+		return pool.FactGateWaiting() == 1
+	})
+	time.Sleep(lockSeriesDelay)
+	requireLockCounts(t, obs, "fact_turn", 1, 0)
+	release()
+	got := <-answered
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer got.release()
+	requireLockCounts(t, obs, "fact_turn", 2, 1)
+	waits, holds := obs.events("fact_turn")
+	if !waits[1].took || waits[1].duration < lockSeriesDelay || holds[0].duration < lockSeriesDelay {
+		t.Fatalf("second gate take = %+v, first hold = %+v, want both at least %s", waits[1], holds[0], lockSeriesDelay)
+	}
+	if !exclusive {
+		// A second shared take must fit while the observed shared take still
+		// holds. Merely waiting behind an exclusive holder would not prove mode.
+		peerCtx, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		peer, err := pool.FactGate(peerCtx, false)
+		if err != nil {
+			t.Fatalf("another shared take while the first is held: %v", err)
+		}
+		defer peer()
+		requireLockCounts(t, obs, "fact_turn", 3, 1)
+		peer()
+	}
+	got.release()
+	got.release()
+	if exclusive {
+		requireLockCounts(t, obs, "fact_turn", 2, 2)
+	} else {
+		requireLockCounts(t, obs, "fact_turn", 3, 3)
+	}
+}
+
+func TestAReentrantTakeCountsOneHold(t *testing.T) {
+	for _, rollback := range []bool{false, true} {
+		name := "commit"
+		if rollback {
+			name = "rollback"
+		}
+		t.Run(name, func(t *testing.T) {
+			obs := &lockRecorder{}
+			st := openObservedStore(t, emptyDatabase(t), obs)
+			err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for range 2 {
+					if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
+						return err
+					}
+				}
+				requireLockCounts(t, obs, "pause_issue", 1, 0)
+				if rollback {
+					return errLockSeriesRollback
+				}
+				return nil
+			})
+			if (!rollback && err != nil) || (rollback && !errors.Is(err, errLockSeriesRollback)) {
+				t.Fatalf("transaction = %v, rollback=%v", err, rollback)
 			}
-			return errors.New("rollback savepoint")
+			requireLockCounts(t, obs, "pause_issue", 1, 1)
 		})
-		if err == nil {
-			return errors.New("joined rollback succeeded")
+	}
+}
+
+func TestJoinedReleaseKeepsTheHoldUntilTheOuterTransactionEnds(t *testing.T) {
+	obs := &lockRecorder{}
+	st := openObservedStore(t, emptyDatabase(t), obs)
+	err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return LockIssueForPause(ctx, tx, "LEGION-1")
+		}); err != nil {
+			return err
 		}
-		if w, h := obs.counts(); w != 1 || h != 1 {
-			return errors.New("savepoint hold did not end")
+		if held, err := pauseKeyHeld(ctx, tx); err != nil || !held {
+			return fmt.Errorf("after RELEASE SAVEPOINT PostgreSQL holds the key=%t: %v", held, err)
 		}
-		return takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL)
+		requireLockCounts(t, obs, "pause_issue", 1, 0)
+		if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
+			return err
+		}
+		requireLockCounts(t, obs, "pause_issue", 1, 0)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w, h := obs.counts(); w != 2 || h != 2 {
-		t.Fatalf("waits=%d holds=%d, want two of each", w, h)
+	requireLockCounts(t, obs, "pause_issue", 1, 1)
+}
+
+func pauseKeyHeld(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = pg_backend_pid()
+		and locktype = 'advisory' and granted and objsubid = 2
+		and classid::bigint = (hashtext('legion.pause.issue')::bigint & 4294967295)
+		and objid::bigint = (hashtext('LEGION-1')::bigint & 4294967295))`).Scan(&held)
+	return held, err
+}
+
+func TestJoinedRollbackReleasesItsLockObservation(t *testing.T) {
+	for _, outerTakesFirst := range []bool{true, false} {
+		name := "new_inner_key_then_outer_reacquires"
+		if outerTakesFirst {
+			name = "inner_reentry_keeps_outer_hold"
+		}
+		t.Run(name, func(t *testing.T) {
+			obs := &lockRecorder{}
+			st := openObservedStore(t, emptyDatabase(t), obs)
+			err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if outerTakesFirst {
+					if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
+						return err
+					}
+				}
+				err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
+						return err
+					}
+					requireLockCounts(t, obs, "pause_issue", 1, 0)
+					return errLockSeriesRollback
+				})
+				if !errors.Is(err, errLockSeriesRollback) {
+					return fmt.Errorf("joined rollback: %w", err)
+				}
+				held, err := pauseKeyHeld(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if held != outerTakesFirst {
+					return fmt.Errorf("after savepoint rollback PostgreSQL holds key=%v, want %v", held, outerTakesFirst)
+				}
+				if outerTakesFirst {
+					requireLockCounts(t, obs, "pause_issue", 1, 0)
+				} else {
+					requireLockCounts(t, obs, "pause_issue", 1, 1)
+				}
+				return LockIssueForPause(ctx, tx, "LEGION-1")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outerTakesFirst {
+				requireLockCounts(t, obs, "pause_issue", 1, 1)
+			} else {
+				requireLockCounts(t, obs, "pause_issue", 2, 2)
+			}
+		})
 	}
 }
 
 func TestLockHoldEndsBeforeCommitHooks(t *testing.T) {
-	st := emptyStore(t)
-	observer := &lockRecorder{}
-	st.Pool().SetLockObserver(observer)
+	obs := &lockRecorder{}
+	st := openObservedStore(t, emptyDatabase(t), obs)
 	var holdsInHook int
 	err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := takeXactLock(ctx, tx, "apply_fact", false, testFactLockSQL); err != nil {
+		if err := LockIssueForPause(ctx, tx, "LEGION-1"); err != nil {
 			return err
 		}
-		OnCommit(ctx, func() { _, holdsInHook = observer.counts() })
+		pg.OnCommit(ctx, func() {
+			_, holds := obs.events("pause_issue")
+			holdsInHook = len(holds)
+		})
 		return nil
 	})
 	if err != nil {
@@ -341,21 +477,64 @@ func TestLockHoldEndsBeforeCommitHooks(t *testing.T) {
 	}
 }
 
+func TestFactGateHoldEndsAfterOnCommitBeforeRelease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	obs := &lockRecorder{}
+	st := openObservedStore(t, migratedStoreTemplate.Clone(t, "legion_lock_series"), obs)
+	var before, after, barrierInHook int
+	var hookBegan time.Time
+	err := TransactScoped(ctx, st.Pool(), "test gate timing", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
+		pg.OnCommitBeforeRelease(ctx, func() {
+			_, gate := obs.events("fact_turn")
+			_, barrier := obs.events("barrier")
+			before, barrierInHook = len(gate), len(barrier)
+			hookBegan = time.Now()
+			time.Sleep(lockSeriesDelay)
+		})
+		pg.OnCommit(ctx, func() {
+			_, holds := obs.events("fact_turn")
+			after = len(holds)
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookBegan.IsZero() || before != 0 || barrierInHook != 1 || after != 1 {
+		t.Fatalf("holds at hooks: before release gate=%d barrier=%d, ordinary hook gate=%d; want 0, 1, 1", before, barrierInHook, after)
+	}
+	requireLockCounts(t, obs, "fact_turn", 1, 1)
+	_, holds := obs.events("fact_turn")
+	if holds[0].duration < lockSeriesDelay {
+		t.Fatalf("fact gate hold %s omitted the %s before-release hook", holds[0].duration, lockSeriesDelay)
+	}
+}
+
 func TestPoolStatTracksAnOpenTransaction(t *testing.T) {
-	ctx := context.Background()
+	ctx := pg.InClass(context.Background(), pg.ClassAPI)
 	st := emptyStore(t)
-	before := st.Pool().Stat().AcquiredConns()
+	pool := st.PG()
+	before := pool.Stat().AcquiredConns()
+	classBefore := pool.ClassCounts()[pg.ClassAPI]
 	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.Pool().Stat().AcquiredConns(); got != before+1 {
+	defer func() { _ = tx.Rollback(ctx) }()
+	if got := pool.Stat().AcquiredConns(); got != before+1 {
 		t.Fatalf("open transaction: acquired=%d, before=%d", got, before)
+	}
+	if got := pool.ClassCounts()[pg.ClassAPI]; got.InUse != classBefore.InUse+1 || got.Wait.Count != classBefore.Wait.Count+1 {
+		t.Fatalf("open transaction: API class=%+v, before=%+v", got, classBefore)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.Pool().Stat().AcquiredConns(); got != before {
+	if got := pool.Stat().AcquiredConns(); got != before {
 		t.Fatalf("after rollback: acquired=%d, before=%d", got, before)
+	}
+	if got := pool.ClassCounts()[pg.ClassAPI]; got.InUse != classBefore.InUse || got.Wait.Count != classBefore.Wait.Count+1 {
+		t.Fatalf("after rollback: API class=%+v, before=%+v", got, classBefore)
 	}
 }
