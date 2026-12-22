@@ -162,21 +162,16 @@ theorem ite_yield2 {β : Type} {c d : Prop} [Decidable c] [Decidable d] (x y z :
       ForInStep.yield (if c then x else if d then y else z) := by
   split <;> (try split) <;> rfl
 
-/-- `AgentAvailable` at the issue's generation, where the tree does not linger, is the first pass's iteration and then
-the second's over the held starts the first kept. -/
-theorem agentAvailable_iter (s : State) (at_ : Core.Time) (hl : s.lingers = false) :
+/-- `AgentAvailable` at the issue's generation reconciles stale starts, then rechecks those it kept. -/
+theorem agentAvailable_iter (s : State) (at_ : Core.Time) :
     (agentAvailable s at_ s.generation none).1 =
       (iter (startStep s.generation)
         (iter mootStep s.agentWaiters.length ({ s, effects := [], «at» := at_ }, 0)).1.s.agentWaiters.length
         ((iter mootStep s.agentWaiters.length ({ s, effects := [], «at» := at_ }, 0)).1, 0)).1.s := by
-  obtain ⟨e, he⟩ := moot_result s ({ s, effects := [], «at» := at_ }, 0) rfl rfl
-  have hl' : (iter mootStep s.agentWaiters.length ({ s, effects := [], «at» := at_ }, 0)).1.s.lingers = false := by
-    rw [he]; exact hl
   unfold agentAvailable
   dsimp only [Id.run, pure, bind]
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Option.isNone_none]
   rw [forIn_iter s.agentWaiters _ mootStep _ (fun a b => ite_yield_moot _ _ _)]
-  simp only [hl', Bool.false_eq_true, ↓reduceIte]
   exact congrArg (fun p : Stepping × Nat => p.1.s)
     (forIn_iter _ _ (startStep s.generation) _ (fun a b => ite_yield2 _ _ _))
 
@@ -459,7 +454,6 @@ theorem mem_put_cases {α : Type} [Inhabited α] {l : List α} {v y : α} {cmp :
 structure Setup (s : State) (t : Task) (i : Nat) : Prop where
   nodup : (s.tasks.map (·.id)).Nodup
   known : s.runningAgentsKnown = true
-  lingers : s.lingers = false
   beneath : s.beneath = []
   resting : s.resting = []
   children : s.openChildren = []
@@ -891,7 +885,7 @@ fields the pass reads kept, the tasks' ids kept. -/
 theorem release_loop (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hS : Setup s t i) :
     Final s t (agentAvailable s at_ s.generation none).1 ∧ Kept s (agentAvailable s at_ s.generation none).1 ∧
       (agentAvailable s at_ s.generation none).1.tasks.map (·.id) = s.tasks.map (·.id) := by
-  rw [agentAvailable_iter s at_ hS.lingers]
+  rw [agentAvailable_iter s at_]
   obtain ⟨e, he⟩ := moot_result s ({ s, effects := [], «at» := at_ }, 0) rfl rfl
   have hL : (iter mootStep s.agentWaiters.length ({ s, effects := [], «at» := at_ }, 0)).1.s.agentWaiters = L1 s := by
     rw [he]; rfl
@@ -927,9 +921,9 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
             t'.pullMergedIntoIssueBase = true)) ∧
       ∀ j, ¬ HeldStart s' t' j := by
   intro s' t'
-  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hl, hb, hr, hc, hu, hw⟩, -, ⟨-, hocc⟩⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hb, hr, hc, hu, hw⟩, -, ⟨-, hocc⟩⟩ := hI
   have hS : Setup s t i :=
-    { nodup := hN, known := hk, lingers := hl, beneath := hb, resting := hr, children := hc,
+    { nodup := hN, known := hk, beneath := hb, resting := hr, children := hc,
       unheld := fun v hv => (hu v hv).2.2.2, waitersFree := hw, mem := ht, running := hrun, held := hH,
       noOcc := hO, noEarlier := hE,
       occTasks := fun a ha => by

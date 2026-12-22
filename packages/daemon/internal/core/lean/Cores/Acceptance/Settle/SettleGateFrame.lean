@@ -85,14 +85,14 @@ theorem gate_chain {A : Stepping} (h : SettleChain gateBase A) :
 
 theorem keeps4_fields {a b : State} (h : Keeps4 a b) :
     b.agentWaiters = a.agentWaiters ∧ b.rows = a.rows ∧ b.owner = a.owner ∧ b.attests = a.attests ∧
-      b.openRuns = a.openRuns ∧ b.lingers = a.lingers ∧ b.owed = a.owed := by
+      b.openRuns = a.openRuns ∧ b.owed = a.owed := by
   rw [h]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A first pass at `gateBase` that meets `settle_moves`' statement leaves its chain's output. -/
 theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks := by
   obtain ⟨-, -, -, -, m, -, -, hr⟩ := h
-  exact gate_chain (hr (by decide +kernel) (by decide +kernel)).2
+  exact gate_chain (hr (by decide +kernel)).2
 
 /-- The later passes of a `Settle` at `gateBase` keep what its first pass left: no run is open, no task is held at its
 retro and no join is carried, so each pass changes only the tasks' join marks. -/
@@ -105,16 +105,15 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   have hAb : A = gateBase := hA.still fun y hy => by
     have hc : SettleChain gateBase y := by
       obtain ⟨-, -, -, -, -, m, -, -, hr⟩ := hy
-      exact (hr (by decide +kernel) (by decide +kernel)).2
-    rw [chain_is_the_copy (by decide +kernel) rfl rfl hc, base_still]
+      exact (hr (by decide +kernel)).2
+    rw [chain_is_the_copy (by decide +kernel) rfl hc, base_still]
   have hL : AttestationsSettled gateBase A := by
     have h := hA.last
     rw [hAb] at h ⊢
     exact h
   obtain ⟨hRW, hT⟩ := settled_chain (moves_of_settled hL)
-  obtain ⟨-, -, -, -, hno, hlin, -⟩ := keeps4_fields hRW.1
+  obtain ⟨-, -, -, -, hno, -⟩ := keeps4_fields hRW.1
   have hno' : A.s.openRuns = [] := by rw [hno]; decide +kernel
-  have hlin' : A.s.lingers = false := by rw [hlin]; decide +kernel
   have hcj : SettleKeeps.carriedJoins A.s.tasks = [] := by rw [hT]; decide +kernel
   have hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default) := by rw [hT]; decide +kernel
   have hrun : SettleRules.runEnds A.s A.effects none = ([], A.s.owed, A.s.lastEffect) := by
@@ -124,7 +123,7 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   subst hB
   have hCB := later_same hC (fun k hk => hn k hk)
   subst hCB
-  rw [hD.2 hlin']
+  rw [hD]
   simp only [hrun, hcj]
   refine ⟨hRW, hT, ?_⟩
   simp [SettleKeeps.numbered, SettleKeeps.lastOf]
@@ -325,7 +324,7 @@ def movedOut : Stepping :=
 `AttestRule`'s fourth clause; the slack above is in what the frame does not name. -/
 theorem movedOut_rejected : ¬ AttestationsSettled gateBase movedOut := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have h := (((hr rfl rfl).1 0 (by decide)).2.2.2.1 base_facts.2.2.1 base_facts.2.2.2.1 base_facts.2.2.2.2).1
+  have h := (((hr rfl).1 0 (by decide)).2.2.2.1 base_facts.2.2.1 base_facts.2.2.2.1 base_facts.2.2.2.2).1
   exact absurd h (by decide +kernel)
 
 /-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.base_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -54,7 +54,7 @@ theorem skip_fails_settle_passes :
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
-    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
+    chain_is_the_copy (by decide) rfl (hr rfl).2
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
     rw [hAc]
     decide +kernel
@@ -68,20 +68,18 @@ theorem skip_fails_settle_passes :
     rfl
   have hB' : B = _ := hB
   have hBt : B.s.tasks = A.s.tasks := by rw [hB']
-  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.2.2.1
-  have hBl : B.s.lingers = false := by rw [hB']; exact hK.2.2.2.1
-  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2.2.2
+  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.1
+  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2
   obtain ⟨-, -, hC2⟩ := hC
-  obtain ⟨X', hX0, hXn, hXr⟩ := hC2 hBo hBl hBw
+  obtain ⟨X', hX0, hXn, hXr⟩ := hC2 hBo hBw
   have hBlen : B.s.tasks.length = 1 := by rw [hBt, hAl]
   rw [hBlen] at hXn
   have hR0 := hXr 0 (by rw [hBlen]; decide)
   have hnot : ¬ HeldAtRetro ((X' 0).s.tasks.getD 0 default) := by
     rw [hX0, hBt]; exact fun hh => hAs hh.2.1
   have hCB : C = B := by rw [← hXn, hR0.1 hnot, hX0]
-  have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
   have hDw : (D.s.tasks.getD 0 default).wait = "" := by
-    rw [hD.2 hCl]
+    rw [hD]
     show ((C.s.tasks.map joinedTask).getD 0 default).wait = ""
     rw [getD_map_task _ _ (by rw [hCB, hBlen]; decide), joinedTask_wait, hCB, hBt]
     exact hAw

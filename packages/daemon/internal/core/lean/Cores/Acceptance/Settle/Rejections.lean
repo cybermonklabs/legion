@@ -53,11 +53,10 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     simpa using this
   have hB' : B = _ := hB
   have hBt : B.s.tasks = A.s.tasks := by rw [hB']
-  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.2.2.1
-  have hBl : B.s.lingers = false := by rw [hB']; exact hK.2.2.2.1
-  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2.2.2
+  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.1
+  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2
   obtain ⟨-, -, hC3⟩ := hC
-  obtain ⟨X, hX0, hXn, hXr⟩ := hC3 hBo hBl hBw
+  obtain ⟨X, hX0, hXn, hXr⟩ := hC3 hBo hBw
   have hBlen : B.s.tasks.length = 1 := by rw [hBt, hlen]
   rw [hBlen] at hXn
   have hR0 := hXr 0 (by rw [hBlen]; decide)
@@ -70,8 +69,7 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     exact absurd h2 (by decide)
   have hX1 : X 1 = X 0 := hR0.1 hnot
   have hCB : C = B := by rw [← hXn, hX1, hX0]
-  have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
-  have hD' := hD.2 hCl
+  have hD' := hD
   have hDt : (D.s.tasks.getD 0 default).state = TaskDone := by
     rw [hD']
     show ((C.s.tasks.map joinedTask).getD 0 default).state = TaskDone
@@ -99,7 +97,7 @@ def wrongPlace : Stepping :=
 
 theorem wrongPlace_rejected : ¬ AttestationsSettled completeCase wrongPlace := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have h := congrArg Task.«at» (((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel))
+  have h := congrArg Task.«at» (((hr rfl).1 0 (by decide)).1 rfl (by decide +kernel))
   exact absurd h (by decide +kernel)
 
 theorem complete_copy_accepted : AttestationsSettled completeCase (settleAttestations completeCase) :=
@@ -118,7 +116,7 @@ theorem noSecond_rejected : ¬ AttestationsSettled twoCase noSecondOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noSecondOut.effects = m := hm
   subst hm'
-  have h3 := (((hr rfl rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  have h3 := (((hr rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd h3 (by decide +kernel)
 
 theorem two_copy_accepted : AttestationsSettled twoCase (settleAttestations twoCase) :=
@@ -132,7 +130,7 @@ theorem noEffect_rejected : ¬ AttestationsSettled enterCase noEffectOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noEffectOut.effects = m := hm
   subst hm'
-  exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  exact absurd (((hr rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
     (by decide +kernel)
 
 theorem enter_copy_accepted : AttestationsSettled enterCase (settleAttestations enterCase) :=
@@ -144,7 +142,7 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noJoinOut.effects = m := hm
   subst hm'
-  have h2 := ((hr rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
+  have h2 := ((hr rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
   -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
   exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
@@ -174,7 +172,7 @@ theorem solo_wait_rejected : ¬ AttestationsSettled soloCase soloCase := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : soloCase.effects = m := hm
   subst hm'
-  exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  exact absurd (((hr rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
     (by decide +kernel)
 
 /-! ## The planted fault `SettleLeavesComplete` -/
@@ -183,9 +181,9 @@ theorem solo_wait_rejected : ¬ AttestationsSettled soloCase soloCase := by
 theorem fault_negates_registered : ¬ SettleMovesFor Faults.SettleLeavesComplete.settleAttestations := by
   intro h
   apply Faults.SettleLeavesComplete.refutes
-  intro st hN ha hl
+  intro st hN ha
   obtain ⟨-, -, -, -, m, hm, -, hr⟩ := h st hN
-  exact ⟨m, hm, (hr ha hl).1⟩
+  exact ⟨m, hm, (hr ha).1⟩
 
 /-- On `completeCase` the faulted pass is the identity, which the old frame accepts. -/
 theorem fault_identity_at_complete :

@@ -3844,9 +3844,9 @@ theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
   intro hd
   rw [releaseVerifying_eq]
   split
-  · exact ⟨hd, fun ha hl T hT hs hw =>
-      Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, Or.inl hw, rfl⟩⟩))))⟩
-  · refine ⟨?_, fun ha hl T hT hs hw => ?_⟩
+  · exact ⟨hd, fun ha T hT hs hw =>
+      Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, T, hT, rfl, hs, Or.inl hw, rfl⟩⟩))))⟩
+  · refine ⟨?_, fun ha T hT hs hw => ?_⟩
     · show ((s.tasks.map releasedTask).map (·.id)).Nodup
       have hm : (s.tasks.map releasedTask).map (·.id) = s.tasks.map (·.id) := by
         rw [List.map_map]
@@ -3860,7 +3860,7 @@ theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
     · obtain ⟨T0, hT0, rfl⟩ := List.mem_map.mp hT
       obtain ⟨w, hw0⟩ := releasedTask_eq T0
       have hs0 : T0.state = TaskRunning := by rw [hw0] at hs; exact hs
-      refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T0, hT0, by rw [hw0], hs0, ?_, by rw [hw0]⟩⟩))))
+      refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, T0, hT0, by rw [hw0], hs0, ?_, by rw [hw0]⟩⟩))))
       by_cases hv : (T0.wait != WaitVerifying) = true
       · have hr : releasedTask T0 = T0 := by simp only [releasedTask, hv, ↓reduceIte]
         rw [hr] at hw

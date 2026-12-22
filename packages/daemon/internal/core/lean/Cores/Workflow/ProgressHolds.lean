@@ -397,7 +397,7 @@ theorem reviewHandler_unheld {P : List (String × Int64)} {s : State} {«at» : 
     ∀ t ∈ (Workflow.reviewHandler s «at» v).1.tasks, Unheld t := by
   intro t' ht'
   obtain ⟨t, ht, hm⟩ := (Writes.moves_reviewHandler hI.1.1.2.2 (Writes.passedAtEnd_of_ledger hI.2.2.1) hl).mem ht'
-  exact unheld_moved hm ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  exact unheld_moved hm ⟨(hI.2.1.2.2.2.1 t ht).1, (hI.2.1.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.1 t ht).2.2.1⟩
 
 /-- **The engine's settle of a review round puts no task in a held state**, its task loaded
 (`EngineWrite.roundSettle`, `Writes.moves_roundSettle`, `unheld_moved`). -/
@@ -407,7 +407,7 @@ theorem roundSettle_unheld {P : List (String × Int64)} {s : State} {«at» : Co
     ∀ t ∈ (roundSettle s «at» task before said answered).1.tasks, Unheld t := by
   intro t' ht'
   obtain ⟨t, ht, hm⟩ := (Writes.moves_roundSettle hI.1.1.2.2 (Writes.passedAtEnd_of_ledger hI.2.2.1) hl).mem ht'
-  exact unheld_moved hm ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  exact unheld_moved hm ⟨(hI.2.1.2.2.2.1 t ht).1, (hI.2.1.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.1 t ht).2.2.1⟩
 
 /-- A write of the engine's two holds of a ready task's start (`EngineWrite.stopTask`, `EngineWrite.childrenHold`). -/
 def HoldWrite (s s' : State) : Prop :=
@@ -426,7 +426,7 @@ each task as it was, settled or running. The writes no constructor models (`unli
 theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (hI : InvAt P s) : (∀ t ∈ s'.tasks, Unheld t) ∨ HoldWrite s s' := by
   have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
-    ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+    ⟨(hI.2.1.2.2.2.1 t ht).1, (hI.2.1.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.1 t ht).2.2.1⟩
   cases hw with
   | readAnswer i inputs digest compared _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))

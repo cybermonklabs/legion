@@ -299,7 +299,7 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
-      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
@@ -507,7 +507,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
         (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
-        refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;> dsimp only <;>
+        refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.1 T' hT'mL).2.2.2⟩ <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
       · intro _ o ho hid
@@ -544,7 +544,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro hIB
-          refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;>
+          refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.1 T' hT'mL).2.2.2⟩ <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
         · intro _ _ _ _
@@ -685,8 +685,8 @@ theorem setAgentWaitFailure_keeps {P : List (String × Int64)} {st : Stepping} (
   have hwm : w ∈ st.s.agentWaiters := hjw ▸ List.getElem_mem hjl
   refine core_waiters hc (by same_rfl) (fun y hy => ?_) ?_
   · rcases List.mem_or_eq_of_mem_set hy with hy | rfl
-    · exact ⟨hc.contract.episodes y hy, hc.noHolds.2.2.2.2.2 y hy, hc.contract.noMergeWaits y hy⟩
-    · exact ⟨hc.contract.episodes w hwm, hc.noHolds.2.2.2.2.2 w hwm, hc.contract.noMergeWaits w hwm⟩
+    · exact ⟨hc.contract.episodes y hy, hc.noHolds.2.2.2.2 y hy, hc.contract.noMergeWaits y hy⟩
+    · exact ⟨hc.contract.episodes w hwm, hc.noHolds.2.2.2.2 w hwm, hc.contract.noMergeWaits w hwm⟩
   · intro t _ _ _ ⟨y, hy, hY⟩
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hy
     by_cases hkj : k = j
@@ -769,7 +769,7 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     intro hI
     refine ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, ?_⟩
     rw [hheld]
-    exact ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ (getD_mem hk)).2.2.2
+    exact ((invAt_iff.mp hI).1.noHolds.2.2.2.1 _ (getD_mem hk)).2.2.2
   refine enter_keeps hK1 (by simpa [putTask] using hk) (getD_putTask_self hk input) hrun hw hstep
     List.mem_cons_self ?_ true carried "" default
   intro x hx hne
@@ -1034,7 +1034,7 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
-        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
+        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩

@@ -65,11 +65,11 @@ theorem releaseOne_unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : ReleaseOne k X Y1
 
 /-- The release pass fixes its output: two outputs of one stepping are one. -/
 theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : HeldReleased B C2) : C1 = C2 := by
-  by_cases hs : B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true
+  by_cases hs : B.s.outOfWorkflow = true ∨ B.s.treeWaits = true
   · exact (h1.2.1 hs).trans (h2.2.1 hs).symm
   · simp only [not_or, Bool.not_eq_true] at hs
-    obtain ⟨X, hx0, hxn, hX⟩ := h1.2.2 hs.1 hs.2.1 hs.2.2
-    obtain ⟨Z, hz0, hzn, hZ⟩ := h2.2.2 hs.1 hs.2.1 hs.2.2
+    obtain ⟨X, hx0, hxn, hX⟩ := h1.2.2 hs.1 hs.2
+    obtain ⟨Z, hz0, hzn, hZ⟩ := h2.2.2 hs.1 hs.2
     have key : ∀ k, k ≤ B.s.tasks.length → X k = Z k := by
       intro k
       induction k with
@@ -102,10 +102,7 @@ theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event
   subst hBB
   have hCC : C' = C := heldReleased_unique hC' hC
   subst hCC
-  have hDD : D' = D := by
-    cases hl : C'.s.lingers
-    · exact (hD'.2 hl).trans (hD.2 hl).symm
-    · exact (hD'.1 hl).trans (hD.1 hl).symm
+  have hDD : D' = D := hD'.trans hD.symm
   subst hDD
   rw [hfo, hso]
 

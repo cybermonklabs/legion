@@ -100,19 +100,19 @@ theorem ph_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Ph a) (hb : Ph b)
   · exact hb
 
 /-- A write of a stepping that keeps its evidence, whatever else it writes. -/
-theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time} (h : Ph x) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
+    Ph ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, openStep, lostWorkers⟩,
       effects, at'⟩ :=
   h
 
@@ -136,38 +136,38 @@ theorem good_put {ev : List Attestation} {a : Attestation} (hev : ∀ x ∈ ev, 
 
 /-- A write of a stepping that puts one attestation that keeps the rule into its evidence. -/
 theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {generation : Int64}
-    {lingers mergerOwed : Bool}
+    {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time} (h : Ph x)
     (ha : Good a) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
+    Ph ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, openStep, lostWorkers⟩,
       effects, at'⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
-theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time}
     (h : PassReadHead s0) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
+    Ph ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, openStep, lostWorkers⟩,
       effects, at'⟩ :=
   h
 

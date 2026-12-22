@@ -214,7 +214,7 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
+    h.2.1.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
   obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
   obtain rfl := halone u hu (hu'.trans he)
   rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
@@ -240,7 +240,7 @@ theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h 
   have hget : (released st i).s.tasks.getD (heldIdx st i) default = releasedT st i := by
     rw [released_tasks]; exact getD_putTask_self hlt _
   obtain ⟨h1, hF⟩ := fr_holdsStart (released st i) (releasedT st i) (heldW st i).start.movedBack
-    (heldW st i).start.report default (reason := (heldW st i).start.reason) h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) h.2.1.1 h.2.1.2.1 h.2.1.2.2.1
     (by rw [released_index h hlt, hget])
   refine ⟨h1, hF, ?_, ?_⟩
   · rw [view_getD hF.1.tasks, hget]

@@ -8,8 +8,8 @@ import Cores.Workflow.Rows.LastImpl
 
 INFRA-6532. `endOverRuns` (`Step.lean:841-860`) ends the open runs that are over and withdraws the owes of each run it
 ends, by task, role and entry; `SettleRules.runsEnded_endOverRuns` gives its whole output. It keeps the invariant: an
-open run of an idle task at its place in the generation is not over (the task stands there and the tree does not
-linger, `NoHolds`), unless a `SettleStart` names that place, whose start the fact then owes (`pendAfter`); and an owe
+open run of an idle task at its place in the generation is not over because the task stands there, unless a
+`SettleStart` names that place, whose start the fact then owes (`pendAfter`); and an owe
 it withdraws is the owe of a run of its task, role and entry, so of a run at the owe's place in the generation
 (`OwesApart`), which that run's own end covers. So `EventSettleStart` keeps the invariant (`eventKeeps_settleStart`).
 
@@ -58,7 +58,7 @@ the open runs, which shrink, and each idle task outside the exemptions `Q` keeps
 theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a) (hPQ : ∀ x ∈ P, x ∈ Q)
     (ht : b.tasks = a.tasks) (hk : b.runningAgentsKnown = a.runningAgentsKnown) (hw : b.agentWaiters = a.agentWaiters)
     (hg : b.generation = a.generation) (hu : b.runs = a.runs) (he : b.entries = a.entries)
-    (hra : b.runningAgents = a.runningAgents) (hl : b.lingers = a.lingers) (hb : b.beneath = a.beneath)
+    (hra : b.runningAgents = a.runningAgents) (hb : b.beneath = a.beneath)
     (hres : b.resting = a.resting) (hc : b.openChildren = a.openChildren) (harch : b.ownArchitect = a.ownArchitect)
     (hatt : b.attests = a.attests) (hch : b.closeHeld = a.closeHeld)
     (ho : ∀ o ∈ b.owed, o ∈ a.owed) (hr : ∀ r ∈ b.openRuns, r ∈ a.openRuns)
@@ -66,7 +66,7 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     Core Q b := by
   obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, ⟨c9, c11⟩, c10⟩, hN, hL, hO⟩ := h
   have htv : b.tasks.map view = a.tasks.map view := by rw [ht]
-  refine ⟨?_, noHolds_tasks htv hw hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
+  refine ⟨?_, noHolds_tasks htv hw hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
   · unfold Contract0 Contract
     dsimp only
     refine ⟨by rw [ht]; exact c1, by rw [hk]; exact c2, Int64.le_refl 0, by rw [ht]; exact c4, by rw [ht]; exact c5,
@@ -161,10 +161,7 @@ theorem not_runOver {P : List (String × Int64)} {s : State} {starting : Option 
   · unfold LeftItsStep at hL
     rw [hrt, taskWithId_self h.1.1.1 ht] at hL
     dsimp only at hL
-    rcases hL with hL | ⟨hl, -⟩
-    · exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩
-    · rw [h.2.1.1] at hl
-      exact absurd hl (by decide)
+    exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩
 
 /-- **The run end keeps the invariant**, the place a `SettleStart` names exempt. -/
 theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {starting : Option StartPlace}
@@ -177,7 +174,7 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
   have hEr : (endOverRuns A starting).s.openRuns =
       A.s.openRuns.filter (fun r => !decide (RunOver A.s starting r)) := by rw [hE]
   refine core_shrink hi hPQ (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
-    (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
+    (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
     (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_
   intro t ht hq hidle hic
   have hq' : (t.id, t.«at») ∉ Q := hq rfl
@@ -249,21 +246,15 @@ theorem lastOf_mem : ∀ (last : Core.EffectID) (es : List Effect),
                        exact Or.inr h)
 
 theorem joinCarried_grows (C : Stepping) : ProgressEntry.Grows C (joinCarried C) := by
-  obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
-  cases hl : C.s.lingers
-  · rw [h2 hl]
-    exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)).map (·.id), by simp,
-      lastOf_mem _ _⟩
-  · rw [h1 hl]; exact ProgressEntry.Grows.refl C
+  rw [SettleKeeps.joinedAgain_joinCarried C]
+  exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)).map (·.id), by simp,
+    lastOf_mem _ _⟩
 
 theorem joinCarried_same (C : Stepping) : ProgressEntry.Same C.s (joinCarried C).s := by
-  obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
-  cases hl : C.s.lingers
-  · rw [h2 hl]
-    refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    simp only [List.map_map]
-    exact List.map_congr_left fun t _ => view_joinedTask t
-  · rw [h1 hl]; exact ProgressEntry.Same.refl _
+  rw [SettleKeeps.joinedAgain_joinCarried C]
+  refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [List.map_map]
+  exact List.map_congr_left fun t _ => view_joinedTask t
 
 /-- **The join of the carried joins keeps the invariant.** -/
 theorem joinCarried_keeps {P : List (String × Int64)} {C : Stepping} (h : ProgressEntry.Keeps P C) : ProgressEntry.Keeps P (joinCarried C) :=
@@ -295,7 +286,7 @@ theorem releaseHeldRetro_unheld (st : Stepping) (h : ∀ t ∈ st.s.tasks, t.sta
 /-- Under the invariant, the release moves nothing. -/
 theorem releaseHeldRetro_inv {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) :
     releaseHeldRetro st = st :=
-  releaseHeldRetro_unheld st fun t ht => (h.2.1.2.2.2.2.1 t ht).2.1
+  releaseHeldRetro_unheld st fun t ht => (h.2.1.2.2.2.1 t ht).2.1
 
 /-! ## The release's effects -/
 
