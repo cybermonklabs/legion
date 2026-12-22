@@ -392,28 +392,6 @@ Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
 Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.
 
-The creation hold's screens are one row of `e2e/creation-screens.capture.e2e.ts`, which runs only
-where a two-process run names its project: a two-process run that does not name it declares no
-such project, and a one-process run lists the row and skips it, or, where it names the project,
-fails at the row's first step, which only a two-process stack's control server can take.
-
-```bash
-cd packages/dispatch
-bun run e2e:multiprocess -- --project=creation-screens --output <dir>
-```
-
-The row starts both processes again on case 8's 60 s declaration period (`Case8`,
-`e2e/creation-hold-daemons.ts`) and writes each screen, the 1440x900 viewport, as a PNG in the
-row's `creation-screens/` directory under `<dir>`. The `send-*` screens are the owner's: a list made
-in a requirement, a check, a plan task, a reading under a decision and a reading under an answered
-ask; and the status corner's line, the kept-edit notice and the kept-edit panel under a named
-daemon that has not told Dispatch it reads lists and under one that declared N and then made no
-request for more than two periods. The `evidence-*` screens are the pull request's: the line and
-the notice while the roll holds creation, while a named daemon declares below N and while a daemon
-of a project the reader cannot see holds it, and the line while the hold cannot be read. The roll
-is a registry row at the schema version below this build's, which the row removes once its screens
-are taken.
-
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
@@ -579,11 +557,7 @@ While a process is stopped, the proxy sends every request and websocket meant fo
 It can also start a process with its own `settleDelayMs`, a whole number of milliseconds from 1 to 9223372036854 (the longest whole-millisecond Go duration).
 The harness passes it to run-server.sh as `DISPATCH_TEST_SETTLE_DELAY`, overriding the run's delay (250ms by default), so a row can keep that process's settlement from storing what its rooms hold: with `holdPersistenceOn` (`e2e/process-hooks.ts`), a long delay keeps that process's updates unstored.
 That holds only while a page stays connected to the room: when the room's last page leaves, the server runs the room's armed settlement at once (`settleLastPeer`, which `packages/envoy/internal/dispatch/docs/service.go` sets as ygo's `OnLastPeer` and `websocket.go` defines), whatever the hold and the delay say.
-It can also start a process with `createStaged`, which the harness passes to run-server.sh as `DISPATCH_TEST_CREATE_STAGED=1`.
-That process then creates every element its block schema reads and stages for the next version (`pmdoc.CreateStagedForTest`).
-It tells no reader so: the schema both processes serve and every page's admission stay as they were, so its writes are a test-only producer of what the next release creates.
-It can also start a process with `declarationPeriod` and `processHeartbeat`, positive Go durations such as `"60s"` and `"1s"`, which the harness passes to run-server.sh as `DISPATCH_TEST_DECLARATION_PERIOD` and `DISPATCH_TEST_PROCESS_HEARTBEAT`: the period by which that process's creation hold judges a Legion daemon's declaration, in place of the daemons' five minutes, so a declaration lapses after two such periods, and how often the process stamps its row in the registry of live processes, whose live window of three beats paces its schema-admission re-check.
-The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both processes with the builds, settle delays, staged creation, declaration periods and heartbeats the run gave them, and empties `legion_daemon_declarations`, so a row that failed leaves the next row the run's own pair.
+The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both processes with the builds and settle delays the run gave them, so a row that failed leaves the next row the run's own pair.
 `stopProcess` sends SIGTERM, and SIGKILL 10 s later if the process still runs, and lets in-flight answers drain, so the server stores what it holds; `killProcess` uses `POST /kill/{a|b}`, marks the exit as expected, sends SIGKILL to that exact process group and waits for its exit without draining, as a crash ends a process, so a row can end a process before it stores an edit it applied and relayed.
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; a row that kills a process deletes its registry rows as its own deregister would, so the next multiprocess row finds two registered live processes: `deregisterKilledProcess` (`e2e/process-control.ts`) names the killed process from its last registration line, and the Define row's `forgetKilledProcess` (`e2e/define-faults.ts`) from the heartbeat that stopped.
@@ -1040,7 +1014,7 @@ A run that met an error, such as a producer that did not make its step, an order
 `e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
 The witness reads the routes, test hooks and tables the server under test has, so it measures a build's server and web unchanged.
-One hook it reads is there for it: each process counts the passes of its schema-admission re-check and the document sockets they closed, each writable one the fleet no longer admits and each one whose word on creation changed (`GET /api/v1/artifacts/_test/schema-rechecks`).
+One hook it reads is there for it: each process counts the passes of its schema-admission re-check and the writable document sockets they closed (`GET /api/v1/artifacts/_test/schema-rechecks`).
 After the run settles it reads the room's verdict, waits until the count has risen on every process, within three live windows of the registry, and reads the verdict again (`awaitRecheck`, `e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
 Where the passes closed sockets, the wait then takes each close, the server's admission-revoked close `4412` or the `1006` or code-less end a page too slow for that close frame reads, and each writer whose connection from before the wait was closed so must have its replacement admitted and sent the initial state, or refused, before the second verdict is read; a close the page made, whatever its code, is not the re-check's.
 The witness targets run their servers with a one-second registry heartbeat (`DISPATCH_TEST_PROCESS_HEARTBEAT`, `packages/dispatch/BUILD.bazel`), so a pass runs every 3 s; without it the window is 15 s.
@@ -1237,7 +1211,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts`, `creation-screens.capture.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 The three stub projects run that layer.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
@@ -1463,9 +1437,6 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
-`creation-screens` runs `e2e/creation-screens.capture.e2e.ts`, the creation hold's screens, and
-only where a two-process run names it, which is the one two-process run that declares it (above,
-beside the ask card's pictures).
 `bun run e2e:install` installs all three browsers.
 
 ## The tools that measure the suite

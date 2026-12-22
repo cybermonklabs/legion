@@ -12,7 +12,7 @@ import { IDBObjectStore } from "fake-indexeddb";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
-import { HELD_BY_THE_ROLL } from "../src/creation-hold";
+
 import {
   discardPendingEdits,
   listKeptDocuments,
@@ -26,11 +26,9 @@ import {
   type PendingState,
   type PendingSync,
   type RefusalOutcome,
-  type RefusalSeen,
   startPendingSync,
 } from "../src/pending-sync";
 import { readField } from "../src/sync-wire";
-import { serverBlockSchema } from "./block-schema-fixture";
 import { corpusFile, widenedYDoc } from "./content-shapes-fixture";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
@@ -770,7 +768,7 @@ test("a row another tab sets aside between this page's read of the rows and thei
   sync.authenticated(false);
   const synced = sync.synced();
   await reading.promise;
-  await (await storeFor(artifact, 7301)).replace({ add: [], park: [{ key: saved.key }] });
+  await (await storeFor(artifact, 7301)).replace({ add: [], park: [saved.key] });
   release.resolve();
   await synced;
 
@@ -1127,7 +1125,7 @@ function sentByProvider(doc: Y.Doc): Uint8Array[] {
 
 /** Hands a sync the server's message naming `seed` and the close after it. */
 function refuse(sync: PendingSync, seed: [client: number, clock: number][]) {
-  sync.refusalSeen({ items: new Map(seed) });
+  sync.refusalSeen(new Map(seed));
   return sync.refused();
 }
 
@@ -1254,9 +1252,7 @@ async function expectTheSceneParked(scene: RefusalScene, answered: RefusalOutcom
   const recovery = newFormKey(artifact, page.doc.clientID, 4);
   expect(answered).toEqual(outcome(3));
   expect(replaced).toHaveLength(1);
-  expect(sortedKeys((replaced[0]?.park ?? []).map((row) => row.key))).toEqual(
-    sortedKeys([keys.r, keys.b, keys.c])
-  );
+  expect(sortedKeys(replaced[0]?.park ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);
   expect(sortedKeys(await rowsOf(artifact))).toEqual(
     sortedKeys([keys.a, keys.b, keys.c, keys.d, keys.r, recovery])
@@ -1274,7 +1270,7 @@ test("a refused update in a frame of its own parks its row, its client's later r
   page.sync.frameWritten(updateFrame(updates.r));
   page.sync.frameWritten(updateFrame(updates.c));
 
-  page.sync.refusalSeen({ items: new Map([[page.doc.clientID, refusedAt]]) });
+  page.sync.refusalSeen(new Map([[page.doc.clientID, refusedAt]]));
   await page.sync.frameReceived(syncStatusFrame(false));
   const dropped = await page.sync.refused();
 
@@ -1287,7 +1283,7 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
   page.sync.socketOpened();
   page.sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(page.doc)));
 
-  page.sync.refusalSeen({ items: new Map([[page.doc.clientID, refusedAt]]) });
+  page.sync.refusalSeen(new Map([[page.doc.clientID, refusedAt]]));
   await page.sync.frameReceived(syncStatusFrame(false));
   const dropped = await page.sync.refused();
 
@@ -1402,10 +1398,10 @@ for (const { when, by } of [
         expect(await rowsOf(artifact)).toHaveLength(2)
       );
       const oldEdit = async () => {
-        const read = (await readKeptRows(artifact, undefined)).rows.filter(
+        const read = (await readKeptRows(artifact, undefined)).filter(
           (row) => row.clientId === old.key[1]
         );
-        const listed = (await listKeptDocuments(undefined)).documents
+        const listed = (await listKeptDocuments(undefined))
           .filter((entry) => entry.artifactId === artifact)
           .flatMap((entry) => entry.rows)
           .filter((row) => row.clientId === old.key[1]);
@@ -1569,9 +1565,9 @@ for (const refused of ["delete", "open"] as const) {
         refusing.mockRestore();
       }
 
-      expect(
-        (await readKeptRows(artifact, undefined)).rows.map((row) => [row.key, row.parked])
-      ).toEqual([[key, true]]);
+      expect((await readKeptRows(artifact, undefined)).map((row) => [row.key, row.parked])).toEqual(
+        [[key, true]]
+      );
       expect(await (await storeFor(artifact, -1)).tally()).toMatchObject({ count: 0, kept: 1 });
       const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
       await admit(next.sync, false);
@@ -1597,9 +1593,7 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
     expect(await refuse(sync, [[doc.clientID, refusedAt]])).toEqual(outcome(1, true, 1, 1));
     const key = newFormKey(artifact, doc.clientID, 1);
     const kept = async () =>
-      (await readKeptRows(artifact, undefined)).rows
-        .filter((row) => row.parked)
-        .map((row) => row.key);
+      (await readKeptRows(artifact, undefined)).filter((row) => row.parked).map((row) => row.key);
     expect(await kept()).toEqual([key]);
     sync.destroy();
 
@@ -1632,7 +1626,7 @@ test("a Discard while IndexedDB refuses to open removes a refused edit whose wri
     expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
     const key = newFormKey(artifact, client, 1);
     const kept = async () =>
-      (await readKeptRows(artifact, keptWriter.login)).rows
+      (await readKeptRows(artifact, keptWriter.login))
         .filter((row) => row.parked)
         .map((row) => row.key);
     expect(await kept()).toEqual([key]);
@@ -1786,7 +1780,7 @@ test("a refusal of content a recovery row holds parks that row and adds one that
   page.sync.socketOpened();
   page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
 
-  page.sync.refusalSeen({ items: new Map([[8101, refusedAt]]) });
+  page.sync.refusalSeen(new Map([[8101, refusedAt]]));
   await page.sync.frameReceived(syncStatusFrame(false));
   // No person's row was refused, but the store parked its recovery row.
   expect(await page.sync.refused()).toEqual(outcome(0, true));
@@ -1895,7 +1889,7 @@ test("a page that restores another tab's refused row sends it once, parks it at 
   page.sync.socketOpened();
   page.sync.frameWritten(updateFrame(refused));
 
-  page.sync.refusalSeen({ items: new Map([[9001, 0]]) });
+  page.sync.refusalSeen(new Map([[9001, 0]]));
   await page.sync.frameReceived(syncStatusFrame(false));
   expect(await page.sync.refused()).toEqual(outcome(1));
   page.sync.destroy();
@@ -1954,9 +1948,7 @@ test("an edit a page whose store is in memory left unanswered is sent by the nex
   const typed = changeOf(doc, (page) => typeInto(page, " typed"));
   const key = newFormKey(artifact, doc.clientID, 1);
   await eventually("the page's row kept in memory", async () =>
-    expect((await readKeptRows(artifact, keptWriter.login)).rows.map((row) => row.key)).toEqual([
-      key,
-    ])
+    expect((await readKeptRows(artifact, keptWriter.login)).map((row) => row.key)).toEqual([key])
   );
   first.sync.destroy();
 
@@ -2014,9 +2006,9 @@ test("a recovery row built on a history a rebuild replaced, whose park fails, is
     await page.sync.rebuilt();
 
     expect(await sendableKeys(artifact)).toEqual([recoveryKey]);
-    expect(
-      (await readKeptRows(artifact, undefined)).rows.map((row) => [row.key, row.parked])
-    ).toEqual([[recoveryKey, true]]);
+    expect((await readKeptRows(artifact, undefined)).map((row) => [row.key, row.parked])).toEqual([
+      [recoveryKey, true],
+    ]);
     page.sync.destroy();
 
     const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
@@ -2070,7 +2062,7 @@ test("a reload before the park's transaction commits restores the refused row on
     await admit(first.sync, false);
     first.sync.socketOpened();
     first.sync.frameWritten(updateFrame(refused));
-    first.sync.refusalSeen({ items: new Map([[9101, 0]]) });
+    first.sync.refusalSeen(new Map([[9101, 0]]));
     await first.sync.frameReceived(syncStatusFrame(false));
     expect(await first.sync.refused()).toEqual(outcome(1, true, 1, 1));
     expect(await rowsOf(artifact)).toEqual([refusedKey]);
@@ -2085,7 +2077,7 @@ test("a reload before the park's transaction commits restores the refused row on
     expect(second.sent).toEqual([refused]);
     second.sync.socketOpened();
     second.sync.frameWritten(updateFrame(refused));
-    second.sync.refusalSeen({ items: new Map([[9101, 0]]) });
+    second.sync.refusalSeen(new Map([[9101, 0]]));
     await second.sync.frameReceived(syncStatusFrame(false));
     expect(await second.sync.refused()).toEqual(outcome(1));
 
@@ -2144,7 +2136,7 @@ test("a refusal close with no message parks no row, and a message from an earlie
   const typed = type("typed");
   sync.frameWritten(updateFrame(typed));
   // The message came on a socket that closed without the refusal; the next one is refused bare.
-  sync.refusalSeen({ items: new Map([[doc.clientID, 0]]) });
+  sync.refusalSeen(new Map([[doc.clientID, 0]]));
   sync.socketOpened();
   sync.frameWritten(updateFrame(typed));
   await sync.frameReceived(syncStatusFrame(false));
@@ -2388,14 +2380,12 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
 
     const keptKey = newFormKey(artifact, client, 1);
     const recoveryKey = newFormKey(artifact, client, 2);
-    const parked = (await readKeptRows(artifact, keptWriter.login)).rows.filter(
-      (row) => row.parked
-    );
+    const parked = (await readKeptRows(artifact, keptWriter.login)).filter((row) => row.parked);
     expect(parked.map((row) => [row.key, row.login, row.document])).toEqual([
       [keptKey, keptWriter.login, keptWriter.document],
     ]);
     expect(parked.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).documents.find(
+    const listed = (await listKeptDocuments(keptWriter.login)).find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.filter((row) => row.parked).map((row) => row.key)).toEqual([keptKey]);
@@ -2420,7 +2410,7 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
 
     await eventually("the report of no kept row", () => expect(page.states.at(-1)?.kept).toBe(0));
     expect(await rowsOf(artifact)).toEqual([recoveryKey]);
-    const left = (await readKeptRows(artifact, keptWriter.login)).rows;
+    const left = await readKeptRows(artifact, keptWriter.login);
     expect(left.map((row) => [row.key, row.parked])).toEqual([[recoveryKey, false]]);
     expect(left.some((row) => carries(row.update, client, refusedAt))).toBe(false);
   } finally {
@@ -2461,9 +2451,7 @@ for (const stored of ["no stored row of refused content", "a stored row of refus
       const refusedAt = refusedStored ? firstAt : secondAt;
 
       const answered = await refuse(page.sync, [[client, refusedAt]]);
-      const kept = (await readKeptRows(artifact, keptWriter.login)).rows.filter(
-        (row) => row.parked
-      );
+      const kept = (await readKeptRows(artifact, keptWriter.login)).filter((row) => row.parked);
 
       expect({ answered, kept: kept.map((row) => row.key) }).toEqual({
         answered: refusedStored ? outcome(2, true, 2, 2) : outcome(1, true, 1, 1),
@@ -2553,17 +2541,17 @@ test("a refused edit typed after the store's connection closed is kept in this t
     expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
 
     const key = newFormKey(artifact, client, 1);
-    const read = (await readKeptRows(artifact, keptWriter.login)).rows;
+    const read = await readKeptRows(artifact, keptWriter.login);
     expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
     expect(read.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).documents.find(
+    const listed = (await listKeptDocuments(keptWriter.login)).find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
 
     await discardPendingEdits([key]);
 
-    expect((await readKeptRows(artifact, keptWriter.login)).rows).toEqual([]);
+    expect(await readKeptRows(artifact, keptWriter.login)).toEqual([]);
   } finally {
     logged.mockRestore();
   }
@@ -2614,7 +2602,7 @@ for (const park of ["commits", "fails"] as const) {
       ]);
       // B1 is listed and counted as kept whether or not its stored copy parked: no admission of
       // this tab sends it.
-      const read = (await readKeptRows(artifact, keptWriter.login)).rows;
+      const read = await readKeptRows(artifact, keptWriter.login);
       expect(read.map((row) => [row.key, row.parked])).toEqual([
         [b1, true],
         [newFormKey(artifact, client, 2), true],
@@ -2644,7 +2632,7 @@ test("a refused restored row of an earlier page on a store that cannot be read i
 
     expect(await refuse(page.sync, [[9621, 0]])).toEqual(outcome(1, true, 1, 1));
     expect(
-      (await readKeptRows(artifact, keptWriter.login)).rows.map((row) => [row.key, row.parked])
+      (await readKeptRows(artifact, keptWriter.login)).map((row) => [row.key, row.parked])
     ).toEqual([[key, true]]);
 
     const next = await writerPage(artifact, 9623, server);
@@ -2653,7 +2641,7 @@ test("a refused restored row of an earlier page on a store that cannot be read i
     expect(next.sent).toEqual([]);
     expect(shown(next.doc)).not.toContain("refused");
     expect(
-      (await readKeptRows(artifact, keptWriter.login)).rows.map((row) => [row.key, row.parked])
+      (await readKeptRows(artifact, keptWriter.login)).map((row) => [row.key, row.parked])
     ).toEqual([[key, true]]);
   } finally {
     logged.mockRestore();
@@ -2680,7 +2668,7 @@ test("a refused restored recovery row on a store that cannot be read is kept in 
 
     expect(await refuse(page.sync, [[8301, 0]])).toEqual(outcome(0, true, 0, 0));
 
-    const kept = (await readKeptRows(artifact, keptWriter.login)).rows;
+    const kept = await readKeptRows(artifact, keptWriter.login);
     expect(kept.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
     expect(kept[0]?.update).toEqual(recovery);
   } finally {
@@ -2807,7 +2795,7 @@ for (const unrefused of [
         ).toBe(true)
       );
       expect(
-        (await readKeptRows(artifact, keptWriter.login)).rows
+        (await readKeptRows(artifact, keptWriter.login))
           .filter((row) => row.parked)
           .map((row) => row.key[1])
       ).toEqual([client]);
@@ -3657,153 +3645,4 @@ test("the editor's repair of a block the server sent, with no edit unanswered, g
   expect(sync.filterOutgoing(step2)).toBe(step2);
   // Nothing could take the repair back, so Yjs collects what it deleted at once.
   expect(holdsContent(doc, requirement)).toBe(false);
-});
-
-/** Puts a list after the requirement's paragraph: the document's first widened content. */
-function listInRequirement(doc: Y.Doc): void {
-  const requirement = doc.getXmlFragment("prosemirror").get(0);
-  if (!(requirement instanceof Y.XmlElement)) throw new Error("the document holds a requirement");
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText("An item.")]);
-  const item = new Y.XmlElement("list_item");
-  item.insert(0, [paragraph]);
-  const list = new Y.XmlElement("bullet_list");
-  list.insert(0, [item]);
-  requirement.insert(requirement.length, [list]);
-}
-
-/** Types into the requirement's paragraph: an edit that holds no widened content. */
-function typeInRequirement(doc: Y.Doc): void {
-  const requirement = doc.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
-  const text = (requirement.get(0) as Y.XmlElement).get(0) as Y.XmlText;
-  text.insert(text.length, " More words.");
-}
-
-/** Types into the item of the list listInRequirement made: an edit that builds on that list and
- *  holds no widened content of its own. */
-function typeInListItem(doc: Y.Doc): void {
-  const requirement = doc.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
-  const list = requirement.get(requirement.length - 1) as Y.XmlElement;
-  const item = list.get(0) as Y.XmlElement;
-  const text = (item.get(0) as Y.XmlElement).get(0) as Y.XmlText;
-  text.insert(text.length, " Typed into the list.");
-}
-
-/**
- * A page of the release's manifest over a requirement that makes `change`, sends it, and has it
- * refused with `refusal` (given the page's client and the clock the change starts at); answers
- * the page, the change's update, the refusal's outcome and the hold each kept row names.
- */
-async function refusedChange(
-  change: (doc: Y.Doc) => void,
-  refusal: (client: number, clock: number) => RefusalSeen
-) {
-  const artifact = artifactId();
-  const server = serverWithRequirement("Requirement words.");
-  const page = await scripted(
-    artifact,
-    Y.encodeStateAsUpdate(server),
-    undefined,
-    serverBlockSchema
-  );
-  await admit(page.sync, false);
-  const client = page.doc.clientID;
-  const clock = Y.getState(page.doc.store, client);
-  const update = changeOf(page.doc, change);
-  await eventually("the change stored", async () => expect(await rowsOf(artifact)).toHaveLength(1));
-  page.sync.frameWritten(updateFrame(update));
-  page.sync.refusalSeen(refusal(client, clock));
-  await page.sync.frameReceived(syncStatusFrame(false));
-  const answered = await page.sync.refused();
-  const kept = (await readKeptRows(artifact, undefined)).rows.filter((row) => row.parked);
-  return { answered, artifact, client, held: kept.map((row) => row.held), server };
-}
-
-const HELD_BY_A_DAEMON = {
-  daemons: [{ cause: "none" as const, project: "legion" }],
-  hidden: false,
-  roll: false,
-  state: "held" as const,
-};
-
-test("a refusal that names the creation hold keeps the edit with the hold and sends it never", async () => {
-  const { answered, artifact, client, held, server } = await refusedChange(
-    listInRequirement,
-    (refusedClient, clock) => ({
-      held: HELD_BY_A_DAEMON,
-      items: new Map([[refusedClient, clock]]),
-    })
-  );
-  expect(answered).toEqual({ ...outcome(1), held: HELD_BY_A_DAEMON });
-  expect(held).toEqual([HELD_BY_A_DAEMON]);
-  const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
-  await admit(next.sync, false);
-  expect(next.sent.some((update) => carries(update, client))).toBe(false);
-});
-
-test("an array payload on a socket admitted with no word is kept as a hold refusal", async () => {
-  const listed = await refusedChange(listInRequirement, (client, clock) => ({
-    items: new Map([[client, clock]]),
-    noWord: true,
-  }));
-  expect(listed.held).toEqual([HELD_BY_THE_ROLL]);
-  expect(listed.answered.held).toEqual(HELD_BY_THE_ROLL);
-  // An edit that gives the document no widened content keeps its own words on that socket.
-  const typed = await refusedChange(typeInRequirement, (client, clock) => ({
-    items: new Map([[client, clock]]),
-    noWord: true,
-  }));
-  expect(typed.held).toEqual([undefined]);
-  expect(typed.answered).toEqual(outcome(1));
-});
-
-test("the words typed into a refused list on a socket admitted with no word are kept under the roll too", async () => {
-  const artifact = artifactId();
-  const server = serverWithRequirement("Requirement words.");
-  const page = await scripted(
-    artifact,
-    Y.encodeStateAsUpdate(server),
-    undefined,
-    serverBlockSchema
-  );
-  await admit(page.sync, false);
-  const client = page.doc.clientID;
-  const clock = Y.getState(page.doc.store, client);
-  const listed = changeOf(page.doc, listInRequirement);
-  const typed = changeOf(page.doc, typeInListItem);
-  await eventually("both edits stored", async () => expect(await rowsOf(artifact)).toHaveLength(2));
-  page.sync.frameWritten(updateFrame(listed));
-  page.sync.frameWritten(updateFrame(typed));
-  page.sync.refusalSeen({ items: new Map([[client, clock]]), noWord: true });
-  await page.sync.frameReceived(syncStatusFrame(false));
-  const answered = await page.sync.refused();
-  const kept = (await readKeptRows(artifact, undefined)).rows.filter((row) => row.parked);
-  expect(kept.map((row) => row.held)).toEqual([HELD_BY_THE_ROLL, HELD_BY_THE_ROLL]);
-  expect(answered.held).toEqual(HELD_BY_THE_ROLL);
-});
-
-test("a refusal with no hold under this release's word keeps its own words", async () => {
-  const { answered, held } = await refusedChange(listInRequirement, (client, clock) => ({
-    items: new Map([[client, clock]]),
-    noWord: false,
-  }));
-  expect(held).toEqual([undefined]);
-  expect(answered).toEqual(outcome(1));
-});
-
-test("a hold refusal is not resent by the next admission", async () => {
-  const { artifact, client } = await refusedChange(listInRequirement, (refusedClient, clock) => ({
-    held: HELD_BY_THE_ROLL,
-    items: new Map([[refusedClient, clock]]),
-  }));
-  const restored = await (await storeFor(artifact, -1)).restoreRows();
-  expect(restored.some((row) => row.key[1] === client && row.kind !== "recovery")).toBe(false);
-  const readmitted = await scripted(
-    artifact,
-    Y.encodeStateAsUpdate(serverWithRequirement("Requirement words.")),
-    undefined,
-    serverBlockSchema
-  );
-  await admit(readmitted.sync, false);
-  expect(readmitted.sent.some((update) => carries(update, client))).toBe(false);
 });

@@ -391,10 +391,8 @@ test("a row of another login is neither restored, counted nor listed, and stays;
 
   expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([72, 73]);
   expect((await reader.tally()).count).toBe(2);
-  expect((await readKeptRows(artifact, "bob")).rows.map((row) => row.clientId)).toEqual([72, 73]);
-  const listed = (await listKeptDocuments("bob")).documents.find(
-    (entry) => entry.artifactId === artifact
-  );
+  expect((await readKeptRows(artifact, "bob")).map((row) => row.clientId)).toEqual([72, 73]);
+  const listed = (await listKeptDocuments("bob")).find((entry) => entry.artifactId === artifact);
   expect(listed?.rows.map((row) => row.clientId)).toEqual([72, 73]);
   expect((await storedRowsOf(artifact)).map((row) => row.clientId)).toEqual([71, 72, 73]);
 });
@@ -410,7 +408,7 @@ test("the kept documents name each document holding rows once, in either form, w
   const other = await open(othersOnly, 83, 0, bob);
   await other.record(edit(83, "d")).written;
 
-  const listed = (await listKeptDocuments("alice")).documents.filter((entry) =>
+  const listed = (await listKeptDocuments("alice")).filter((entry) =>
     [oldOnly, named, othersOnly].includes(entry.artifactId)
   );
 
@@ -437,10 +435,8 @@ test("a key IndexedDB holds and this tab's memory holds parked is listed once an
   const key = newFormKey(artifact, 84, 1);
   await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
-  const read = (await readKeptRows(artifact, "alice")).rows;
-  const listed = (await listKeptDocuments("alice")).documents.find(
-    (entry) => entry.artifactId === artifact
-  );
+  const read = await readKeptRows(artifact, "alice");
+  const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
   const reader = await open(artifact, 9, 0, alice);
 
   expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
@@ -478,7 +474,7 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   const key: PendingKey = [artifact, 86, 1];
   await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
-  const read = (await readKeptRows(artifact, bob.login)).rows;
+  const read = await readKeptRows(artifact, bob.login);
   const reader = await open(artifact, 9, 0, bob);
 
   expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
@@ -499,42 +495,8 @@ test("a tally counts a kept edit as the kept rows list it when this tab's copy n
   const read = await readKeptRows(artifact, alice.login);
   const reader = await open(artifact, 9, 0, alice);
 
-  expect(read.rows).toEqual([]);
+  expect(read).toEqual([]);
   expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
-});
-
-// IndexedDB can open and still refuse a read, as a backing store that fails does. The kept rows
-// are then this tab's rows in memory alone, and the read says the stored rows could not be read.
-test("a read of the kept rows whose stored read fails still lists this tab's kept rows", async () => {
-  const artifact = artifactId();
-  const writer = await open(artifact, 89, 0, alice);
-  await writer.record(edit(89, "stored")).written;
-  const update = edit(89, "write failed");
-  const key = newFormKey(artifact, 89, 2);
-  await keepInMemory(artifact, [{ key, mayBeStored: false, update }], 0, alice);
-  const reading = spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(() => {
-    throw new DOMException("The backing store failed.", "UnknownError");
-  });
-  const logged = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const read = await readKeptRows(artifact, alice.login);
-    const listed = await listKeptDocuments(alice.login);
-
-    expect({ keys: read.rows.map((row) => row.key), unread: read.unread }).toEqual({
-      keys: [key],
-      unread: true,
-    });
-    expect({
-      keys: listed.documents
-        .filter((entry) => entry.artifactId === artifact)
-        .map((entry) => entry.rows.map((row) => row.key)),
-      unread: listed.unread,
-    }).toEqual({ keys: [[key]], unread: true });
-  } finally {
-    reading.mockRestore();
-    logged.mockRestore();
-  }
-  await discardPendingEdits([key]);
 });
 
 // A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
@@ -588,7 +550,7 @@ test("a Discard while IndexedDB refuses to open rejects for a row only IndexedDB
     logged.mockRestore();
   }
 
-  expect((await readKeptRows(artifact, "alice")).rows.map((row) => row.key)).toEqual([key]);
+  expect((await readKeptRows(artifact, "alice")).map((row) => row.key)).toEqual([key]);
 });
 
 // A page reports its count after every row it stores and every row the server acknowledges, so a
@@ -887,7 +849,7 @@ test("this release's rows live in dispatch-pending-rows, and dispatch-pending-ed
   await store.record(edit(202, "typed")).written;
   await store.replace({
     add: [{ kind: "recovery", update: edit(202, "recovered") }],
-    park: [{ key: newFormKey(artifact, 202, 1) }],
+    park: [newFormKey(artifact, 202, 1)],
   });
 
   expect(
@@ -911,7 +873,7 @@ test("this release's rows live in dispatch-pending-rows, and dispatch-pending-ed
 // In the previous release's database this page changes a row only as that release's page does:
 // it deletes a row the server acknowledged (`drop`, after a restore sent it) or the person
 // discarded, and marks a refused row as one that parks under its own key, with no field that
-// release does not write, whatever held creation.
+// release does not write.
 test("in dispatch-pending-edits an acknowledged row and a discarded row are deleted and a refused row is rewritten as parked, in main's form at version 1", async () => {
   const artifact = artifactId();
   const acknowledged = previousReleaseRow(artifact, 211, 1, edit(211, "acknowledged"));
@@ -925,7 +887,7 @@ test("in dispatch-pending-edits an acknowledged row and a discarded row are dele
   await discardPendingEdits([newFormKey(artifact, 212, 1)]);
   await store.replace({
     add: [{ kind: "recovery", update: edit(214, "recovered") }],
-    park: [{ held: { state: "unread" }, key: newFormKey(artifact, 213, 1) }],
+    park: [newFormKey(artifact, 213, 1)],
   });
 
   expect(await storedRowsIn(PREVIOUS_DATABASE, artifact)).toEqual([{ ...refused, parked: true }]);

@@ -1,16 +1,8 @@
 package api
 
 import (
-	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"testing"
-	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
@@ -27,10 +19,6 @@ var testHookNames = []string{
 	"POST /api/v1/agents/{session_id}/stream/_test/publish",
 	"GET /api/v1/artifacts/_test/rooms",
 	"GET /api/v1/artifacts/_test/schema-rechecks",
-	"POST /api/v1/_test/schema-recheck/hold",
-	"POST /api/v1/_test/schema-recheck/release",
-	"POST /api/v1/_test/creation-hold/fail",
-	"POST /api/v1/_test/creation-hold/age",
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
 	"GET /api/v1/artifacts/{id}/_test/room-counters",
 	"GET /api/v1/artifacts/{id}/_test/yjs-state",

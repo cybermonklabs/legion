@@ -326,7 +326,7 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}
-	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil, false)
+	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}

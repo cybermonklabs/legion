@@ -63,16 +63,17 @@ export function rowName(row: Pick<StoredEditRow, "clientId" | "seq">): string {
 
 /** Reads every row of the stores of `page`'s origin, after writing `writes` into them (each update
  *  given as its bytes), in one page script, in IndexedDB key order across both databases: a row in
- *  this tree's key form is written to `ROWS_DATABASE`, a row keyed by the document's id to
- *  `PREVIOUS_DATABASE`, where a build before the kept rows writes it. Each store is opened at
- *  version 1 and made where it does not exist, as the page makes it, so a read before any page
- *  wrote leaves no database a page cannot open. */
+ *  this tree's key form is written to `ROWS_DATABASE`, unless `allPrevious`, and a row keyed by the
+ *  document's id to `PREVIOUS_DATABASE`, where a build before the kept rows writes it. Each store
+ *  is opened at version 1 and made where it does not exist, as the page makes it, so a read before
+ *  any page wrote leaves no database a page cannot open. */
 function inStore(
   page: Page,
-  writes: readonly StoredEditRow[]
+  writes: readonly StoredEditRow[],
+  allPrevious = false
 ): Promise<(Omit<StoredEditRow, "update"> & { update: number[] })[]> {
   return page.evaluate(
-    async ({ databases, ownDatabase, writes }) => {
+    async ({ allPrevious, databases, previousDatabase, writes }) => {
       const read: (StoredEditRow & { update: Uint8Array })[] = [];
       for (const name of databases) {
         const opened = Promise.withResolvers<IDBDatabase>();
@@ -87,7 +88,8 @@ function inStore(
           const transaction = database.transaction("edits", "readwrite");
           const store = transaction.objectStore("edits");
           for (const row of writes) {
-            if (row.artifactId.startsWith("\u0001") === (name === ownDatabase)) {
+            const previous = allPrevious || !row.artifactId.startsWith("\u0001");
+            if (previous === (name === previousDatabase)) {
               store.put({ ...row, update: new Uint8Array(row.update) });
             }
           }
@@ -110,7 +112,12 @@ function inStore(
         )
         .map((row) => ({ ...row, update: [...row.update] }));
     },
-    { databases: [ROWS_DATABASE, PREVIOUS_DATABASE], ownDatabase: ROWS_DATABASE, writes }
+    {
+      allPrevious,
+      databases: [ROWS_DATABASE, PREVIOUS_DATABASE],
+      previousDatabase: PREVIOUS_DATABASE,
+      writes,
+    }
   );
 }
 
@@ -126,6 +133,16 @@ export async function storedRows(page: Page, id: string): Promise<StoredEditRow[
  *  each in the database its key form belongs to (`inStore`). */
 export async function seedRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
   await inStore(page, rows);
+}
+
+/** Writes `rows` into `PREVIOUS_DATABASE` as they are, each with its update's bytes, whatever its
+ *  key form: the rows the previous release's page keeps there, which this tree's pages read and
+ *  send. */
+export async function seedPreviousReleaseRows(
+  page: Page,
+  rows: readonly StoredEditRow[]
+): Promise<void> {
+  await inStore(page, rows, true);
 }
 
 /** A row of the browser's stores of unsent document edits (`dispatch-pending-rows`, and

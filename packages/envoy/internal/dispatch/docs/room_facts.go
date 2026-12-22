@@ -12,21 +12,6 @@ func (r *roomRendering) holdsShape(e pmdoc.Element) bool {
 	return !r.factsUnknown && r.shapeCounts[e] > 0
 }
 
-// contentSince is the highest since among the content shapes the room holds, 0 for none, and this
-// build's version while the room's facts are unknown. The caller holds the document's lock.
-func (r *roomRendering) contentSince() int {
-	if r.factsUnknown {
-		return pmdoc.SchemaVersion()
-	}
-	highest := 0
-	for e := range r.shapeCounts {
-		if versions, declared := e.ContentVersions(); declared {
-			highest = max(highest, versions.Since)
-		}
-	}
-	return highest
-}
-
 // count adds the content shapes block holds to the room's counts by by, 1 or -1.
 func (r *roomRendering) count(block roomBlock, by int32) {
 	if len(block.shapes) > 0 && r.shapeCounts == nil {
@@ -52,7 +37,7 @@ func (r *roomRendering) countTouched(blocks []roomBlock) {
 	}
 	for _, index := range r.scratch.reread {
 		r.count(blocks[index], -1)
-		_, blocks[index].shapes = pmdoc.BlockFacts(r.scratch.nodes[index])
+		blocks[index].shapes = pmdoc.BlockFacts(r.scratch.nodes[index])
 		r.count(blocks[index], 1)
 	}
 }
@@ -74,7 +59,7 @@ func (r *roomRendering) rebuildFacts(view *crdt.ApplyView, blocks []roomBlock, w
 	for index := range blocks {
 		block := &blocks[index]
 		if byChild {
-			_, block.shapes = pmdoc.BlockFacts(whole.Children[index])
+			block.shapes = pmdoc.BlockFacts(whole.Children[index])
 		} else {
 			block.shapes = readBlockShapes(view, block.node)
 		}
@@ -89,8 +74,7 @@ func readBlockShapes(view *crdt.ApplyView, node crdt.SharedType) []pmdoc.Element
 	if element, ok := node.(*crdt.YXmlElement); ok {
 		if tree, err := pmdoc.ReadBlockForRenderingInView(view, element); err == nil {
 			if _, err := pmdoc.ValidateReadDocument(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{tree}}); err == nil {
-				_, shapes := pmdoc.BlockFacts(tree)
-				return shapes
+				return pmdoc.BlockFacts(tree)
 			}
 		}
 	}

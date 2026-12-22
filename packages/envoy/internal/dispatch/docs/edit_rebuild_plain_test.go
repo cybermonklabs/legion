@@ -253,12 +253,11 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	}
 }
 
-// applyEditPastDecodeCap applies, in one joined write, the edit every case here makes, followed by
-// more: it replaces the editable paragraph with more paragraphs than one earlier version of the
-// history wrote, so the document's live state passes the decode cap whatever part of its margin
-// the history left.
-func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition, more ...model.EditOp) (EditOutcome, error) {
-	ops := append([]model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}, more...)
+// applyEditPastDecodeCap applies, in one joined write, the edit every case here makes: it replaces
+// the editable paragraph with more paragraphs than one earlier version of the history wrote, so
+// the document's live state passes the decode cap whatever part of its margin the history left.
+func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition) (EditOutcome, error) {
+	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
 		outcome, err = service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition)
@@ -289,8 +288,8 @@ func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string
 	}
 }
 
-// Cache only the encoded update so the five serial tests do not build the million-item history
-// five times or keep the writer's decoded document alive between tests.
+// Cache only the encoded update so the four serial tests do not build the million-item history
+// four times or keep the writer's decoded document alive between tests.
 var editHistory struct {
 	once   sync.Once
 	stored []byte

@@ -76,7 +76,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	r = s.withCallerDecided(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -521,7 +520,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and its references. documentReadBack is the rendering the seed stored, read back by its own
 	// parse, which the advice's blocks read in place of parsing the same markdown again
 	// (documentBlocksFor).
-	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil, false)
+	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

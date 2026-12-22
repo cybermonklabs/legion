@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { BlockAttributeKind, BlockElementVersions, BlockSchema } from "../../api/types";
-import { compiledBlockSchema, compiledSchemaCreatable, presentedSchemaCreatable } from "./schema";
+import { compiledBlockSchema } from "./schema";
 import { schemaCreatable } from "./schema-creatable";
 
 /** The compiled manifest as the build that introduces one more typed block, "future", declares
@@ -371,20 +371,4 @@ test("nodes, marks, attributes and enum choices each count toward the creatable 
       })
     )
   ).toBe(version);
-});
-
-// A process admits a page writable only where it reads every element the page may create: its
-// version is at least the page's presented creatable version. The release before this one reads
-// version 19 and names no content shape. The page presents that release's creatable version, so a
-// process of either build admits it writable; presenting its own, which the lists of the four
-// typed blocks raise to 20, would have that release's processes admit it read-only.
-test("the page presents the previous release's creatable version", () => {
-  const previous = withoutContentShapes({
-    ...compiledBlockSchema,
-    version: compiledBlockSchema.version - 1,
-  });
-  expect(presentedSchemaCreatable).toBe(schemaCreatable(previous));
-  expect(presentedSchemaCreatable).toBeLessThan(compiledSchemaCreatable);
-  expect(presentedSchemaCreatable).toBeLessThanOrEqual(previous.version);
-  expect(compiledSchemaCreatable).toBeGreaterThan(previous.version);
 });

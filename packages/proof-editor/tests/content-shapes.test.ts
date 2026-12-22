@@ -5,20 +5,16 @@
  */
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import { type BlockSchema, creatable } from "../src/block-schema.js";
 import type { ContentShape } from "../src/content-shape-entries";
-import { holdsWidenedContent } from "../src/content-shapes";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { UncreatableShapeError } from "../src/uncreatable-shape-error";
-import { serverBlockSchema } from "./block-schema-fixture";
 import {
   CONTENT_SHAPE_SINCE,
-  CONTENT_SHAPES_CORPUS,
   corpusFile,
   corpusFiles,
   readerBlockSchema,
@@ -347,33 +343,4 @@ test("a content shape is no element's numbers", () => {
   // @ts-expect-error A content shape shares no member with an element's numbers, whose absent
   // creatable_since `creatable` reads as 1.
   expect(creatable(20, shape)).toBe(true);
-});
-
-/** What pmdoc's `ContentSince` answers for each file of the corpus
- *  (`TestTheContentSinceGoldenIsCurrent` writes it). */
-const CONTENT_SINCE = JSON.parse(
-  readFileSync(new URL("content-since.json", CONTENT_SHAPES_CORPUS), "utf8")
-) as { file: string; content_since: number }[];
-
-/** Each block of the corpus's types holding paragraphs alone, and a decision, whose own rule is
- *  `block+`, holding a list: content no `content_versions` entry declares, which `ContentSince`
- *  reads as 0. The golden holds no such file, so this is the other side of the row. */
-const PARAGRAPHS_ONLY = [
-  ":::requirement{#r-paragraphs}\nThe first paragraph.\n\nThe second paragraph.\n:::",
-  ":::check{#c-paragraphs}\nThe check's paragraph.\n:::",
-  ":::plan_task{#t-paragraphs}\nThe task's paragraph.\n:::",
-  "::::decision{#d-paragraphs}\nThe decision.\n\n- An option the decision lists.\n\n:::reading{#rd-paragraphs-decision}\nThe reading's paragraph.\n:::\n::::",
-  "::::ask{#q-paragraphs}\nWhich one?\n\n- One\n- Two\n\n:::reading{#rd-paragraphs-ask}\nThe reading's paragraph.\n:::\n::::",
-].join("\n\n");
-
-test("holdsWidenedContent agrees with pmdoc.ContentSince over the content-versions corpus", async () => {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  const files = new Map(corpusFiles().map((file) => [file.name, file.markdown]));
-  expect(CONTENT_SINCE.map((entry) => entry.file).sort()).toEqual([...files.keys()]);
-  const judged = CONTENT_SINCE.map((entry) => [
-    entry.file,
-    holdsWidenedContent(serverBlockSchema, parseMarkdown(files.get(entry.file) ?? "")),
-  ]);
-  expect(judged).toEqual(CONTENT_SINCE.map((entry) => [entry.file, entry.content_since > 0]));
-  expect(holdsWidenedContent(serverBlockSchema, parseMarkdown(PARAGRAPHS_ONLY))).toBe(false);
 });

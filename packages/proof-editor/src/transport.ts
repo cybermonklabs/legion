@@ -8,33 +8,18 @@
  * the connection's `doc` and `awareness`.
  */
 
-import {
-  HocuspocusProvider,
-  HocuspocusProviderWebsocket,
-  MessageType,
-  WebSocketStatus,
-} from "@hocuspocus/provider";
-import type { BlockSchema } from "@legion/contracts";
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
-  type CreationHoldShown,
-  DOCUMENT_CREATION_MESSAGE_PREFIX,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import {
-  type CreationHold,
-  createCreationHold,
-  creationHoldOf,
-  creationWordOf,
-} from "./creation-hold";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   NOTHING_DROPPED,
@@ -43,12 +28,6 @@ import {
   type RefusalOutcome,
   startPendingSync,
 } from "./pending-sync";
-
-export {
-  type CreationHold,
-  type CreationState,
-  HELD_BY_THE_ROLL,
-} from "./creation-hold";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -72,10 +51,6 @@ export type ConnectionStatus = "connecting" | "connected" | "offline";
 
 export interface DocumentConnection {
   readonly awareness: Awareness;
-  /** What the page learned of creation from this connection's admissions and refusals
-   *  (`./creation-hold.ts`), kept while its socket is closed: the editor drawn over the connection
-   *  reads it. */
-  readonly creation: CreationHold;
   readonly doc: Doc;
   destroy(): void;
   /**
@@ -169,44 +144,23 @@ export interface DocumentConnectionOptions {
   callbacks: ConnectionCallbacks;
 }
 
-/** What the server's refusal message names: each refused Yjs client at its smallest refused clock,
- *  and, for a refusal because creation is held, what holds it. */
-export interface RefusalSeed {
-  items: Map<number, number>;
-  held: CreationHoldShown | undefined;
-}
-
 /**
  * The seed of the server's refusal message, the payload after
- * `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`: a JSON array of `[client, clock]` pairs, or, for a
- * refusal because creation is held, an object holding those pairs as `items` and the hold's tagged
- * form as `held`. A payload that is neither, or names no pair, is no seed.
- * `tests/refusal-trace.test.ts` reads the payloads the server wrote with it.
+ * `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`: a JSON array of `[client, clock]` pairs, each refused
+ * Yjs client at its smallest refused clock. A payload that is no such array, or names no pair, is
+ * no seed. `tests/refusal-trace.test.ts` reads the payloads the server wrote with it.
  */
-export function refusalSeed(payload: string): RefusalSeed | undefined {
-  let parsed: unknown;
+export function refusalSeed(payload: string): Map<number, number> | undefined {
+  let pairs: unknown;
   try {
-    parsed = JSON.parse(payload);
+    pairs = JSON.parse(payload);
   } catch {
     return undefined;
-  }
-  let pairs = parsed;
-  let held: CreationHoldShown | undefined;
-  if (!Array.isArray(parsed)) {
-    if (typeof parsed !== "object" || parsed === null) {
-      return undefined;
-    }
-    const object = parsed as Record<string, unknown>;
-    held = creationHoldOf(object.held);
-    if (held === undefined) {
-      return undefined;
-    }
-    pairs = object.items;
   }
   if (!Array.isArray(pairs) || pairs.length === 0) {
     return undefined;
   }
-  const items = new Map<number, number>();
+  const seed = new Map<number, number>();
   for (const pair of pairs) {
     if (
       !Array.isArray(pair) ||
@@ -216,9 +170,9 @@ export function refusalSeed(payload: string): RefusalSeed | undefined {
       return undefined;
     }
     const [client, clock] = pair as [number, number];
-    items.set(client, Math.min(clock, items.get(client) ?? clock));
+    seed.set(client, Math.min(clock, seed.get(client) ?? clock));
   }
-  return { held, items };
+  return seed;
 }
 
 /** Whether the server closed the socket for an update this page sent. */
@@ -227,24 +181,6 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
     event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
     event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
   );
-}
-
-/** The creation word `frame` carries, a frame the server sent, where it is a Stateless message
- *  with the creation prefix; undefined for every other frame. */
-function creationWordIn(frame: Uint8Array): CreationHoldShown | undefined {
-  try {
-    const decoder = createDecoder(frame);
-    readVarString(decoder); // the document name
-    if (readVarUint(decoder) !== MessageType.Stateless) {
-      return undefined;
-    }
-    const payload = readVarString(decoder);
-    return payload.startsWith(DOCUMENT_CREATION_MESSAGE_PREFIX)
-      ? creationWordOf(payload.slice(DOCUMENT_CREATION_MESSAGE_PREFIX.length))
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -276,14 +212,6 @@ export function createDocumentConnection({
   // a socket that closed before it answered; no later socket can equal that one, so each later
   // socket is judged by its own admission, as if no readmit had found it.
   let readmitOnAnswer: WebSocket | undefined;
-  const creation = createCreationHold();
-  // Whether the next frame the socket receives is the one right after its Authenticated, which
-  // holds this release's creation word, and whether that socket's admission held one: undefined
-  // until that frame arrives.
-  let wordDue = false;
-  let wordOnSocket: boolean | undefined;
-  // Whether a `DOCUMENT_SCHEMA_CLOSE_CODE` close other than the rebuild stopped the connection.
-  let stoppedOutsideSchema = false;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
@@ -296,12 +224,9 @@ export function createDocumentConnection({
         // the spread. The provider refuses a fractional delay. Tries that fail inside one
         // `connect()` keep the provider's own jittered backoff.
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
-        wordDue = false;
-        wordOnSocket = undefined;
         sync?.socketOpened();
       });
       this.addEventListener("close", (event) => {
-        wordDue = false;
         if (isUpdateRefusedClose(event)) {
           // The websocket's own close listener runs before the provider's onClose and may open
           // its retry synchronously. Stop it before it can send this document a second time.
@@ -334,21 +259,21 @@ export function createDocumentConnection({
     connect: false,
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
-      schema_version: callbacks.blockSchema.version,
+      schema_version: callbacks.schemaVersion,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
     },
     url,
   });
   // Every admission's restore waits for its own socket's authentication and SyncStep2 alike,
-  // whichever comes last, which is the SyncStep2: Dispatch's server answers the socket's token as
-  // it reads it, and the provider sends its token before its SyncStep1. A writable admission
-  // restores the rows other tabs stored, judging each against this document; before the
-  // reconnect's sync applies, the document lacks what the server took meanwhile, so a row that
-  // builds on it would look as if it were typed against a rebuilt history and be dropped. The
-  // provider reports each once per socket: `synced` only as `isSynced` changes, which a close
-  // resets, and `authenticated` once per Authenticated frame, which the server sends once in
-  // answer to the one token each socket sends. So this hands the pending sync one admission per
-  // socket, and `synced()` takes a repeated one as a no-op all the same.
+  // whichever comes last; Dispatch's server queues its SyncStep2 before it reads the socket's
+  // token, so the authentication does. A writable admission restores the rows other tabs stored,
+  // judging each against this document; before the reconnect's sync applies, the document lacks
+  // what the server took meanwhile, so a row that builds on it would look as if it were typed
+  // against a rebuilt history and be dropped. The provider reports each once per socket: `synced`
+  // only as `isSynced` changes, which a close resets, and `authenticated` once per Authenticated
+  // frame, which the server sends once in answer to the one token each socket sends. So this
+  // hands the pending sync one admission per socket, and `synced()` takes a repeated one as a
+  // no-op all the same.
   const notifyAdmitted = () => {
     if (!provider.isSynced || !provider.isAuthenticated) {
       return;
@@ -385,7 +310,6 @@ export function createDocumentConnection({
       if (socket !== null) {
         admitted = { readOnly, socket };
       }
-      wordDue = true;
       // Whether the admission is read-only decides from here on whether the editor takes typing
       // and whether the pending sync stores a local update as a person's edit.
       sync?.authenticated(readOnly);
@@ -461,12 +385,8 @@ export function createDocumentConnection({
       const seed = refusalSeed(payload.slice(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX.length));
       if (seed === undefined) {
         console.error("The document server's refusal message names no update", payload);
-      } else if (seed.held !== undefined) {
-        creation.learn(seed.held);
       }
-      sync?.refusalSeen(
-        seed === undefined ? undefined : { ...seed, noWord: wordOnSocket === false }
-      );
+      sync?.refusalSeen(seed);
     },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
     // The provider sets `isSynced` before it reports a change: `true` once the socket's
@@ -479,7 +399,7 @@ export function createDocumentConnection({
     // that answer replaces the first. A server that predates `schema_creatable` compares the
     // whole token with its own schema version, so the token stays the version alone: any other
     // token would make every socket of that server read-only.
-    token: String(callbacks.blockSchema.version),
+    token: String(callbacks.schemaVersion),
     websocketProvider: websocket,
   });
   const awareness = provider.awareness;
@@ -491,7 +411,6 @@ export function createDocumentConnection({
   }
   sync = startPendingSync({
     artifactId,
-    blockSchema: callbacks.blockSchema,
     doc,
     onChange: callbacks.onPending,
     remoteOrigin: provider,
@@ -509,7 +428,6 @@ export function createDocumentConnection({
   void websocket.connect();
   return {
     awareness,
-    creation,
     destroy() {
       if (destroyed) {
         return;
@@ -521,20 +439,6 @@ export function createDocumentConnection({
       doc.destroy();
     },
     doc,
-    reconnect() {
-      if (destroyed || !stoppedOutsideSchema) {
-        return;
-      }
-      stoppedOutsideSchema = false;
-      // The provider's attach opens a socket only from `Disconnected`. A socket the server closed
-      // before its first message, as a process of another build refuses one, leaves the websocket
-      // `Connecting` with its retry stopped, so the websocket is connected here itself.
-      const refusedBeforeAnswering = websocket.status === WebSocketStatus.Connecting;
-      void provider.connect();
-      if (refusedBeforeAnswering) {
-        void websocket.connect();
-      }
-    },
     readmit() {
       const socket = websocket.webSocket;
       // With no socket, the provider's next one connects after this call. A connection the

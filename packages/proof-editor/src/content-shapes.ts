@@ -19,7 +19,6 @@ import {
   contentShapes,
   followsContentRule,
   heldContentShape,
-  keptContentShape,
 } from "./content-shape-entries";
 
 /** What `relaxContentChecks` keeps in `schema.cached`: the types it relaxed, the content shapes
@@ -178,39 +177,6 @@ export function heldShape(node: ProseMirrorNode): ContentShape | undefined {
         () => childNames(node),
         inBlockGroup(node.type.schema)
       );
-}
-
-/**
- * Whether `node` itself holds a content shape `blockSchema` declares (`keptContentShape`): its
- * children break its type's own rule in the manifest, as pmdoc's `contentElement` reads it,
- * whatever rule the editor's schema gives the type.
- */
-export function keepsContentShape(blockSchema: BlockSchema, node: ProseMirrorNode): boolean {
-  return (
-    contentShapes(blockSchema).has(node.type.name) &&
-    keptContentShape(
-      blockSchema,
-      node.type.name,
-      () => childNames(node),
-      inBlockGroup(node.type.schema)
-    ) !== undefined
-  );
-}
-
-/**
- * Whether `node`, or a node inside it, holds a content shape `blockSchema` declares
- * (`keepsContentShape`): what pmdoc's `ContentSince` counts above 0.
- */
-export function holdsWidenedContent(blockSchema: BlockSchema, node: ProseMirrorNode): boolean {
-  if (contentShapes(blockSchema).size === 0) return false;
-  if (keepsContentShape(blockSchema, node)) return true;
-  let found = false;
-  node.descendants((child) => {
-    if (found) return false;
-    found = keepsContentShape(blockSchema, child);
-    return !found && !child.isTextblock;
-  });
-  return found;
 }
 
 /**

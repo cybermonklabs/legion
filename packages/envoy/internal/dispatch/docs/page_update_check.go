@@ -11,15 +11,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -62,7 +59,6 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *
 		fragment: fragment,
 		room:     rendering,
 		holds:    rendering.sizeHolds,
-		store:    func(in introduction) error { return s.storeIntroduction(room, rendering, in) },
 		judged:   s.pageCheckJudged,
 	}.check)
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
@@ -172,17 +168,13 @@ func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func
 
 // onRoomReady restores guarded bytes the load cut out. Persistence is registered by now, so a
 // complete group's landing commit is stored as an ordinary durable update whose append moves the
-// landed bytes out of their guarded rows (landedGuardRewrites). The room records the markers the
-// load read, with their reads, first, since the restore can land a part at once.
+// landed bytes out of their guarded rows (landedGuardRewrites).
 func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		return
 	}
-	guarded, markers := value.(*roomLoad).takeGuarded()
-	if rendering := s.renderingOf(doc); rendering != nil {
-		rendering.parts.add(markers, guarded)
-	}
+	guarded := value.(*roomLoad).takeGuarded()
 	if len(guarded) == 0 {
 		return
 	}
@@ -191,12 +183,8 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	}
 }
 
-// refusePageUpdate is the closing answer for an immediate refusal of the page apply check: the
-// membership step's, whose payload after contracts.DocumentUpdateRefusedMessagePrefix is the JSON
-// array of the refused [client, clock] pairs, and the creation hold's (creationHeldRefusal), whose
-// payload is the object {"items": those pairs, "held": the hold as the socket's viewer is shown
-// it}. Every other apply error returns unchanged, including decode failures and pending-queue
-// overflow.
+// refusePageUpdate is the closing answer for an immediate membership refusal. Every other apply
+// error returns unchanged, including decode failures and pending-queue overflow.
 func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
 	// A RefusedItemsError wraps ErrApplyCheck: one in err makes err an apply check's refusal.
 	var refused *crdt.RefusedItemsError
@@ -204,34 +192,19 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) err
 		return err
 	}
 	pairs := refusedClientClocks(refused.Items)
+	// A slice of uint64 pairs always marshals.
+	payload, _ := json.Marshal(pairs)
 	var connection uint64
 	var actor any
-	var viewer model.Viewer
-	if state := peerConnection(info); state != nil {
-		connection, actor = state.id, state.caller.Actor
-		if state.admission != nil {
-			viewer = state.admission.viewer
+	if info.Context != nil {
+		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
+			connection, actor = state.id, state.caller.Actor
 		}
 	}
-	var payload []byte
-	var held *creationHeldRefusal
-	if errors.As(err, &held) {
-		// Pairs of uint64 and a Shown always marshal.
-		payload, _ = json.Marshal(struct {
-			Items [][2]uint64        `json:"items"`
-			Held  creationhold.Shown `json:"held"`
-		}{pairs, held.hold.For(viewer)})
-		s.log().Warn("dispatch: refuse a page's document update that gives its document first widened content while creation is held",
-			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0], "roll", held.hold.Roll,
-			"holding_daemons", len(held.hold.Holding()))
-	} else {
-		// A slice of uint64 pairs always marshals.
-		payload, _ = json.Marshal(pairs)
-		block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
-		s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
-			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
-			"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
-	}
+	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
+	s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
+		"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
+		"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
 	return &websocket.PeerClose{
 		Code:      contracts.DocumentTooLargeCloseCode,
 		Reason:    contracts.DocumentUpdateRefusedCloseReason,
@@ -427,7 +400,6 @@ func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, items []int
 			// inserted, the description a refusal names, is built only for a refused item.
 			var rule error
 			var inserted string
-			var since int
 			switch node := parent.(type) {
 			case *crdt.YXmlElement:
 				if item.Key != "" {
@@ -440,9 +412,9 @@ func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, items []int
 					}
 					break
 				}
-				inserted, rule, since = checkInsertedChild(node.NodeName, place.depth, item, c.room.holdsShape)
+				inserted, rule = checkInsertedChild(node.NodeName, place.depth, item, c.room.holdsShape)
 			case *crdt.YXmlFragment:
-				inserted, rule, since = checkInsertedChild("", place.depth, item, c.room.holdsShape)
+				inserted, rule = checkInsertedChild("", place.depth, item, c.room.holdsShape)
 			case *crdt.YXmlText:
 				if item.Key != "" {
 					// The reader ignores keyed entries on a text.
@@ -482,10 +454,6 @@ func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, items []int
 					id: item.ID, block: place.block, typ: place.typ, inserted: inserted, rule: rule,
 				})
 			}
-			if since > 0 {
-				introduced = max(introduced, since)
-				items = append(items, introducingItem{id: item.ID, since: since})
-			}
 			if item.Type != nil && item.Key == "" {
 				// Newly inserted types need not be in ChangedTypes. Their own inserted items
 				// belong to this apply too, including a child of a newly inserted typed block.
@@ -494,13 +462,13 @@ func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, items []int
 		}
 	}
 	if len(refusal.failures) == 0 {
-		return introduced, items, nil
+		return nil
 	}
 	ids := make([]crdt.ID, len(refusal.failures))
 	for index, failure := range refusal.failures {
 		ids[index] = failure.id
 	}
-	return 0, nil, &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
+	return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 }
 
 // arrivesDeleted reports whether item is deleted as the apply leaves it: such an item inserts
@@ -555,10 +523,8 @@ func sameAttributeValue(a, b any) bool {
 // checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
 // describes it for a refusal; the description is empty when the child is admitted. A child that
 // only a wider content rule parent's type declares admits is admitted where holds says the room
-// holds that rule's shape, or where this build creates it (pmdoc.AdmitsChildHolding), and since is
-// the read version of that shape where the room does not hold it, which the apply introduces;
-// since is 0 for every other child.
-func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds func(pmdoc.Element) bool) (inserted string, rule error, since int) {
+// holds that rule's shape, or where this build creates it (pmdoc.AdmitsChildHolding).
+func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds func(pmdoc.Element) bool) (string, error) {
 	var child string
 	switch node := item.Type.(type) {
 	case *crdt.YXmlElement:
@@ -566,24 +532,20 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds 
 	case *crdt.YXmlText:
 		child = "text"
 	default:
-		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type), 0
+		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
 	}
 	admission := pmdoc.AdmitsChildHolding(parent, child, holds)
 	if !admission.Admitted {
 		if admission.Shape != (pmdoc.Element{}) {
 			return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q holds child %q only as %s, which this Dispatch build reads but cannot create yet",
-				pmdoc.ErrSchema, parent, child, admission.Shape), 0
+				pmdoc.ErrSchema, parent, child, admission.Shape)
 		}
-		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child), 0
+		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
-		return fmt.Sprintf("child %q", child), err, 0
+		return fmt.Sprintf("child %q", child), err
 	}
-	if admission.Created {
-		versions, _ := admission.Shape.ContentVersions()
-		since = versions.Since
-	}
-	return "", nil, since
+	return "", nil
 }
 
 func checkInsertedText(parent string, depth int) error {
@@ -665,7 +627,7 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var facts scratchFacts
 	if tree, err := pmdoc.Read(fragment); err == nil {
-		_, facts = pmdoc.BlockFacts(tree)
+		facts = pmdoc.BlockFacts(tree)
 	}
 	var holds *heldSizes
 	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {

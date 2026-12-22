@@ -14,7 +14,7 @@ import { serverBlockSchema } from "./block-schema-fixture";
 
 /** The one place this package's suites read the corpus from: pmdoc's directory of the shapes a
  *  reader is shown and no writer stores, whose `content-versions-` files are the corpus. */
-export const CONTENT_SHAPES_CORPUS = new URL(
+const CONTENT_SHAPES_CORPUS = new URL(
   "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/",
   import.meta.url
 );

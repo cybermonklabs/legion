@@ -11,7 +11,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -1220,17 +1219,7 @@ func (s *Service) storeParked(room string, from *connectionState) error {
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		var err error
 		if next.guarded {
-			read, judged := s.judgeParkedPart(room, next.update)
-			if judged != nil {
-				if close := s.refuseParkedPart(room, next, judged); next.connection == from && from != nil {
-					refused = close
-				}
-				continue
-			}
-			_, err = s.persistence.AppendGuardedUpdate(withPartRead(ctx, read), room, next.update)
-			if err == nil {
-				s.recordStoredPart(room, next, read)
-			}
+			_, err = s.persistence.AppendGuardedUpdate(ctx, room, next.update)
 		} else {
 			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
 		}
@@ -1305,11 +1294,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
 		}
 		if len(logged.Guarded) > 0 {
-			var connection *connectionState
-			if apply := s.pageApplyOf(logged.Origin); apply != nil {
-				connection = apply.connection
-			}
-			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, connection: connection})
+			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true})
 		}
 		s.unlockState(room, state)
 	}
@@ -1322,7 +1307,6 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		resident:       instance.resident,
 		observed:       time.Now(),
-		landing:        s.takePartLanding(logged.Origin),
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		// The landing is an ordinary durable commit, which also holds what its drain of the

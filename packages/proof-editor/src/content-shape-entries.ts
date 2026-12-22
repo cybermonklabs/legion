@@ -122,7 +122,7 @@ export function followsContentRule(
  * undefined for every other node. `inBlock` answers by name whether a child is of the `block`
  * group. `children` is called only for a type that has a shape.
  */
-export function keptContentShape(
+function keptContentShape(
   blockSchema: BlockSchema,
   node: string,
   children: () => readonly string[],

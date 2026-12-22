@@ -23,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// listVersion is the read version of a list in a requirement, check, plan task or reading, and
+// the schema version a page of this release presents.
+const listVersion = 20
+
 // widenedShape is the content element of a block of typ whose children break its own rule and keep
 // block+, the wider rule the shipped manifest declares for a requirement, check, plan task and
 // reading, read from listVersion.
@@ -261,11 +265,11 @@ func factsFoldError(r *roomRendering) string {
 	for index, node := range nodes {
 		var wantShapes []pmdoc.Element
 		if byChild {
-			_, wantShapes = pmdoc.BlockFacts(whole.Node().Children[index])
+			wantShapes = pmdoc.BlockFacts(whole.Node().Children[index])
 		} else if element, ok := node.(*crdt.YXmlElement); ok {
 			if tree, err := pmdoc.ReadBlockUnsharedForTest(element); err == nil {
 				if _, err := pmdoc.ValidateReadDocument(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{tree}}); err == nil {
-					_, wantShapes = pmdoc.BlockFacts(tree)
+					wantShapes = pmdoc.BlockFacts(tree)
 				}
 			}
 		}

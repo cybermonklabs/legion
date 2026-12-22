@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -932,49 +931,6 @@ func TestAMoveAndAnAnchoredInsertReadTheWidenedRule(t *testing.T) {
 	})
 }
 
-// contentSincePath is the golden of ContentSince over the content-versions corpus, which
-// packages/proof-editor's holdsWidenedContent is held to: a JSON array of contentSinceRow, one for
-// each file of widenedCorpus, in the order of their names.
-var contentSincePath = filepath.Join(contentVersionsCorpus, "content-since.json")
-
-// contentSinceRow is one row of contentSincePath: a corpus file's name and ContentSince of the
-// document it holds.
-type contentSinceRow struct {
-	File         string `json:"file"`
-	ContentSince int    `json:"content_since"`
-}
-
-// ContentSince of each document of the content-versions corpus, the version its widened content
-// needs as each type's base content rule judges it, is the golden contentSincePath; -update writes
-// it, and the test fails where it differs from what this build computes.
-func TestTheContentSinceGoldenIsCurrent(t *testing.T) {
-	t.Parallel()
-	files := widenedCorpus(t)
-	rows := make([]contentSinceRow, 0, len(files))
-	for _, file := range files {
-		rows = append(rows, contentSinceRow{File: file.name, ContentSince: ContentSince(mustParse(t, file.markdown))})
-	}
-	slices.SortFunc(rows, func(a, b contentSinceRow) int { return strings.Compare(a.File, b.File) })
-	encoded, err := json.MarshalIndent(rows, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded = append(encoded, '\n')
-	if *updateGoldens {
-		if err := os.WriteFile(contentSincePath, encoded, 0o644); err != nil {
-			t.Fatalf("write %s: %v", contentSincePath, err)
-		}
-		return
-	}
-	committed, err := os.ReadFile(contentSincePath)
-	if err != nil {
-		t.Fatalf("read %s: %v", contentSincePath, err)
-	}
-	if !bytes.Equal(committed, encoded) {
-		t.Errorf("%s differs from what this build computes:\n%s\nrun `go test ./internal/dispatch/pmdoc/ -run '^%s$' -update`", contentSincePath, encoded, t.Name())
-	}
-}
-
 // ContentSince is the highest since among the content elements a document holds, and 0 where it
 // holds none: a paragraph-only requirement is no such element.
 func TestContentSinceIsTheHighestSinceOfAHeldShape(t *testing.T) {
@@ -990,39 +946,29 @@ func TestContentSinceIsTheHighestSinceOfAHeldShape(t *testing.T) {
 	}
 }
 
-// BlockFacts is one walk of one block: its DocumentSince and the content elements it holds, each
-// once. A paragraph-only requirement gives its type's since and no shape, a requirement holding a list
-// gives the entry's since and its element, a decision whose two readings hold lists gives the
-// reading's element once, and a block holding an attribute of a later version gives that version.
-func TestBlockFactsIsTheSinceAndShapesOfOneBlock(t *testing.T) {
+// BlockFacts is one walk of one block: the content elements it holds, each once. A paragraph-only
+// requirement gives no shape, a requirement holding a list gives its element, a decision whose two
+// readings hold lists gives the reading's element once, and a block holding an attribute of a later
+// version gives no shape.
+func TestBlockFactsIsTheShapesOfOneBlock(t *testing.T) {
 	t.Parallel()
-	requirement, declared := Element{Kind: TypedBlockElement, Name: "requirement"}.Versions()
-	if !declared {
-		t.Fatal("the manifest declares no requirement")
-	}
-	size, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}.Versions()
-	if !declared {
-		t.Fatal("the manifest declares no plan_task size")
-	}
 	reading := mustParse(t, "::::decision{#d}\nThe call.\n\n:::reading{#a}\n- one\n:::\n\n:::reading{#b}\n- two\n:::\n::::\n")
 	for _, row := range []struct {
 		name   string
 		block  *Node
-		since  int
 		shapes []Element
 	}{
-		{"a paragraph-only requirement", mustParse(t, ":::requirement{#r}\nThe rule.\n:::\n").Children[0], requirement.Since, nil},
-		{"a requirement holding a list", mustParse(t, ":::requirement{#r}\n- one\n:::\n").Children[0], widenedContentSince, []Element{widenedElement("requirement")}},
-		{"a decision whose readings hold lists", reading.Children[0], widenedContentSince, []Element{widenedElement("reading")}},
-		{"a plan task holding a size", mustParse(t, ":::plan_task{#t size=\"90\"}\nDo it.\n:::\n").Children[0], size.Since, nil},
+		{"a paragraph-only requirement", mustParse(t, ":::requirement{#r}\nThe rule.\n:::\n").Children[0], nil},
+		{"a requirement holding a list", mustParse(t, ":::requirement{#r}\n- one\n:::\n").Children[0], []Element{widenedElement("requirement")}},
+		{"a decision whose readings hold lists", reading.Children[0], []Element{widenedElement("reading")}},
+		{"a plan task holding a size", mustParse(t, ":::plan_task{#t size=\"90\"}\nDo it.\n:::\n").Children[0], nil},
 	} {
-		since, shapes := BlockFacts(row.block)
-		if since != row.since || !slices.Equal(shapes, row.shapes) {
-			t.Errorf("BlockFacts(%s) = %d, %v; want %d, %v", row.name, since, shapes, row.since, row.shapes)
+		if shapes := BlockFacts(row.block); !slices.Equal(shapes, row.shapes) {
+			t.Errorf("BlockFacts(%s) = %v; want %v", row.name, shapes, row.shapes)
 		}
 	}
-	if since, shapes := BlockFacts(nil); since != 0 || shapes != nil {
-		t.Errorf("BlockFacts(nil) = %d, %v; want 0 and no shape", since, shapes)
+	if shapes := BlockFacts(nil); shapes != nil {
+		t.Errorf("BlockFacts(nil) = %v; want no shape", shapes)
 	}
 }
 

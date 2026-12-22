@@ -2,7 +2,8 @@
  *  edits made against a history the document was rebuilt from, edits saved before a delete the
  *  document has had since, and edits of a document a database holds marked deleted; each kept
  *  stored, never sent, and listed with its text from the document's page, the Inbox and a fresh
- *  tab; and a row shown to the login that typed it whatever the read of its document answers */
+ *  tab; a row shown to the login that typed it whatever the read of its document answers; and a
+ *  row the previous release's page left in its own database, which this page sends */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import {
@@ -28,6 +29,7 @@ import {
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
+  seedPreviousReleaseRows,
   seedRows,
   storedRows,
   typedOffline,
@@ -485,6 +487,42 @@ test("the edits kept of a removed document show on it alone, and not on a new do
     // The removed document's own panel shows them.
     const panel = await openKeptEditsFromInbox(fresh, document.id);
     await expect(keptEditEntry(panel, kept)).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// The previous release's page keeps its unsent edits in `dispatch-pending-edits`, in the form this
+// tree's pages write to `dispatch-pending-rows`, and this tree's page reads that database too: a
+// row a page of that release left there before the roll forward is restored, sent and stored, and
+// leaves the browser once the server has taken it.
+// SLOW(>=2s): a tab typing offline, its rows moved to the previous release's database, and a page
+// restoring and sending them.
+test("a row the previous release's page left in dispatch-pending-edits is sent and stored", async ({
+  browser,
+}) => {
+  const document = await savedEditDocument("Previous release notes");
+  const typed = "Typed on the previous release.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const { page, rows } = await typedOffline(alice, document, typed);
+    await deleteRows(page, rows);
+    await seedPreviousReleaseRows(page, rows);
+    await page.close();
+
+    const sending = await alice.newPage();
+    await sending.goto(document.path);
+    await expect(connectedDot(sending)).toHaveText("connected");
+    await expect
+      .poll(async () => (await getArtifactText(document.id)).markdown, {
+        message: "the page sends the previous release's rows",
+      })
+      .toContain(typed);
+    await expect
+      .poll(async () => (await storedRows(sending, document.id)).length, {
+        message: "the sent rows leave the browser's stores",
+      })
+      .toBe(0);
   } finally {
     await alice.close();
   }

@@ -115,9 +115,8 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 // not, where the document already holds that shape or this build creates it, and never otherwise.
 // The manifest is the shipped one with the four entries' creatable_since null (widenedEntries), so
 // whether this build creates the shape is the subtest's to decide. The answer names that shape for
-// each such child, admitted or refused, and says the child brings it (Created) only where this
-// build's creating it admits the child and the document does not hold it. A child the type's own
-// rule admits is admitted as AdmitsChild admits it, by no shape and without asking holds.
+// each such child, admitted or refused. A child the type's own rule admits is admitted as
+// AdmitsChild admits it, by no shape and without asking holds.
 //
 //nolint:paralleltest // it installs a manifest of its own, and a subtest makes this process create what its manifest stages (CreateStagedForTest), each the whole process's.
 func TestAdmitsChildHolding(t *testing.T) {
@@ -163,7 +162,7 @@ func TestAdmitsChildHolding(t *testing.T) {
 			t.Run("created", func(t *testing.T) {
 				restore := CreateStagedForTest()
 				defer restore()
-				if got, want := AdmitsChildHolding(typ, "bullet_list", func(Element) bool { return false }), (ChildAdmission{Admitted: true, Shape: shape, Created: true}); got != want {
+				if got, want := AdmitsChildHolding(typ, "bullet_list", func(Element) bool { return false }), (ChildAdmission{Admitted: true, Shape: shape}); got != want {
 					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") where this process creates the shape and the document holds none = %+v, want %+v", typ, got, want)
 				}
 				if got, want := AdmitsChildHolding(typ, "bullet_list", func(e Element) bool { return e == shape }), (ChildAdmission{Admitted: true, Shape: shape}); got != want {

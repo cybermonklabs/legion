@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuerecords"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // issueRecords is `envoy-dispatch issue-records`: the records of the issues of the projects

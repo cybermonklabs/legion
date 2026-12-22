@@ -450,10 +450,6 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger *slog.Logger
-	// DeclarationLog is where a Legion daemon's request writes the line of a change of its
-	// declared contract (creationhold.Record), which a reader parses as a JSON object by its schema
-	// field; nil writes it with the server's other lines (log).
-	DeclarationLog *slog.Logger
 }
 
 // defaultStreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
@@ -663,8 +659,6 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
-	// DeclarationLog is where a daemon's declaration line goes; see Deps.DeclarationLog.
-	DeclarationLog *slog.Logger
 	// QuestionMapETagKeys are the derived AES-256 keys for question-map ETags; see Deps.QuestionMapETagKeys.
 	QuestionMapETagKeys [][]byte
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
@@ -813,7 +807,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
-		DeclarationLog:           input.DeclarationLog,
 		QuestionMapETagKeys:      input.QuestionMapETagKeys,
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
@@ -1391,10 +1384,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext). A Legion daemon's own request records the
-	// contract it declares once its broker token is decided (recordDaemonDeclaration), on every
-	// route of the table, whatever the route then answers.
-	handler = s.decideServiceToken(s.decideBrokerToken(s.recordDaemonDeclaration(routeContext(handler))))
+	// GitHub tagged as the API's (routeContext).
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}

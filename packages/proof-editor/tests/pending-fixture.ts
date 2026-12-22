@@ -6,7 +6,6 @@
  * test setup there).
  */
 
-import type { BlockSchema } from "@legion/contracts";
 import * as Y from "yjs";
 
 import {
@@ -132,14 +131,12 @@ export interface Scripted {
 
 /**
  * A `startPendingSync` over a fresh document and its store. `wrapStore` stands in for the store
- * with one that changes how it behaves, given the real store of the document's client, and
- * `blockSchema` is the manifest of the editor the sync serves.
+ * with one that changes how it behaves, given the real store of the document's client.
  */
 export async function scripted(
   artifact = artifactId(),
   seed?: Uint8Array,
-  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store,
-  blockSchema?: BlockSchema
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
 ): Promise<Scripted> {
   const doc = new Y.Doc();
   if (seed !== undefined) {
@@ -150,7 +147,6 @@ export async function scripted(
   const states: PendingState[] = [];
   const sync = startPendingSync({
     artifactId: artifact,
-    blockSchema,
     doc,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,

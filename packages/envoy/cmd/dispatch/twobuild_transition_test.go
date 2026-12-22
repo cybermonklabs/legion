@@ -45,8 +45,8 @@ const readOnlyEditSettle = 4 * time.Second
 
 // admissionRecheck is how long a writable socket is held open while the previous build is live
 // before the row asks whether it is still open: a live window, which is how often each process
-// checks its sockets again and closes each writable one the fleet no longer admits and each one
-// whose word on creation changed (docs.Service.RunSchemaAdmission), and the slack above.
+// checks its writable sockets against the fleet again and closes each one the fleet no longer
+// admits (docs.Service.RunSchemaAdmission), and the slack above.
 func admissionRecheck() time.Duration {
 	return processes.LiveWindow + fleetDepartureSlack
 }
@@ -217,8 +217,8 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	this := builds.documentSides(t)[1]
-	// The numbers this build's process registers, which a fleet of this build alone reads. They are
-	// not its page's: the page presents the previous release's creatable version.
+	// The numbers this build's process registers, which a fleet of this build alone reads. They need
+	// not be its page's: blockManifest.creatable reads no wider content rule (content_versions).
 	registered := fleetNumbers{minVersion: pmdoc.SchemaVersion(), maxCreatable: pmdoc.SchemaCreatable()}
 
 	fleet := builds.fleet(t)

@@ -121,8 +121,7 @@ type roomRendering struct {
 	// count that reaches zero is deleted, so it is a fold over blocks. The note keeps it under the
 	// document's write lock (countTouched, rebuildFacts), and the load first (keepRendering).
 	// factsUnknown is set by a note that panicked; while it is set the room holds no shape
-	// (holdsShape), its content since is this build's version (contentSince), and each commit
-	// renders whole, which counts them again.
+	// (holdsShape), and each commit renders whole, which counts them again.
 	shapeCounts  map[pmdoc.Element]int32
 	factsUnknown bool
 

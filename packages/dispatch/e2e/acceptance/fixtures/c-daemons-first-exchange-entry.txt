@@ -1,9 +1,0 @@
-# One entry of the secrets broker's BROKER_EXCHANGE_ACCOUNTS, a Legion daemon's own account, as the
-# broker's Deployment named it on 2026-12-21, every private name replaced by a placeholder: the
-# daemon's namespace and ServiceAccount, its project (D1), the person and the issuer's name. The entry
-# is `<service account>=<project>=<person>=<session>=<issuer names>`: it fixes the session
-# legion-daemon:<project> for the daemon's own project, so the token it mints holds `legion-status`.
-# Captured with:
-#   kubectl get deployment -n <broker namespace> <broker deployment> -o json | jq -r '.spec.template.spec.containers[].env[]
-#     | select(.name == "BROKER_EXCHANGE_ACCOUNTS") | .value' | tr -s ' \n' '\n\n' | grep '=legion-daemon:<project>='
-system:serviceaccount:example-daemons:example-d1-daemon=D1=a-person@example.com=legion-daemon:D1=example-issuer

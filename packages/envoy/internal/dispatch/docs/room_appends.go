@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,10 +80,7 @@ type BrowserUpdate struct {
 	Credit         *UpdateCredit
 	Observed       time.Time
 	guarded        []guardedRange
-	// guardedRead is the read of the creation hold that judged a guarded part, which its markers
-	// carry; nil where none did.
-	guardedRead *creationhold.Hold
-	landed      []guardedRange
+	landed         []guardedRange
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory

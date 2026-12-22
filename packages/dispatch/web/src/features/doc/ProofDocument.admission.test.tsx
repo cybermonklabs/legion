@@ -39,7 +39,7 @@ import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
-import { compiledBlockSchema, presentedSchemaCreatable } from "./schema";
+import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -60,13 +60,13 @@ const UNLOADABLE_REFUSAL =
 
 /** How many rows the browser holds of `artifactId`, in either form, whatever their state. */
 async function storedRowCount(artifactId: string): Promise<number> {
-  return (await readKeptRows(artifactId, "alice")).rows.length;
+  return (await readKeptRows(artifactId, "alice")).length;
 }
 
 /** Discards every row of `artifactId`: the process keeps one IndexedDB, where a rerun of this
  *  file would count a row again. */
 async function discardAll(artifactId: string): Promise<void> {
-  await discardPendingEdits((await readKeptRows(artifactId, "alice")).rows.map((row) => row.key));
+  await discardPendingEdits((await readKeptRows(artifactId, "alice")).map((row) => row.key));
 }
 
 /** Saves, as client `client` of an earlier page load at count `deleteCount` of the document's
@@ -111,11 +111,7 @@ beforeEach(() => {
 test("ProofDocument repairs a document outside the schema by an upload under its own name", async () => {
   const user = userEvent.setup();
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, {
-      code: "DOC_SCHEMA",
-      error: SCHEMA_REFUSAL,
-      schema_version: compiledBlockSchema.version,
-    })
+    new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
   );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
     artifact,
@@ -1302,11 +1298,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
 // because a reader beside a list of questions has not come to mend a document. Each blocked
 // admission is reported to the host instead, which shows the question's own card in its place.
 test("a pane draws neither prompt for a blocked admission and reports it to its host", async () => {
-  const repair = new ApiError(409, {
-    code: "DOC_SCHEMA",
-    error: SCHEMA_REFUSAL,
-    schema_version: compiledBlockSchema.version,
-  });
+  const repair = new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL });
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(repair);
   const reported: string[] = [];
   const schema = renderProofDocument({
@@ -1735,8 +1727,8 @@ test("ProofDocument names a reload again for a schema's admission when a close a
 
 // During a release the process that answers the page can be of the other build, and its schema
 // route names that build's manifest, not the one this page's editor builds. So the page presents
-// the manifest it was built with: its version, and the previous release's creatable version
-// (`presentedSchemaCreatable`), and it asks no server for a schema.
+// the manifest it was built with: its version, and the highest version that reads every element
+// it creates (`compiledSchemaCreatable`), and it asks no server for a schema.
 test("ProofDocument connects with the schema it was built with and reads none from the server", async () => {
   const realFetch = globalThis.fetch;
   const schemaReads: string[] = [];
@@ -1752,9 +1744,8 @@ test("ProofDocument connects with the schema it was built with and reads none fr
 
   try {
     await waitFor(() => expect(connections).toHaveLength(1));
-    expect(callbacks[0]?.blockSchema).toBe(compiledBlockSchema);
-    expect(callbacks[0]?.blockSchema.version).toBe(manifest.version);
-    expect(callbacks[0]?.schemaCreatable).toBe(presentedSchemaCreatable);
+    expect(callbacks[0]?.schemaVersion).toBe(manifest.version);
+    expect(callbacks[0]?.schemaCreatable).toBe(compiledSchemaCreatable);
     expect(schemaReads).toEqual([]);
   } finally {
     view.unmount();

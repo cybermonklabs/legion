@@ -110,23 +110,19 @@ func ContentCreatable(e Element) bool {
 	return declared && !manifest.uncreatable[e]
 }
 
-// BlockFacts is DocumentSince of n, one block, and the content elements it holds (ContentElement),
-// each once, in document order, read in one walk of it; 0 and none for a nil n.
-func BlockFacts(n *Node) (since int, shapes []Element) {
+// BlockFacts is the content elements n, one block, holds (ContentElement), each once, in document
+// order, read in one walk of it; none for a nil n.
+func BlockFacts(n *Node) (shapes []Element) {
 	if n == nil {
-		return 0, nil
+		return nil
 	}
-	manifest := active.Load()
-	manifest.eachElement([]*Node{n}, func(element Element) bool {
-		if held, declared := manifest.sinceOf(element); declared {
-			since = max(since, held)
-		}
+	active.Load().eachElement([]*Node{n}, func(element Element) bool {
 		if element.Kind == ContentElement && !slices.Contains(shapes, element) {
 			shapes = append(shapes, element)
 		}
 		return true
 	})
-	return since, shapes
+	return shapes
 }
 
 // ContentSince is the highest since among the content elements doc holds (ContentElement), read in

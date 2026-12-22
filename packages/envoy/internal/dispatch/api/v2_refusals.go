@@ -143,10 +143,9 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // documentContentRefusals are the refusals of markdown a write puts into a document through the
 // document service (an upload, an accepted suggestion), after more, the route's own: those of the
-// markdown (markdownWriteRefusals), and the creation hold's of the document's first widened
-// content (creationHeldRefusal).
+// markdown (markdownWriteRefusals).
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(markdownWriteRefusals(append(more, creationHeldRefusal)...)...)
+	return documentRefusals(markdownWriteRefusals(more...)...)
 }
 
 // anchorRefusals are the refusals of the anchor a comment or an ask writes on a document
@@ -167,8 +166,7 @@ func anchorRefusalAnswers() []routeAnswer {
 
 // uploadPreconditionRefusalAnswers are the refusal bodies richer than {code, error} of an upload:
 // 409 PRECONDITION_FAILED for a stale document or file token, naming the current version
-// (uploadPreconditionBody, fileUploadPreconditionBody), and 409 CREATION_HELD naming the creation
-// hold its first widened content met (writeCreationHeld).
+// (uploadPreconditionBody, fileUploadPreconditionBody).
 func uploadPreconditionRefusalAnswers() []routeAnswer {
-	return []routeAnswer{{Status: http.StatusConflict, Body: editPreconditionError{}}, creationHeldRefusalAnswer}
+	return []routeAnswer{{Status: http.StatusConflict, Body: editPreconditionError{}}}
 }

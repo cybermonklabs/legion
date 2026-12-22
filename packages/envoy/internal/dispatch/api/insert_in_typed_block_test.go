@@ -73,7 +73,7 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 			requirement:  "The read succeeds.",
 		},
 		{
-			name:     "a heading in a requirement, whose widened rule holds it where the creation hold allows",
+			name:     "a heading in a requirement, whose widened rule holds it",
 			anchor:   "The read succeeds.",
 			markdown: "## Latency",
 			holds:    ":::requirement{#r1}\nThe read succeeds.\n\n## Latency\n:::\n",
@@ -334,10 +334,9 @@ func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T)
 }
 
 // A heading moved inside a requirement, anchored on its paragraph by its block or by a quote of
-// it, lands there, after or before that paragraph: the requirement's widened rule holds any block,
-// and the creation hold allows its first widened content (no live process reads below this
-// release, and legion_settings names no daemon). The refusal a build that creates no widened
-// content makes of it is docs' TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold.
+// it, lands there, after or before that paragraph: the requirement's widened rule holds any block.
+// The refusal a build that creates no widened content makes of it is docs'
+// TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold.
 func TestAMovedHeadingLandsInsideTheRequirementItsAnchorNames(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

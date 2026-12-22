@@ -148,14 +148,7 @@ interface ManagedProcess {
 
 /** Keeps start's reuse check and restore's default-options check on the same fields. */
 function sameOverrides(a: StartProcessOptions, b: StartProcessOptions): boolean {
-  return (
-    a.webDist === b.webDist &&
-    a.binary === b.binary &&
-    a.settleDelayMs === b.settleDelayMs &&
-    (a.createStaged === true) === (b.createStaged === true) &&
-    a.declarationPeriod === b.declarationPeriod &&
-    a.processHeartbeat === b.processHeartbeat
-  );
+  return a.webDist === b.webDist && a.binary === b.binary && a.settleDelayMs === b.settleDelayMs;
 }
 
 /** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and Dispatch
@@ -422,8 +415,7 @@ function createProcessControl(
   ): Promise<void> => {
     const state = managed[target];
     const overrides = startOptions ?? {};
-    const { webDist, binary, settleDelayMs, createStaged, declarationPeriod, processHeartbeat } =
-      overrides;
+    const { webDist, binary, settleDelayMs } = overrides;
     if (isAlive(target)) {
       if (sameOverrides(state.overrides, overrides)) {
         await notifyProxy("started", target);
@@ -432,21 +424,13 @@ function createProcessControl(
       await stopUnlocked(target);
     }
     // run-server.sh reads these overrides before it unsets every DISPATCH_* variable, then runs
-    // the selected binary on the selected web dist, settle delay, staged creation, declaration
-    // period and heartbeat. A whole number of milliseconds with `ms` is a Go duration, as
-    // DISPATCH_TEST_SETTLE_DELAY requires.
+    // the selected binary on the selected web dist and settle delay. A whole number of
+    // milliseconds with `ms` is a Go duration, as DISPATCH_TEST_SETTLE_DELAY requires.
     const startEnv: NodeJS.ProcessEnv = {
       ...state.baseEnv,
       ...(webDist === undefined ? {} : { DISPATCH_E2E_SERVER_WEB_DIST: webDist }),
       ...(binary === undefined ? {} : { DISPATCH_E2E_SERVER_BIN: binary }),
       ...(settleDelayMs === undefined ? {} : { DISPATCH_TEST_SETTLE_DELAY: `${settleDelayMs}ms` }),
-      ...(createStaged === true ? { DISPATCH_TEST_CREATE_STAGED: "1" } : {}),
-      ...(declarationPeriod === undefined
-        ? {}
-        : { DISPATCH_TEST_DECLARATION_PERIOD: declarationPeriod }),
-      ...(processHeartbeat === undefined
-        ? {}
-        : { DISPATCH_TEST_PROCESS_HEARTBEAT: processHeartbeat }),
     };
     const running = supervisor.startPiped(
       state.listener.name,

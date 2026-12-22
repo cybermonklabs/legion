@@ -30,7 +30,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { loadDocumentTransport } from "./connection";
 import { createEditor } from "./editor";
 import { createPendingWaiter } from "./pending-waiter";
-import { compiledBlockSchema, presentedSchemaCreatable } from "./schema";
+import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -89,7 +89,7 @@ test("a connection presents its schema version and creatable version, and its ve
       onSynced() {},
       onUpdateRefused() {},
       schemaCreatable: 1,
-      blockSchema: { types: [], version: 2 },
+      schemaVersion: 2,
       writer: { document: undefined, login: "alice" },
     });
     await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
@@ -142,8 +142,8 @@ async function admitted(
       synced = true;
     },
     onUpdateRefused() {},
-    schemaCreatable: presentedSchemaCreatable,
-    blockSchema: compiledBlockSchema,
+    schemaCreatable: compiledSchemaCreatable,
+    schemaVersion: compiledBlockSchema.version,
     writer: { document: undefined, login: "alice" },
   });
   await waitFor(() => expect(OpenSocket.opened[0]?.sent.length).toBeGreaterThan(0));

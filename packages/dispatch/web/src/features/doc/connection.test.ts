@@ -1,25 +1,14 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
-  DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
-  DOCUMENT_SCHEMA_CLOSE_CODE,
-} from "@legion/contracts/dispatch-api-constants";
-import {
-  type CreationHoldShown,
-  DOCUMENT_CREATION_MESSAGE_PREFIX,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
-  DOCUMENT_SCHEMA_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import {
-  discardPendingEdits,
-  listKeptDocuments,
-  newFormKey,
-  readKeptRows,
-} from "@legion/proof-editor/pending-store";
+import { newFormKey } from "@legion/proof-editor/pending-store";
 import {
   appendParagraph,
   artifactId,
@@ -48,34 +37,26 @@ import {
   typeParagraph,
   Y,
 } from "@legion/proof-editor/testing";
-import * as transport from "@legion/proof-editor/transport";
-import {
-  type DocumentConnection,
-  HELD_BY_THE_ROLL,
-  type PendingKey,
-  type PendingState,
-  type RefusalOutcome,
+import type {
+  DocumentConnection,
+  PendingKey,
+  PendingState,
+  RefusalOutcome,
 } from "@legion/proof-editor/transport";
+import * as transport from "@legion/proof-editor/transport";
 import { settled } from "@legion/test-fixtures/wait";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { readerManifest } from "../../__tests__/content-shapes";
-import {
-  requirementChildren,
-  serverWithRequirement,
-  typeInRequirement,
-} from "../../__tests__/creation-hold";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
-import { reconnectDelayMs } from "../../api/live-socket";
+import { fixture } from "../../__tests__/pmdoc-fixtures";
 import type { BlockSchema } from "../../api/types";
-import { KEPT_HEADINGS, keptGroups } from "../kept-edits/kept-rows";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
-import { CreationHoldLine } from "./CreationHoldLine";
 import {
   type ConnectionState,
   colorForLogin,
@@ -85,9 +66,7 @@ import {
   type ShownPending,
   wsUrl,
 } from "./connection";
-import { creationHoldLine } from "./creation-hold-line";
-import { creationHoldWords, heldEditWords } from "./creation-hold-words";
-import { createEditor, type EditorHandle } from "./editor";
+import { createEditor } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -96,13 +75,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// The browser's store is one for the test process, and another file's rows list every document
-// that holds rows: each row here discards the rows it leaves, of the login it writes as or none.
-afterEach(async () => {
-  await closeStores();
-  const { documents } = await listKeptDocuments("alice");
-  await discardPendingEdits(documents.flatMap((document) => document.rows.map((row) => row.key)));
-});
+afterEach(closeStores);
 
 test("wsUrl builds an encoded same-origin document websocket URL", () => {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -246,16 +219,14 @@ interface ProviderHarness {
  * destroys the connection and puts the browser's WebSocket and `Math.random` back. Each socket
  * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise, so the
  * reconnect after a dropped socket opens at once. `deleteCount` is the count of deletes the read
- * that opened the connection answered, and `blockSchema` the manifest of the editor the
- * connection serves.
+ * that opened the connection answered.
  */
 async function withProvider(
   artifact: string,
   body: (harness: ProviderHarness) => Promise<void>,
   share = 0,
   socketClass: typeof OpenSocket = OpenSocket,
-  deleteCount: number | undefined = undefined,
-  blockSchema: BlockSchema = { types: [], version: 1 }
+  deleteCount: number | undefined = undefined
 ): Promise<void> {
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = socketClass as unknown as typeof WebSocket;
@@ -293,7 +264,7 @@ async function withProvider(
       },
       onUpdateRefused: (dropped) => refused.push(dropped),
       schemaCreatable: 1,
-      blockSchema,
+      schemaVersion: 1,
       writer: { document: undefined, login: "alice" },
     });
     await body({
@@ -344,28 +315,20 @@ function syncPayloads(socket: OpenSocket, name: string, step: number): Uint8Arra
  * answer to the server's SyncStep1 with a SyncStatus: a writable admission applies it to `server`
  * and answers 1; a read-only one applies nothing and answers 1 only when `server` already holds
  * every struct in it. `beforeAuthentication` runs once the awareness has arrived, before the
- * socket is authenticated: the span in which the admission is not known yet. A process of this
- * release sends `word`, its creation word, right after Authenticated; one of the previous release,
- * as where `word` is absent, sends none.
+ * socket is authenticated: the span in which the admission is not known yet.
  */
 function serveInYgoOrder(
   socket: OpenSocket,
   server: Y.Doc,
   scope: "readonly" | "read-write",
   name: string,
-  beforeAuthentication: () => void = () => {},
-  word?: CreationHoldShown
+  beforeAuthentication: () => void = () => {}
 ): void {
   socket.receive(syncStep1Frame(Y.encodeStateVector(server), name));
   socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), name));
   socket.receive(awarenessFrame(name));
   beforeAuthentication();
   socket.receive(authenticatedFrame(scope, name));
-  if (word !== undefined) {
-    socket.receive(
-      statelessFrame(`${DOCUMENT_CREATION_MESSAGE_PREFIX}${JSON.stringify(word)}`, name)
-    );
-  }
   socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), name));
   const answer = syncPayloads(socket, name, 1).at(-1);
   if (answer === undefined) {
@@ -1596,6 +1559,14 @@ test("a page that restores another tab's refused row sends it once, parks it at 
 // inside a requirement makes the requirement such an element, so the editor deletes the whole
 // requirement, the person's text among it.
 
+/** The corpus document holding a requirement (`editor-frames-requirement`), as stored. */
+function serverWithRequirement(): Y.Doc {
+  const server = new Y.Doc();
+  const { yjs_update_v1_b64: stored } = fixture("editor-frames-requirement");
+  Y.applyUpdate(server, Uint8Array.from(Buffer.from(stored, "base64")));
+  return server;
+}
+
 /** The requirement of a `serverWithRequirement` document. */
 function requirementIn(doc: Y.Doc): Y.XmlElement {
   const requirement = doc
@@ -1806,7 +1777,7 @@ test("a second tab on the document receives nothing of an update the server refu
       onUpdateRefused() {},
       writer: { document: undefined, login: undefined },
       schemaCreatable: 1,
-      blockSchema: { types: [], version: 1 },
+      schemaVersion: 1,
     });
     try {
       const second = await socket(1);

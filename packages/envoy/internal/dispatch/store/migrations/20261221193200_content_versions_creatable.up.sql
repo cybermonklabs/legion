@@ -5,11 +5,10 @@
 -- This moves the `creatable_since` of each of the four types' `content_versions` entry from null
 -- to 20: `"content_versions": {"block+": {"since": 20, "creatable_since": 20}}`. A build at
 -- version 20 then creates the shape, a block of the four types holding a list or any block a
--- decision holds, where the creation hold allows a document's first one; a null keeps it created by
--- no build at any version. It changes nothing else: each type keeps `paragraph+` as its content
--- rule, its own `since` and `creatable_since`, and the version 20 that
--- 20261221190000_graph_supertags_content_versions set on every block type, and no other type or
--- attribute node moves.
+-- decision holds; a null keeps it created by no build at any version. It changes nothing else:
+-- each type keeps `paragraph+` as its content rule, its own `since` and `creatable_since`, and the
+-- version 20 that 20261221190000_graph_supertags_content_versions set on every block type, and no
+-- other type or attribute node moves.
 --
 -- A type is a node of the store, and the server installs the schema it builds from those nodes,
 -- not the file, so the change reaches a store only as a migration, in the release of the binary
@@ -35,12 +34,11 @@
 -- Rolling deploy. A build of version 12 to 19 reads a store above its own version with the read
 -- that skips a key its build does not declare (schemanodes' schemaReadOptions), so it skips
 -- `content_versions` whatever its `creatable_since`, and keeps the four types at `paragraph+`: it
--- reads a document that holds the shape as a document outside its schema, and the storage guard
--- (20261221193000) refuses its writes to a document whose read floor is above its version. A
--- process of this release that installed the store between the commit of 20261221190000 and this
--- one's reads the shape and creates none until this commit announces the move. The way back is the
--- image alone, and the store keeps the entries created from 20: the build before reads them as
--- above, and a later return to this release finds the migration recorded and runs nothing.
+-- reads a document that holds the shape as a document outside its schema. A process of this
+-- release that installed the store between the commit of 20261221190000 and this one's reads the
+-- shape and creates none until this commit announces the move. The way back is the image alone,
+-- and the store keeps the entries created from 20: the build before reads them as above, and a
+-- later return to this release finds the migration recorded and runs nothing.
 --
 -- It runs once, as the runner applies every file, in one transaction under the runner's lock and
 -- statement timeouts, and the triggers of 20261109051232 announce the change at its commit, so every

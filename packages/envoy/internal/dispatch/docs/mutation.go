@@ -23,7 +23,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -507,20 +506,6 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}}, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, opts.refuse)
 	if err != nil {
 		return err
-	}
-	// A write that raises the document's content since introduces a content shape, whose read
-	// floor its record raises (recordLiveOperation); one over a tree outside the schema introduces
-	// every shape it leaves. One that gives a document holding none its first widened content
-	// reads the creation hold in its transaction first, so a write the hold refuses leaves no floor.
-	introduced, held := pmdoc.ContentSince(tree.Node()), pmdoc.ContentSince(before.Node())
-	if introduced > 0 && held == 0 {
-		hold, readErr := creationhold.ReadFailing(ctx, op.tx, pmdoc.SchemaVersion(), s.clock.Now(), s.creationHoldFailAt())
-		if err := s.judgeFirstWidenedContent(ctx, op.tx, artifactID, "server write", hold, readErr); err != nil {
-			return err
-		}
-	}
-	if introduced > held {
-		op.floor = introduced
 	}
 	// The tree before the write has served every use it has, so it is let go before the record's
 	// decode check (LEGION-504).
@@ -1073,14 +1058,6 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 		return Stored{}, err
-	}
-	// A new document holds nothing before its seed, so a seed holding widened content gives it its
-	// first, which the creation hold judges in the creation transaction before anything is stored.
-	if pmdoc.ContentSince(seeded.tree) > 0 {
-		hold, readErr := creationhold.ReadFailing(ctx, tx, pmdoc.SchemaVersion(), s.clock.Now(), s.creationHoldFailAt())
-		if err := s.judgeFirstWidenedContent(ctx, tx, artifactID, "new document seed", hold, readErr); err != nil {
-			return Stored{}, err
-		}
 	}
 	update, err := encodeDocumentTree(seeded.tree)
 	if err != nil {

@@ -5,8 +5,7 @@
  *  person leaves it.
  *
  *  @stack real one Dispatch process over one Postgres, whose store creates the list-bearing shape
- *  as this build ships it, with no live process of an earlier release and no named Legion daemon
- *  to hold a document's first list, and every route and page that reads the seeded blocks */
+ *  as this build ships it, and every route and page that reads the seeded blocks */
 import {
   createIssue,
   createIssueArtifact,

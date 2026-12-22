@@ -67,7 +67,6 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
-		LandingLog:  daemonsFirstLines,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
@@ -174,7 +173,6 @@ func (startup *startupState) configureRuntime() {
 		AssetStore:     dashboard.NewStore(database.Pool),
 		DashboardEntry: dashboardBuild.Entry,
 		BuildCommit:    buildCommit,
-		DeclarationLog: daemonsFirstLines,
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,

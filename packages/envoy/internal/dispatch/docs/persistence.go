@@ -163,11 +163,8 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 		if err != nil {
 			return err
 		}
-		if sink, deferred := ctx.Value(guardedLoadKey{}).(*guardedLoadSink); deferred {
-			sink.guarded = guarded
-			if cuts != nil {
-				sink.markers = cuts.markers
-			}
+		if sink, deferred := ctx.Value(guardedLoadKey{}).(*[]byte); deferred {
+			*sink = guarded
 			return nil
 		}
 		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)

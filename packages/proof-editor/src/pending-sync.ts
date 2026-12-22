@@ -1,14 +1,10 @@
 import { MessageType } from "@hocuspocus/provider";
-import type { BlockSchema } from "@legion/contracts";
-import type { CreationHoldShown } from "@legion/contracts/dispatch-api-limits";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeUint8Array, writeVarUint8Array } from "lib0/encoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import { contentShapes, keptContentShape } from "./content-shape-entries";
-import { HELD_BY_THE_ROLL } from "./creation-hold";
 import {
   keepInMemory,
   keepRecoveryInMemory,
@@ -50,17 +46,13 @@ export interface PendingState {
  * in memory included, so the host knows a fresh admission will not meet the same refusal again.
  * Where the store's transaction failed or the store could not be read, the refused rows the store
  * still holds are kept in memory as rows that park, and the next writable admission in this tab
- * parks their stored copies and does not send them. `held` is what held creation where the refusal
- * was the creation hold's: the hold the refusal message names, or the roll where a refused edit on
- * a socket admitted with no creation word gave the document its first widened content
- * (`RefusalSeen.noWord`); absent for any other refusal, so the host gives it its own words.
+ * parks their stored copies and does not send them.
  */
 export interface RefusalOutcome {
   changed: boolean;
   dropped: number;
   kept: number;
   keptInTab: number;
-  held?: CreationHoldShown;
 }
 
 /** What `refused` answers when it dropped nothing and the store did not change. */
@@ -113,8 +105,11 @@ export interface PendingSync {
    * edit that was unanswered when it was made has been answered.
    */
   mayCollect(): boolean;
-  /** Takes the current socket's refusal message (`RefusalSeen`). */
-  refusalSeen(refusal: RefusalSeen | undefined): void;
+  /**
+   * Takes the current socket's refusal message: for each Yjs client it names, the smallest clock
+   * of the update the server refused.
+   */
+  refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
   /**
    * Handles the server's close of the current socket for a refused update. From the call on, no
    * local update is recorded. With a refusal message on this socket, it marks the stored rows that
@@ -122,12 +117,9 @@ export interface PendingSync {
    * memory, and stores in the same transaction a recovery row: this document without that
    * content, so the next admission keeps what the other rows build on. It keeps such an edit whose
    * write the store refused as a row that parks in this tab's memory, whether or not that
-   * transaction commits. Each row it keeps names, as `held`, what holds creation where the
-   * refusal is the creation hold's: the hold the message names, or, on a socket admitted with no
-   * creation word (`RefusalSeen.noWord`), the roll for a row that gives the document its first
-   * widened content. It settles once that transaction has settled, with how many of the person's
-   * edits the document lost, how many of them are kept, and whether what the page sends changed
-   * (`RefusalOutcome`).
+   * transaction commits. It settles once that transaction has settled, with how many of the
+   * person's edits the document lost, how many of them are kept, and whether what the page sends
+   * changed (`RefusalOutcome`).
    */
   refused(): Promise<RefusalOutcome>;
   /**
@@ -138,19 +130,6 @@ export interface PendingSync {
    */
   rebuilt(): Promise<void>;
   destroy(): void;
-}
-
-/** What the server's refusal message names. */
-export interface RefusalSeen {
-  /** For each Yjs client, the smallest clock of the update the server refused. */
-  items: ReadonlyMap<number, number>;
-  /** What holds creation, where the refusal is the creation hold's. */
-  held?: CreationHoldShown | undefined;
-  /** The socket's admission held no creation word: the previous release's process admitted it,
-   *  whose refusals name no hold, so a refused row that gives the document its first widened
-   *  content is kept with the roll as its cause. Under this release's word, a refusal that names
-   *  no hold is another refusal. */
-  noWord?: boolean;
 }
 
 interface RecordedUpdate {
@@ -197,9 +176,6 @@ export interface PendingSyncOptions {
   /** The document's artifact, under which this tab keeps rows in memory: every row where a
    *  browser cannot open IndexedDB, and a refused edit whose write the store refused. */
   artifactId: string;
-  /** The manifest of the editor this sync serves, whose content shapes say which refused row gives
-   *  the document its first widened content (`RefusalSeen.noWord`). */
-  blockSchema?: BlockSchema;
   doc: Y.Doc;
   onChange(state: PendingState): void;
   /** Updates received from the provider must never be stored as local edits. */
@@ -228,65 +204,6 @@ const CARRIED = Symbol("recovery kept in memory");
 
 function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
-}
-
-/** The names of `element`'s children, in order, a text among them as `text`. */
-function childNamesOf(element: Y.XmlElement): string[] {
-  return element
-    .toArray()
-    .map((child) => (child instanceof Y.XmlElement ? child.nodeName : "text"));
-}
-
-/**
- * Whether the shared document of `doc` holds a content shape `blockSchema` declares
- * (`keptContentShape`), as pmdoc's `ContentSince` reads it. Every element an editor writes as a
- * typed block's child is of the `block` group or of a type the block admits after its content, so
- * the walk reads each element child as of the group, and a text child as of none.
- */
-function holdsWidenedElement(blockSchema: BlockSchema, doc: Y.Doc): boolean {
-  const shapes = contentShapes(blockSchema);
-  const pending: (Y.XmlFragment | Y.XmlElement)[] = [doc.getXmlFragment("prosemirror")];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    for (const child of node.toArray()) {
-      if (!(child instanceof Y.XmlElement)) continue;
-      if (
-        shapes.has(child.nodeName) &&
-        keptContentShape(
-          blockSchema,
-          child.nodeName,
-          () => childNamesOf(child),
-          (name) => name !== "text"
-        ) !== undefined
-      ) {
-        return true;
-      }
-      pending.push(child);
-    }
-  }
-  return false;
-}
-
-/**
- * Which of the updates it is asked of gives the document `base`, a page's document without what a
- * refusal took out, its first widened content: applied to a copy of `base`, it leaves a document
- * that holds widened content where `base` held none.
- */
-function firstWidenedOf(
-  blockSchema: BlockSchema | undefined,
-  base: Uint8Array
-): (update: Uint8Array) => boolean {
-  const copyWith = (update?: Uint8Array): boolean => {
-    const copy = new Y.Doc();
-    Y.applyUpdate(copy, base);
-    if (update !== undefined) Y.applyUpdate(copy, update);
-    const holds = blockSchema !== undefined && holdsWidenedElement(blockSchema, copy);
-    copy.destroy();
-    return holds;
-  };
-  if (blockSchema === undefined || contentShapes(blockSchema).size === 0 || copyWith()) {
-    return () => false;
-  }
-  return copyWith;
 }
 
 function equals(left: Uint8Array, right: Uint8Array): boolean {
@@ -652,7 +569,6 @@ function withoutRepairs(
 
 export function startPendingSync({
   artifactId,
-  blockSchema,
   doc,
   onChange,
   remoteOrigin,
@@ -693,7 +609,7 @@ export function startPendingSync({
   let restoredRows: RestoredRow[] = [];
   let sent: SentFrame[] = [];
   // The current socket's refusal message, and the restored row its last SyncStatus(0) answered.
-  let seed: RefusalSeen | undefined;
+  let seed: ReadonlyMap<number, number> | undefined;
   let lastRefused: RestoredRow | undefined;
   // Set once the server has refused an update and closed the socket: this document records no
   // local update after it, since each would follow the refused one, and the host reads the
@@ -1220,42 +1136,6 @@ export function startPendingSync({
     await report();
   };
 
-  // What the socket is to carry of `frame` once the editor's repairs kept off it are taken out
-  // (`PendingSync.filterOutgoing`).
-  const withRepairsKeptOff = (frame: Uint8Array): Uint8Array | undefined => {
-    if (!repairing && repairs.length === 0) {
-      return frame;
-    }
-    try {
-      const decoder = createDecoder(frame);
-      readField(decoder); // the document name
-      if (readVarUint(decoder) !== MessageType.Sync) {
-        return frame;
-      }
-      const kind = readVarUint(decoder);
-      const payloadAt = decoder.pos;
-      const update = readField(decoder);
-      if (kind === messageYjsUpdate) {
-        // The provider writes a repair's Update while Yjs emits it, and its bytes again only
-        // from its queue for a socket that was not open yet.
-        return repairing || repairs.some((repair) => equals(repair.update, update))
-          ? undefined
-          : frame;
-      }
-      if (kind !== messageYjsSyncStep2 || repairs.length === 0) {
-        return frame;
-      }
-      const encoder = createEncoder();
-      writeUint8Array(encoder, frame.subarray(0, payloadAt));
-      writeVarUint8Array(encoder, withoutRepairs(doc, update, repairs));
-      writeUint8Array(encoder, frame.subarray(decoder.pos));
-      return toUint8Array(encoder);
-    } catch (error) {
-      console.error("Could not parse an outgoing document sync frame", error);
-      return frame;
-    }
-  };
-
   return {
     socketOpened() {
       if (!destroyed) {
@@ -1290,7 +1170,37 @@ export function startPendingSync({
       }
     },
     filterOutgoing(frame) {
-      return withRepairsKeptOff(frame);
+      if (!repairing && repairs.length === 0) {
+        return frame;
+      }
+      try {
+        const decoder = createDecoder(frame);
+        readField(decoder); // the document name
+        if (readVarUint(decoder) !== MessageType.Sync) {
+          return frame;
+        }
+        const kind = readVarUint(decoder);
+        const payloadAt = decoder.pos;
+        const update = readField(decoder);
+        if (kind === messageYjsUpdate) {
+          // The provider writes a repair's Update while Yjs emits it, and its bytes again only
+          // from its queue for a socket that was not open yet.
+          return repairing || repairs.some((repair) => equals(repair.update, update))
+            ? undefined
+            : frame;
+        }
+        if (kind !== messageYjsSyncStep2 || repairs.length === 0) {
+          return frame;
+        }
+        const encoder = createEncoder();
+        writeUint8Array(encoder, frame.subarray(0, payloadAt));
+        writeVarUint8Array(encoder, withoutRepairs(doc, update, repairs));
+        writeUint8Array(encoder, frame.subarray(decoder.pos));
+        return toUint8Array(encoder);
+      } catch (error) {
+        console.error("Could not parse an outgoing document sync frame", error);
+        return frame;
+      }
     },
     async frameReceived(frame) {
       if (destroyed) {
@@ -1349,7 +1259,7 @@ export function startPendingSync({
     },
     refusalSeen(next) {
       if (!destroyed) {
-        seed = next === undefined ? undefined : { ...next, items: new Map(next.items) };
+        seed = next === undefined ? undefined : new Map(next);
       }
     },
     async refused() {
@@ -1392,7 +1302,7 @@ export function startPendingSync({
           (entry) => entry.stored !== true || entry.seq === undefined || !storedSeqs.has(entry.seq)
         );
         const held = derived;
-        const { recovery, tainted, touches } = planRefusal(doc, named.items, repairs, [
+        const { recovery, tainted, touches } = planRefusal(doc, named, repairs, [
           ...stored.map((row) => row.update),
           ...unstored.map((entry) => entry.update),
           ...held.map((entry) => entry.update),
@@ -1413,30 +1323,8 @@ export function startPendingSync({
         // though the new one holds all it holds: like every row, it goes at an acknowledgement or
         // at the person's Discard.
         const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
-        // What holds creation, for every edit the refusal keeps: the hold a hold refusal names, or,
-        // on a socket the previous release admitted, the roll, where one of those edits gives the
-        // document, as the refusal leaves it, its first widened content. Every edit the refusal
-        // keeps holds the refused content or builds on it, so the words typed into a refused list
-        // are kept under the roll's words too, never as content the document does not take.
-        const firstWidened =
-          named.held === undefined && named.noWord === true
-            ? firstWidenedOf(blockSchema, recovery)
-            : undefined;
-        const byTheRoll =
-          firstWidened !== undefined &&
-          [
-            ...parkedRows.map((row) => row.update),
-            ...[...droppedUnstored].map((entry) => entry.update),
-            ...[...droppedHeld].map((entry) => entry.update),
-            ...recoveryParks.map((row) => row.stored),
-          ].some(firstWidened);
-        const keptHold: CreationHoldShown | undefined =
-          named.held ?? (byTheRoll ? HELD_BY_THE_ROLL : undefined);
-        const park = [
-          ...parkedRows.map((row) => ({ key: row.key, held: keptHold })),
-          ...recoveryParks.map((row) => ({ key: row.key, held: keptHold })),
-        ];
-        const gone = new Set(park.map((row) => keyText(row.key)));
+        const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
+        const gone = new Set(park.map(keyText));
         // Such an edit is kept in this tab's memory under the seq its store gave it. On a store
         // that can be read, that is an edit whose write failed, whose key no row of the store
         // holds, since the store's counter gives no seq twice, the new recovery row's among them:
@@ -1448,7 +1336,6 @@ export function startPendingSync({
           entry.seq !== undefined && (!read || entry.stored === false)
             ? [
                 {
-                  held: keptHold,
                   key: newFormKey(artifactId, doc.clientID, entry.seq),
                   mayBeStored: entry.stored === true,
                   update: entry.update,
@@ -1475,14 +1362,8 @@ export function startPendingSync({
           // memory as rows that park too: the next admission in this tab parks their stored copies
           // and does not send them (`admit`).
           const keptRows = [
-            ...parkedRows.map((row) => ({
-              held: keptHold,
-              key: row.key,
-              mayBeStored: true,
-              update: row.update,
-            })),
+            ...parkedRows.map((row) => ({ key: row.key, mayBeStored: true, update: row.update })),
             ...recoveryParks.map((row) => ({
-              held: keptHold,
               key: row.key,
               kind: "recovery" as const,
               mayBeStored: true,
@@ -1516,13 +1397,11 @@ export function startPendingSync({
           droppedHeld,
           gone
         );
-        const hold = parkedRows.length + keptEdits.length > 0 ? keptHold : named.held;
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
           kept: parkedRows.length + keptEdits.length,
           keptInTab: keptEdits.length + (durable && replaced ? 0 : parkedRows.length),
-          ...(hold === undefined ? {} : { held: hold }),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);

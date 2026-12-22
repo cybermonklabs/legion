@@ -842,19 +842,17 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code the document websocket (`/ws/doc/{room}`) ends an open socket with at a
- * re-check of the live server processes and the creation hold (`RunSchemaAdmission`): a writable
- * socket once the live processes no longer admit the page that opened it, since a build whose
- * numbers the admission held against has joined or rolled away, and any socket whose admission's
- * word on creation (`DOCUMENT_CREATION_MESSAGE_PREFIX`) is no longer the word the creation hold
- * gives its person. The close carries this code and
+ * The close code the document websocket (`/ws/doc/{room}`) ends an open writable socket with once
+ * the live server processes no longer admit the page that opened it: a build whose numbers the
+ * admission held against has joined or rolled away, so that page may no longer write
+ * (`RunSchemaAdmission`). The close carries this code and
  * `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON`; what that close waits for, and what a peer too slow
  * to take it reads instead, are in `docs/site/src/content/docs/dispatch/server/processes.md`,
  * "Stored documents: the document socket, and ygo's encoding" under "Two builds at once".
  * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
- * its numbers again and is admitted again, with the word the hold gives then: read-only, unless a
- * live process admits it. 412 is HTTP's "Precondition Failed", which the admission withdrawn is.
+ * its numbers again and is admitted again: read-only, unless a live process admits it.
+ * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
  * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
  * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.

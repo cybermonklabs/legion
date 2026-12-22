@@ -4,7 +4,6 @@
 // module scope reads PLAYWRIGHT_BASE_URL.
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 

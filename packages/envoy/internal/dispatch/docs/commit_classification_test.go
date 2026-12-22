@@ -3652,24 +3652,18 @@ func TestARoomWhoseCommitNoteFailedFailsClosed(t *testing.T) {
 	if p.statuses[2] != 1 || !strings.Contains(logs.Lines("dispatch: the room's commit note failed"), "room="+room) {
 		t.Fatalf("the typing whose note failed was answered %v, and the note's failure logged %q", p.statuses, logs.Lines("dispatch: the room's commit note failed"))
 	}
-	var contentSince int
 	var holdsList, unknown bool
 	live.View(func(*crdt.ApplyView) {
-		contentSince, holdsList, unknown = rendering.contentSince(), rendering.holdsShape(widenedShape("requirement")), rendering.factsUnknown
+		holdsList, unknown = rendering.holdsShape(widenedShape("requirement")), rendering.factsUnknown
 	})
-	if !unknown || contentSince != pmdoc.SchemaVersion() || holdsList {
-		t.Fatalf("after the note's failure the room's facts are unknown %t, its content since %d and it holds a list %t; want true, %d and false",
-			unknown, contentSince, holdsList, pmdoc.SchemaVersion())
+	if !unknown || holdsList {
+		t.Fatalf("after the note's failure the room's facts are unknown %t and it holds a list %t; want true and false", unknown, holdsList)
 	}
 	stageCreation(t)
-	seen := floorAtTheListsNote(t, s, room)
 	p.sendSync(ygsync.EncodeUpdate(listInto("requirement", "Listed once the note failed.")(t, p.doc)))
 	p.readUntil("the room's answer to the list", func() bool { return len(p.statuses) == 4 })
 	if p.statuses[3] != 1 {
 		t.Fatalf("the list was answered %v", p.statuses)
-	}
-	if floor := seen(); floor != listVersion {
-		t.Fatalf("the note of the commit that put the list into a room whose facts were unknown read the floor %d, want %d, stored before the commit", floor, listVersion)
 	}
 	paths := readRenderPaths(s)
 	if _, err := joinedApplyOps(s, room, []model.EditOp{{Op: "replace", Find: "Checked.", With: "Checked again."}}, classifiedAgent, nil); err != nil {

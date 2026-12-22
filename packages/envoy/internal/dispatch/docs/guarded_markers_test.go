@@ -431,7 +431,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 // cursor 0, from each stored version, from each guarded range's version and from one past the
 // head: readCatchUp returns what guardedCatchUpStatement alone returns, first through the probe
 // and then through the record of rooms found holding a range; catchUpStatement reads the same
-// bounds and rows; the fifth column of catchUpStatement and the seventh of guardedCatchUpStatement
+// bounds and rows; the fifth column of catchUpStatement and the sixth of guardedCatchUpStatement
 // each say whether this room holds a guarded range; and the rows' markers name each of the room's
 // own ranges that names a stored row past the cursor, once, and no other range (no history here
 // holds a range under a prune's checkpoint). Each history's database also holds a neighbour
@@ -444,7 +444,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
 		var holds bool
-		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, guardedRowColumns(&holds))
+		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -620,7 +620,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
 				var guarded bool
-				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) []any { return []any{&guarded} })
+				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -681,7 +681,7 @@ func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T
 			t.Errorf("%s: readCatchUp sent %v, want %v", step, recorder.sent, want)
 		}
 		var holds bool
-		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, guardedRowColumns(&holds))
+		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, func(row *storedRow) any { return &row.markers }, &holds)
 		if err != nil {
 			t.Fatal(err)
 		}

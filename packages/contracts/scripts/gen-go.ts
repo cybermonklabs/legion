@@ -45,7 +45,6 @@ import {
   DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
   DOCUMENT_CLIENT_ID_PARAMETER,
   DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
-  DOCUMENT_CREATION_MESSAGE_PREFIX,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_DELETED_CLOSE_REASON,
   DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
@@ -59,7 +58,6 @@ import {
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
-  GATE_BLOCKS_FROM_DISPATCH_CONTRACT,
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
@@ -980,10 +978,8 @@ const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 const ProjectNameMax = ${PROJECT_NAME_MAX}
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
-// outside the Proof schema, before any sync; the page keeps its editor and unsent edits offline
-// and reads the document again until a read admits it. The code also closes a browser that hands
-// back the history a rebuild of its document replaced, with DocumentRebuiltCloseReason, on which
-// the page drops its copy and reads the document again. Generated from
+// outside the Proof schema, before any sync. The code also closes a browser that hands back the
+// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
 // DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
 // packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
@@ -1046,30 +1042,9 @@ const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAG
 // DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
 // after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
 // JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
-// smallest refused clock; a refusal because creation is held carries {"items": <those pairs>,
-// "held": <creationhold.Shown>} instead. Older pages ignore it. Generated from
+// smallest refused clock. Older pages ignore it. Generated from
 // DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
 const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)}
-
-// DocumentCreationMessagePrefix starts the Hocuspocus stateless message the server sends right
-// after Authenticated, in one write series with it: its payload is the JSON of creationhold.Shown
-// for the admitted page. A page that reads any other frame there was admitted by a process of the
-// release before, which holds creation by the roll. A re-check closes a socket whose word the hold
-// no longer gives with DocumentAdmissionRevokedCloseCode. Generated from
-// DOCUMENT_CREATION_MESSAGE_PREFIX in packages/contracts.
-const DocumentCreationMessagePrefix = ${JSON.stringify(DOCUMENT_CREATION_MESSAGE_PREFIX)}
-
-// GateBlocksFromDispatchContract is N, the number of the daemon contract entry
-// gate-blocks-from-dispatch (packages/daemon/internal/api/
-// contract_20261221072851_gate-blocks-from-dispatch.go): the first contract whose daemon reads
-// requirements and checks only from Dispatch's own block reads, and so reads a typed block that
-// holds a list. The daemon numbers an entry by its place in main's first-parent order of entries,
-// after LastNumberedContract (packages/daemon/internal/api/contracts.go,
-// scripts/daemon-contract-order.sh), and no file of the daemon holds the number; Dispatch cannot
-// import that registry, so this is the number main's order gives the entry. Generated from
-// GATE_BLOCKS_FROM_DISPATCH_CONTRACT in packages/contracts so the creation hold and the page that
-// names it hold the same number.
-const GateBlocksFromDispatchContract = ${GATE_BLOCKS_FROM_DISPATCH_CONTRACT}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -1079,10 +1054,9 @@ const GateBlocksFromDispatchContract = ${GATE_BLOCKS_FROM_DISPATCH_CONTRACT}
 const DocumentNewerContentCloseCode = ${DOCUMENT_NEWER_CONTENT_CLOSE_CODE}
 const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_CLOSE_REASON)}
 
-// DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close, once the message
-// in flight on it is out, an open writable document socket whose page the live server processes no
-// longer admit, any open document socket whose admission's word on creation the creation hold no
-// longer gives, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
+// document socket whose page the live server processes no longer admit, once the message in flight
+// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
 // expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift

@@ -58,9 +58,6 @@ type ChildAdmission struct {
 	// which this build does not create and the document does not hold. It is the zero Element where
 	// the type's own rule admits the child, or no rule does.
 	Shape Element
-	// Created reports that Shape admits the child because this build creates it, and the document
-	// does not hold it: the child brings Shape into the document.
-	Created bool
 }
 
 // AdmitsChildHolding is AdmitsChild, and also admits a child that only a wider content rule its
@@ -84,9 +81,8 @@ func AdmitsChildHolding(parent, child string, holds func(Element) bool) ChildAdm
 			continue
 		}
 		e := Element{Kind: ContentElement, Block: parent, Name: string(rule)}
-		held := holds(e)
-		if held || ContentCreatable(e) {
-			return ChildAdmission{Admitted: true, Shape: e, Created: !held}
+		if holds(e) || ContentCreatable(e) {
+			return ChildAdmission{Admitted: true, Shape: e}
 		}
 		if refused == (Element{}) {
 			refused = e

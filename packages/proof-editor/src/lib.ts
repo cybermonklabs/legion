@@ -116,7 +116,6 @@ import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { relaxContentChecks } from "./content-shapes";
 import { copySelectionPlugin } from "./copy-selection";
-import { creationHoldPlugin, type EditorCreationHold } from "./creation-hold-editor";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -240,8 +239,6 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
-export type { CreationHold, CreationState } from "./creation-hold";
-export type { EditorCreationHold } from "./creation-hold-editor";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
   MarkAction,
@@ -365,10 +362,6 @@ export interface CreateProofEditorOptions {
   heatMapMode?: HeatMapMode;
   /** Typed block schema fetched from the document service before editor construction. */
   blockSchema?: BlockSchema;
-  /** The creation hold of the document's connection: while it is not `allowed`, the editor gives
-   *  a document that holds no widened content none of its own and tells the host of each decline
-   *  (./creation-hold-editor.ts). Without it, the editor creates what its schema creates. */
-  creationHold?: EditorCreationHold;
   /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
   renderBlock?: HostBlockRenderer;
   /** The open document's unversioned Dispatch reference (`dispatch://<ISSUE>/spec`, or
@@ -860,9 +853,6 @@ async function theConstruction(
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
     .use(commonmarkPreset)
-    // Before the clipboard's own paste handler, so a paste the creation hold keeps as text answers
-    // first (./creation-hold-editor.ts).
-    .use(creationHoldPlugin(opts.blockSchema, opts.creationHold))
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
     .use(gfmPreset)

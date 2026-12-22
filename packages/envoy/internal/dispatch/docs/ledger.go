@@ -118,10 +118,6 @@ type Ledger struct {
 	//
 	// kept for one release: decisions-step
 	stepRebuilt []RebuiltDocument
-	// landings are the documents this transaction gives their first widened content, each with
-	// the creation hold's read that allowed it (landFirstWidenedContent), whose lines its commit
-	// writes (writeLandings).
-	landings []firstWidenedLanding
 	// queue is the transaction's write phase (WriteStep): every write its operations and its
 	// caller made, in the order they made them, which Commit sends as one batch before it commits.
 	// sealed is set once the write phase has begun or the ledger was discarded, after which
@@ -1372,7 +1368,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
-	l.writeLandings()
 	return nil
 }
 
@@ -1557,7 +1552,6 @@ func (l *Ledger) Discard() {
 	}
 	l.versions = nil
 	l.flushes = nil
-	l.landings = nil
 	// The read-backs serve the request that made them and nothing after it (ReadBackOf), while
 	// the ledger outlives the request by a long way: a pooled pgx connection keeps the context of
 	// the queries it last served (liveWrite.releaseFork says why that matters), and this ledger

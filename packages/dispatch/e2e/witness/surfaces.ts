@@ -171,9 +171,8 @@ export function roomCounters(artifactId: string, process: DispatchProcess): Prom
 }
 
 /** What `process`'s schema-admission re-check did since it started
- *  (`GET /api/v1/artifacts/_test/schema-rechecks`): its passes, the document sockets they closed
- *  (each writable one the fleet no longer admitted and each one whose word on creation changed),
- *  and the live window that paces them, in milliseconds. */
+ *  (`GET /api/v1/artifacts/_test/schema-rechecks`): its passes, the writable document sockets they
+ *  closed, and the live window that paces them, in milliseconds. */
 export interface SchemaRechecks {
   readonly passes: number;
   readonly closed: number;

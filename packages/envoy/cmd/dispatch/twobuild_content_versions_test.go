@@ -19,17 +19,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -441,60 +437,6 @@ func (w *rollWriter) ordinary(t *testing.T) {
 	w.notes = "notes" + s + ".md"
 	answer, _ = w.upload(t, w.notes, w.notesText(s)+"\n"+plain.String()+"\n"+rollShapes()[0].plain(s+"-up"))
 	expectTaken(t, build+": the upload of a paragraph-only requirement into an existing document", answer, http.StatusCreated)
-}
-
-// ───── a page of each build ──────────────────────────────────────────────────
-
-// elementWithID is the element of doc's tree whose block id is id.
-func elementWithID(t *testing.T, doc *crdt.Doc, id string) *crdt.YXmlElement {
-	t.Helper()
-	var find func(*crdt.YXmlFragment) *crdt.YXmlElement
-	find = func(parent *crdt.YXmlFragment) *crdt.YXmlElement {
-		for _, child := range parent.Children() {
-			element, ok := child.(*crdt.YXmlElement)
-			if !ok {
-				continue
-			}
-			if value, held := element.GetAttribute(pmdoc.BlockIDAttr); held && value == id {
-				return element
-			}
-			if found := find(&element.YXmlFragment); found != nil {
-				return found
-			}
-		}
-		return nil
-	}
-	element := find(doc.GetXmlFragment("prosemirror"))
-	if element == nil {
-		t.Fatalf("the document holds no block %s: %s", id, doc.GetXmlFragment("prosemirror").ToXML())
-	}
-	return element
-}
-
-// pageNumbers is the schema numbers each build's process registered, by process: what that build's
-// own page presents. It waits for both processes of the pair to be registered.
-func pageNumbers(t *testing.T, b *twoBuilds) map[*dispatchProcess]schemaNumbers {
-	t.Helper()
-	live := testwait.Until(t, "both processes of the roll to register", func() ([]processes.Process, bool) {
-		live, err := processes.Live(context.Background(), b.database.Pool)
-		if err != nil {
-			t.Fatalf("read the live processes: %v", err)
-		}
-		return live, len(live) == 2
-	})
-	numbers := map[*dispatchProcess]schemaNumbers{}
-	for _, process := range live {
-		p := b.current()
-		if process.Commit == b.build.commit {
-			p = b.previous()
-		}
-		numbers[p] = schemaNumbers{version: process.SchemaVersion, creatable: process.SchemaCreatable}
-		t.Logf("the %s registered schema %d, creatable %d", b.buildName(p), process.SchemaVersion, process.SchemaCreatable)
-	}
-	if len(numbers) != 2 {
-		t.Fatalf("the registry %+v does not hold one process of the previous build's commit %s and one of another", live, b.build.commit)
-	}
-	return numbers
 }
 
 // ───── what persists ─────────────────────────────────────────────────────────

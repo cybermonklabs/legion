@@ -51,7 +51,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
   The page keeps its rows in an IndexedDB database of its own, `dispatch-pending-rows`, which no build before lists in typed blocks opens, so a reload onto such a build's page during a rollback never restores an edit that page cannot read.
   It still reads that build's database, `dispatch-pending-edits`, at version 1, and sends that page's rows as its own; there it adds no row and no key form and raises no version, and changes a row only as that page does: it deletes a row the server acknowledged or the person discarded, and marks a refused row parked in that page's form.
-  A row parked at a refusal because creation of the document's first widened content was held names what held it (`held`), in `dispatch-pending-rows` alone; the page does not send it again when the hold lifts.
   Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.
   A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
   A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
@@ -59,17 +58,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
 - A block holding a content shape the page may not create is read wherever a document is read and created nowhere.
-  Where the page may create it, as a requirement, a check, a plan task and a reading may hold any block a decision holds (`typedBlockContent` in `src/block-schema.ts`), it gives a document whose content holds none its first only while the creation hold allows it, and a document that already holds such content takes more.
-
-- The creation hold is each document connection's own state (`src/creation-hold.ts`), which loads no editor library: `none` before any admission, then the word of the connection's latest admission.
-  The transport takes the word only from the stateless message right after Authenticated (`DOCUMENT_CREATION_MESSAGE_PREFIX`); any other frame there means a process of the previous release admitted the page, which holds creation by the roll, and a later word is another peer's broadcast, which decides nothing.
-  The state stays while the socket is closed or waits for admission, and a word that cannot be read is `unread`, which holds creation.
-  A refusal whose payload names the hold (`{"items", "held"}`) holds creation with what it names, and the refused row is parked with it; on a socket admitted with no word, a refusal of an edit that gives the document its first widened content is kept as held by the roll.
-
-- While the state is not `allowed`, the editor declines its own edits that would give the document its first widened content and keeps every character the person typed or pasted, as plain text (`src/creation-hold-editor.ts`).
-  An input rule (`- `, `1. `, `- [ ] `, `> `, `---`, `# `, a code fence) makes no transaction, so the typed characters stay; a plain-text paste goes in line by line, its list markers kept, and an HTML paste or a drop as one paragraph for each list item, heading, quote and code line; a list command, an Insert menu choice or a table changes nothing.
-  It judges a transaction by the manifest's own content rule, as pmdoc's `ContentSince` does, and lets through every transaction that is the shared document's own, so another writer's list lands and a shared Undo or Redo goes to the room, which judges it.
-  It tells the host of each decline once (`EditorCreationHold.onDeclined`), and the web app's status corner says what holds creation.
+  Where the page may create it, as a requirement, a check, a plan task and a reading may hold any block a decision holds, the type takes the wider rule in place of its own (`typedBlockContent` in `src/block-schema.ts`), so the editor's commands, input rules and paste follow it.
 
 ## Build and deploy
 

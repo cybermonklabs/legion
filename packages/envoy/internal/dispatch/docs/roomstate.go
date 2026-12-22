@@ -211,9 +211,6 @@ type documentUpdateClass struct {
 	observed       time.Time
 	instance       *roomInstance
 	landed         []guardedRange
-	// landing is the first widened content this update gives its document, which the store of
-	// the update writes the landing line of (RoomFlush.markStored); nil for none.
-	landing *partLanding
 }
 
 // queuedClass is a class in the room's queue (roomState.updateClasses), with where it stands:
@@ -431,13 +428,11 @@ func (s *Service) unusedLocked(state *roomState) bool {
 		len(state.parked) == 0 && state.retiring == nil
 }
 
-// parkedBytes is one commit's parked bytes, the room instance that took them (storeParked), and
-// the socket of the page whose frame made the commit, nil for any other commit.
+// parkedBytes is one commit's parked bytes and the room instance that took them (storeParked).
 type parkedBytes struct {
-	update     []byte
-	instance   *roomInstance
-	guarded    bool
-	connection *connectionState
+	update   []byte
+	instance *roomInstance
+	guarded  bool
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the

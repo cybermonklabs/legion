@@ -118,7 +118,7 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 			created := test.replaced == ""
 			if !created {
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					_, err := WriteDocumentText(ctx, service, artifactID, test.replaced, alice, nil, true, nil, false)
+					_, err := WriteDocumentText(ctx, service, artifactID, test.replaced, alice, nil, true, nil)
 					return err
 				}); err != nil {
 					t.Fatalf("write the text the upload replaces: %v", err)
@@ -135,7 +135,7 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 					}
 				}
 				var err error
-				written, err = WriteDocumentText(ctx, writes, artifactID, taskCountWritten, alice, nil, created, precondition, false)
+				written, err = WriteDocumentText(ctx, writes, artifactID, taskCountWritten, alice, nil, created, precondition)
 				return err
 			}); err != nil {
 				t.Fatalf("write the document: %v", err)

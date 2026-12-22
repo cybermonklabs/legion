@@ -1,12 +1,11 @@
-/** Lists in the four typed blocks, made and edited on this build's stack, where creation is
- *  allowed: a person makes a bullet, an ordered and a task list in a requirement, a check, a plan
- *  task, a reading under a decision and a reading under an answered ask, with the keys and list
- *  commands a decision takes; Tab, Shift-Tab, Undo and Redo move an item there as in a decision,
- *  with its no-ops, Control+M's exit and the other keys a decision keeps; a reload, the Markdown
- *  route and the Go parser give the editor's trees back, and the API, an import, a Markdown
- *  replace, a move and an anchored insert make the same trees; each issue-page mount takes the
- *  same keys; and a paragraph-only block of each type is stored as it always was, with no read
- *  floor.
+/** Lists in the four typed blocks, made and edited on this build's stack: a person makes a
+ *  bullet, an ordered and a task list in a requirement, a check, a plan task, a reading under a
+ *  decision and a reading under an answered ask, with the keys and list commands a decision
+ *  takes; Tab, Shift-Tab, Undo and Redo move an item there as in a decision, with its no-ops,
+ *  Control+M's exit and the other keys a decision keeps; a reload, the Markdown route and the Go
+ *  parser give the editor's trees back, and the API, an import, a Markdown replace, a move and an
+ *  anchored insert make the same trees; each issue-page mount takes the same keys; and a
+ *  paragraph-only block of each type is stored as it always was.
  *
  *  @stack real the document page and the issue page's editor box on the Dispatch server and its
  *  store */

@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -198,13 +197,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
-		return
-	}
-	// A document write the creation hold refused, or whose read of the hold failed, names the
-	// hold as its caller is shown it (writeCreationHeld): a retryable conflict, not
-	// DOC_NEWER_CONTENT, whose words say the document is newer than this build.
-	if errors.Is(err, creationhold.ErrHeld) || errors.Is(err, creationhold.ErrUnread) {
-		s.writeCreationHeld(w, r, err)
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)

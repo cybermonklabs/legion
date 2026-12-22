@@ -424,14 +424,12 @@ export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
  * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
  * The server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
  * inserts a node, mark or attribute the Proof schema never admits at its place, including the
- * node-depth and decoded attribute-value nesting bounds; when it introduces a content shape (a
+ * node-depth and decoded attribute-value nesting bounds, and when it introduces a content shape (a
  * typed block's children that keep a wider rule its `content_versions` entry declares) that this
- * build reads but does not create into a document that holds none; and when it gives a document
- * whose landed content holds no such shape its first one while the creation hold holds that
- * creation, a refusal whose payload names the hold (`DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`). It
- * does not send that refusal for a deletion, a child count or order rule, an update that only
- * waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
- * part closes no page.
+ * build reads but does not create into a document that holds none. It does not send that refusal
+ * for a deletion, a child count or order rule, an update that only waits for a predecessor, or a
+ * value the decoder could not decode. A later refusal of a parked part closes no page.
+ *
  * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
  * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
  * allowance past it for the editor's own derived writes and for typing, and nothing at all once
@@ -475,17 +473,14 @@ export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
 
 /** The reason the document websocket closes with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when a page
  *  update's own apply inserts a node, mark or attribute the Proof schema never admits at its
- *  place, introduces a content shape this build reads but does not create into a document that
- *  holds none, or gives a document its first widened content while the creation hold holds it.
- *  This includes the node-depth and decoded attribute-value nesting bounds. The server stores and
- *  relays nothing of the refused update. It does not send this refusal for a deletion, a child
- *  count or order rule, an update that only waits for a predecessor, or a value the decoder could
- *  not decode. A later refusal of a parked part closes no page.
+ *  place, or introduces a content shape this build reads but does not create into a document that
+ *  holds none. This includes the node-depth and decoded attribute-value nesting bounds. The server
+ *  stores and relays nothing of the refused update. It does not send this refusal for a deletion,
+ *  a child count or order rule, an update that only waits for a predecessor, or a value the
+ *  decoder could not decode. A later refusal of a parked part closes no page.
  *  Permanent like the size refusal, and for the same reason: the page that sent it would send it
  *  again on every reconnect, so the dashboard must drop the refused edit and re-read the
- *  document, keeping the edit among the person's unsent edits; one the hold refused is kept with
- *  what held it and never sent again. Generated into Go as
- *  `contracts.DocumentUpdateRefusedCloseReason`. */
+ *  document. Generated into Go as `contracts.DocumentUpdateRefusedCloseReason`. */
 export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the

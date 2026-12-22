@@ -12,8 +12,6 @@ import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
   ConnectionCallbacks,
   ConnectionStatus,
-  CreationHold,
-  CreationState,
   DocumentConnection,
   PendingState,
   RefusalOutcome,
@@ -130,13 +128,9 @@ export interface FakeDocumentRuntime {
    *  answers after its last batch. */
   holdBuilds(): () => void;
   pending(state: PendingState): void;
-  /** The server closes the current socket for history a rebuild of the document replaced; a
-   * destroyed provider hears nothing more, so earlier connections are not told. */
+  /** The server refuses the current socket because the stored document is outside the Proof
+   * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
-  /** The server closes the current socket with the outside-schema code for any reason but the
-   * rebuild: the process that answered reads the document as outside its schema, or a schema
-   * switch closed it. The connection stops and keeps its document and pending rows. */
-  closeOutsideSchema(): void;
   /** The server refuses an update the current connection sent and closes its socket; `outcome`
    * is what the pending store's drop of the refused edits settles with. */
   refuseUpdate(outcome: Promise<RefusalOutcome>): void;
@@ -179,7 +173,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     }
     const connection: FakeConnection = {
       awareness: new Awareness(doc),
-      creation: fakeCreationHold(),
       destroyed: false,
       destroy() {
         connection.destroyed = true;
@@ -189,10 +182,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         connection.readmitted += 1;
       },
       readmitted: 0,
-      reconnect() {
-        connection.reconnected += 1;
-      },
-      reconnected: 0,
     };
     callbacks.push(nextCallbacks);
     connections.push(connection);
