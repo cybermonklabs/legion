@@ -143,6 +143,7 @@ fixture() {
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
@@ -225,6 +226,10 @@ YAML
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the CI tools
+YAML
+  cat > "$root/packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the front-door tailscaled
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build

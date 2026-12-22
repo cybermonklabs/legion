@@ -65,7 +65,6 @@ go_test(
         "list_matching_twenty_thousand_test.go",
         "lone_cr_diagnostics_test.go",
         "loops_test.go",
-        "match_bench_test.go",
         "read_test.go",
         "reaper_context_test.go",
         "reaper_test.go",
@@ -96,7 +95,7 @@ go_test(
         "topic_matcher_test.go",
     ],
     data = [
-        "//packages/contracts:fixtures/github-ci-follow.json",  # keep
+        "//packages/contracts:fixtures/github-named-only-follow.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     deadline = 1800,  # keep

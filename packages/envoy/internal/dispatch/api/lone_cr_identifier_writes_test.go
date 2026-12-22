@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -133,11 +134,11 @@ func loneCRLabelFilterCase(method, pattern string) loneCRFieldCase {
 					if method == http.MethodHead {
 						return
 					}
-					var rows []model.IssueSummary
+					var rows []displaymodel.IssueSummary
 					if strings.HasPrefix(pattern, "/api/v1/") {
-						rows = decodeBody[[]model.IssueSummary](t, response)
+						rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 					} else {
-						rows = decodeBody[page[model.IssueSummary]](t, response).Items
+						rows = decodeBody[page[displaymodel.IssueSummary]](t, response).Items
 					}
 					if len(rows) != 1 || rows[0].Key != key {
 						t.Errorf("the %s filter answered %d rows, want only the issue whose stored label it names exactly", form, len(rows))

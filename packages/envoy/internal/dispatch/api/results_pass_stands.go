@@ -99,7 +99,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 		return newestResultStands(check, compared)
 	}
 	switch compared.reason {
-	case model.ReasonNotYetDue, model.ReasonNoPullRequestOnBranches:
+	case model.ReasonNoPullRequestOnBranches:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
 	case model.ReasonRepositoryUnreadable:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}

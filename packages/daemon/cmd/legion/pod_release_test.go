@@ -15,12 +15,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // podReleaseIssue is the issue whose pod the pod release commands' test daemon keeps.
@@ -111,7 +111,7 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	declineUnreadablePod(t, d.store, "pod-a", observed)
 	observation := records().Observations[0]
 	delivered := observed.Add(time.Minute)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), d.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, d.store.Pool(), "end the two notices", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, observation.Architect.OutboxID, store.NoReaderDelivered, delivered); err != nil {
 			return err
 		}

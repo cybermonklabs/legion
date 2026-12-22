@@ -159,7 +159,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
 // for, which can be a private repository's, and the text reaches GET /healthz as a cause however a
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
-// GitHub's wording of the limit, which answeredLimit alone sets, leaving Body empty there.
+// GitHub's limit wording or headers, leaving Body empty there.
 //
 // A held error is a limit already recorded for Scope in the limits every process shares
 // (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
@@ -176,8 +176,7 @@ type RateLimitError struct {
 	Scope    string
 	Held     bool
 	Recorded time.Time
-	// wording is GitHub's wording of a limit answered at a 2xx status (graphQLLimitWording),
-	// which answeredLimit alone sets.
+	// Wording from the provider's GraphQL error envelope or headers, never from query data.
 	wording string
 }
 
@@ -201,7 +200,7 @@ func limitAnswered(status int, wait time.Duration) string {
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none, as a held error's empty Body does, and so does the empty
-// Body of a 2xx limit that answeredLimit built (responseMessage).
+// Body of a 2xx GraphQL limit (responseMessage).
 func (e *RateLimitError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
@@ -227,27 +226,12 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 	if kind == githubrate.NoLimit {
 		return nil
 	}
-	return answeredLimit(status, header, body, wait)
+	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}
 }
 
-// answeredLimit builds the error for a limit GitHub answered with status, header and body.
-// Its Body is body, GitHub's refusal, at every status but a 2xx, and at a 2xx it is empty and
-// wording is GitHub's wording of the limit read from the envelope around the data or from header
-// (graphQLLimitWording), since such a body is the data the request asked for and no text of the
-// error may carry it.
-func answeredLimit(status int, header http.Header, body []byte, wait time.Duration) *RateLimitError {
-	limited := &RateLimitError{Status: status, Wait: wait}
-	if status/100 == 2 {
-		limited.wording = graphQLLimitWording(header, body)
-	} else {
-		limited.Body = string(body)
-	}
-	return limited
-}
-
-// GraphQLRateLimit reads a rate-limited answer to a GraphQL query, which GitHub spells several
-// ways and none of them the way it spells a rate-limited REST call, and says which of GitHub's
-// two limits it is. A query past its installation's primary GraphQL budget is answered HTTP 200
+// GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
+// whether that wait is secondary. A delivered answer can ask for a wait without being refused.
+// A query past its installation's primary GraphQL budget is answered HTTP 200
 // with an `errors` entry of type RATE_LIMITED and a null `data`, so a caller reading the status
 // alone sees a good answer and a caller reading `data` alone sees an empty one. The request that
 // spends the last point is answered with its data and `x-ratelimit-remaining: 0`. A secondary
@@ -255,7 +239,7 @@ func answeredLimit(status int, header http.Header, body []byte, wait time.Durati
 // with a `retry-after` header, or with GitHub's wording about a secondary rate limit and no
 // header at all. That wording comes in an `errors` entry, and at 403 in the REST-shaped body
 // whose top-level `message` carries it, which GitHub answers a query with as readily as it
-// answers a REST call with one (graphQLLimitErrors).
+// answers a REST call with one.
 //
 // Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
 // gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
@@ -268,8 +252,8 @@ func answeredLimit(status int, header http.Header, body []byte, wait time.Durati
 // answer it read as no limit that the query's own signals say is one. A header alone counts only at
 // 200, the status GitHub answers the query itself with: at any other status GitHub is refusing
 // the request rather than answering it, and the headers on that refusal say nothing about the
-// budget. Either way answeredLimit builds the error, so a limit read in a 200 has an empty Body
-// and a text that carries GitHub's wording of the limit and nothing of the query's data.
+// budget. A limit read in a 200 has an empty Body and a text that carries GitHub's wording of
+// the limit and nothing of the query's data.
 //
 // Nothing here is read from a repository's own data. The answer to a query is the data GitHub
 // holds, and that data is the names people give their check runs and their pull requests: a body
@@ -293,17 +277,26 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 }
 
 // graphQLRateLimitAt is GraphQLRateLimit with the wait read against now.
-func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
-	spent, worded := graphQLLimitErrors(body)
+func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
+	return readGraphQLLimitEvidence(body, status/100 == 2).pacingLimit(status, header, body, now)
+}
+
+func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
+	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
 	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
-		return answeredLimit(status, header, body, wait), worded || (kind == githubrate.SecondaryLimit && !spent)
+		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
 	retryAfter := header.Get("Retry-After") != ""
 	if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
 		return nil, false
 	}
-	limited = answeredLimit(status, header, body, githubrate.LimitWait(header, now))
+	limited = &RateLimitError{Status: status, Wait: githubrate.LimitWait(header, now)}
+	if status/100 == 2 {
+		limited.wording = e.limitWording(header)
+	} else {
+		limited.Body = string(body)
+	}
 	switch {
 	case worded:
 		return limited, true
@@ -314,112 +307,68 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 	}
 }
 
-// graphQLLimitErrors reads a GraphQL answer for the two things GitHub says a rate limit with in
-// its own envelope: an entry of `errors` whose type is RATE_LIMITED, which is the installation's
-// GraphQL budget spent, and GitHub's secondary-limit wording (githubrate.NamesSecondaryLimit),
-// which is all a secondary limit gives when it comes with no header and no error type.
-// The wording is read from an entry's message and from the body's own top-level `message`,
-// because GitHub answers a secondary limit at 403 with the REST-shaped body that carries it
-// there and no `errors` at all, and a reader of the entries alone takes such an answer for the
-// installation's spent GraphQL budget and records it under the wrong scope. It is matched on the
-// phrases alone, since GitHub has worded the rest of the sentence more than one way.
-//
-// `data` is a repository's own, and is read for neither: a body that is not the envelope at all
-// -- which cannot be a 200 from GitHub's GraphQL endpoint -- holds no such entry and no such
-// message, and is no limit, so the caller's own decode reports it as the malformed answer it is.
-//
-// The bytes are searched for the two before the body is parsed at all, because every good
-// answer comes through here and a good answer is a page of up to the megabyte this client
-// reads. A body neither of them is anywhere in holds no such entry and no such message, and a
-// body one of them is in is parsed, since only GitHub's own envelope says whether GitHub wrote
-// the words or a repository did.
-func graphQLLimitErrors(body []byte) (spent, secondary bool) {
-	answer, ok := readLimitEnvelope(body)
-	if !ok {
-		return false, false
-	}
-	// The message and the entries of one answer are a handful of short strings, which this
-	// copies to search; the megabyte of data beside them is what the check before the parse
-	// spares.
-	secondary = githubrate.NamesSecondaryLimit([]byte(answer.Message))
-	for _, entry := range answer.Errors {
-		spent = spent || entry.spent()
-		secondary = secondary || githubrate.NamesSecondaryLimit([]byte(entry.Message))
-	}
-	return spent, secondary
+type graphQLLimitEvidence struct {
+	kind    githubrate.LimitKind
+	wording string
 }
 
-// limitEnvelope is GitHub's own envelope of an answer, the whole of what is read from a body a
-// GraphQL limit may be spelled in: the top-level message of the body GitHub refuses a request
-// with, which no answer to a query carries, and the entries of `errors`. A repository's own data
-// is under `data` and is read for nothing.
-type limitEnvelope struct {
-	Message string       `json:"message"`
-	Errors  []limitEntry `json:"errors"`
-}
-
-// limitEntry is one entry of an answer's `errors`.
-type limitEntry struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-}
-
-// spent is whether the entry says the installation's GraphQL budget is spent: its type is
-// RATE_LIMITED.
-func (e limitEntry) spent() bool { return e.Type == graphQLRateLimitedType }
-
-// readLimitEnvelope parses body's envelope when GitHub's RATE_LIMITED type or its secondary-limit
-// wording is anywhere in it (graphQLLimitErrors), and answers false for a body that holds neither
-// or is no JSON.
-func readLimitEnvelope(body []byte) (limitEnvelope, bool) {
+// Decode only when there is a possible rate-limit marker, and classify only the provider's
+// error envelope. A repository can name those same markers under data.
+func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidence {
 	if !bytes.Contains(body, []byte(graphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) {
-		return limitEnvelope{}, false
+		return graphQLLimitEvidence{}
 	}
-	var answer limitEnvelope
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return limitEnvelope{}, false
+	var envelope struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"errors"`
 	}
-	return answer, true
+	if json.Unmarshal(body, &envelope) != nil {
+		return graphQLLimitEvidence{}
+	}
+	var evidence graphQLLimitEvidence
+	var parts []string
+	if githubrate.NamesSecondaryLimit([]byte(envelope.Message)) {
+		evidence.kind = githubrate.SecondaryLimit
+		if keepWording {
+			parts = append(parts, envelope.Message)
+		}
+	}
+	for _, entry := range envelope.Errors {
+		secondary := githubrate.NamesSecondaryLimit([]byte(entry.Message))
+		spent := entry.Type == graphQLRateLimitedType
+		switch {
+		case secondary:
+			evidence.kind = githubrate.SecondaryLimit
+		case spent && evidence.kind == githubrate.NoLimit:
+			evidence.kind = githubrate.PrimaryLimit
+		}
+		if !keepWording || (!spent && !secondary) {
+			continue
+		}
+		switch {
+		case entry.Type != "" && entry.Message != "":
+			parts = append(parts, entry.Type+": "+entry.Message)
+		case entry.Type != "":
+			parts = append(parts, entry.Type)
+		default:
+			parts = append(parts, entry.Message)
+		}
+	}
+	evidence.wording = strings.Join(parts, "; ")
+	return evidence
 }
 
-// graphQLLimitWording is GitHub's own wording of a limit it answered a query with at a 2xx status:
-// the wording answeredLimit gives that limit's RateLimitError in place of the answer's body, which
-// is the query's data, and so the detail of every text the error or the client's note of it makes.
-// It is what of the envelope names the limit, read where GitHub's type or phrase for a limit is
-// anywhere in the body (readLimitEnvelope): the top-level message where it holds GitHub's
-// secondary-limit wording, and each `errors` entry of type RATE_LIMITED or whose message holds that
-// wording, as "<type>: <message>", joined by "; ". Any other entry -- an error GitHub answers
-// beside its data, about a repository the query names -- is not the limit, and a cause that named
-// it would name another failure than the one the request met. Where nothing names the limit --
-// the answer that spends the last point carries its data and no error, and the type or phrase can
-// be in that data -- it names the limit by the headers GitHub read it from instead,
-// X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After, each "<name>: <value>" as GitHub sent
-// it, joined the same way. Nothing of `data` is read.
-func graphQLLimitWording(header http.Header, body []byte) string {
-	var parts []string
-	if answer, ok := readLimitEnvelope(body); ok {
-		if githubrate.NamesSecondaryLimit([]byte(answer.Message)) {
-			parts = append(parts, answer.Message)
-		}
-		for _, entry := range answer.Errors {
-			if !entry.spent() && !githubrate.NamesSecondaryLimit([]byte(entry.Message)) {
-				continue
-			}
-			switch {
-			case entry.Type != "" && entry.Message != "":
-				parts = append(parts, entry.Type+": "+entry.Message)
-			case entry.Type != "":
-				parts = append(parts, entry.Type)
-			default:
-				parts = append(parts, entry.Message)
-			}
-		}
+func (e graphQLLimitEvidence) limitWording(header http.Header) string {
+	if e.wording != "" {
+		return e.wording
 	}
-	if len(parts) == 0 {
-		for _, name := range limitHeaders {
-			if value := header.Get(name); value != "" {
-				parts = append(parts, name+": "+value)
-			}
+	var parts []string
+	for _, name := range limitHeaders {
+		if value := header.Get(name); value != "" {
+			parts = append(parts, name+": "+value)
 		}
 	}
 	return strings.Join(parts, "; ")

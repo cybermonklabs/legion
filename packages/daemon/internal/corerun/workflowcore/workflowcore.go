@@ -15,6 +15,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -66,8 +67,9 @@ type Engine interface {
 	// the issue and the version of its plan.
 	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
-	// into or out of a verifying, with the status of the phase it entered.
-	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// into or out of a verifying, with the status of the phase it entered. taskFinished marks a
+	// new pass of a task's last step, before any subsequent attestation.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
 	// step, a step of role.
@@ -78,7 +80,7 @@ type Engine interface {
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
-	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error
+	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
@@ -107,8 +109,15 @@ type Engine interface {
 	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
 	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool
+	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
+	// finds the stored row of an event's pull request (storedPullRequest).
+	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
+	// open pull request at head to, whether only merges of main lead from from to it, unless the
+	// pull request already holds that observation (record.ForwardMergeRead.Carry).
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
@@ -163,6 +172,7 @@ func New(records record.Store, flow Engine) Core {
 // OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
 // (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
 // (corerun.Core.OpenFact).
+// Every apply gets its own queue and phase rows, including an ApplyIn called by another apply.
 func (c Core) OpenFact(ctx context.Context) context.Context {
 	if c.flow.FactOpen(ctx) {
 		return withStarts(ctx, false)

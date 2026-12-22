@@ -69,7 +69,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    A role that needs another branch or tag fetches it by name:
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
-   Until then a revset naming another branch's `<branch>@origin` or a tag fails.
+   Until then, a revision expression that names the other remote branch or tag can have no match.
 
    - The leak guard counts a commit as published only where an advertised tip or the update's remote commit reaches it in the clone ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
      For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -50,6 +51,11 @@ type routeTour struct {
 	secrets *tourSecretsBroker
 	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
 	brokerTokens *ciphertokentest.StubBroker
+	// brokerAnswersMu guards brokerAnswers, what a step told brokerTokens to answer for each
+	// token it presents (brokerSays), which the undeclared-key probe reads for the one session tie
+	// a refused request may write (expectedTie).
+	brokerAnswersMu sync.Mutex
+	brokerAnswers   map[string]ciphertoken.Introspection
 	// serviceTokens signs the service-account tokens the server verifies, among them the
 	// projectRepositoryReader's, which the server lists as a project repository reader.
 	serviceTokens *serviceTokenIssuer
@@ -59,8 +65,37 @@ type routeTour struct {
 	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
 	// ask as it stands and defines `tour`.
 	rewriteModel *modeltest.Model
+	// statements is every statement the tour's server sends, for a test that counts what one
+	// request reads (TestTheMountedServerHoldsAHiddenViewerOnEveryRow).
+	statements *statementCounter
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
+}
+
+// brokerSays tells the tour's broker to answer answer for token, and keeps the answer for
+// expectedTie.
+func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
+	tour.brokerTokens.Says(token, answer)
+	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
+	if tour.brokerAnswers == nil {
+		tour.brokerAnswers = make(map[string]ciphertoken.Introspection)
+	}
+	tour.brokerAnswers[token] = answer
+}
+
+// expectedTie is the session_owners row ("<session> <person>") that presenting token may write
+// before its route answers (recordSessionToken): its session's tie to the person it names. It is
+// empty for a token the tour told the broker nothing of, one that names no person, and a results
+// token, none of which ties a session.
+func (tour *routeTour) expectedTie(token string) string {
+	tour.brokerAnswersMu.Lock()
+	answer, told := tour.brokerAnswers[token]
+	tour.brokerAnswersMu.Unlock()
+	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+		return ""
+	}
+	return answer.Session + " " + answer.Person
 }
 
 const (
@@ -77,8 +112,9 @@ func newRouteTour(t *testing.T) *routeTour {
 	return newRouteTourWith(t, nil)
 }
 
-// newRouteTourWith is newRouteTour on a server whose pool tracer sees every statement it sends
-// (testServerOptions.tracer); nil leaves the pool untraced.
+// newRouteTourWith is newRouteTour on a server whose pool tracer is tracer, which then sees every
+// statement the server sends (testServerOptions.tracer) in place of the tour's own count
+// (routeTour.statements, nil on such a tour); nil keeps that count.
 func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -93,6 +129,11 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
+	statements := &statementCounter{}
+	var serverTracer pgx.QueryTracer = statements
+	if tracer != nil {
+		statements, serverTracer = nil, tracer
+	}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -110,8 +151,8 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		tracer:                   serverTracer,
 		ciStamps:                 stampedCIStamps{},
-		tracer:                   tracer,
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
@@ -129,6 +170,7 @@ func newRouteTourWith(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
+		statements:     statements,
 	}
 }
 

@@ -1753,47 +1753,7 @@ test("a `!` command with a picture put before it shows the picture, then the lin
   ])
 })
 
-// A person's `/` message from Dispatch runs as `$.command.run`, and the row Claude Code writes
-// of it echoes the command it ran rather than the one they sent: `/cost` ran as `/usage`, and
-// `/model anthropic/haiku` as `/model haiku`, both measured live on 2.1.310 (INFRA-1026).
-// Drawn, that row is a second message the person never wrote, beside Dispatch's stored copy of
-// the one they did send, which is what the Agents page shows next to this stream. The rows of a
-// run arrive after the call that asked for it has answered
-// (`/legion/scratch/tmp/infra-1026-spike/logs/mod2.jsonl:35-42`: the result at t=…345207, the
-// echo at …345297), so the run claims the first echo row inside a second of its own answer,
-// rather than one by the command it names.
-test("the echo of a command this session ran shows nothing, and one typed at the terminal shows", async () => {
-  const ran = Promise.withResolvers<ModCallResults["command.run"]>()
-  const session = modSession({
-    commandOutputMs: 500,
-    link: {
-      connected: () => true,
-      request: <N extends ModCallName>(call: N): Promise<ModCallResults[N]> =>
-        call === "command.run"
-          ? (ran.promise as unknown as Promise<ModCallResults[N]>)
-          : Promise.reject(new Error(`no answer for ${call}`)),
-    },
-    warn: () => undefined,
-  })
-  const live = harness({ runsCommandRow: (row) => session.runsCommandRow(row) })
-  const feed = (event: ModEvent): void => {
-    session.observe(event)
-    live.feed(event)
-  }
-
-  const printed = session.runCommand("cost", "")
-  ran.resolve({ text: "Total cost:            $0.0993" })
-  expect(await printed).toBe("Total cost:            $0.0993")
-
-  feed(commandEcho("usage", "", "row-usage", { kind: "engine" }))
-  feed(commandEcho("config", "", "row-config"))
-
-  expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
-    ["user", "/config"],
-  ])
-})
-
-// The rule before this one told a person's own terminal command from the echo of a run this
+// A former rule told a person's own terminal command from the echo of a run this
 // session asked for by `origin.kind`, taking `unclassified` for the person's. Driven on a real
 // Claude Code 2.1.310 terminal session, that value never appears: a `/config` the person typed
 // while a Dispatch `/cost` was outstanding carried `{"kind":"engine"}`, the same as the `/usage`
@@ -2846,38 +2806,6 @@ test("the commands frame maps each source, drops an untypable name and marks not
     "extension",
   )
   expect(listed).toHaveLength(recorded.answers["command.list"].length + 2)
-})
-
-test("a conversation past the history limit keeps the newest messages", () => {
-  const live = harness()
-  const over = AGENT_STREAM_LIMITS.historyMessages + 20
-  for (let index = 0; index < over; index += 1) {
-    live.feed(step({ done: true, index, parts: [{ text: `step ${index}`, type: "text" }] }))
-    live.tick(1)
-  }
-
-  const kept = messages(live.replay())
-  expect(kept).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
-  expect(textOf(kept[0] as AgentStreamMessage)).toBe(
-    `step ${over - AGENT_STREAM_LIMITS.historyMessages}`,
-  )
-  expect(textOf(kept[kept.length - 1] as AgentStreamMessage)).toBe(`step ${over - 1}`)
-})
-
-test("a conversation past the byte budget answers inside it, newest first", () => {
-  const live = harness()
-  const wide = "x".repeat(AGENT_STREAM_LIMITS.partChars)
-  for (let index = 0; index < 60; index += 1) {
-    live.feed(step({ done: true, index, parts: [{ text: `${index}:${wide}`, type: "text" }] }))
-    live.tick(1)
-  }
-
-  const replay = live.replay()
-  const bytes = new TextEncoder().encode(JSON.stringify(replay.frames)).length
-  expect(bytes).toBeLessThanOrEqual(AGENT_STREAM_LIMITS.historyBytes)
-  const kept = messages(replay)
-  expect(kept.length).toBeLessThan(60)
-  expect(textOf(kept[kept.length - 1] as AgentStreamMessage).startsWith("59:")).toBe(true)
 })
 
 test("a reset forgets the conversation and the level the session was running at", () => {

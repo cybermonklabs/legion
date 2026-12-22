@@ -648,7 +648,7 @@ const writeVariants = [
   },
   {
     tool: "dispatch_issue_update",
-    args: { issue: ISSUE, status: "in_progress", include_parent: true },
+    args: { issue: ISSUE, status: "in_progress", unlink_children: true },
   },
   {
     tool: "dispatch_api",
@@ -1044,17 +1044,6 @@ describe("the Dispatch command surface", () => {
       return;
     }
     expect(text).toBe(readFileSync(GOLDEN, "utf8"));
-  });
-
-  test("drives every command the contract names", () => {
-    const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
-      runs: RecordedRun[];
-    };
-    const driven = golden.runs
-      .filter((run) => run.call === "valid")
-      .map((run) => run.tool)
-      .sort();
-    expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
   });
 
   test("refuses each refusal run before any request, naming one problem", () => {

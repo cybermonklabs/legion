@@ -155,7 +155,7 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 			{"ordinary", "SettleClean.md", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := specFormMarkdown(canceled, database.Pool, model.Artifact{ID: uuid.NewString(), Name: tc.docName}, 1)
+				_, _, err := specFormMarkdown(canceled, database.Pool, model.Artifact{ID: uuid.NewString(), Name: tc.docName}, 1)
 				if err == nil {
 					t.Fatalf("specFormMarkdown with canceled ctx returned nil")
 				}

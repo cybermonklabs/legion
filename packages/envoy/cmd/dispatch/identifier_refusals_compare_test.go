@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
 
@@ -15763,11 +15764,14 @@ func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult)
 }
 
 // identifierWindowAnnouncement is a row of server_build_announcements a window published: its seq,
-// its commit and when the announcing process found every live process serving that commit.
+// its commit, when the announcing process found every live process serving that commit, and the
+// lists the announcing build wrote of what it emits (emits, emits_fields), nil where the row holds
+// null or, at a build of the release before them, has no such column.
 type identifierWindowAnnouncement struct {
-	seq         int64
-	commit      string
-	announcedAt time.Time
+	seq                int64
+	commit             string
+	announcedAt        time.Time
+	emits, emitsFields []string
 }
 
 // identifierAnnouncementsPublished is, by the event id of its envelope, each row of
@@ -15788,6 +15792,9 @@ func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[strin
 		for _, column := range []string{"seq", "commit", "announced_at"} {
 			found = found && after[column] != nil && jsonEqualExact(before[column], after[column])
 		}
+		for _, column := range []string{"emits", "emits_fields"} {
+			found = found && jsonEqualExact(before[column], after[column])
+		}
 		number, _ := after["seq"].(json.Number)
 		seq, seqErr := number.Int64()
 		commit, _ := after["commit"].(string)
@@ -15795,27 +15802,57 @@ func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[strin
 		publishedText, _ := after["published_at"].(string)
 		announced, announcedErr := time.Parse(time.RFC3339Nano, announcedText)
 		published, publishedErr := time.Parse(time.RFC3339Nano, publishedText)
-		if !found || seqErr != nil || commit == "" || announcedErr != nil || publishedErr != nil || !d.Window.contains(published) {
+		emits, emitsRead := identifierAnnouncementList(after["emits"])
+		emitsFields, fieldsRead := identifierAnnouncementList(after["emits_fields"])
+		if !found || seqErr != nil || commit == "" || announcedErr != nil || publishedErr != nil || !emitsRead || !fieldsRead || !d.Window.contains(published) {
 			continue
 		}
-		out[fmt.Sprintf("dispatch-server-started-%s-%d", commit, seq)] = identifierWindowAnnouncement{seq: seq, commit: commit, announcedAt: announced}
+		out[fmt.Sprintf("dispatch-server-started-%s-%d", commit, seq)] = identifierWindowAnnouncement{
+			seq: seq, commit: commit, announcedAt: announced, emits: emits, emitsFields: emitsFields,
+		}
 	}
 	return out
 }
 
+// identifierAnnouncementList reads a text[] column of a server_build_announcements row as the
+// announcer scans it into a BuildLists list: nil for null or an absent column, and a list, empty
+// included, for an array of strings. ok is false for any other value.
+func identifierAnnouncementList(value any) (list []string, ok bool) {
+	if value == nil {
+		return nil, true
+	}
+	items, isArray := value.([]any)
+	if !isArray {
+		return nil, false
+	}
+	list = make([]string, 0, len(items))
+	for _, item := range items {
+		text, isText := item.(string)
+		if !isText {
+			return nil, false
+		}
+		list = append(list, text)
+	}
+	return list, true
+}
+
 // identifierAnnouncementEnvelope is the data of the envelope started.go's Envelope builds of a row
 // of server_build_announcements (internal/dispatch/startup/started.go:331-353, shortCommit
-// :356-361, at W 6cece6d2; :359-381 and :384-389 at B 222d669e and H): event_id, source_event_id,
+// :356-361, at W 6cece6d2; :359-381 and :384-389 at B 222d669e): event_id, source_event_id,
 // dedupe_key and trace_id dispatch-server-started-<commit>-<seq>, source dispatch, topic the
 // announcement subject, issued_at announced_at cut to the second in epoch milliseconds,
 // payload_summary naming the commit's first seven characters, and payload the JSON text of the
-// commit and that second (started.go Payload, :48-51 at W, :52-55 at B and H).
+// commit and that second (started.go Payload, :48-51 at W, :52-55 at B 222d669e), then, as a build
+// that writes the row's lists encodes them (started.go Payload and BuildLists at H), emits and
+// emits_fields where the row holds them: a list the row holds as null is left out.
 func identifierAnnouncementEnvelope(a identifierWindowAnnouncement) (map[string]any, error) {
 	at := a.announcedAt.UTC().Truncate(time.Second)
 	payload, err := json.Marshal(struct {
-		Commit    string    `json:"commit"`
-		StartedAt time.Time `json:"started_at"`
-	}{a.commit, at})
+		Commit      string    `json:"commit"`
+		StartedAt   time.Time `json:"started_at"`
+		Emits       []string  `json:"emits,omitzero"`
+		EmitsFields []string  `json:"emits_fields,omitzero"`
+	}{a.commit, at, a.emits, a.emitsFields})
 	if err != nil {
 		return nil, err
 	}
@@ -24361,6 +24398,26 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 	})
 }
 
+// identifierTestAnnouncementLists is what the build of commit writes of what it emits, as the
+// BuildLists startup.Envelope takes and as the columns emits and emits_fields of its announcement
+// row: nothing at w, whose release writes no list and has no such column, and at any other build
+// the lists a process of this release passes (cmd/dispatch startup_http.go).
+func identifierTestAnnouncementLists(commit, w string) (startup.BuildLists, map[string]any) {
+	columns := map[string]any{}
+	if commit == w {
+		return startup.BuildLists{}, columns
+	}
+	lists := startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields}
+	for name, list := range map[string][]string{"emits": lists.Emits, "emits_fields": lists.EmitsFields} {
+		items := make([]any, 0, len(list))
+		for _, item := range list {
+			items = append(items, item)
+		}
+		columns[name] = items
+	}
+	return lists, columns
+}
+
 // TestIdentifierAnnouncementBindsEachSidesOwnRow holds a pair of server.started notifications, each
 // what its side's process publishes (startup.Envelope, encoded as the bus encodes an envelope) of
 // the server_build_announcements row its window published, to that row (bindAnnouncement): the
@@ -24373,12 +24430,14 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
 	// answer is a window of a process of build holding the envelope startup.Envelope builds of a row
-	// of commit announced 1.3 s before the window, as edit changes it, and, where published, that
-	// row as the window found it unpublished and left it published.
+	// of commit announced 1.3 s before the window, with the lists its build writes (third is W's
+	// commit), as edit changes it, and, where published, that row as the window found it unpublished
+	// and left it published.
 	answer := func(win identifierTimeWindow, build, commit string, published bool, edit func(*contracts.Envelope)) identifierObservedAnswer {
 		t.Helper()
 		announced := win.Start.Add(-1300 * time.Millisecond)
-		envelope, err := startup.Envelope(commit, 1, announced)
+		lists, columns := identifierTestAnnouncementLists(commit, third)
+		envelope, err := startup.Envelope(commit, 1, announced, lists)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24392,6 +24451,7 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 		tables := map[string][]r4TableRow{}
 		if published {
 			found := map[string]any{"seq": json.Number("1"), "commit": commit, "announced_at": announced.Format(time.RFC3339Nano), "published_at": nil}
+			maps.Copy(found, columns)
 			left := maps.Clone(found)
 			left["published_at"] = win.Start.Add(time.Second).Format(time.RFC3339Nano)
 			tables["server_build_announcements"] = []r4TableRow{{Key: "seq=1", Columns: map[string]any{"operation": "changed", "before": found, "after": left}}}
@@ -24430,7 +24490,19 @@ func TestIdentifierAnnouncementBindsEachSidesOwnRow(t *testing.T) {
 		"a-payload-naming-a-third-build": answer(rWin, hBuild, hBuild, true, func(e *contracts.Envelope) {
 			e.Payload = strings.Replace(e.Payload, hBuild, third, 1)
 		}),
-		"a-window-that-published-no-row":      answer(rWin, hBuild, hBuild, false, nil),
+		"a-window-that-published-no-row": answer(rWin, hBuild, hBuild, false, nil),
+		"a-payload-that-leaves-out-its-row's-lists": answer(rWin, hBuild, hBuild, true, func(e *contracts.Envelope) {
+			var payload startup.Payload
+			if err := json.Unmarshal([]byte(e.Payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload.BuildLists = startup.BuildLists{}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Payload = string(raw)
+		}),
 		"a-row-of-a-build-its-process-is-not": answer(rWin, hBuild, third, true, nil),
 	} {
 		if res := compare(h); res.Equal || announcement(res, "effect:nats-calls[0]") {
@@ -24452,12 +24524,14 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
 	// answer is a window of a process whose /healthz reports health and which the harness built
-	// from built, holding the row announcing commit 1.3 s before the window, as the window found it
-	// unpublished and left it published, and the envelope startup.Envelope builds of that row.
+	// from built, holding the row announcing commit 1.3 s before the window, with the lists its
+	// build writes, as the window found it unpublished and left it published, and the envelope
+	// startup.Envelope builds of that row.
 	answer := func(win identifierTimeWindow, health, built, commit string) identifierObservedAnswer {
 		t.Helper()
 		announced := win.Start.Add(-1300 * time.Millisecond)
-		envelope, err := startup.Envelope(commit, 1, announced)
+		lists, columns := identifierTestAnnouncementLists(commit, wBuild)
+		envelope, err := startup.Envelope(commit, 1, announced, lists)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24466,6 +24540,7 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 		found := map[string]any{"seq": json.Number("1"), "commit": commit, "announced_at": announced.Format(time.RFC3339Nano), "published_at": nil}
+		maps.Copy(found, columns)
 		published := maps.Clone(found)
 		published["published_at"] = win.Start.Add(time.Second).Format(time.RFC3339Nano)
 		effects := &identifierRequestEffectDelta{

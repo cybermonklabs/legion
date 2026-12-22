@@ -4174,6 +4174,9 @@ func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes
 	installTokenPath := fmt.Sprintf("/app/installations/%d/access_tokens", idRefGitHubInstallationID)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		request := captureIdentifierHTTPRequest(r)
+		// r.RequestURI is the line as sent, under the stand-in's own path, which each stand-in draws
+		// anew; the comparison holds the request as GitHub names it.
+		request.RequestURI = githubtest.Path(request.RequestURI)
 		probes.GitHubRequests.Add(1)
 
 		status := http.StatusOK

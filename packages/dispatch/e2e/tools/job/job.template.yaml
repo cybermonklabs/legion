@@ -83,7 +83,6 @@ spec:
         - {name: BJ_BUILD, value: "@BUILD@"}
         - {name: BJ_PATCH, value: "@PATCH@"}
         - {name: BJ_SELECT, value: "@SELECT@"}
-        - {name: BJ_LANE, value: "@LANE@"}
         - {name: BJ_CACHE, value: "@CACHE@"}
         - {name: BJ_CACHE_SAVE, value: "@CACHE_SAVE@"}
         - {name: BJ_BUCKET, value: "@BUCKET@"}
@@ -98,6 +97,8 @@ spec:
 @POD_SH@
         - browser-job
         - https://github.com/cybermonklabs/legion
+        - |
+@RUNTIME_INPUTS_SH@
         volumeMounts:
         - {name: work, mountPath: /work}
         - {name: work, mountPath: /tmp}

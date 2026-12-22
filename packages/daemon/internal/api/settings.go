@@ -127,8 +127,8 @@ type Settings struct {
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
 	// WorkerBackgroundHours is `worker_background_hours`: how long a session may report background
-	// work running in every report since it began, or a turn/send hold on working-copy adoption may
-	// last, before the daemon notifies the architect. The notice does not release the hold.
+	// work running in every report since it began before the daemon notifies the architect. The
+	// notice does not prompt a worker.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and

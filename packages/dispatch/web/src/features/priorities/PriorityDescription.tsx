@@ -1,19 +1,43 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
+// The editor's stylesheet comes with the description, not with its editor: the text drawn until
+// the editor is built stands in the editor's own boxes, which only this stylesheet lays out as the
+// editor does (`MarkdownBody`'s `editor` variant).
+import "@legion/proof-editor/style.css";
+import {
+  drawReferenceTitle,
+  type ReferenceTarget as EditorReferenceTarget,
+  type ReferenceTitles,
+  serializeWithTitles,
+} from "@legion/proof-editor/reference-titles";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { whoAmIQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
 import { createDoc, type EditorHandle } from "../doc/editor";
+import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
+import { MarkdownBody, markFirstTextBlock } from "../refs/MarkdownBody";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
+import { drawnTree, WHOLE_TEXT } from "../refs/task-comments";
+import type { PaintMarkdown } from "../refs/useRenderedMarkdown";
+import { referenceSeed } from "./description-titles";
 import {
   answered,
   arrival,
@@ -32,6 +56,49 @@ const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-des
  *  does not take the description whole. */
 const NOT_MARKDOWN =
   "Dispatch cannot read this description as markdown, so it cannot be edited on this page.";
+
+/** Give the stand-in the editor's boxes so the editor can take its place at the same height. */
+function editorBoxes(body: ReactNode): ReactNode {
+  return (
+    <div className={EDITOR_BOXES.root}>
+      <div className={EDITOR_BOXES.container}>{body}</div>
+    </div>
+  );
+}
+
+/** Draw the visible tree as the editor does. Add seeded title links after the body removes
+ *  ordinary Dispatch links, and attach and mark the text before the browser paints. */
+function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
+  return (element, parsed, { renderSpec, serializer }, taskComments, beforeAttach) => {
+    const tree = drawnTree(parsed, taskComments);
+    let bodyFragment: DocumentFragment;
+    if (titles === undefined) {
+      bodyFragment = document.createDocumentFragment();
+      serializer.serializeFragment(tree.content, undefined, bodyFragment);
+      beforeAttach?.(bodyFragment);
+    } else {
+      const slots: [HTMLElement, EditorReferenceTarget][] = [];
+      bodyFragment = serializeWithTitles(
+        tree,
+        serializer,
+        renderSpec,
+        titles,
+        document,
+        (target) => {
+          const slot = document.createElement("span");
+          slots.push([slot, target]);
+          return slot;
+        }
+      );
+      beforeAttach?.(bodyFragment);
+      for (const [slot, target] of slots) {
+        slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
+      }
+    }
+    element.replaceChildren(bodyFragment);
+    markFirstTextBlock(element, element.getAttribute("elementtiming"));
+  };
+}
 
 /** The editor a description is drawn in, and where it stands against the server's text
  *  (`FieldStand`). */
@@ -248,7 +315,18 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  * An editor the reader writes in hosts the reference picker every box has, as a document's body
  * does (`DocumentRefPicker`), under the writing list's row of a priority's description
  * (`DISPATCH_WRITING_BOXES`, `priority-description`); the references the text holds are drawn
- * over it as a document's are (`DocumentReferences`).
+ * over it as a document's are (`DocumentReferences`), each the read answered (`references`, the
+ * priority's `description_references`) with the title that read gives it, which it reads no more
+ * (`referenceSeed`).
+ *
+ * Until the editor is built - its library loads with the first editor a tab draws - the box
+ * holds the server's text drawn by the renderer as the editor will draw it, in the editor's own
+ * boxes and under its stylesheet (`MarkdownBody`'s `editor` variant), with each reference the
+ * read answered drawn as the title the editor draws over it, from the same answers, and each
+ * other as its words, as the editor draws one until its title is read. So the box stands at the
+ * editor's height from its first frame, and nothing under it moves as the editor takes its
+ * place: the editor is shown in the commit that takes the drawn text away, with the read's
+ * titles already drawn over it (`DocumentReferences`).
  *
  * The stored description a reader who may not write it reads is drawn from the tree the server
  * read it into (`descriptionTree`), as every other stored text is, so no such reader's browser
@@ -292,6 +370,7 @@ export function PriorityDescription({
   label,
   onKeptChange,
   onSave,
+  references,
 }: {
   /** Whether the editor draws a box of its own; a page that draws it in a card draws none. */
   boxed?: boolean;
@@ -326,6 +405,12 @@ export function PriorityDescription({
    *  may land still. Until it is refused, or comes back, the editor counts the write as its own
    *  (`sent`). */
   onSave: (next: string, from: string, on: string) => Promise<WriteAnswer>;
+  /** Each reference `description` cites, as the read of the priorities answers it (the
+   *  priority's `description_references`): the titles the text and its editor draw from the
+   *  first frame, with no read of their own. Absent where the read carries none - a description
+   *  that cites nothing, or the answer of a pod of the build before this one - when each
+   *  reference is drawn as its words until the editor reads its title. */
+  references?: readonly ReferenceTarget[] | undefined;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const held = useRef<Held | undefined>(undefined);
@@ -376,6 +461,18 @@ export function PriorityDescription({
   const why = useId();
 
   const none = description.trim() === "";
+  // The titles the read answered for the references the description cites, drawn before the
+  // editor is built and over it alike.
+  const seed = useMemo(() => referenceSeed(references), [references]);
+  const titles = seed?.titles;
+  const standIn = useMemo(
+    () => ({
+      className: EDITOR_BOXES.view,
+      paint: descriptionPaint(titles),
+      wrap: editorBoxes,
+    }),
+    [titles]
+  );
   const failed = failure?.text === description ? failure.reason : undefined;
   // A reader who may not write it has nothing to read in an empty editor.
   const drawn = failed === undefined && (canWrite || !none);
@@ -434,8 +531,9 @@ export function PriorityDescription({
       };
       take(current, latest.current.description, latest.current.reading);
       // A description's text goes in after the build, which had no blocks to show, so the
-      // editor's root is shown here (`@legion/proof-editor`'s `reveal`), with its text in it.
-      created.reveal();
+      // editor's root stays hidden here; it is shown with its text in it (`@legion/proof-editor`'s
+      // `reveal`) in the commit that takes the text drawn in its place away (the layout effect
+      // below).
       seen.current = latest.current.description;
       held.current = current;
       doc.on("update", onUpdate);
@@ -465,6 +563,12 @@ export function PriorityDescription({
       setEditor(undefined);
     };
   }, [createEditor, drawn, login, queryClient]);
+
+  // The editor is shown in the commit that takes away the text drawn in its place, before the
+  // browser paints that commit: no frame shows both, or neither, so the box keeps its height.
+  useLayoutEffect(() => {
+    editor?.reveal();
+  }, [editor]);
 
   // The documents' editor is named "Document editor"; this one is named for the description it
   // holds, says it is read-only where the reader does not write in it, and is described by the
@@ -584,8 +688,28 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
+          {editor !== undefined ? null : none ? (
+            // No text: the empty editor's own three boxes, which its stylesheet holds at the
+            // editor's least height, as the empty editor will stand once it is built. The renderer
+            // draws an empty text 16 px taller than the empty editor stands.
+            editorBoxes(<div className={EDITOR_BOXES.view} />)
+          ) : (
+            // The server's text as the editor will draw it, until the editor is built here
+            // (`priority-description`): each reference the read answered as the title the editor
+            // draws over it, and each other as its words, as the editor draws one until its title
+            // is read, so no reference is read for this.
+            <MarkdownBody
+              editor={standIn}
+              markdown={description}
+              resolveReferences={false}
+              surface="priority-description"
+              taskComments={WHOLE_TEXT}
+              tree={descriptionTree}
+              variant="editor"
+            />
+          )}
           <ReadTogether waiting={!unreadable}>
-            <DocumentReferences editor={editor} source={undefined} />
+            <DocumentReferences editor={editor} seed={seed} source={undefined} />
           </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>

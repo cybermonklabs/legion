@@ -635,16 +635,22 @@ func loneCRV2ProjectControllerRule(s *server, r *http.Request, caller model.Acto
 	if err := loneCRCheckBodyActor(caller, human, body.Actor); err != nil {
 		return err
 	}
-	var session *string
-	if len(body.Session) == 0 || json.Unmarshal(body.Session, &session) != nil || session == nil {
+	session, valid := controllerSessionInput(body.Session)
+	if !valid {
 		return nil
 	}
-	key := r.PathValue("key")
+	statusSession := session
+	if len(body.StatusSession) != 0 {
+		if statusSession, valid = controllerSessionInput(body.StatusSession); !valid {
+			return nil
+		}
+	}
+	if session == nil || (statusSession != nil && *session != *statusSession) {
+		return nil
+	}
 	callerProject, _ := s.callerProject(r)
-	daemon := caller.Proven && credentialProvesSession(caller) &&
-		caller.ID == legionDaemonSessionPrefix+key && callerProject == key &&
-		caller.Credential.Holds(model.ScopeLegionStatus)
-	if !daemon {
+	writer := issueWriter{actor: caller, credential: caller.Credential, callerProject: callerProject}
+	if !writer.provesProjectDaemon(r.PathValue("key")) {
 		return nil
 	}
 	return loneCRProjectControllerSessionRefusal(session)

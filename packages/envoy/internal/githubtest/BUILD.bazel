@@ -53,6 +53,7 @@ go_test(
     name = "githubtest_test",
     srcs = [
         "recorder_test.go",
+        "server_test.go",
         "webhook_test.go",
     ],
     data = glob(["testdata/**"]),

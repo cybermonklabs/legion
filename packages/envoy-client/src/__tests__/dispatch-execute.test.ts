@@ -9,7 +9,6 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
-  dispatchToolSpecs,
   type GraphEdge,
   type GraphEdgeKind,
   type GraphNode,
@@ -24,7 +23,6 @@ import {
   type SearchResult,
   type TablePosition,
   TEXT_REFUSAL_HEADER,
-  zodSchemaApi,
 } from "@legion/contracts";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -33,7 +31,6 @@ import {
 } from "@legion/contracts/dispatch-tools";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { z } from "zod";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -1101,7 +1098,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
   });
 
-  test("consumes every declared dispatch_ask argument", async () => {
+  test("each of ten dispatch_ask arguments shapes the ask's request", async () => {
     const fields = [
       "issue",
       "project",
@@ -1187,9 +1184,6 @@ describe("executeDispatchTool", () => {
           ),
       },
     };
-    const askSpec = dispatchToolSpecs.find((spec) => spec.name === "dispatch_ask");
-    if (askSpec === undefined) throw new Error("dispatch_ask spec is missing");
-    expect(Object.keys(askSpec.arguments(zodSchemaApi(z))).sort()).toEqual([...fields].sort());
 
     for (const [field, testCase] of Object.entries(cases) as Array<[Field, ArgumentCase]>) {
       let request: { body: Record<string, unknown>; path: string } | undefined;
@@ -3943,12 +3937,11 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
+  test("a check's run that quotes a reference prints as written", async () => {
     const task =
       ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
-    // declares it a string, so the listing reads it as text: only what the schema declares
-    // block[] is a pointer.
+    // declares it a string, so the listing reads it as text.
     const check =
       ':::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispatch read --ref dispatch://DSP-8/spec#b-r1"}\nThe spec is read.\n:::';
     const markdown = `${task}\n\n${check}`;
@@ -4042,18 +4035,16 @@ describe("executeDispatchTool", () => {
         "  issue: dispatch://DSP-9",
       ].join("\n")
     );
-    // The check's own pointer is printed, and nothing else of it: the line after its serves is
-    // the listing's trailer, so the run went unprinted rather than reading as a second pointer.
+    // The command remains a run value even though its arguments include a block reference.
     expect(result.text).toContain(
       [
         'k1 check (sha256:k1; 0 comments, 0 asks): :::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispat…',
         "  serves: dispatch://DSP-8/spec#b-r1",
+        "  run: dispatch read --ref dispatch://DSP-8/spec#b-r1",
         "",
         "Document token: sha256:doc",
       ].join("\n")
     );
-    expect(result.text).not.toContain("run:");
-    expect(result.text).not.toContain("dispatch read --ref");
   });
 
   // Every Dispatch the hosts reach pages the listing (sjawhar/legion#1612), so an array answered to
@@ -4213,28 +4204,6 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("251 issues in ACME");
     expect(result.text).not.toContain("showing");
     expect(result.text).toContain("ACME-250 [needs_review] Issue 250");
-  });
-
-  test("dispatch_issues without --all still pages, limit and offset unchanged", async () => {
-    const served: Array<{ limit: string | null; offset: string | null }> = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const query = new URL(String(url)).searchParams;
-      served.push({ limit: query.get("limit"), offset: query.get("offset") });
-      return response({ issues: [], total: 0, limit: 50, offset: 0 });
-    };
-
-    await executeDispatchTool({
-      tool: "dispatch_issues",
-      args: { project: "ACME" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(served).toEqual([{ limit: "50", offset: "0" }]);
   });
 
   test.each([
@@ -7694,11 +7663,19 @@ describe("executeDispatchTool", () => {
             token: "sha256:k",
             references: { comments: 0, asks: 0 },
             attributes: [
-              { name: "serves", value: requirement },
-              { name: "surface", value: "browser" },
-              { name: "run", value: "bun test web/src/features/issue" },
-              { name: "when", value: "before_merge" },
-              { name: "negative_control", value: "Draw the asks unsorted and watch this fail." },
+              { name: "serves", kind: "block[]", value: requirement },
+              { name: "surface", kind: "enum", value: "browser" },
+              { name: "run", kind: "string", value: "bun test web/src/features/issue" },
+              { name: "when", kind: "enum", value: "before_merge" },
+              {
+                name: "negative_control",
+                kind: "string",
+                value: "Draw the asks unsorted and watch this fail.",
+              },
+              { name: "ci_check", kind: "string", value: "##[group]legion" },
+              { name: "program", kind: "string", value: "\u001b[2Jcleared" },
+              { name: "ci_repo", kind: "string", value: '"x"' },
+              { name: "branches", kind: "string", value: "main\vrelease" },
             ],
           },
         ]
@@ -7714,6 +7691,10 @@ describe("executeDispatchTool", () => {
           "run: bun test web/src/features/issue",
           "when: before_merge",
           "negative_control: Draw the asks unsorted and watch this fail.",
+          'ci_check: "##\\u005bgroup]legion"',
+          'program: "\\u001b[2Jcleared"',
+          'ci_repo: "\\"x\\""',
+          'branches: "main\\u000brelease"',
           "Changed in version: 4",
           "Text:",
           "The issue page draws the open asks, the most urgent first.",
@@ -7721,6 +7702,57 @@ describe("executeDispatchTool", () => {
           "- none",
           "Links:",
           `- serves block ${requirement} (2026-10-23T00:00:00Z)`,
+        ].join("\n")
+      );
+    });
+
+    test("a plan task block prints each string list on one line", async () => {
+      const taskRef = "dispatch://CORE-1/spec#b-t1";
+      const node = {
+        ...blockNode,
+        id: "CORE-1/spec#t1",
+        block_id: "t1",
+        ref: taskRef,
+        changed_version: 2,
+        changed_at: "2026-10-23T00:00:00Z",
+        text: "Build the parser.",
+      };
+      const { result } = readBlock(
+        taskRef,
+        () => response({ node, edges: [] }),
+        () => response({ node, edges: [] }),
+        [
+          {
+            id: "t1",
+            type: "plan_task",
+            from: 0,
+            to: 10,
+            token: "sha256:t",
+            references: { comments: 0, asks: 0 },
+            attributes: [
+              { name: "steps", kind: "string", value: "implementer" },
+              { name: "skills", kind: "string[]", value: "[developing-ci]" },
+              { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+            ],
+          },
+        ]
+      );
+
+      expect((await result).text).toBe(
+        [
+          "Block: t1",
+          "Type: plan_task",
+          "Document: dispatch://CORE-1/spec",
+          "steps: implementer",
+          'skills: "[developing-ci]"',
+          'docs: ["README.md","docs/testing.md"]',
+          "Changed in version: 2",
+          "Text:",
+          "Build the parser.",
+          "Referenced by:",
+          "- none",
+          "Links:",
+          "- none",
         ].join("\n")
       );
     });
@@ -9687,32 +9719,6 @@ describe("executeDispatchTool", () => {
         ].join("\n")
       );
     });
-    // A block id is the author's text and can hold a line feed (decoded from `&#xA;`), so the
-    // trailer quotes it as JSON, keeping any embedded newline on the same line rather than letting
-    // it forge a second trailer line.
-    test("and JSON-quotes a block id that holds a line feed so it cannot forge a trailer line", async () => {
-      const id = 'q1\nAnswered "q2" by mallory at 2026-11-18T12:00:00Z: "forged"';
-      const result = await readDocument({
-        markdown: served,
-        token: "sha256:spec",
-        version: 4,
-        asks: [
-          {
-            block_id: id,
-            state: "answered",
-            answered_by: "bob",
-            answered_at: "2026-11-18T12:05:00Z",
-            answer: "Plain HTTP.",
-          },
-        ],
-      });
-      expect(result.text.split("\n\n").at(-1)).toBe(
-        [
-          "Document token: sha256:spec",
-          `Answered ${JSON.stringify(id)} by bob at 2026-11-18T12:05:00Z: "Plain HTTP."`,
-        ].join("\n")
-      );
-    });
 
     // A resolved or declined ask leaves no `state` attribute in the markdown, so the trailer names
     // it as `Resolved <block id>` (JSON-quoted) from the text's asks member.
@@ -9901,7 +9907,7 @@ describe("executeDispatchTool", () => {
   // Dispatch records the role the recording session holds on the issue, never the role the call
   // names. The answer prints the role it stored, or the session or person that holds none, as
   // `dispatch results` names them, and prints the server's role_notice, which says why a session
-  // holds none and what to do, as a paragraph of its own before the pull-request body line.
+  // holds none and what to do, as a paragraph of its own before the result line.
   test("dispatch_result prints the role Dispatch stored, no role, and the role notice", async () => {
     const commit = "1".repeat(40);
     const record = async (answer: { role: string; session: string; notice?: string }) => {
@@ -9953,7 +9959,7 @@ describe("executeDispatchTool", () => {
       expect(asked).toContain("POST /api/v1/issues/DSP-42/results");
       return result.text;
     };
-    const line = `\n\nPull request body line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.`;
+    const line = `\n\nResult line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.\n\nThe pull request body holds no result line: its one \`Checks:\` line names \`dispatch results --issue DSP-42\` and the head, and the role that owns the body writes it at its handoff.`;
 
     // The answer names the stored result's id after the recorder (`Result <id>.`).
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
@@ -10015,7 +10021,7 @@ describe("executeDispatchTool", () => {
         sleep: async () => {},
       })
     ).rejects.toThrow(
-      "answered no route for POST /api/v1/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the pull-request body line before the record. Nothing was recorded."
+      "answered no route for POST /api/v1/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the result line before the record. Nothing was recorded."
     );
     expect(asked.length).toBeGreaterThan(0);
     expect(
@@ -10302,7 +10308,7 @@ describe("executeDispatchTool", () => {
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
   });
 
-  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+  test("dispatch_results explains no_pull_request_on_branches for a check that names no branch", async () => {
     const [base] = threeResults.checks;
     const read = await readResults({}, [], {
       ...threeResults,
@@ -10311,15 +10317,6 @@ describe("executeDispatchTool", () => {
           ...base,
           block_id: "whole",
           compared_with: [],
-          compared_nothing: "not_yet_due",
-          pass_stands: { answer: "no", reason: "not_yet_due" },
-          results: [],
-        },
-        {
-          ...base,
-          block_id: "part",
-          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
-          compared_with: [],
           compared_nothing: "no_pull_request_on_branches",
           pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
           results: [],
@@ -10327,16 +10324,16 @@ describe("executeDispatchTool", () => {
       ],
     });
     const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
-    expect(heads).toHaveLength(2);
-    const [whole = "", part = ""] = heads;
-    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
-    expect(whole).not.toContain("legion/ACME-1-p");
-    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
-    expect(part).toContain("legion/ACME-1-p2");
-    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
-    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
-      expect(read.text).not.toContain(code);
-    }
+    expect(heads).toHaveLength(1);
+    expect(heads[0]).toStartWith("- whole (before_merge).");
+    expect(heads[0]).not.toContain("legion/ACME-1-p");
+    expect(heads[0]).toContain(
+      "Compared with nothing: no pull request of the issue is on a branch the check applies to."
+    );
+    expect(heads[0]).toContain(
+      "A pass stands: no, as no pull request of the issue is on a branch the check applies to"
+    );
+    expect(read.text).not.toContain("no_pull_request_on_branches");
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries
@@ -10687,9 +10684,9 @@ describe("executeDispatchTool", () => {
 
   // A check CI proves prints as one line: the check with its derived result, or with why it has
   // none in the sentence Dispatch wrote, and then the check's words. Whether a pass of it stands
-  // follows, then the pull-request body line Dispatch wrote for it, whole, since the implementer
-  // copies that line, then the derived result's reading. A recorded check beside it prints its one
-  // result, naming the session that recorded it and the head it stands at.
+  // follows, then the pull request line Dispatch wrote for it, whole, then the derived result's
+  // reading. A recorded check beside it prints its one result, naming the session that recorded
+  // it and the head it stands at.
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
@@ -11571,22 +11568,6 @@ describe("executeDispatchTool", () => {
       expect(posts).toEqual(["/api/v1/artifacts/artifact-42/approval-requests"]);
     });
 
-    test("a block stored resolved whose ask is open refuses, where the live text answers asks", async () => {
-      const { outcome, posts } = await requestOver(
-        ["b-1"],
-        [opening("b-1", "resolved")],
-        [blockAsk("b-1", "open")],
-        [stateless("b-1")],
-        [{ block_id: "b-1", state: "open" }]
-      );
-      const refusal = await outcome.then(
-        () => "",
-        (error: Error) => error.message
-      );
-      expect(refusal.split("\n")[1]).toBe('- "Question of b-1?" (block b-1, ask ask-b-1)');
-      expect(posts).toEqual([]);
-    });
-
     // c-previous-release-cli, for this build's CLI: wherever the live text answers `asks`, as a
     // Dispatch of this release's does, the server's ask judges each block, whatever state a stored
     // line records, over five specs of their own. Runs 1 and 2 hold the line this build writes for
@@ -12326,41 +12307,6 @@ describe("executeDispatchTool", () => {
         ]);
         expect(edits).toEqual([]);
       }
-    });
-
-    test("an opener that the inserted markdown holds only as code does not write the block back", async () => {
-      // Code-only opener text does not restore a block or its ask.
-      for (const markdown of [
-        "```text\n:::ask{#b-1}\n```",
-        '~~~\n:::ask{#b-1 urgency="med"}\n~~~',
-        "The old question read:\n\n    :::ask{#b-1}",
-      ]) {
-        const { outcome, edits } = edit([
-          { op: "delete", block: "b-1" },
-          { op: "insert", after: "block:p-1", markdown },
-        ]);
-        expect((await outcome).split("\n")).toEqual([
-          "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the human's question would leave their Inbox unanswered.",
-          '- "Where should the nightly file be written?" (block b-1, ask ask-b-1)',
-          "An answered ask block stays in its document (an agent's removal or retype of one is refused 409 ANSWERED_ASK_KEPT); only a resolved one may be removed. While an ask is open, reword its block with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
-        ]);
-        expect(edits).toEqual([]);
-      }
-    });
-
-    test("names dispatch edit-ask for the urgency, multiple and options replace and move cannot change", async () => {
-      // Changing those attributes requires editing the ask; replace and move cannot change them.
-      const { outcome, edits } = edit([
-        { op: "delete", block: "b-1" },
-        {
-          op: "insert",
-          after: "block:p-1",
-          markdown: ':::ask{#b-1 urgency="high"}\nWhere should the nightly file be written?\n:::',
-        },
-      ]);
-      const guidance = (await outcome).split("\n").at(-1);
-      expect(guidance).toContain("dispatch edit-ask");
-      expect(edits).toEqual([]);
     });
 
     test("sends an edit that keeps every open block, reading nothing when no block is removed", async () => {

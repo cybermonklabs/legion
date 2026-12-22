@@ -53,7 +53,7 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 			now := start.Add(10 * time.Second)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport("", nil)}
 
 			server.set(real, 10)
 			call(t, client, path, "Bearer ghs_first", "api")
@@ -103,7 +103,7 @@ func TestIdleFirstAnswerDoesNotEstablishWindow(t *testing.T) {
 			now := time.Date(2026, 11, 30, 15, 5, 8, 0, time.UTC)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport("", nil)}
 			if first == "anomaly" {
 				server.set(now.Add(time.Hour-time.Second), 0)
 			} else {
