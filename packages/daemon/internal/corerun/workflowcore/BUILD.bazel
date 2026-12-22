@@ -50,6 +50,7 @@ go_test(
         "completions_backfill_test.go",
         "completions_completed_test.go",
         "composed_carriers_test.go",
+        "composed_point_ended_test.go",
         "composed_points_test.go",
         "composed_project_test.go",
         "composed_result_test.go",

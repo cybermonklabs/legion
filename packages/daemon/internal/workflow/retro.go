@@ -1235,7 +1235,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 // architect holds a claim a retro's wake brought back (architectBack), or the tree's cleanup is not
 // reserved yet, its lifecycle still open under the workflow. The linger's end reserves none while
 // a retro of the tree is open (store's ReserveWorkflowTreeCleanup), and only a tree_close row of
-// the tree reserves it (internal/daemon's reservedTreeClose), while each issue whose retro ended
+// the tree reserves it (internal/daemon's validateTreeClose), while each issue whose retro ended
 // since the deadline may have left the tree by now: a child's todo re-admits it into a tree of its
 // own, and the tree's members no longer name it. The root's rows are the ones the tree holds for
 // certain, and a tree_close of a claim the linger's end already retired changes nothing of it.

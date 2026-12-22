@@ -60,6 +60,43 @@ func unchangedCases() []unchangedCase {
 	}
 	return []unchangedCase{
 		{
+			owner: "internal/record/store_outbox_queue.go:enqueueGatewayClass", name: "a trigger coalesces only into a readable row",
+			kind: record.OutboxKindGatewayClass, issue: issuePerRow("LEGION-"),
+			payload: func(_ *unchangedEnv, issue string) record.OutboxPayload {
+				return record.GatewayClass{Issue: issue, SandboxUID: "uid-1"}
+			},
+			causes: map[unreadableCause]causeEdit{
+				causeCrit:        critEdit,
+				causeType:        setKey("issue", `5`),
+				causeGrammar:     setKey("sandboxUid", `" uid-1"`),
+				causeCombination: setKey("controller", `true`),
+			},
+			cannot: map[unreadableCause]string{
+				causeEnum:        "a gateway class names no enumerated value",
+				causeRequired:    "its three target alternatives have no individually required key",
+				causeUndecodable: "its string and boolean fields decode any value of their JSON type",
+			},
+			due: time.Minute, leased: true,
+			run: eachRow(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx, row unchangedRow, _ bool) error {
+				if row.kind != string(record.OutboxKindGatewayClass) {
+					return nil // the partial index does not include a row of another kind
+				}
+				trigger := row.outboxRow()
+				trigger.NextAt = env.now
+				id, err := env.records.EnqueueID(env.ctx, tx, trigger)
+				if err == nil && id != row.id {
+					return fmt.Errorf("the trigger returned row %d, want its conflict row %d", id, row.id)
+				}
+				return err
+			}),
+			changed: func(t *testing.T, env *unchangedEnv, row unchangedRow, before, after outboxState) {
+				nextAtMovedToNow(t, env, row, before, after)
+				if after.leaseToken != before.leaseToken+"+queued-again" {
+					t.Errorf("coalesced row lease = %q, want the running lease marked queued again", after.leaseToken)
+				}
+			},
+		},
+		{
 			owner: "internal/record/intake_failures.go:countIntakeGiveUp", name: "a give-up joins the readable notice",
 			kind: record.OutboxKindControllerNotice, issue: oneIssue("LEGION"),
 			payload: func(*unchangedEnv, string) record.OutboxPayload {

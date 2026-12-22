@@ -242,9 +242,9 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 
 // OlderRoleMessageQueued says whether the outbox still holds a role_message row of issue for role,
 // other than a conflict notice, older than row id, due, running or backing off. Role messages reach
-// a role in the order they were made (internal/daemon's roleMessage): each retries on its own
-// backoff, so a newer one can come due first. A conflict notice keeps its own lane of rules
-// (internal/daemon's conflictRoleMessage) and is not ordered with them. An issue's rows all have
+// a role in the order they were made (internal/daemon's validateRoleMessage): each retries on its
+// own backoff, so a newer one can come due first. A conflict notice keeps its own lane of rules
+// (internal/daemon's validateConflictNotice) and is not ordered with them. An issue's rows all have
 // its project, and outbox_issue serves the read.
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool

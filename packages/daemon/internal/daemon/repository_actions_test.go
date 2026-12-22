@@ -114,7 +114,7 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 			t.Fatalf("provision the workspace of %s: %v", issue.Key, err)
 		}
 		row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: 1}, time.Now())
-		if err := runner.removeWorkspace(context.Background(), row, record.WorkspaceRemove{Linger: 1}); err != nil {
+		if err := runner.removeWorkspace(context.Background(), row, record.WorkspaceRemove{Linger: 1}, issue); err != nil {
 			t.Fatalf("remove the workspace of %s: %v", issue.Key, err)
 		}
 	}

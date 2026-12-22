@@ -102,7 +102,7 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // finishes. Such a listener sends a
 // role message on its role lane, which forwards it once and reports a failure on
 // noticeExceptionSubjects instead of answering it; a listener of the confirmed route answers the
-// publish itself, and the notice executor re-holds from that answer (notice). Both run one policy,
+// publish itself, and the notice executor re-holds from that answer (deliverNotice). Both run one policy,
 // reholdNotice. The subscription stays while a deployment may run an earlier listener.
 //
 // rehold reads the report: an envelope the listener itself sent, whose payload names a reason it
@@ -192,7 +192,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // work is queued, or, with no claim, it has just made one (architectComing), and finishes
 // undelivered once nobody will. The listener's refusal of the message itself
 // (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
-// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
+// ERROR line and no follow-up of the kind (messageRefused, finishRefused) but the
 // record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
 // path can read writes how each ending handled here that finishes its row ended on the store's
 // record of that read (noReaderNoticeEnded), and its refused finish writes that the listener refused

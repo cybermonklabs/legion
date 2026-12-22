@@ -90,7 +90,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
 			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
-			if err := runner.notice(ctx, architectRow, architect); err != nil {
+			if err := runner.execute(ctx, architectRow); err != nil {
 				t.Fatalf("run the architect's row: %v", err)
 			}
 			got := observed()

@@ -370,7 +370,7 @@ type SuperviseRequest struct {
 	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
 	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
 	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
-	// StoppedByExit), so the start executor finishes it without acting once the claim is no longer
+	// StoppedByExit), so the outbox finishes it without acting once the claim is no longer
 	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
 	// took it over, and those words would then be false. It is a start of the architect with a wake
 	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a

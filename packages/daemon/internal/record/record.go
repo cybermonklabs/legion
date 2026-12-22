@@ -510,7 +510,7 @@ func (i Issue) ArchitectGeneration() uint64 {
 }
 
 // GenerationOf is the generation of the issue that a supervise row of op for role serves, the one
-// the outbox's fence holds the row to (internal/daemon's supervise): a start of the architect
+// the outbox's fence holds the row to (internal/daemon's superviseFences): a start of the architect
 // serves the architect's run (ArchitectGeneration), which a tree root's next change leaves, and
 // every other row serves the issue's own generation. The rule for a start is claim.StartGeneration,
 // which the store reads too; every writer of a start, the fence and every reader of a role's run

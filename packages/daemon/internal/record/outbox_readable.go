@@ -123,7 +123,7 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindMergeForward, Discriminator: "step", Value: string(MergeForwardAsk)}:                    {"step", "why"},
 	{Kind: OutboxKindStepRecord}:                                                                             {"id", "task", "kind", "role"},
 	{Kind: OutboxKindPlanRecord}:                                                                             {"id"},
-	{Kind: OutboxKindAttestationRecord}:                                                                     {"generation", "task", "attester", "place", "source_head", "read_head"},
+	{Kind: OutboxKindAttestationRecord}:                                                                      {"generation", "task", "attester", "place", "source_head", "read_head", "verdict"},
 	{Kind: OutboxKindPullRequestLinkRead}:                                                                    {"repo", "number"},
 	{Kind: OutboxKindPullRequestBranchRead}:                                                                  {"repo", "number", "generation", "branches"},
 	{Kind: OutboxKindMergeRead}:                                                                              {"issue", "generation", "requester", "request"},

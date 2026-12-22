@@ -149,8 +149,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
-	if w.gatewayClassLane.Load() != nil {
+	if gateway := w.gatewayClassLane.Load(); gateway != nil {
 		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+		w.outbox.gatewayUnread = &gateway.unread
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits

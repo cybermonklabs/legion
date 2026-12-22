@@ -36,6 +36,7 @@ func critPayload(t *testing.T, payload record.OutboxPayload) string {
 func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	key := func(n int) string { return fmt.Sprintf("%s-%d", cfg.Project, n) }
 	tested, checked := key(1), key(2)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -75,6 +76,9 @@ func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 	for i, c := range unreadableCases(t, key(3), now) {
 		plant(key(3+i), c.kind, c.lane, c.why, c.payload)
 	}
+	gateway := key(3 + len(due))
+	plant(gateway, record.OutboxKindGatewayClass, record.LaneGatewayClass, record.UnreadableCrit,
+		critPayload(t, record.GatewayClass{Issue: gateway}))
 	paced := now.Add(time.Hour)
 	plantOutboxRow(t, st.Pool(), tested, record.OutboxKindNotice, record.LaneBoard, critPayload(t, record.Notice{
 		Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: paced, PacedFrom: now, CatchUp: &record.CatchUp{Generation: 1, Launch: 1}}), paced)
@@ -85,7 +89,9 @@ func TestABootWithAnUnreadableRowStartsAndServes(t *testing.T) {
 
 	lists := &laneLists{}
 	var logs syncBuffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.outboxSweep = 200 * time.Millisecond
 	o.storeTracer = lists

@@ -928,8 +928,9 @@ func (s *reserveThen) ReserveWorkflowTreeCleanup(ctx context.Context, project, t
 }
 
 // A left-tree suspend that names a second agent `…-implementer-2` suspends that agent's claim where
-// it still stands in the tree the issue has left (stopInLeftTree over ClaimOf, stopCarried), not
-// the role's own `…-implementer`. The control is stopInLeftTree taking claim.NewToken(payload.Role).
+// it still stands in the tree the issue has left (validateLeftTreeStop over ClaimOf, then
+// stopInLeftTree), not the role's own `…-implementer`. The control is validateLeftTreeStop looking up
+// claim.NewToken(payload.Role).
 func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"

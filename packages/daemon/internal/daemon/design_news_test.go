@@ -242,10 +242,12 @@ func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 	r.inTx(func(tx pgx.Tx) error { return r.records.PutDesignChanges(r.ctx, tx, changes) })
 }
 
-// reconcile runs the tree's design_changes row as the attempt after attempts failed ones.
+// reconcile runs the tree's design_changes row as the attempt after attempts failed ones, its
+// validator first, as its descriptor runs it.
 func (r *newsReconcileRig) reconcile(attempts int) error {
 	r.t.Helper()
-	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
+	return runValidatedByHand(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts},
+		record.DesignNewsReconcile{}, r.runner.validateDesignChanges, r.runner.designChanges)
 }
 
 // recorded is the change set the record holds of pair, and whether it holds one.

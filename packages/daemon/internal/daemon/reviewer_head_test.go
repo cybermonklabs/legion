@@ -451,7 +451,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
 		attempt: func() error {
 			t.Helper()
-			err := runner.deliverHeld(ctx, row, held)
+			err := runner.deliverHeld(ctx, row, held, runner.supervisedClaim(token))
 			machine.Wait()
 			return err
 		}}
