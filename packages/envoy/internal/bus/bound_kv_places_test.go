@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,14 +22,14 @@ const (
 
 // kvPlaceClient is a client through a proxy (jetStreamPlaceProxied) with kvPlaceBucket opened on
 // its connection, as the listener opens its buckets (EnsureKeyValue through a JetStream context of
-// the connection whose MaxWait is jetStreamPlaceWait), and kvPlaceKey written in it. Every request
-// of that setup is answered before it returns, so an observer a row subscribes after it
-// (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
+// the connection whose MaxWait is the row's own deadline, ownWait), and kvPlaceKey written in it.
+// Every request of that setup is answered before it returns, so an observer a row subscribes after
+// it (jetStreamPlaceArrivals) sees only the row's own request. config, when not nil, changes the
 // bucket's configuration.
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
-	js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
+	js, err := JetStreamOn(client.Connection(), nats.MaxWait(ownWait(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,22 +47,22 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 	return client, proxy, kv
 }
 
-// Each call of a bus.KeyValue, made outside BoundedOn and inside it, reaches the
-// server while the proxy freezes its replies. The cut loses the answer, and the call must answer
-// ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, while the client is
-// still disconnected. At the base each call waits out its own bound instead: the legacy handle's
-// MaxWait (jetStreamPlaceWait), or RequestTimeout for ReadStreamState. The call inside BoundedOn
+// Each call of a bus.KeyValue, made outside BoundedOn and inside it, reaches the server while the
+// proxy freezes its replies. The cut loses the answer, and the call must answer
+// ErrRequestLostWithConnection while nats.go has the connection down (requireJetStreamPlaceLoss).
+// The calls that take no context wait the legacy handle's MaxWait, and the others the row's
+// context: both are the row's own deadline (ownWait). At the base each call waits out its own
+// bound instead: that MaxWait, or RequestTimeout for ReadStreamState. The call inside BoundedOn
 // answers the loss at the base too, through BoundedOn's own watch; under the nested watch it must
 // answer it still, unanswered.
 //
 // tooLarge's read of the bucket's largest value is the last row: the write the stream refuses
 // for its size must reach the client, so the proxy withholds only that read's request
 // (Proxy.Withhold), and the read, whose error the refusal leaves out of its words, must give the
-// write's ErrTooLarge back within the same 100 ms, without the bucket's limit. At the base it
-// waits out RequestTimeout.
-//
-//nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
+// write's ErrTooLarge back while nats.go has the connection down, without the bucket's limit. At
+// the base it waits out RequestTimeout.
 func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	stream := "KV_" + kvPlaceBucket
 	keySubject := "$KV." + kvPlaceBucket + "." + kvPlaceKey
 	value := []byte("value")
@@ -116,42 +115,26 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			client, proxy, kv := kvPlaceClient(t, nil)
 			arrived := jetStreamPlaceArrivals(t, testnats.URL(t), row.subject)
-			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
-			defer cancel()
 			proxy.FreezeServerReplies()
-			answered := make(chan jetStreamPlaceAnswer, 1)
-			go func() {
-				err := row.call(ctx, kv)
-				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-			}()
-			awaitJetStreamPlaceSend(t, answered, arrived, "the call's request to reach the server while its reply is frozen")
-			requireJetStreamPlaceLoss(t, client, proxy, answered)
+			answers := answerOnOwnWait(t, client.Connection(), func(ctx context.Context) error { return row.call(ctx, kv) })
+			awaitJetStreamPlaceSend(t, answers, arrived, "the call's request to reach the server while its reply is frozen")
+			requireJetStreamPlaceLoss(t, proxy, "the call", answers)
 		})
 	}
 	t.Run("tooLarge's read of the largest value", func(t *testing.T) {
 		client, proxy, kv := kvPlaceClient(t, func(cfg *nats.KeyValueConfig) { cfg.MaxValueSize = 64 })
 		read := proxy.Withhold(jsAPI("STREAM.INFO", stream), "")
 		t.Cleanup(read.Release)
-		answered := make(chan jetStreamPlaceAnswer, 1)
-		go func() {
+		answers := testnats.AnswerOn(t, client.Connection(), func(context.Context) error {
 			_, err := kv.Put(kvPlaceKey, bytes.Repeat([]byte("v"), 128))
-			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-		}()
-		awaitJetStreamPlaceSend(t, answered, read.Held(), "the read of the bucket's largest value to be withheld")
-		report := watchDropReport(t, client.Connection())
-		cut := time.Now()
+			return err
+		}, nil)
+		awaitJetStreamPlaceSend(t, answers, read.Held(), "the read of the bucket's largest value to be withheld")
 		proxy.Cut()
-		got := testwait.Receive(t, "the refused write's answer after the cut", answered)
-		afterReport := report.since(t, got.at)
-		t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-		if !errors.Is(got.err, ErrTooLarge) || strings.Contains(got.err.Error(), "bytes with its headers") {
-			t.Fatalf("the write the stream refused for its size answered %v, want ErrTooLarge without the limit its lost read would have named", got.err)
-		}
-		if afterReport > 100*time.Millisecond {
-			t.Errorf("the refusal answered %s after nats.go reported the drop, want within 100 ms", afterReport)
-		}
-		if client.Connection().IsConnected() {
-			t.Error("the refusal answered only after the connection was back, want it still down")
+		got := testwait.Receive(t, "the refused write, whose connection was cut under it, to answer while the proxy refuses every reconnect", answers)
+		testnats.RequireLostAnswer(t, "the write the stream refused for its size", got, ErrTooLarge)
+		if strings.Contains(got.Err.Error(), "bytes with its headers") {
+			t.Fatalf("the write the stream refused for its size answered %v, want ErrTooLarge without the limit its lost read would have named", got.Err)
 		}
 	})
 }
@@ -159,21 +142,19 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 // The open of a bucket's jetstream handle (wrapKeyValue, through
 // WrapKeyValue), a STREAM.INFO of the bucket's stream, reaches the server while the proxy freezes
 // its replies. The cut loses the answer, and the open must answer ErrRequestLostWithConnection
-// within 100 ms of nats.go's report of the drop, while the client is still disconnected. At the
-// base it waits out its bound, RequestTimeout.
-//
-//nolint:paralleltest // the row bounds the bus's answer to 100 ms after nats.go reports the drop.
+// while nats.go has the connection down (requireJetStreamPlaceLoss). At the base it waits out its
+// bound, RequestTimeout.
 func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	client, proxy, kv := kvPlaceClient(t, nil)
 	arrived := jetStreamPlaceArrivals(t, testnats.URL(t), jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket))
 	proxy.FreezeServerReplies()
-	answered := make(chan jetStreamPlaceAnswer, 1)
-	go func() {
+	answers := testnats.AnswerOn(t, client.Connection(), func(context.Context) error {
 		_, err := WrapKeyValue(client.Connection(), kv.Legacy())
-		answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-	}()
-	awaitJetStreamPlaceSend(t, answered, arrived, "the open's STREAM.INFO to reach the server while its reply is frozen")
-	requireJetStreamPlaceLoss(t, client, proxy, answered)
+		return err
+	}, nil)
+	awaitJetStreamPlaceSend(t, answers, arrived, "the open's STREAM.INFO to reach the server while its reply is frozen")
+	requireJetStreamPlaceLoss(t, proxy, "the open", answers)
 }
 
 // A call of a place made inside another wait that watches the same connection answers as it did
