@@ -199,8 +199,8 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 // JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
 // names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
 // its kept effects among it (corerun.Runner.StateIn), and never written
-// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
-// task it accepts.
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, with the task a
+// SIGNOFF_JOIN_WAITING refusal names, or else the task it accepts.
 func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
 	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
@@ -210,11 +210,11 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
 	}
 	s := state.Issues[0]
-	refusal, accepted := workflow.SignOffJudgement(s, task)
+	refusal, judged := workflow.SignOffJudgement(s, task)
 	if refusal != nil {
-		return refusalOf(*refusal), "", nil
+		return refusalOf(*refusal), judged, nil
 	}
-	return nil, accepted, nil
+	return nil, judged, nil
 }
 
 // refusalOf is the core's refusal r as the fact answers it.

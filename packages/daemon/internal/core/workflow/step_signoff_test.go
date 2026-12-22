@@ -246,6 +246,10 @@ func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
 		t.Fatalf("the sign-off while the join waits was refused %q and left tasks %+v; want SIGNOFF_JOIN_WAITING, before the hold of the issue beneath, and nothing changed",
 			refused, got.Tasks)
 	}
+	// The judgement names the task it refused, also for a call that names none (the engine logs it).
+	if refusal, judged := SignOffJudgement(waiting, ""); refusal == nil || refusal.Code != "SIGNOFF_JOIN_WAITING" || judged != "a" {
+		t.Fatalf("the judgement of an unnamed sign-off while a's join waits = %+v, task %q; want SIGNOFF_JOIN_WAITING naming a", refusal, judged)
+	}
 	free := with(waiting, func(s *State) { s.Tasks[0].Wait, s.Beneath = "", nil })
 	if _, effects := Step(free, NewSignOff(300, "a")); signOffRefusal(effects) != "" {
 		t.Fatalf("the sign-off with no wait was refused %q; want it taken", signOffRefusal(effects))
