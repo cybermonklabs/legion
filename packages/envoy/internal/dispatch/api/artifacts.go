@@ -2426,7 +2426,11 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
+	ops := input.Ops
+	if actor.Kind == "user" && !isSpecDocument(artifact) {
+		ops = slices.DeleteFunc(slices.Clone(ops), func(op model.EditOp) bool { return op.Op == "insert" })
+	}
+	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, ops, actor, input.Precondition)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
