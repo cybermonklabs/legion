@@ -233,13 +233,17 @@ func (r *hourRig) sweep() {
 // startPass starts the next pass of listener i's kept-lane sweep (hourListener.sweep,
 // sweepPassEnded) on a goroutine of its own, for a row that drives a pause the pass's handover
 // waits on the listener's fake clock (driveClock) while the pass runs, and returns the channel that
-// receives nil once the pass has ended with every handover it started.
+// receives nil once the pass has ended with every handover it started. A pass that ends once the
+// test's give-up has passed (testwait.PastGiveUp) ended because r.ctx did, so it sends nothing and
+// each wait on the channel names its own give-up, as startDrain's does.
 func (r *hourRig) startPass(i int) <-chan error {
 	ended := make(chan error, 1)
 	cfg, state := r.listeners[i].cfg, r.listeners[i].sweep
 	go func() {
 		sweepPassEnded(r.ctx, cfg, state)
-		ended <- nil
+		if !testwait.PastGiveUp(r.ctx) {
+			ended <- nil
+		}
 	}()
 	return ended
 }
