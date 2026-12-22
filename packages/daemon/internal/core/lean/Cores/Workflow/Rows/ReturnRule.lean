@@ -94,7 +94,8 @@ theorem told_waitAgent (n : Notice) (id : String) (st : Stepping) (t : Task) (st
 theorem told_takeMerge (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (hn : (n.kind != "") = true) : count (isTold n id) st < count (isTold n id) (takeMerge st t step claim n) := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, hn]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded,
+    count_forget, hn]
   told_kinds
   omega
 

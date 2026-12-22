@@ -29,9 +29,9 @@ finds for each, whether the set holds the issue's close), or the write gives wha
 - an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
 - a re-admission that carries the plan owes nothing on #10082 (Main 2026-12-18). Each task it carries keeps its fields
   but its own pull request, which it merges nowhere new, so a task's merge carries, and its wait for its agent, which
-  it ends (`record/plan.go:1579-1583`), so the task stands idle at its step, which is no merge (`heldStart_phase`, from
-  the contract's `NoMergeWaits`). A running task idle at a step that carries nothing in the new generation is
-  p-guarantee-reach PR-9's stall (`ReadmitStalls`); every other re-admission keeps the ledger (`ledger_readmit`);
+  it ends (`record/plan.go:1579-1583`), so the task stands idle at its step. A running task idle at a step that carries
+  nothing in the new generation is PR-9's stall (`ReadmitStalls`). For a non-merging carried wait, `ledger_readmit`
+  keeps the ledger outside that stall. A carried merge wait needs a separate argument;
 - a re-admission that does not carry the plan leaves its generation's one task unstarted, and the first step's write
   of the plan and the run's row its first start writes leave every task unstarted, at place 0 waiting for nothing,
   which carries what it must in any state (`carried_unstarted`, `ledger_unstarted`);
@@ -873,8 +873,7 @@ theorem runStarted_unstarted {s s' : State} (h : RunStarted s s') : ∀ u ∈ s'
 theorem ledger_runStarted {E : List (String × Int64)} {s s' : State} (h : RunStarted s s') : Ledger E s' :=
   ledger_unstarted (runStarted_unstarted h)
 
-/-- Every write among the close's engine acts (`CloseAct`, `Fact.lean`) keeps the held starts, so no held start becomes
-a merge's (`NoMergeWaits`); the close's events are core events, which keep it (`ProgressEntry.waitAgent_keeps`). -/
+/-- The engine writes inside the close keep the held starts, so they preserve `NoMergeWaits` where it holds. -/
 theorem closeAct_noMergeWaits {s s' : State} (h : CloseAct s (.write s')) (hm : NoMergeWaits s) :
     NoMergeWaits s' := by
   cases h <;> exact hm

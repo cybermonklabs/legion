@@ -342,14 +342,13 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
     have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
     rw [hti] at h
     exact h
+  obtain ⟨agents, hAgents⟩ := forgetRunningAgent_eq st t.id
   unfold takeMerge
-  dsimp only [Id.run, pure, bind]
+  simp only [hAgents, Id.run, pure, bind]
   rw [hti]
-  generalize entryRun st.s.runs t.id t.«at» line.role = er
-  obtain ⟨entry, ran⟩ := er
-  dsimp only
   refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
-  exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
+  exact frame_of_set { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone }
+    rfl hid rfl rfl ⟨[], by simp⟩
 
 theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
     (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :

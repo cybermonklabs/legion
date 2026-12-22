@@ -173,6 +173,15 @@ def TakesMerge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepReco
 instance (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Decidable (TakesMerge x j c n w) := by
   unfold TakesMerge; infer_instance
 
+private theorem stepsPassed_of_inputDone {u : Task} (h : inputDone u = true) : stepsPassed u = true := by
+  unfold inputDone isDone standsOnMain at h
+  unfold stepsPassed
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h ⊢
+  rcases h with (h | h) | ⟨h, -⟩
+  · exact Or.inl (Or.inr h)
+  · exact Or.inr h
+  · simpa [stepsPassed] using h
+
 /-- Under the loader's contract, the gate that lets such a task through takes the merge: from every stepping (the
 settle's own at the task's move among them, `settleAt`, whose state's pull request is the `Settle`'s), the move on
 (`moveOn`) leaves the task verifying, emits `take_merge`, and owes no start: the merger is not started for a merge
@@ -226,21 +235,66 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   unfold Entry at hE'
   dsimp only at hE'
   obtain ⟨-, -, -, -, h5, -, -⟩ := hE'
-  have hph : (stepAt { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)).1.phase = Merging := hmerge
+  let U : Task := { { T with wait := "" } with «at» := T.«at» + 1 }
+  let B := Leaves (passAttested x j).2 T.id T.«at»
+  let waiting := if HoldPoint U then { U with retroHeldTold := [] } else U
+  let working : State := { B.s with tasks := B.s.tasks.set j waiting }
+  have hph : (stepAt U U.«at»).1.phase = Merging := hmerge
+  have hclose : working.closeHeld = false := hcl.trans hc
+  have hmain : onMainByOwnPullRequest U = true := hm
+  have hmain' : onMainByOwnPullRequest waiting = true := by
+    dsimp only [waiting]
+    split <;> exact hmain
+  have htake : takesMergeAtMove working waiting = true := by
+    simp [takesMergeAtMove, hmain', hclose]
+  have hskip : startsNoMerger working U = true := by
+    simp [startsNoMerger, takesMergeAtMove, hmain, hclose]
   have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
       simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
     (by rw [hph]; decide)
-    (fun hb => hb.2.2.1 hph)
     (by
-      rw [hph]
-      unfold takesMergeAtMove onMainByOwnPullRequest
-      split <;> simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
+      intro hb
+      change AgentBusy working U (stepAt U U.«at»).1 _ at hb
+      simp [AgentBusy, AgentBusyUnder, hph, hskip] at hb)
+    (by
+      change ((stepAt U U.«at»).1.phase == Merging && takesMergeAtMove working waiting) = true
+      simp [hph, htake])
+  have hgate : (gateRead x j).s.tasks = (finishAttested x).s.tasks :=
+    (roundsFrame_gateRead x j).2.trans (SettleAttest.finishAttested_tasks x).symm
+  have hgateId : ((gateRead x j).s.tasks.getD j default).id = T.id := by
+    rw [hgate, (finishAttested_pull x j).1, hT]
+  have hwaitingId : waiting.id = T.id := by
+    dsimp only [waiting]
+    split <;> rfl
+  have hlast : lastToFinish working.tasks waiting.id = true := by
+    suffices hn : (working.tasks.any fun u => u.id != waiting.id && !stepsPassed u) = false by
+      simp [lastToFinish, hn]
+    apply Bool.eq_false_iff.mpr
+    intro hbad
+    obtain ⟨u, hu, hbad⟩ := List.any_eq_true.mp hbad
+    simp only [Bool.and_eq_true, bne_iff_ne, hwaitingId] at hbad
+    obtain ⟨hne, hnotPassed⟩ := hbad
+    change u ∈ B.s.tasks.set j waiting at hu
+    rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · change u ∈ (passAttested x j).2.s.tasks at hu
+      rw [hBdef] at hu
+      change u ∈ (gateRead x j).s.tasks.set j { (gateRead x j).s.tasks.getD j default with wait := "" } at hu
+      rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+      · rw [hgate] at hu
+        have hpassed := stepsPassed_of_inputDone (finishAttested_others x T.id ho u hu hne)
+        simp [hpassed] at hnotPassed
+      · exact hne hgateId
+    · exact hne hwaitingId
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
-    simp only [Leaves_tasks, List.getD_eq_getElem?_getD, List.getElem?_set_self hlen, Option.getD_some]
+    change ((B.s.tasks.set j
+      { waiting with state := if lastToFinish working.tasks waiting.id then TaskVerifying else TaskDone }).getD
+        j default).state = TaskVerifying
+    have hlenB : j < B.s.tasks.length := hlen
+    simp only [hlast, ↓reduceIte, List.getD_eq_getElem?_getD, List.getElem?_set_self hlenB, Option.getD_some]
   · rw [he']
     exact ⟨_, List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _)), rfl⟩
   · intro o ho'

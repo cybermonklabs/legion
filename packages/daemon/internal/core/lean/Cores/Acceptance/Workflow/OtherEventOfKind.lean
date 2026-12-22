@@ -169,15 +169,26 @@ open Witness
 /-- The tester's report with no verdict at 200 that is not `NewReport 200 (tester "")`. -/
 def junk : Event := { NewReport 200 (tester "") with effect := 1 }
 
-/-- The copy, but at `junk` on `at_ 3`, where it sets `MergerOwed`. -/
+/-- Task `a` runs its test; `b` is done and owes no completion for its merger's run. -/
+def input : State :=
+  let s := at_ 3
+  { s with
+    tasks := s.tasks ++ [{ (default : Task) with id := "b", «at» := 1, state := TaskDone,
+                          line := [stepOf Merging Merger "m"] }],
+    runs := s.runs ++ [{ run 1 Merger "m" 1 with task := "b" }] }
+
+/-- The copy, except at `junk` on `input`, where it creates a merger debt for `b`'s run. -/
 def plant (s : State) (e : Event) : State × List Effect :=
-  if s = at_ 3 ∧ e = junk then ({ (step s e).1 with mergerOwed := true }, (step s e).2) else step s e
+  if s = input ∧ e = junk then
+    ({ (step s e).1 with mergerOwed := [{ task := "b", entry := 1 }] }, (step s e).2)
+  else step s e
 
 theorem plant_at :
-    plant (at_ 3) junk = ({ (step (at_ 3) junk).1 with mergerOwed := true }, (step (at_ 3) junk).2) := by
+    plant input junk = ({ (step input junk).1 with mergerOwed := [{ task := "b", entry := 1 }] },
+      (step input junk).2) := by
   simp only [plant, and_self, ↓reduceIte]
 
-theorem plant_other {s : State} {e : Event} (h : ¬ (s = at_ 3 ∧ e = junk)) : plant s e = step s e := by
+theorem plant_other {s : State} {e : Event} (h : ¬ (s = input ∧ e = junk)) : plant s e = step s e := by
   simp only [plant, h, ↓reduceIte]
 
 theorem junk_ne (t : Core.Time) (r : Report) : NewReport t r ≠ junk :=
@@ -186,8 +197,8 @@ theorem junk_ne (t : Core.Time) (r : Report) : NewReport t r ≠ junk :=
     exact absurd h0 (by decide)
 
 /-- The case: the tester's report is valid and moves nothing, on a plan that does not attest, with no merger owed. -/
-theorem case_facts : Valid (at_ 3) (tester "") ∧ Still (at_ 3) 200 (tester "") ∧ (at_ 3).attests = false ∧
-    (at_ 3).mergerOwed = false := by
+theorem case_facts : Valid input (tester "") ∧ Still input 200 (tester "") ∧ input.attests = false ∧
+    input.mergerOwed = [] := by
   decide
 
 /-- The control: the copy answers `junk` exactly as `NewReport 200 (tester "")`. -/
@@ -209,14 +220,14 @@ theorem old_holds_rule : ∀ (s : State) (t : Core.Time) (r : Report), ValidRepo
 taken state (`Stays`), whose `MergerOwed` is the input's, and the plant sets it. -/
 theorem refutes : ¬ ValidReportAdvances plant := by
   intro h
-  have hc : ValidReportAdvancesOn (plant (at_ 3) junk) (at_ 3) 200 (tester "") := h (at_ 3) junk rfl
+  have hc : ValidReportAdvancesOn (plant input junk) input 200 (tester "") := h input junk rfl
   rw [plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
   obtain ⟨hv, hst, hatt, hm0⟩ := case_facts
   obtain ⟨-, -, -, -, -, -, L, hs⟩ := (c16 hv hst).1 hatt (by decide +kernel) (by decide +kernel)
-  have hm : true = (at_ 3).mergerOwed := congrArg State.mergerOwed hs
+  have hm : [{ task := "b", entry := 1 }] = input.mergerOwed := congrArg State.mergerOwed hs
   rw [hm0] at hm
-  exact Bool.false_ne_true hm.symm
+  cases hm
 
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem refutes_rule : ¬ ValidReportAdvancesRule plant := fun h => refutes ((validReportAdvancesRule_iff plant).1 h)

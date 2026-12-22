@@ -811,8 +811,8 @@ theorem KeepsMerged.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {
   ok_unfold [Workflow.tellLateReview]
   repeat' km_step
 
-theorem KeepsMerged.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsMerged a x) :
-    KeepsMerged a (mergerCompleted x r entry) := by
+theorem KeepsMerged.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsMerged a x) :
+    KeepsMerged a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' km_step
 
@@ -850,7 +850,7 @@ theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Hand
 
 theorem KeepsMerged.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (takeMerge x t step claim n) := by
-  obtain ⟨hti, hlo⟩ := StartOK.at_index h ht
+  obtain ⟨hti, hlo⟩ := StartOK.at_index (KeepsMerged.forgetRunningAgent (task := t.id) h) ht
   ok_unfold [Workflow.takeMerge]
   repeat' km_step
   all_goals exact TaskOK.low hti hlo rfl rfl rfl rfl rfl

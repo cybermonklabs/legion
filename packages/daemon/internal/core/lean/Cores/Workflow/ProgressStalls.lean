@@ -889,7 +889,7 @@ def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role :
 def mergeStart : Owe :=
   { (default : Owe) with claim := "m", role := Merger, task := "a", place := 1, phase := Merging }
 
-/-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
+/-- A held start of `a`'s merge (episode 1) in generation 3, outside `NoMergeWaits`. -/
 def mergeHeld : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
     since := 100, episode := 1, childrenHeld := false, start := mergeStart }
@@ -910,12 +910,9 @@ def beforeMergeReadmit : State :=
 def mergeReadmitted : State :=
   { beforeMergeReadmit with generation := 4, tasks := [{ mergeWaiting with wait := "" }] }
 
-/-- **`NoMergeWaits` is what `ledger_readmit` reads of a task that waited for its agent** (the control of the contract
-part, `Progress.lean`): `beforeMergeReadmit` meets every part of `Contract` but `NoMergeWaits` (its one held start is a
-merge's), no hold, and every task's history; the re-admission into generation 4 leaves `a` idle at its merge with its
-start owed, so outside PR-9's configuration (`ReadmitStalls` false), and its merge is not carried: its own pull request
-merged to main and no link holds the close. So the ledger fails after the write, as `ledger_readmit` without
-`NoMergeWaits` would have to deny. -/
+/-- A re-admission can break the ledger outside `ReadmitStalls` when the old wait is at a merge. Here the carried
+start is owed in generation 4, but the task stands idle at a pull request already merged to main with no close hold.
+The old `NoMergeWaits` side condition rules out this input to `ledger_readmit`. -/
 theorem readmit_needs_noMergeWaits :
     ¬ NoMergeWaits beforeMergeReadmit ∧
       (Contract { beforeMergeReadmit with agentWaiters := [{ mergeHeld with start := testStart }] }) ∧
@@ -923,6 +920,82 @@ theorem readmit_needs_noMergeWaits :
       ¬ Writes.ReadmitStalls mergeReadmitted ∧ ¬ Ledger [] mergeReadmitted :=
   ⟨by decide +kernel, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
     by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel, by decide +kernel⟩
+
+/-- The old wait is admitted by the loader contract, and the carried state meets every write premise but loses
+the ledger. This is a model counterexample; it does not identify which record writes can produce the input. -/
+theorem readmit_merge_refutes_writeKeeps : ¬ WriteKeeps := by
+  intro h
+  obtain ⟨-, -, hN, hL, hReadmit, -, hbad⟩ := readmit_needs_noMergeWaits
+  have hb : Contract beforeMergeReadmit := by contract_dec (fun _ => 0)
+  have ha : Contract mergeReadmitted := by contract_dec (fun _ => 0)
+  have hi : InvAt [] beforeMergeReadmit := ⟨hb, hN, hL, by decide +kernel⟩
+  have hI := h beforeMergeReadmit mergeReadmitted [] [] [] hi
+    (.readmit _ _ hReadmit) ha (by decide +kernel) (by decide +kernel)
+  exact hbad hI.2.2.1
+
+/-- Holding the close makes the same idle merge carry its ledger after readmission. -/
+theorem readmit_merge_close_held_control :
+    Readmitted { beforeMergeReadmit with closeHeld := true } { mergeReadmitted with closeHeld := true } ∧
+    Ledger [] { mergeReadmitted with closeHeld := true } :=
+  ⟨by dsimp only [Readmitted]; decide +kernel, by decide +kernel⟩
+
+private def mergeBehindWaiter (claim : String) : State :=
+  { (default : State) with
+    generation := 3, lastEffect := 1, runningAgentsKnown := true
+    tasks := [
+      { mergeWaiting with wait := "", pullState := PullRequestOpen },
+      { (default : Task) with id := "b", «at» := 1, state := TaskRunning, wait := WaitAgent,
+        line := [{ (default : LineStep) with phase := Implementing, role := Implementer, claim }] } ]
+    agentWaiters := [
+      { mergeHeld with task := "b", role := Implementer, claim, claimAgent := claim,
+        start := { mergeStart with task := "b", role := Implementer, phase := Implementing, claim } } ] }
+
+/-- An earlier waiter for the same claim agent holds an open merge even when no other task merges. A different claim
+agent lets the merge's start be owed. -/
+theorem merge_waits_behind_other_step :
+    Contract (mergeBehindWaiter "m") ∧ StartMatches (mergeBehindWaiter "m") mergeStart ∧
+    ((step (mergeBehindWaiter "m") (NewAwaitAgent 200 mergeStart)).1.tasks.getD 0 default).wait = WaitAgent ∧
+    ¬ NoMergeWaits (step (mergeBehindWaiter "m") (NewAwaitAgent 200 mergeStart)).1 ∧
+    (step (mergeBehindWaiter "other") (NewAwaitAgent 200 mergeStart)).2.map (·.kind) =
+      [EffectOweTask, EffectOpen] :=
+  ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+private def mergeHandoffInput : State :=
+  { beforeMergeReadmit with tasks := [{ mergeWaiting with wait := "" }], agentWaiters := [], owed := [] }
+
+private def mergeHandoffPending : List (String × Int64) := [("a", 1)]
+
+private def mergeHandoff : Event := NewAwaitAgent 200 mergeStart
+
+private def mergeHandoffOccupied : State :=
+  { mergeHandoffInput with runningAgents := [
+    { task := "a", place := 1, agent := Merger, claimAgent := Merger, childrenHeld := false }] }
+
+private def mergeHandoffOwed : State := { mergeHandoffInput with owed := beforeMergeReadmit.owed }
+
+/-- Without the old merge occupant, the hand-off takes the merge and leaves a task that carries its history. -/
+theorem handoff_taken_merge_control : InvAt [] (step mergeHandoffInput mergeHandoff).1 :=
+  ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- The loaded merge occupant stays when the handed start takes the merge (Go probe `daemon-go-xc5jl`). -/
+theorem handoff_taken_merge_occupant_refutes : ¬ EventKeeps step EventAwaitAgent := by
+  intro h
+  have hi : InvAt mergeHandoffPending mergeHandoffOccupied :=
+    ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
+  have hout := h mergeHandoff mergeHandoffOccupied mergeHandoffPending rfl hi (by decide +kernel) (by decide +kernel)
+  have hbad : ¬ Occupants (step mergeHandoffOccupied mergeHandoff).1 := by decide +kernel
+  exact hbad hout.2.2.2
+
+/-- A matching owe makes the hand-off leave the merge idle even though the attempted hand-off removes the exemption.
+This is a model counterexample in the already-owed branch, separate from the loaded occupant. -/
+theorem handoff_already_owed_merge_refutes : ¬ EventKeeps step EventAwaitAgent := by
+  intro h
+  have hi : InvAt mergeHandoffPending mergeHandoffOwed :=
+    ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
+  have hout := h mergeHandoff mergeHandoffOwed mergeHandoffPending rfl hi (by decide +kernel) (by decide +kernel)
+  have hbad : ¬ Ledger (pendAfter mergeHandoffPending mergeHandoff) (step mergeHandoffOwed mergeHandoff).1 :=
+    by decide +kernel
+  exact hbad hout.2.2.1
 
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 

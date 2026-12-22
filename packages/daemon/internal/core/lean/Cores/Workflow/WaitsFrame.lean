@@ -142,8 +142,9 @@ theorem waits_waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe
 set_option maxHeartbeats 1000000 in
 theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : WaitsIn l0 x.s.tasks) : WaitsIn l0 (takeMerge x t step claim n).s.tasks := by
+  obtain ⟨agents, hAgents⟩ := forgetRunningAgent_eq x t.id
   unfold takeMerge
-  dsimp only [Id.run, pure, bind]
+  simp only [hAgents, Id.run, pure, bind]
   waitsin_close
 
 set_option backward.split false in
