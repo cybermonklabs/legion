@@ -825,6 +825,11 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				t.Fatalf("write %q as a literal: only a JSON document is written", value)
 			}
 			literals = append(literals, quote(string(value)))
+		case json.RawMessage:
+			if !json.Valid(value) {
+				t.Fatalf("write %q as a literal: only a JSON document is written", value)
+			}
+			literals = append(literals, quote(string(value)))
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")
