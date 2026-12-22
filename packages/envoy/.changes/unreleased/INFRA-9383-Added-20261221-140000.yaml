@@ -9,7 +9,8 @@ body: |-
   migration that would build or rebuild an index of a table larger than 64 MiB in its transaction,
   and `store.SupersededMigrations` lets a later release record such a migration without running it.
   CI refuses an added migration that builds or rebuilds an index of a table of its base without
-  `concurrently`. Every process writes `dispatch: an index build is overdue` each hour for an index
+  `concurrently`, and CI and the runner refuse at any size a migration that defines a function
+  whose body runs anything other than a data statement. Every process writes `dispatch: an index build is overdue` each hour for an index
   owed more than 6 hours, and the job writes `dispatch: an index build failed` for a build that a
   retry does not fix.
 time: 2026-12-21T14:00:00Z
