@@ -14,8 +14,9 @@ import (
 // A running task that a later version gives a new need waits for that need at its next step: of
 // a (`implementer:a tester:at`) and b (`implementer:b tester:bt`), both running, and z needing them,
 // version 2 makes a need b. a's implementation passes, and a's tester does not start while b runs,
-// though a stands at its tester's step; once b is done, a's next step waits for the join of its
-// needs, and a's tester starts once that join ends (joinEnds).
+// though a stands at its tester's step, and an end of a join that was never queued changes nothing
+// (taskMoves ends each join a step waits for); once b is done, the join of a's needs is queued, and
+// a's tester starts once that join ends (joinEnds).
 //
 // The fault it catches is a new need that holds back no later work of a running task (its control:
 // the version taken with no mark of the need, under which a's tester starts while b runs).
@@ -40,8 +41,9 @@ func TestANewNeedOfARunningTaskHoldsItsNextStepUntilTheNeedIsDone(t *testing.T) 
 		t.Fatalf("a's tester started while its new need b runs: %+v", starts)
 	}
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
+	// b's moves end no join (taskMovesRaw), so a's join, queued once b is done, ends below.
+	taskMovesRaw(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	taskMovesRaw(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, stepPlace(2))
 	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.StepWait != record.StepWaitJoin {
 		t.Fatalf("a once b is done waits for %q, want the join of its needs", a.StepWait)

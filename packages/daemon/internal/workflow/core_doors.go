@@ -52,39 +52,30 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	marks := owedStartMarks(owed, obligationGeneration)
 	begun := record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}
-	if held, joins, err := e.heldForNeeds(ctx, tx, &s, role); err != nil || held {
-		if err != nil || !joins {
-			return false, err
-		}
-		return false, e.startWith(ctx, tx, s, role, begun, marks, taskPull{})
+	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
+		return false, err
 	}
 	return true, e.startWith(ctx, tx, s, role, begun, marks, taskPull{})
 }
 
-// heldForNeeds says whether the start of s's step, role's, waits for a need a later version gave
-// its running task (record.PlanTask.JoinsNeeds): newly required inputs gate the later work that
-// uses them. While a need is not done the start is held, and the start the core owes for it stays
-// open; once the needs are done the start joins them first, as a task's first start does: it arms
-// the join on s (record.Store.WaitForJoin), and joins says so, so the start that follows queues the
-// join (startWith, waitForJoin) instead of starting the step. The core's owe is handed back once
-// the need is done and once the join has ended (CoreEvents.HandBack).
-func (e *Engine) heldForNeeds(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (held, joins bool, err error) {
+// joinNewNeeds makes the start of s's step, the next step of a running task a later version gave
+// a need it has not joined (record.PlanTask.JoinsNeeds), wait for the join of its needs, as a
+// task's first start does: it writes that wait on s (record.Store.WaitForJoin), so the start that
+// follows keeps itself on the task's row and waits (startWith, waitForJoin), which queues the join
+// once every need is done (joinHeldNeeds queues it for a need that is not). Newly required inputs
+// so gate the later work that uses them; the join's end starts the step (taskJoined).
+func (e *Engine) joinNewNeeds(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	row, ok := s.plan.TaskOf(s.walk.Task)
-	if !ok || !row.JoinsNeeds || row.State != record.TaskRunning || s.walk.Place.Kind != record.PlaceStep {
-		return false, false, nil
-	}
-	if !needsDone(s.plan, row) {
-		e.logOnCommit(ctx, "workflow: a step waits for a need a later version gave its task", "issue", s.issue.Key, "task", s.walk.Task,
-			"place", placeWords(s.walk.Place), "role", role, "needs", row.Needs)
-		return true, false, nil
+	if !ok || !row.JoinsNeeds || row.State != record.TaskRunning || s.walk.Place.Kind != record.PlaceStep || s.walk.Wait == record.StepWaitJoin {
+		return nil
 	}
 	since := e.now()
 	attempt, err := e.store.WaitForJoin(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, since)
 	if err != nil {
-		return true, false, err
+		return err
 	}
 	s.walk.Wait, s.walk.WaitSince, s.walk.JoinAttempt = record.StepWaitJoin, &since, attempt
-	return true, true, nil
+	return nil
 }
 
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
@@ -158,23 +149,22 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // a step waits for its agent, so the role is the role of a step place.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
 	obligationGeneration uint64,
-) (bool, error) {
+) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
-		return false, err
+		return err
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
-		return false, fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+		return fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
-	held, joins, err := e.heldForNeeds(ctx, tx, &s, role)
-	if err != nil || held && !joins {
-		return false, err
+	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
+		return err
 	}
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
-	return !held, e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
 }
 
 // StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
@@ -184,23 +174,22 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // which the start reads no second time), the hand-off giveStarts gives the core on ctx.
 func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
 	owed record.ObligationRef, obligationGeneration uint64,
-) (bool, error) {
+) error {
 	h, ok := ctx.Value(givenStartKey{}).(handOff)
 	if !ok || h.issue != issue.Key || h.task != id {
-		return false, fmt.Errorf("start the step of task %s of %s the workflow core owed at once: no start of it is handed to the core", id, issue.Key)
+		return fmt.Errorf("start the step of task %s of %s the workflow core owed at once: no start of it is handed to the core", id, issue.Key)
 	}
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
-		return false, err
+		return err
 	}
-	held, joins, err := e.heldForNeeds(ctx, tx, &s, role)
-	if err != nil || held && !joins {
-		return false, err
+	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
+		return err
 	}
 	owedMarks := owedStartMarks(owed, obligationGeneration)
 	marks := h.marks
 	marks.owedEffect, marks.obligation, marks.obligationGeneration = owedMarks.owedEffect, owedMarks.obligation, owedMarks.obligationGeneration
-	return !held, e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
+	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
 // TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its
@@ -306,8 +295,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
 		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, lost, owed, obligationGeneration)
 	}
-	held, joins, err := e.heldForNeeds(ctx, tx, &s, s.walk.endingRole(to))
-	if err != nil || held && !joins {
+	if err := e.joinNewNeeds(ctx, tx, &s); err != nil {
 		return false, err
 	}
 	m := owedStartMarks(owed, obligationGeneration)
@@ -315,7 +303,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
 			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
-	return !held, e.startMove(ctx, tx, s, pr, move)
+	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
 // coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a

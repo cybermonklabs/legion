@@ -207,10 +207,17 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 // entry is raised, no start is counted or queued and no record of the step is written.
 func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	issue, w := s.issue, s.walk
-	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: w.Task, Attempt: w.JoinAttempt}); err != nil {
+	if err := e.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, w.Task, begun); err != nil {
 		return err
 	}
-	if err := e.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, w.Task, begun); err != nil {
+	// The next step of a running task a later version gave a need waits for that need before its
+	// join runs (joinNewNeeds); joinHeldNeeds queues the join once the need is done.
+	if row, ok := s.plan.TaskOf(w.Task); ok && row.JoinsNeeds && !needsDone(s.plan, row) {
+		e.logOnCommit(ctx, "workflow: a step waits for a need a later version gave its task", "issue", issue.Key, "task", w.Task,
+			"place", placeWords(w.Place), "role", role, "needs", w.Needs)
+		return nil
+	}
+	if err := e.queueJoin(ctx, tx, issue, s.plan, w.Task, w.JoinAttempt); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a step waits for the join of its task's needs", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,

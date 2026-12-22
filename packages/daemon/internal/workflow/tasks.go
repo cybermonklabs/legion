@@ -97,7 +97,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stored == nil {
 		return nil
 	}
-	if err := e.joinHeldNeeds(ctx, tx, issue, stored, cause); err != nil {
+	if err := e.joinHeldNeeds(ctx, tx, issue, stored); err != nil {
 		return err
 	}
 	var ready []string

@@ -66,7 +66,8 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 // a stop and a later version of the task left behind, whose start again queued a join of its own,
 // on the same branch with the same needs or not; and one whose start at its task's place is held
 // by its issue's wait on open Dispatch children (record.StartHeldByChildren), whose join and start
-// wait for ReturnFromChildren.
+// wait for ReturnFromChildren; and one of a task whose step waits for a need a later version gave
+// it (record.PlanTask.JoinsNeeds), whose join is not queued yet (joinHeldNeeds).
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -84,7 +85,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
 	}
 	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
-		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
+		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) || joined.JoinsNeeds {
 		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
 			"state", joined.State, "wait", joined.StepWait, "branch", joined.BranchOf(issue.Key), "needs", joined.Needs,
 			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)
@@ -122,17 +123,6 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	}
 	if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, fact.Task, record.StepWaitNone, nil); err != nil {
 		return intake.Result{}, err
-	}
-	// A join a later version's new need made for a running task's next step hands back the start
-	// the core still owes for that step, which the step's start held (StartStep), so the core's own
-	// obligation closes at its delivery.
-	if joined.JoinsNeeds {
-		if err := e.store.MarkJoinsNeeds(ctx, tx, joined.ID, false); err != nil {
-			return intake.Result{}, err
-		}
-		e.logOnCommit(ctx, "workflow: a task's join of a new need ended, and its held step starts", "issue", issue.Key, "task", fact.Task,
-			"needs", fact.Needs)
-		return intake.Result{}, e.coreEvents.HandBack(ctx, tx, issue.Key)
 	}
 	// The task is read again on the issue as it stands now, so that its running steps hold the
 	// step whose wait just ended.

@@ -383,9 +383,9 @@ type PlanTask struct {
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
-	// JoinsNeeds marks a running task a later version gave a need it has not joined: its next
-	// step's start waits for that need and goes through the join of its needs, whose end clears it
-	// (the workflow's StartStep and taskJoined).
+	// JoinsNeeds marks a running task a later version gave a need its join has not yet joined: its
+	// next step's start waits for that need and then for the join of its needs, whose queueing
+	// clears it (the workflow's joinNewNeeds and queueJoin).
 	JoinsNeeds bool
 }
 
