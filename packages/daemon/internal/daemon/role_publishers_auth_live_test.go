@@ -429,7 +429,7 @@ func rpDaemonPublisher(ctx context.Context, t *testing.T, control, variant strin
 	default:
 		t.Fatalf("row f has no variant %q", variant)
 	}
-	settled, err := settleCredentials(ctx, cfg, envoyToken, "", getenv, quietLogger())
+	settled, err := settleCredentials(ctx, cfg, envoyToken, "", contractDeclarationEvery, getenv, quietLogger())
 	if err != nil {
 		t.Fatalf("settle the daemon's listener credential for %s: %v", variant, err)
 	}

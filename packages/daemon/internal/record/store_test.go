@@ -1824,7 +1824,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	first := claim(now)
 	now = now.Add(time.Second)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, OutboxRetry{NextAt: now, LastError: "GitHub answered 502"}))
 	})
 
 	const held = "the project release holds every start until the daemon's next boot"
