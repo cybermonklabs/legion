@@ -11,6 +11,7 @@ import {
   legionControllerNoticeSubject,
   legionStateSubject,
   legionWakeSubject,
+  mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
   uncapturedTopicWarning,
@@ -48,6 +49,7 @@ const builders: Record<string, (...args: string[]) => string> = {
   roleSubject: (project = "", role = "") => roleSubject(project, role),
   legionWakeSubject: (token = "") => legionWakeSubject(token),
   legionStateSubject: (token = "") => legionStateSubject(token),
+  mergeBotRunSubject: (token = "", event = "") => mergeBotRunSubject(token, event),
 };
 
 const fixture = JSON.parse(

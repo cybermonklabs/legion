@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -179,7 +180,7 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 				root := stepRoot(t, pool, phase.Admitted)
 				id, given := planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 				before := settledRows(t, pool, engine)
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, given, engine, laterHandlerFails{}); err == nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, given, engine, laterHandlerFails{}); err == nil {
 					t.Fatal("premise: the apply with a failing handler succeeded, want it failed")
 				}
 				if changed := testdb.ChangedTables(before, testdb.TableRows(t, pool)); len(changed) != 0 {
