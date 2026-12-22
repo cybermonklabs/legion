@@ -145,6 +145,8 @@ type runtimeScenario struct {
 	// Verification is ACME-1's Verification document, which the real CLI writes once the server
 	// is healthy and before any pull request is published; none where it is "".
 	Verification string
+	// BeforePublish may record a result through Dispatch before the pull requests enter the group.
+	BeforePublish func(*mergeBotRuntime)
 	// ExtraChecks are, by pull request number, more check names and their conclusions in that
 	// pull request's CI record at its head.
 	ExtraChecks map[int]map[string]string
@@ -489,6 +491,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
+	}
+	if scenario.BeforePublish != nil {
+		scenario.BeforePublish(h)
 	}
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
