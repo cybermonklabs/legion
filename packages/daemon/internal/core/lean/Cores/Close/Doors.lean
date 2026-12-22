@@ -191,11 +191,12 @@ structure StoppedMergeEvidence where
 
 private def StoppedMergeEvidence.hasCurrentOwnMerge (f : StoppedMergeEvidence) : Bool :=
   f.mergeRow.any fun pr =>
-    pr.merged && f.ownPullRequest == some pr.key && f.predecessor != some pr.key
+    pr.base == some "main" && pr.merged &&
+      f.ownPullRequest == some pr.key && f.predecessor != some pr.key
 
 private def StoppedOtherTask.settled : StoppedOtherTask → Bool
-  | .done | .left => true
-  | .openTask | .passedWithMergedPullRequest => false
+  | .done | .left | .passedWithMergedPullRequest => true
+  | .openTask => false
 
 /-- A door to the close of a merged issue whose close waits. -/
 inductive Door where
