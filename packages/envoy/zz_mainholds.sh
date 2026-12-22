@@ -1,7 +1,9 @@
 #!/bin/bash
 # INFRA-7437 throwaway, never merged: runs main's owner-lock hold harness for the Job rows that hold
 # a write to main's hold and 250 ms, prints its ZZMAIN lines on stderr and the figures on stdout as
-# SPELLINGJOB_MAIN_HOLDS takes them.
+# SPELLINGJOB_MAIN_HOLDS takes them, and writes main's whole answer to the unreadable-block row's
+# two planted uploads to /work/out/main-upload-answers.json, which SPELLINGJOB_MAIN_UPLOAD_ANSWERS
+# names to the head's rows.
 set -o pipefail
 cd "$(dirname "$0")" || exit 1
 log=$(mktemp)
@@ -10,6 +12,11 @@ if ! GOWORK=off go test -count=1 -v -timeout 30m -run '^TestZZMainHold' ./intern
 	exit 1
 fi
 if ! ZZ_UPLOAD=$PWD/internal/dispatch/api/testdata/zz_crafted_upload.md GOWORK=off go test -count=1 -v -timeout 30m -run '^TestZZMainHoldOfTheCommentRowWrites$' ./internal/dispatch/api/ >>"$log" 2>&1; then
+	cat "$log" >&2
+	exit 1
+fi
+mkdir -p /work/out || exit 1
+if ! ZZ_MAIN_UPLOAD_ANSWERS=/work/out/main-upload-answers.json GOWORK=off go test -count=1 -v -timeout 30m -run '^TestZZMainUploadAnswers$' ./internal/dispatch/docs/ >>"$log" 2>&1; then
 	cat "$log" >&2
 	exit 1
 fi
