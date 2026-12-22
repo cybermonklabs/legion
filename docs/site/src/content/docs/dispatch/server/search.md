@@ -326,7 +326,7 @@ At the present, an issue that is a hit stands above the best of its own document
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 An issue the query names by key leads the page, the named issues in the order of their keys, with a score above any sum the lists or legs can reach (`searchOwnKeyLead`).
 A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, `INFRA1042` with no hyphen at all, and the number alone.
-Only the first two match an issue's own vector, which holds its key as one hyphenated lexeme (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
+Only the first two match an issue's own vector, which holds its key as two adjacent lexemes, its project and the hyphen with the number (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
 The number alone names the issue of that number in the project the request reads it in, or in every project at once, and then every one of them heads the list, in project order, before any other row.
 That project is `project` when the request narrows by one, since an issue the filter leaves out cannot be on the page whatever else a request says, and otherwise `number_project`, the project of the page the search was made from.
 A request that names several projects reads the number in every project, and its legs keep only the issues of the projects it names.
