@@ -25,11 +25,12 @@ namespace Workflow.Faults.ReturnKeepsState
 
 open Workflow Workflow.Rows Workflow.Rows.Fixtures Workflow.Witnesses.Round
 
-/-- The copy's `returnWork` before 3b377c07: the return clears the task's wait and keeps its state. -/
+/-- The copy's `returnWork` before 3b377c07: the return clears the task's wait and keeps its state; the rest as at
+c2101c3a (`returnAttested` reads the return's `reason`). -/
 def returnWorkOld (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (returned, st) := returnAttested st ti carried
+  let (returned, st) := returnAttested st ti carried reason
   if returned then
     if !waited then
       return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
@@ -53,9 +54,9 @@ def returnedTo (T : Task) (place : Int64) : Task :=
   { T with wait := "", state := TaskRunning, «at» := place, pass := T.pass + 1 }
 
 /-- Past a return of inputs that does not apply, with a place to return to, a return enters the task at that place,
-its wait cleared, running, and its pass count raised. -/
+its wait cleared, running, and its pass count raised. Since c2101c3a the return of inputs reads the return's `reason`. -/
 def ReturnRuns (ret : Stepping → Nat → Int64 → Handoff → String → Notice → StepRecord → Stepping) : Prop :=
-  ∀ st ti rt c reason ended worked, returnAttested st ti c = (false, st) →
+  ∀ st ti rt c reason ended worked, returnAttested st ti c reason = (false, st) →
     returnPlace (st.s.tasks.getD ti default) rt ≠ 0 →
     ret st ti rt c reason ended worked =
       tailOf (leftFrom st (st.s.tasks.getD ti default) (returnPlace (st.s.tasks.getD ti default) rt)) ti
@@ -72,7 +73,10 @@ def atReview (state : TaskState) : State :=
 def passedStepping : Stepping := stepping (atReview TaskPassed)
 
 /-- No input returns at `passedStepping`: its plan does not attest. -/
-theorem noInputs : returnAttested passedStepping 0 default = (false, passedStepping) := returnAttested_off rfl
+theorem noInputs : returnAttested passedStepping 0 default "the tests fail" = (false, passedStepping) := by
+  have h : passedStepping.s.attests = false := rfl
+  unfold returnAttested
+  simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
 
 /-- The fault fires: the return names place 1, and the old return leaves `a` passed there. -/
 theorem fires :

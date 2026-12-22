@@ -211,15 +211,18 @@ theorem merged_head_passing {s : State} {t : Core.Time} {r : Report} (hI : Case.
 
 /-! ## The release at the completion's own head -/
 
-/-- A pull request event whose named task stands at implementing, of any cause but a review or a fact only the round
-reads (`roundOnly`), has the rule's whole output (`PullRequestRules.outcome`): the implementing gate's own event (no
-cause) by `pull_request_event_rule`, and S3's widened event by `roundEvent`, which hands a change of the pull request of
-a task at implementing to the implementing gate (`pullRequestEvent`, `PullRequestRules.pullRequestEvent_eq`). A review
-event goes to the round (`reviewOn`) wherever the task stands, and a fact only the round reads changes nothing there
-(`round_only_keeps`). Restated for Go 9025f0e6 (old form: no premise `hro`). -/
+/-- A pull request event whose named task stands at implementing, of any cause but a review, a fact only the round
+reads (`roundOnly`) or the expiry of a deferred merge-state read, has the rule's whole output
+(`PullRequestRules.outcome`): the implementing gate's own event (no cause) by `pull_request_event_rule`, and S3's widened
+event by `roundEvent`, which hands a change of the pull request of a task at implementing to the implementing gate
+(`pullRequestEvent`, `PullRequestRules.pullRequestEvent_eq`). A review event goes to the round (`reviewOn`) only where a
+round stands or is held, and a fact only the round reads changes nothing at implementing (`round_only_keeps`), nor does
+the expiry (`expiry_at_implementing`). Restated for Go 9025f0e6 (old form: no premise `hro`) and for S3's Go c2101c3a
+(old form: no premise `hx`): `roundEvent` answers the expiry first (`core/workflow/approval.go:609-616`), which tells
+only of a standing round, and no task at implementing stands in one (`Faults/ExpiryActsAsChange.lean`). -/
 theorem step_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hn : PullRequestRules.namedTask s p = some ti) (hI : standing (s.tasks.getD ti default) = Implementing)
-    (hc : p.cause ≠ CauseReview) (hro : roundOnly p.cause = false) :
+    (hc : p.cause ≠ CauseReview) (hro : roundOnly p.cause = false) (hx : p.cause ≠ CauseDeferredReviewExpired) :
     step s (NewPullRequest t p) = PullRequestRules.outcome s t p := by
   by_cases he : p.cause = ""
   · exact pull_request_event_rule s (NewPullRequest t p) rfl he
@@ -230,9 +233,11 @@ theorem step_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
       unfold PullRequestRules.namedTask at hn
       rw [hn]
     have hb : (p.cause != CauseReview) = true := by simpa using hc
+    have hr : (p.cause == CauseReview) = false := by simpa using hc
+    have hxb : (p.cause == CauseDeferredReviewExpired) = false := by simpa using hx
     unfold roundEvent
-    simp only [hT, hI, hb, hro, Bool.false_and, beq_self_eq_true, Bool.and_self, Bool.not_true, Bool.false_eq_true,
-      ↓reduceIte, Id.run_pure]
+    simp only [hT, hI, hb, hr, hxb, hro, Bool.false_or, Bool.false_and, beq_self_eq_true, Bool.and_self,
+      Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
 
 /-- The held completion applies once a pull request stands at its own head, over a step function: where `T`, the
 task an own pull request event names (`PullRequestRules.Own`: its pull request is the one the state holds, INFRA-6532's
@@ -241,10 +246,12 @@ each is such an event), is judged (`PullRequestRules.Judged`: it stands at imple
 implementer's row holds a completion) at the event's head, the tree does not linger and the pull request applies it
 (open, or merged, into any branch), `T` moves on as a report's move does, carrying that row's report, telling the owner
 phase-finished and ending the row's run (`PullRequestRules.moved`). Restated for Go 9025f0e6 (old form: no premise
-`roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`). -/
+`roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`). Restated for S3's Go
+c2101c3a (old form: no premise `p.cause ≠ CauseDeferredReviewExpired`): the expiry of a deferred merge-state read is no
+gate event either and changes nothing at implementing (`expiry_at_implementing`; `Faults/ExpiryActsAsChange.lean`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
-    roundOnly p.cause = false →
+    roundOnly p.cause = false → p.cause ≠ CauseDeferredReviewExpired →
     PullRequestRules.namedTask s p = some ti →
     PullRequestRules.Judged (s.tasks.getD ti default)
       (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
@@ -256,10 +263,10 @@ def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop 
 
 /-- The copy releases the held completion at its own head (`step_implementing`, `pull_request_event_rule`). -/
 theorem applies_at_own_head : AppliesAtOwnHead step := by
-  intro s t p ti ho hc hro hn hJ hh hl hL
+  intro s t p ti ho hc hro hx hn hJ hh hl hL
   have hI : standing (s.tasks.getD ti default) = Implementing := by
     rw [CaseRules.standing_rule]; exact hJ.1
-  rw [step_implementing s t p ti hn hI hc hro]
+  rw [step_implementing s t p ti hn hI hc hro hx]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
@@ -288,18 +295,20 @@ again (INFRA-3570 spec R13; `passed_review_on_main`, `passed_review_off_main`); 
 what the pull request now reads before the passed task is read (A8; Go `core/workflow/held.go:43-52` at
 CoreDeletions-2's fa84a527; `off_implementing_told`, `change_off_implementing`), and only a task at its merge with a
 merger is told (`tellMerger_told`). Restated for Go 9025f0e6 (old form: no premise `roundOnly p.cause = false`): a fact
-only the round reads changes nothing at implementing, not even the pull request recorded (`round_only_keeps`). -/
+only the round reads changes nothing at implementing, not even the pull request recorded (`round_only_keeps`). Restated
+for S3's Go c2101c3a (old form: no premise `p.cause ≠ CauseDeferredReviewExpired`): neither does the expiry of a
+deferred merge-state read (`expiry_at_implementing`; `Faults/ExpiryActsAsChange.lean`). -/
 def PassedHolds (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
-    roundOnly p.cause = false →
+    roundOnly p.cause = false → p.cause ≠ CauseDeferredReviewExpired →
     PullRequestRules.namedTask s p = some ti → standing (s.tasks.getD ti default) = Implementing →
     stepsPassed (s.tasks.getD ti default) = true →
     stepFn s (NewPullRequest t p) = (PullRequestRules.recorded s p, [])
 
 /-- The copy holds every passed task at implementing (`step_implementing`: a passed task is not judged). -/
 theorem passed_holds : PassedHolds step := by
-  intro s t p ti ho hc hro hn hI hp
-  rw [step_implementing s t p ti hn hI hc hro]
+  intro s t p ti ho hc hro hx hn hI hp
+  rw [step_implementing s t p ti hn hI hc hro hx]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
@@ -383,10 +392,13 @@ theorem passed_off_implementing (s : State) (t : Core.Time) (p : PullRequestEven
 `Step.lean`): a change of the pull request (`changeOn`, which tells the merger as `tellMerger` does), then the round
 (`roundAfter`), except for a passed task on main, whose pass is kept (LEGION 2026-12-17 22:52Z). Restated for Go
 8b3e3a2f (old form: no premise `hk`): a fact only the round reads where the task's round neither stands nor is held
-changes nothing (`roundSkips`, `round_only_keeps`). -/
+changes nothing (`roundSkips`, `round_only_keeps`). Restated for S3's Go c2101c3a (old form: no premise `hx`): the
+expiry of a deferred merge-state read applies no change and settles no round; it tells only of a stuck standing round
+(`core/workflow/approval.go:609-616`; `Faults/ExpiryActsAsChange.lean`). -/
 theorem change_off_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (he : p.cause ≠ "") (hc : p.cause ≠ CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
-    (hI : standing (s.tasks.getD ti default) ≠ Implementing) (hk : roundSkips s p = false) :
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) (hk : roundSkips s p = false)
+    (hx : p.cause ≠ CauseDeferredReviewExpired) :
     step s (NewPullRequest t p) =
       let st := changeOn { s, effects := [], «at» := t } ti p
       let st := if onMain (s.tasks.getD ti default) && stepsPassed (s.tasks.getD ti default) then st
@@ -396,34 +408,45 @@ theorem change_off_implementing (s : State) (t : Core.Time) (p : PullRequestEven
   show roundEvent s t p = _
   have hb : (standing (s.tasks.getD ti default) == Implementing) = false := by simpa using hI
   have hr : (p.cause == CauseReview) = false := by simpa using hc
+  have hxb : (p.cause == CauseDeferredReviewExpired) = false := by simpa using hx
   unfold roundSkips at hk
   simp only [taskIndex_named hn] at hk
   unfold roundEvent
-  simp only [Id.run, taskIndex_named hn, hk, hb, hr, Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run, taskIndex_named hn, hxb, hr, Bool.false_or, hk, hb, Bool.not_true, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte]
   all_goals rfl
 
-/-- **A review event of a passed task on main is its review alone** (R13; `roundEvent`): the review applies
-(`reviewOn`), and the round does not settle, so the pass is kept (LEGION 2026-12-17 22:52Z). -/
+/-- **A review event of a passed task on main, where its round stands or is held, is its review alone** (R13;
+`roundEvent`): the review applies (`reviewOn`), and the round does not settle, so the pass is kept (LEGION 2026-12-17
+22:52Z). Restated for S3's Go c2101c3a (old form: no premise `hrs`): a review where no round stands or is held changes
+nothing (`core/workflow/approval.go:621-623`; `Faults/ReviewOutsideRoundDecides.lean`). -/
 theorem passed_review_on_main (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
-    (hm : onMain (s.tasks.getD ti default) = true) (hp : stepsPassed (s.tasks.getD ti default) = true) :
+    (hm : onMain (s.tasks.getD ti default) = true) (hp : stepsPassed (s.tasks.getD ti default) = true)
+    (hrs : (roundStands (s.tasks.getD ti default) || roundHeld (s.tasks.getD ti default)) = true) :
     step s (NewPullRequest t p) =
       ((reviewOn { s, effects := [], «at» := t } ti p.review).s,
         (reviewOn { s, effects := [], «at» := t } ti p.review).effects) := by
   have hs : step s (NewPullRequest t p) = roundEvent s t p :=
     pull_request_round_event s (NewPullRequest t p) rfl (show p.cause ≠ "" by rw [hc]; decide)
   rw [hs]
+  have hxb : (CauseReview == CauseDeferredReviewExpired) = false := by decide
+  have hg := reached_guard hrs
   unfold roundEvent
-  simp only [Id.run, taskIndex_named hn, hc, hm, hp, roundOnly_review, bne_self_eq_false, beq_self_eq_true,
-    Bool.and_false, Bool.false_and, Bool.and_self, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run, taskIndex_named hn, hc, hxb, hm, hp, beq_self_eq_true, Bool.true_or, Bool.true_and, hg,
+    bne_self_eq_false, Bool.and_false, Bool.false_and, Bool.and_self, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   all_goals rfl
 
-/-- **A review event of a passed task not on main goes to the round** (R13: a step whose pass went stale while the task
-waits at its merge runs again there; `roundEvent`): the review applies (`reviewOn`, which sets or resets the approval
-and runs the stale steps again), then the round settles (`roundAfter`) by the reviewer's answer or another review. -/
+/-- **A review event of a passed task not on main, where its round stands or is held, goes to the round** (R13: a step
+whose pass went stale while the task waits at its merge runs again there; `roundEvent`): the review applies
+(`reviewOn`, which sets or resets the approval and runs the stale steps again), then the round settles (`roundAfter`)
+by the reviewer's answer or another review. Restated for S3's Go c2101c3a (old form: no premise `hrs`): a review where
+no round stands or is held changes nothing (`core/workflow/approval.go:621-623`;
+`Faults/ReviewOutsideRoundDecides.lean`). -/
 theorem passed_review_off_main (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
-    (hm : onMain (s.tasks.getD ti default) = false) (_hp : stepsPassed (s.tasks.getD ti default) = true) :
+    (hm : onMain (s.tasks.getD ti default) = false) (_hp : stepsPassed (s.tasks.getD ti default) = true)
+    (hrs : (roundStands (s.tasks.getD ti default) || roundHeld (s.tasks.getD ti default)) = true) :
     ∃ by_, (by_ = byAnswer ∨ by_ = byOtherReview) ∧
       step s (NewPullRequest t p) =
         ((roundAfter (reviewOn { s, effects := [], «at» := t } ti p.review) ti by_).s,
@@ -431,9 +454,11 @@ theorem passed_review_off_main (s : State) (t : Core.Time) (p : PullRequestEvent
   have hs : step s (NewPullRequest t p) = roundEvent s t p :=
     pull_request_round_event s (NewPullRequest t p) rfl (show p.cause ≠ "" by rw [hc]; decide)
   rw [hs]
+  have hxb : (CauseReview == CauseDeferredReviewExpired) = false := by decide
+  have hg := reached_guard hrs
   unfold roundEvent
-  simp only [Id.run, taskIndex_named hn, hc, hm, roundOnly_review, bne_self_eq_false, beq_self_eq_true, Bool.and_false,
-    Bool.false_and, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run, taskIndex_named hn, hc, hxb, hm, beq_self_eq_true, Bool.true_or, Bool.true_and, hg,
+    bne_self_eq_false, Bool.and_false, Bool.false_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   · exact ⟨_, Or.inl rfl, rfl⟩
   · exact ⟨_, Or.inr rfl, rfl⟩
@@ -451,10 +476,12 @@ main, the held commit kept in the row); settled and not on main, it ends as the 
 at its own time (`PullRequestRules.refused`: closed without merging, or naming the merged head; `T` enters its place
 again moved back, its start owed with those words, and the held run ends failed); otherwise, merged at the row's
 commit, `T` moves on as a report's move does (`PullRequestRules.moved`). Restated for Go 9025f0e6 (old form: no premise
-`roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`). -/
+`roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`). Restated for S3's Go
+c2101c3a (old form: no premise `p.cause ≠ CauseDeferredReviewExpired`): nor is the expiry of a deferred merge-state read
+(`expiry_at_implementing`; `Faults/ExpiryActsAsChange.lean`). -/
 def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
-    roundOnly p.cause = false →
+    roundOnly p.cause = false → p.cause ≠ CauseDeferredReviewExpired →
     PullRequestRules.namedTask s p = some ti →
     PullRequestRules.Judged (s.tasks.getD ti default)
       (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
@@ -473,10 +500,10 @@ def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
 
 /-- The copy ends every hold at a merge or a close (`step_implementing`, `pull_request_event_rule`). -/
 theorem hold_ends_rule : HoldEndsRule step := by
-  intro s t p ti ho hc hro hn hJ hl hm
+  intro s t p ti ho hc hro hx hn hJ hl hm
   have hI : standing (s.tasks.getD ti default) = Implementing := by
     rw [CaseRules.standing_rule]; exact hJ.1
-  rw [step_implementing s t p ti hn hI hc hro]
+  rw [step_implementing s t p ti hn hI hc hro hx]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
@@ -702,10 +729,12 @@ completion, `PassedHolds`), the tree not lingering, the pull request settled aga
 (closed without merging, or merged, into any branch, at another head), and `T`'s work not on main (LEGION 20:12Z: a
 task whose work is on main moves on instead), `T`'s start at its place is owed after the event, or held for its
 agent. Restated for Go 9025f0e6 (old form: no premise `roundOnly p.cause = false`): a fact only the round reads is no
-gate event (`round_only_keeps`). -/
+gate event (`round_only_keeps`). Restated for S3's Go c2101c3a (old form: no premise
+`p.cause ≠ CauseDeferredReviewExpired`): nor is the expiry of a deferred merge-state read (`expiry_at_implementing`;
+`Faults/ExpiryActsAsChange.lean`). -/
 def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
-    roundOnly p.cause = false →
+    roundOnly p.cause = false → p.cause ≠ CauseDeferredReviewExpired →
     PullRequestRules.namedTask s p = some ti →
     PullRequestRules.Judged (s.tasks.getD ti default)
       (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
@@ -716,12 +745,12 @@ def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop 
 
 /-- The copy leaves such a task a next move (`hold_ends_rule`, `refused_next_move`). -/
 theorem ended_hold_next_move : NextMoveAfterEnd step := by
-  intro s t p ti ho hc hro hn hJ hl hS hW
+  intro s t p ti ho hc hro hx hn hJ hl hS hW
   have hm : p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed := by
     rcases hS with h | ⟨h, -⟩
     · exact Or.inr h
     · exact Or.inl h
-  rw [hold_ends_rule s t p ti ho hc hro hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+  rw [hold_ends_rule s t p ti ho hc hro hx hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
   have hI : standing (s.tasks.getD ti default) = Implementing := by
     rw [CaseRules.standing_rule]; exact hJ.1
   exact (refused_next_move s t p ti hn hI).2.1

@@ -14,12 +14,17 @@ and in the implementing gate's own event (`gatePull`, `pullRequestEvent_approval
 one.
 
 `Ak F st` is the frame the proof walks the step's functions with, as `Rf` walks them for the open runs
-(`StartRunFrame.lean`): the stepping's approval is `F.approval`, and where that reads no, the merger's mark is
-`F.mark` (the mark the walk started from) or a hold (`HoldOr`): while the approval reads no, no merger is told to merge
-(`ApprovalBool.lean` reads this for "a merge of a head happens only when the approval reads yes"). `ak_step` takes one
-step of it by the head of the goal's term. The approval's writers (`startApproval`, `resetApproval`, `resetOn`,
-`gatePull`, `reviewOn`, `changeOn`) have no frame lemma; `tellMerger` writes the merger's mark beside the approval, and
-a hold where the approval reads no.
+(`StartRunFrame.lean`): the stepping's approval is `F.approval`; where that reads no, the merger's mark is `F.mark` (the
+mark the walk started from), a hold (`HoldOr`), or, since S3's Go c2101c3a, a merge where a line of `F.lines` has no
+reviewer's step (`MarkOk`: `tellMerger` merges such a line once no stale step runs again, whatever the approval reads,
+Go `core/workflow/approval.go:150` and `:156` at c2101c3a); and every task of the stepping stands on a line of
+`F.lines`, the lines of the walk's input, or on the empty line of the task a lookup that finds nothing answers
+(`LinesOk`): no function of the step writes a task's line. `ApprovalBool.lean` reads this for "a merge of a head happens
+only when the approval reads yes, or the task's line has no reviewer's step". `ak_step` takes one step of it by the head
+of the goal's term; a record write that writes the tasks writes back a task on a line of the frame (`linesOk_putTask`,
+`LineOk`). The approval's writers (`startApproval`, `resetApproval`, `resetOn`, `carryLegacyApproval`, `gatePull`,
+`reviewOn`, `changeOn`) have their frame lemmas in `ApprovalBool.lean`; `tellMerger` writes the merger's mark beside the
+approval: a hold where the approval reads no, or a merge on a line with no reviewer's step.
 -/
 
 namespace Workflow
@@ -31,18 +36,46 @@ set_option linter.unusedSimpArgs false
 /-- The merger's mark `m` is `m0`, or a hold of some head (`tellMerger`'s `hold@<head>`). -/
 def HoldOr (m0 m : String) : Prop := m = m0 ∨ ∃ h, m = "hold" ++ "@" ++ h
 
-/-- What a walk keeps of the own pull request: its approval, and the merger's mark it started from. -/
+/-- The line `l` has no reviewer's step as `tellMerger` reads a task's line (Go `needsReview := rolePlace(t, Reviewer)
+!= 0`, `core/workflow/approval.go:150` at c2101c3a): the reviewer's place of a task on `l`, standing at some place, reads
+0. `rolePlace` reads of a task its line and its place alone. -/
+def noReviewerStep (l : List LineStep) : Prop :=
+  ∃ a : Int64, rolePlace { (default : Task) with line := l, «at» := a } Reviewer = 0
+
+/-- A task whose reviewer's place reads 0 stands on a line with no reviewer's step. -/
+theorem noReviewerStep_of {t : Task} (h : rolePlace t Reviewer = 0) : noReviewerStep t.line := ⟨t.«at», h⟩
+
+/-- The merger's mark `m` where the approval reads no: `m0` or a hold of some head (`HoldOr`), or, since S3's Go
+c2101c3a, a merge of some head where a line of `lines` has no reviewer's step: `tellMerger` merges such a line once no
+stale step runs again, whatever the approval reads (`merges := len(t.Reruns) == 0 && (!needsReview ||
+pr.Approval.Yes)`, Go `core/workflow/approval.go:156` at c2101c3a). -/
+def MarkOk (m0 : String) (lines : List (List LineStep)) (m : String) : Prop :=
+  HoldOr m0 m ∨ (∃ h, m = "merge" ++ "@" ++ h) ∧ ∃ l ∈ lines, noReviewerStep l
+
+/-- What a walk keeps of the own pull request and the tasks: its approval, the merger's mark it started from, and the
+lines of the tasks it started from. -/
 structure Frame where
   approval : Approval
   mark : String
+  lines : List (List LineStep)
 
 /-- The frame of a step's input `s`. -/
-def Frame.of (s : State) : Frame := ⟨s.pullRequest.approval, s.pullRequest.mergerTold⟩
+def Frame.of (s : State) : Frame := ⟨s.pullRequest.approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩
 
-/-- The approval of the stepping's own pull request is `F.approval`, and where it reads no, the merger's mark is
-`F.mark` or a hold. -/
+/-- A line of `lines`, or the empty line of the task a lookup that finds nothing answers (`List.getD _ _ default`). -/
+def LineOk (lines : List (List LineStep)) (l : List LineStep) : Prop := l ∈ lines ∨ l = []
+
+/-- Every task of `tasks` stands on a line of `lines`, or on the empty line. -/
+def LinesOk (lines : List (List LineStep)) (tasks : List Task) : Prop := ∀ t ∈ tasks, LineOk lines t.line
+
+/-- The approval of the stepping's own pull request is `F.approval`; where it reads no, the merger's mark is `F.mark`,
+a hold, or a merge on a line of `F.lines` with no reviewer's step (`MarkOk`); and every task stands on a line of
+`F.lines` (`LinesOk`). Restated for S3's Go c2101c3a (old form: the first two conjuncts, the mark `F.mark` or a hold):
+a line with no reviewer's step merges on no approval (`Faults/MergerHoldsWithoutReviewer.lean`), so the frame keeps the
+lines that read it (`Faults/ApprovalLineWritten.lean` plants a writer of a line). -/
 def Ak (F : Frame) (st : Stepping) : Prop :=
-  st.s.pullRequest.approval = F.approval ∧ (F.approval.yes = false → HoldOr F.mark st.s.pullRequest.mergerTold)
+  st.s.pullRequest.approval = F.approval ∧
+    (F.approval.yes = false → MarkOk F.mark F.lines st.s.pullRequest.mergerTold) ∧ LinesOk F.lines st.s.tasks
 
 def AkP (A : Frame) (p : Bool × Stepping) : Prop := Ak A p.2
 
@@ -60,15 +93,83 @@ def OptAkStep (A : Frame) {β : Type} : ForInStep (Option (Bool × Stepping) × 
   | .yield z => OptAk A z.1
   | .done z => OptAk A z.1
 
+/-! ### The lines of the tasks -/
+
+theorem linesOk_self (s : State) : LinesOk (s.tasks.map (·.line)) s.tasks := by
+  intro t ht
+  exact Or.inl (List.mem_map_of_mem ht)
+
+/-- A task written back on a line of `lines` keeps every task on one. -/
+theorem linesOk_putTask {L : List (List LineStep)} {tasks : List Task} {i : Nat} {v : Task} (h : LinesOk L tasks)
+    (hv : LineOk L v.line) : LinesOk L (putTask tasks i v) := by
+  intro x hx
+  simp only [putTask] at hx
+  rcases List.mem_or_eq_of_mem_set hx with hx | rfl
+  · exact h x hx
+  · exact hv
+
+/-- The task a lookup reads stands on a line of `lines`: a task of the list, or the empty task. -/
+theorem linesOk_getD {L : List (List LineStep)} {tasks : List Task} {i : Nat} (h : LinesOk L tasks) :
+    LineOk L (tasks.getD i default).line := by
+  by_cases hi : i < tasks.length
+  · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
+  · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    exact Or.inr rfl
+
+/-- A loop over a task whose every pass keeps the task's line keeps it (`keepAttestations`' read inputs). -/
+theorem forIn_line {α : Type} (xs : List α) (t : Task) (f : α → Task → Id (ForInStep Task))
+    (hf : ∀ a t, (Id.run (f a t)).value.line = t.line) : (Id.run (forIn xs t f)).line = t.line := by
+  induction xs generalizing t with
+  | nil => rfl
+  | cons a xs ih =>
+    rw [List.forIn_cons]
+    have h1 := hf a t
+    generalize f a t = m at h1 ⊢
+    cases m with
+    | done y => exact h1
+    | yield y => exact (ih y).trans h1
+
+/-- A task a loop writes field by field keeps the line of the task it started from. -/
+theorem lineOk_forIn {α : Type} {L : List (List LineStep)} (xs : List α) (t : Task)
+    (f : α → Task → Id (ForInStep Task)) (h : LineOk L t.line) (hf : ∀ a t, (Id.run (f a t)).value.line = t.line) :
+    LineOk L (Id.run (forIn xs t f)).line := by
+  rw [forIn_line xs t f hf]
+  exact h
+
+/-- A task of the input's state stands on a line of the input's frame. -/
+theorem lineOk_input (s : State) (i : Nat) : LineOk (Frame.of s).lines (s.tasks.getD i default).line :=
+  linesOk_getD (linesOk_self s)
+
+/-- A task on the empty line stands at no merge: its place holds no step. -/
+theorem standing_of_nil_line {t : Task} (h : t.line = []) : standing t ≠ Merging := by
+  have hs : stepAt t t.«at» = (default, false) ∨ stepAt t t.«at» = (default, true) := by
+    unfold stepAt
+    split
+    · exact Or.inl rfl
+    · right
+      simp [h]
+  unfold standing
+  rcases hs with hs | hs <;> rw [hs] <;> (repeat' split) <;> decide
+
 variable {A : Frame}
 
-theorem ak_init (s : State) (t : Core.Time) : Ak (Frame.of s) { s, effects := [], «at» := t } :=
-  ⟨rfl, fun _ => Or.inl rfl⟩
+theorem Ak.linesOk {st : Stepping} (h : Ak A st) : LinesOk A.lines st.s.tasks := h.2.2
 
-/-- A stepping whose approval reads `A.approval`, and whose mark is `A.mark` or a hold where it reads no, keeps the
-frame. -/
+theorem Ak.lineOk_getD {st : Stepping} {i : Nat} (h : Ak A st) : LineOk A.lines (st.s.tasks.getD i default).line :=
+  linesOk_getD h.2.2
+
+/-- A task written back on a line of the frame keeps it. -/
+theorem Ak.writeTask {st : Stepping} {i : Nat} {v : Task} (h : Ak A st) (hv : LineOk A.lines v.line) :
+    Ak A { st with s.tasks := putTask st.s.tasks i v } := ⟨h.1, h.2.1, linesOk_putTask h.2.2 hv⟩
+
+theorem ak_init (s : State) (t : Core.Time) : Ak (Frame.of s) { s, effects := [], «at» := t } :=
+  ⟨rfl, fun _ => Or.inl (Or.inl rfl), linesOk_self s⟩
+
+/-- A stepping whose approval reads `A.approval`, whose mark reads the frame where it reads no, and whose tasks stand on
+the frame's lines keeps the frame. -/
 theorem ak_eq {st : Stepping} (h : st.s.pullRequest.approval = A.approval)
-    (hm : A.approval.yes = false → HoldOr A.mark st.s.pullRequest.mergerTold) : Ak A st := ⟨h, hm⟩
+    (hm : A.approval.yes = false → MarkOk A.mark A.lines st.s.pullRequest.mergerTold)
+    (hl : LinesOk A.lines st.s.tasks) : Ak A st := ⟨h, hm, hl⟩
 
 theorem ak_emit {st : Stepping} {f : Effect} (h : Ak A st) : Ak A (emit st f).2 := by
   unfold emit
@@ -80,8 +181,8 @@ theorem ak_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Ak A a) (hb : Ak 
   · exact hb
 
 /-- A write of a stepping whose pull request keeps the input's approval and the merger's mark, whatever else it writes:
-`ak_step` closes both side goals by `rfl`, as a write like `{ st with s.rows := rows }` keeps `.approval` and
-`.mergerTold` definitionally. -/
+`ak_step` closes the first two side goals by `rfl`, as a write like `{ st with s.rows := rows }` keeps `.approval` and
+`.mergerTold` definitionally, and the third by the lines of the tasks it writes (`LinesOk`, `LineOk`). -/
 theorem ak_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
@@ -92,12 +193,13 @@ theorem ak_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time}
     (h : Ak A x) (hp : pullRequest.approval = x.s.pullRequest.approval)
-    (hm : pullRequest.mergerTold = x.s.pullRequest.mergerTold) :
+    (hm : pullRequest.mergerTold = x.s.pullRequest.mergerTold)
+    (hl : LinesOk A.lines x.s.tasks → LinesOk A.lines tasks) :
     Ak A ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
-  ⟨hp.trans h.1, fun hy => hm ▸ h.2 hy⟩
+  ⟨hp.trans h.1, fun hy => hm ▸ h.2.1 hy, hl h.2.2⟩
 
 theorem ak_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ak A m) (hk : ∀ y, Ak A y → Ak A (k y)) :
     Ak A (m >>= k) := hk _ hm
@@ -217,8 +319,10 @@ theorem ak_emit' {st : Stepping} {f : Effect} (h : Ak A st) : Ak A (emit st f).2
 
 open Lean Elab Tactic Meta in
 /-- One step of `Ak`, `AkP` or `AkStep` by the head of the term the goal names (`rf_step`'s walk, `StartRunFrame.lean`).
-A record write of a stepping goes through `ak_update`, its two side goals closed by `rfl`, which also names the stepping
-it writes. -/
+A record write of a stepping goes through `ak_update`, its first two side goals closed by `rfl`, which also names the
+stepping it writes; its third, the lines of the tasks it writes (`LinesOk`), is the stepping's, or one task written back
+(`putTask`) on a line of the frame (`LineOk`): a field write of a task read from a stepping of the frame, the task a
+function was handed with its line, or a loop over the task's fields (`lineOk_forIn`). -/
 elab "ak_step" : tactic => do
   let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
   if tgt.isForall then
@@ -228,6 +332,35 @@ elab "ak_step" : tactic => do
     throwError "ak_step: expected an applied approval frame predicate"
   let pred := tgt.getAppFn.constName?
   let x := tgt.appArg!.consumeMData
+  let env ← getEnv
+  if pred == some ``Workflow.LinesOk then
+    let t ← (if x.isAppOf ``Workflow.putTask then `(tactic| apply linesOk_putTask)
+      else if x.isAppOf ``ite || x.isAppOf ``dite then `(tactic| split)
+      else `(tactic| first | assumption | (apply Ak.linesOk; assumption) | apply Ak.linesOk) :
+      TacticM (TSyntax `tactic))
+    evalTactic t
+    return
+  if pred == some ``Workflow.LineOk then
+    let u := match x with
+      | .proj _ _ e => e
+      | _ => if x.isAppOf ``Workflow.Task.line then x.appArg! else x
+    let u := u.consumeMData
+    let u := if u.isAppOf ``Id.run then u.appArg!.consumeMData else u
+    let t ← (if u.isFVar then `(tactic| first | assumption | exact Or.inr rfl)
+      else if u.isAppOf ``Workflow.Task.mk || u.isLet || u.headBeta != u then `(tactic| dsimp only)
+      else if u.isAppOf ``List.getD then
+        `(tactic| first | exact Ak.lineOk_getD (by assumption) | exact linesOk_getD (by assumption) |
+          apply Ak.lineOk_getD)
+      else if u.isAppOf ``ForIn.forIn then `(tactic| apply lineOk_forIn)
+      else if u.isAppOf ``ite || u.isAppOf ``dite || isMatcherCore env (u.getAppFn.constName?.getD .anonymous) then
+        `(tactic| split)
+      else `(tactic| first | assumption | exact Or.inr rfl | dsimp only) : TacticM (TSyntax `tactic))
+    evalTactic t
+    return
+  -- A pass of a loop over a task's fields keeps its line (`lineOk_forIn`'s side goal).
+  if pred == some ``Eq then
+    evalTactic (← `(tactic| first | rfl | split | dsimp only))
+    return
   if x.isFVar then
     evalTactic (← `(tactic| assumption))
     return
@@ -257,7 +390,6 @@ elab "ak_step" : tactic => do
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
-  let env ← getEnv
   let t ← (match n with
     | some ``ite =>
       if pred == some ``Workflow.Ak then `(tactic| first | apply ak_ite | split)
@@ -297,7 +429,7 @@ elab "ak_step" : tactic => do
           let lemma := mkIdent (Name.str `Workflow.Ak c'.componentsRev.head!.toString)
           `(tactic| apply $lemma)
         | none => throwError "ak_step: no step for {x}"
-      else if c == ``Workflow.Stepping.mk then `(tactic| refine ak_update ?_ (by rfl) (by rfl))
+      else if c == ``Workflow.Stepping.mk then `(tactic| refine ak_update ?_ (by rfl) (by rfl) ?_)
       else do
         let lemma := mkIdent (Name.str `Workflow.Ak c.componentsRev.head!.toString)
         `(tactic| apply $lemma)
@@ -370,8 +502,9 @@ theorem Ak.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' ak_step
 
-theorem Ak.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ak A st) :
-    Ak A (waitAgent st t step start since) := by
+/-- The wait writes the task it is handed (`t`) at its id's index: that task stands on a line of the frame. -/
+theorem Ak.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ak A st)
+    (ht : LineOk A.lines t.line) : Ak A (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
   repeat' ak_step
 
@@ -411,18 +544,18 @@ theorem Ak.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Ak A 
   ok_unfold [Workflow.mergerCompleted]
   repeat' ak_step
 
-theorem Ak.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Ak A st) :
-    Ak A (holdRetro st ti t hold n) := by
+theorem Ak.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Ak A st)
+    (ht : LineOk A.lines t.line) : Ak A (holdRetro st ti t hold n) := by
   ok_unfold [Workflow.holdRetro]
   repeat' ak_step
 
 theorem Ak.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {n : Notice} (h : Ak A st) : Ak A (awaitChildren st ti t mb c reason n) := by
+    {n : Notice} (h : Ak A st) (ht : LineOk A.lines t.line) : Ak A (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ak_step
 
 theorem Ak.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ak A st) : Ak A (holdsStart st t mb c reason n).2 := by
+    (h : Ak A st) (ht : LineOk A.lines t.line) : Ak A (holdsStart st t mb c reason n).2 := by
   show AkP A _
   ok_unfold [Workflow.holdsStart]
   repeat' ak_step
@@ -443,7 +576,9 @@ theorem Ak.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' ak_step
 
-theorem Ak.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ak A st) : Ak A (openRound st ti w) := by
+/-- The round's open (`openRound`, since c2101c3a the generic `EffectOpen` of kind `round`) writes the task's `round`
+back on its line: no pull request. -/
+theorem Ak.openRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ak_step
 
@@ -462,6 +597,19 @@ theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {b
       · exact h
     · exact Ak.tellReviewerOnce h
   · exact h
+
+/-- The tell of a stuck round (`tellStuck`, Go `core/workflow/review.go:468-474` at c2101c3a). -/
+theorem Ak.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ak A st) :
+    Ak A (tellStuck st t row r by_) := by
+  unfold Workflow.tellStuck
+  exact ak_ite (Ak.tellStuckMergeState h) (Ak.stuckRound h)
+
+/-- The expiry of a deferred merge-state read tells the owner (`tellDeferredReviewExpired`, Go
+`core/workflow/review.go:461-466` at c2101c3a): no pull request. -/
+theorem Ak.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Ak A st) :
+    Ak A (tellDeferredReviewExpired st t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  exact ak_ite (Ak.tellStuck h) h
 
 theorem Ak.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ak A st) :
     Ak A (approveAttestation st t row).2 := by
@@ -514,29 +662,43 @@ theorem Ak.rejoinAttester {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (rejoi
   ok_unfold [Workflow.rejoinAttester]
   repeat' ak_step
 
+/-- The take of a merge writes the task it is handed (`t`) at its id's index: that task stands on a line of the frame. -/
 theorem Ak.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
-    (h : Ak A st) : Ak A (takeMerge st t line claim n) := by
+    (h : Ak A st) (ht : LineOk A.lines t.line) : Ak A (takeMerge st t line claim n) := by
   ok_unfold [Workflow.takeMerge]
   repeat' ak_step
 
 theorem Ak.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Ak A st) :
+    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Ak A st) (ht : LineOk A.lines t.line) :
     Ak A (enterReady st t step claim mb c reason n fromAgent failed) := by
   ok_unfold [Workflow.enterReady]
   repeat' ak_step
 
-/-- The head the merger is told of at the merge: `hold` where the approval reads no (A8, R13). -/
+/-- The head the merger is told of at the merge (A8, R13; Go `tellMerger`, `core/workflow/approval.go:144-179` at
+c2101c3a): the mark as it was, or, where the task at `ti` stands at its merge, `merge` where no stale step runs again
+and, on a line with a reviewer's step, the approval reads yes; else `hold`. Restated for c2101c3a (old form: `merge`
+exactly where the approval reads yes and no stale step runs again, and no conjunct of the task's standing): a line with
+no reviewer's step merges whatever the approval reads (`Faults/MergerHoldsWithoutReviewer.lean`). -/
 theorem tellMerger_mark (st : Stepping) (ti : Nat) :
     (tellMerger st ti).s.pullRequest.mergerTold = st.s.pullRequest.mergerTold ∨
+      standing (st.s.tasks.getD ti default) = Merging ∧
       (tellMerger st ti).s.pullRequest.mergerTold =
-        (if (st.s.pullRequest.approval.yes && (st.s.tasks.getD ti default).reruns.isEmpty) = true then "merge"
-          else "hold") ++ "@" ++ st.s.pullRequest.head := by
-  unfold Workflow.tellMerger
-  simp only [Id.run]
-  repeat' split
-  all_goals first
-    | exact Or.inl rfl
-    | exact Or.inr rfl
+        (if ((st.s.tasks.getD ti default).reruns.isEmpty &&
+            (!(rolePlace (st.s.tasks.getD ti default) Reviewer != 0) || st.s.pullRequest.approval.yes)) = true
+          then "merge" else "hold") ++ "@" ++ st.s.pullRequest.head := by
+  by_cases hs : standing (st.s.tasks.getD ti default) = Merging
+  · unfold Workflow.tellMerger
+    simp only [Id.run]
+    repeat' split
+    all_goals first
+      | exact Or.inl rfl
+      | exact Or.inr ⟨hs, rfl⟩
+  · left
+    have hg : (standing (st.s.tasks.getD ti default) != Merging || st.s.pullRequest.state != PullRequestOpen) = true := by
+      simp [hs]
+    unfold Workflow.tellMerger
+    simp only [Id.run, hg, ↓reduceIte]
+    try rfl
 
 theorem tellMerger_approval (st : Stepping) (ti : Nat) :
     (tellMerger st ti).s.pullRequest.approval = st.s.pullRequest.approval := by
@@ -545,22 +707,43 @@ theorem tellMerger_approval (st : Stepping) (ti : Nat) :
   repeat' split
   all_goals rfl
 
-/-- S3: telling the merger emits a role message and writes the merger's mark beside the approval; where the approval
-reads no, the mark is a hold. -/
-theorem Ak.tellMerger {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (tellMerger st ti) := by
-  refine ⟨(tellMerger_approval st ti).trans h.1, fun hy => ?_⟩
-  rcases tellMerger_mark st ti with hm | hm
-  · rw [hm]; exact h.2 hy
-  · rw [hm, h.1, hy]
-    exact Or.inr ⟨_, rfl⟩
+/-- Telling the merger writes no task. -/
+theorem tellMerger_keeps_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks = st.s.tasks := by
+  unfold Workflow.tellMerger
+  simp only [Id.run]
+  repeat' split
+  all_goals rfl
 
-theorem Ak.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ak A st) :
-    Ak A (holdRerun st view step claim reason) := by
+/-- S3: telling the merger emits a role message and writes the merger's mark beside the approval; where the approval
+reads no, the mark is a hold, or, since c2101c3a, a merge on a line with no reviewer's step: a line of the frame, since a
+task on the empty line stands at no merge (`standing_of_nil_line`). -/
+theorem Ak.tellMerger {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (tellMerger st ti) := by
+  refine ⟨(tellMerger_approval st ti).trans h.1, fun hy => ?_, by rw [tellMerger_keeps_tasks]; exact h.2.2⟩
+  rcases tellMerger_mark st ti with hm | ⟨hs, hm⟩
+  · rw [hm]; exact h.2.1 hy
+  · rw [hm, h.1, hy, Bool.or_false]
+    split
+    · rename_i hc
+      have hz : rolePlace (st.s.tasks.getD ti default) Reviewer = 0 := by
+        cases hrp : (rolePlace (st.s.tasks.getD ti default) Reviewer != 0)
+        · simpa using hrp
+        · rw [hrp] at hc
+          simp at hc
+      refine Or.inr ⟨⟨_, rfl⟩, (st.s.tasks.getD ti default).line, ?_, noReviewerStep_of hz⟩
+      rcases Ak.lineOk_getD (i := ti) h with hl | hl
+      · exact hl
+      · exact absurd hs (standing_of_nil_line hl)
+    · exact Or.inl (Or.inr ⟨_, rfl⟩)
+
+/-- The held start of a stale step writes the view it is handed (`view`, the task at the step's own place) at its id's
+index: that view stands on a line of the frame. -/
+theorem Ak.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ak A st)
+    (ht : LineOk A.lines view.line) : Ak A (holdRerun st view step claim reason) := by
   ok_unfold [Workflow.holdRerun]
   repeat' ak_step
 
-theorem Ak.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ak A st) :
-    Ak A (rerunStart st view step claim reason) := by
+theorem Ak.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Ak A st)
+    (ht : LineOk A.lines view.line) : Ak A (rerunStart st view step claim reason) := by
   ok_unfold [Workflow.rerunStart]
   repeat' ak_step
 
@@ -587,15 +770,22 @@ theorem Ak.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ak A st)
   ok_unfold [Workflow.afterEntry]
   repeat' ak_step
 
+/-- The entry of a task hands the task it is handed (`t`) to the hold of its start: that task stands on a line of the
+frame. -/
 theorem Ak.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ak A st) : Ak A (enter st t mb c reason n) := by
+    (h : Ak A st) (ht : LineOk A.lines t.line) : Ak A (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
   repeat' ak_step
 
-theorem Ak.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ak A st) :
-    Ak A (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+/-- The move on (Go `moveOnWithApproval`, `core/workflow/step.go:332-359` at c2101c3a) emits the binding of an approval
+(`EffectBindApproval`) and moves the task at `ti` on its line: no pull request. -/
+theorem Ak.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} {head : String}
+    {pull : Int64} (h : Ak A st) : Ak A (moveOnWithApproval st ti c n w head pull) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' ak_step
+
+theorem Ak.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ak A st) :
+    Ak A (moveOn st ti c n w) := Ak.moveOnWithApproval h
 
 theorem Ak.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ak A st) : Ak A (returnInput st id place why c) := by
@@ -607,8 +797,8 @@ theorem Ak.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' ak_step
 
-theorem Ak.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ak A st) :
-    Ak A (returnAttested st ti c).2 := by
+theorem Ak.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : Ak A st) :
+    Ak A (returnAttested st ti c reason).2 := by
   show AkP A _
   ok_unfold [Workflow.returnAttested]
   repeat' ak_step
@@ -618,15 +808,16 @@ theorem Ak.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' ak_step
 
-theorem Ak.clearReruns {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearReruns st ti) := h
+theorem Ak.clearReruns {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearReruns st ti) := by
+  refine Ak.writeTask h ?_
+  exact Ak.lineOk_getD (i := ti) h
 
 theorem Ak.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Ak A st) :
     Ak A (rerunPassed st ti place w) := by
   ok_unfold [Workflow.rerunPassed]
   repeat' ak_step
 
-theorem Ak.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Ak A st) :
-    Ak A (roundOpens st ti by_ w) := by
+theorem Ak.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Ak A st) : Ak A (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Ak.openRound h
@@ -659,10 +850,13 @@ theorem Ak.endRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (endRound st
   ok_unfold [Workflow.endRound]
   repeat' ak_step
 
-/-- The clear of the task's `round` at the reviewer's completion writes no pull request. -/
-theorem Ak.clearRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearRound st ti) := by
-  ok_unfold [Workflow.clearRound]
-  repeat' ak_step
+/-- The clear of the task's `round` at the reviewer's completion (since c2101c3a with the episode it answers beside the
+stepping) writes no pull request. -/
+theorem Ak.clearRound {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (clearRound st ti).2 := by
+  rw [clearRound_snd]
+  refine ak_ite h ?_
+  refine Ak.writeTask h ?_
+  exact Ak.lineOk_getD (i := ti) h
 
 theorem Ak.decideEach {st : Stepping} {t : Task} {rv : Review} {d : ReviewDecision} {own : Bool} {li : Nat}
     {linked : Bool} {entry : Run} (h : Ak A st) : Ak A (decideEach st t rv d own li linked entry) := by
@@ -714,16 +908,19 @@ theorem Ak.returnLacking {st : Stepping} (h : Ak A st) : Ak A (returnLacking st)
 
 /-! ## Every event -/
 
-/-- The output `out` of a step reads the frame `F`: its own pull request's approval is `F.approval`, and where that
-reads no, the merger's mark is `F.mark` or a hold. -/
+/-- The output `out` of a step reads the frame `F`: its own pull request's approval is `F.approval`; where that reads
+no, the merger's mark is `F.mark`, a hold, or a merge on a line of `F.lines` with no reviewer's step (`MarkOk`); and its
+tasks stand on the lines of `F.lines` (`LinesOk`). Restated for S3's Go c2101c3a with `Ak` (old form: the first two
+conjuncts, the mark `F.mark` or a hold). -/
 def KeptAs (F : Frame) (out : State × List Effect) : Prop :=
-  out.1.pullRequest.approval = F.approval ∧ (F.approval.yes = false → HoldOr F.mark out.1.pullRequest.mergerTold)
+  out.1.pullRequest.approval = F.approval ∧
+    (F.approval.yes = false → MarkOk F.mark F.lines out.1.pullRequest.mergerTold) ∧ LinesOk F.lines out.1.tasks
 
 /-- An output whose state is a stepping's reads the frame that stepping keeps. -/
 theorem keptAs_of {st : Stepping} {e : List Effect} (h : Ak A st) : KeptAs A (st.s, e) := h
 
-/-- The output of a step keeps the approval of `s`'s own pull request, and where it reads no, the merger's mark is
-`s`'s or a hold. -/
+/-- The output of a step keeps the approval of `s`'s own pull request; where it reads no, the merger's mark is `s`'s, a
+hold, or a merge on a line of `s`'s with no reviewer's step; and its tasks stand on the lines of `s`'s. -/
 def ApprovalKept (s : State) (out : State × List Effect) : Prop := KeptAs (Frame.of s) out
 
 theorem approvalKept_of {s : State} {st : Stepping} (h : Ak (Frame.of s) st) :
@@ -734,7 +931,7 @@ theorem approvalKept_refuse {s : State} {st : Stepping} {status : Int64} {code w
   unfold refuse emit
   exact h
 
-theorem approvalKept_same (s : State) : ApprovalKept s (s, []) := ⟨rfl, fun _ => Or.inl rfl⟩
+theorem approvalKept_same (s : State) : ApprovalKept s (s, []) := ⟨rfl, fun _ => Or.inl (Or.inl rfl), linesOk_self s⟩
 
 theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Ak (Frame.of s) st := by
@@ -759,7 +956,8 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | ite _ _ iha ihb => exact ak_ite iha ihb
 
 /-- Every path of a report keeps the approval: a refusal writes none, a late report behind its role's entry owes again,
-and a taken report moves and settles its attestations. -/
+and a taken report moves and settles its attestations, then, since c2101c3a, closes the round episode its completion
+answered (`ProofsBase.Answers`, an effect of no pull request). -/
 theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalKept s (report s t r) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
@@ -789,8 +987,9 @@ theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalK
     · rw [hw]; exact approvalKept_refuse (Ak.spend h0)
     · rw [hw]; exact approvalKept_refuse h0
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
-    rw [hout]
-    exact approvalKept_of (Ak.settleAttestations hR.ak)
+    rcases hout with hout | ⟨f, -, hout⟩ <;> rw [hout]
+    · exact approvalKept_of (Ak.settleAttestations hR.ak)
+    · exact approvalKept_of (ak_emit (Ak.settleAttestations hR.ak))
 
 /-- An output whose state is a stepping's keeps the approval that stepping keeps. -/
 theorem approvalKept_fst {s : State} {out : State × List Effect} {st : Stepping} (hout : out.1 = st.s)
@@ -841,8 +1040,8 @@ theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : Appr
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, h⟩ | ⟨ti, stp, since, -, -, h⟩ <;>
     rw [h]
   · exact approvalKept_same s
-  · exact approvalKept_of (Ak.enterReady h0)
-  · exact approvalKept_of (Ak.waitAgent (Ak.forgetRunningAgent (Ak.mootOwed h0)))
+  · exact approvalKept_of (Ak.enterReady h0 (lineOk_input s ti))
+  · exact approvalKept_of (Ak.waitAgent (Ak.forgetRunningAgent (Ak.mootOwed h0)) (lineOk_input s ti))
 
 theorem settle_approvalKept (s : State) (t : Core.Time) : ApprovalKept s (settle s t) :=
   approvalKept_of (Ak.returnLacking (Rows.oweCarriedReruns_induct _ (Ak.joinCarried (Ak.releaseHeldRetro
@@ -852,14 +1051,15 @@ theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : 
   approvalKept_of (Ak.endOverRuns (ak_init s t))
 
 /-- The implementing gate's own event leaves the approval `gatePull` writes on the task's own pull request: the state's,
-set to no where the event is a reset event (R13 v117, D7); the merger's mark is the state's, or a hold where the
-approval reads no. -/
+cleared where the event is a reset event (R13 v117, D7); the merger's mark is the state's, a hold where the approval
+reads no, or a merge on a line with no reviewer's step; the tasks stand on the state's lines. -/
 theorem pullRequestEvent_frame (s : State) (t : Core.Time) (p : PullRequestEvent)
     (ho : State.ownsPullRequest s p.pullRequest = true) :
-    KeptAs ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold⟩ (pullRequestEvent s t p) := by
-  have h0 : Ak ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold⟩
+    KeptAs ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩
+      (pullRequestEvent s t p) := by
+  have h0 : Ak ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩
       { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } := by
-    refine ⟨rfl, fun _ => Or.inl ?_⟩
+    refine ⟨rfl, fun _ => Or.inl (Or.inl ?_), linesOk_self s⟩
     unfold gatePull
     dsimp only
     split

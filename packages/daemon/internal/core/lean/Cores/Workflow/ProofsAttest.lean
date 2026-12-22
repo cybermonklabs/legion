@@ -161,24 +161,25 @@ theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat)
 theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
     (tellRejection st t row other by_).s.tasks = st.s.tasks := (tellRejection_prompts st t row other by_).tasks
 
-/-- The round (`openRound`, LEGION 2026-12-17 23:07Z; INFRA-6532 spec R7 revised 2026-12-19) writes only the effect
-allocator, appends its effect, and records its episode as the task's round (`RoundSet`). -/
-theorem openRound_state (st : Stepping) (ti : Nat) (w : StepRecord) :
-    ∃ last tasks, (openRound st ti w).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
+/-- The round (`openRound`, LEGION 2026-12-17 23:07Z; INFRA-6532 spec R7 revised 2026-12-19; since c2101c3a the generic
+`EffectOpen` of kind `round`) writes only the effect allocator, appends its effect, and records its episode as the
+task's round (`RoundSet`). -/
+theorem openRound_state (st : Stepping) (ti : Nat) :
+    ∃ last tasks, (openRound st ti).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
   unfold openRound
   dsimp only
   split
   · exact ⟨_, _, rfl, _, rfl⟩
   · exact ⟨st.s.lastEffect, st.s.tasks, rfl, RoundSet.refl _ _⟩
 
-theorem openRound_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
-    RoundSet st.s.tasks (openRound st ti w).s.tasks ti := by
-  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti w
+theorem openRound_tasks (st : Stepping) (ti : Nat) :
+    RoundSet st.s.tasks (openRound st ti).s.tasks ti := by
+  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti
   rw [h]
   exact hr
 
-theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.owed = st.s.owed := by
-  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti w
+theorem openRound_owed (st : Stepping) (ti : Nat) : (openRound st ti).s.owed = st.s.owed := by
+  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti
   rw [h]
 
 
@@ -193,16 +194,16 @@ falls to `returnPlace`, so the task never runs again at the same failing head); 
 failed it returns nothing and leaves the step as it was, so the failure falls to `returnPlace`
 (LEGION's decision of 2026-12-16 11:25Z).
 -/
-theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
+theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) :
     let T := st.s.tasks.getD ti default
     let failed := failedInputs st.s T T.«at»
       (entryRun st.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
     ((st.s.attests = false ∨ implements T = true ∨ attestedInputs st.s T T.«at» = []) →
-      returnAttested st ti c = (false, st)) ∧
+      returnAttested st ti c reason = (false, st)) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed ≠ [] →
-      (returnAttested st ti c).1 = true) ∧
+      (returnAttested st ti c reason).1 = true) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
-      returnAttested st ti c = (false, st)) := by
+      returnAttested st ti c reason = (false, st)) := by
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
   refine ⟨fun h => ?_, fun ha hi hne hfn => ?_, fun ha hi hne hf => ?_⟩

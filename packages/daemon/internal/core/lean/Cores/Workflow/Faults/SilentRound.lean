@@ -4,8 +4,8 @@ import Cores.Workflow.Proofs
 # SilentRound: a review round that answers nothing and tells no one
 
 LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
-nothing moves no task and returns none, so the step opens the round (`openRound`), on which the composed route opens
-the round obligation, whose points tell the issue's architect (LEGION 2026-12-19 07:21:25Z, `Daemon.coreEffect`).
+nothing moves no task and returns none, so the step opens the round (`openRound`): since c2101c3a the core opens the
+round obligation itself (the generic `EffectOpen` of kind `round`), whose points tell the issue's architect.
 
 `settleRoundSilent` is the copy's `settleRound` with its one change from f3e2446f (`origin/infra-6532/row7-row8-fix`),
 which opened no round: every exit that moves nothing leaves the stepping as it is (no `roundOpens`), so the completion
@@ -25,7 +25,7 @@ namespace Workflow.Faults.SilentRound
 
 open Workflow
 
-/-- The copy's `settleRound` with f3e2446f's change: no round opened at any exit. -/
+/-- The copy's `settleRound` with f3e2446f's change: no round opened at any exit; the rest as at c2101c3a. -/
 def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -45,6 +45,7 @@ def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («a
       return tellRejection st t row r.other by_
     if reviewRerun t then
       st := clearReruns st ti
+    let carried := if row.commit == "" && row.record == "" then (default : Handoff) else carried
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     if reviewRerun t then
@@ -53,11 +54,9 @@ def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («a
     st := st'
     if !approves then
       return st
-    return moveOn st ti carried ended worked
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return tellStuckMergeState st t row r by_
-    return stuckRound st t row r by_
+    return tellStuck st t row r by_
   return st
 
 /-- At the reviewer's completion, a round that answers nothing emits an effect, where its task runs, waits for nothing
@@ -70,10 +69,24 @@ def RoundOpens (f : Stepping → Nat → Row → String → Core.Time → Handof
     (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundOpen →
       (f st ti row byCompletion at' c n w).effects ≠ st.effects
 
-/-- The copy keeps the rule: an open round emits exactly its round effect. -/
+/-- The copy's `settleRound` on a round that is open, at the reviewer's completion: its last exit, `roundOpens`. -/
+theorem settleRound_open_completion {st : Stepping} {ti : Nat} {row : Row} {at' : Core.Time} {c : Handoff}
+    {n : Notice} {w : StepRecord}
+    (ho : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundOpen) :
+    settleRound st ti row byCompletion at' c n w = roundOpens st ti byCompletion := by
+  have e1 : (RoundOutcome.roundOpen == RoundOutcome.roundRejected) = false := by decide
+  have e2 : (RoundOutcome.roundOpen == RoundOutcome.roundApproved) = false := by decide
+  have e3 : (RoundOutcome.roundOpen == RoundOutcome.roundStuck) = false := by decide
+  unfold settleRound
+  simp only [Id.run, ho, e1, e2, e3, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
+
+/-- The copy keeps the rule: an open round emits exactly its round's open. -/
 theorem openRoundRule : RoundOpens settleRound := by
   intro st ti row at' c n w hdue hstands hwait hopen
-  rw [settleRound_open hopen, roundOpens_completion]
+  rw [settleRound_open_completion hopen]
+  unfold roundOpens
+  simp only [beq_self_eq_true, ↓reduceIte]
   unfold openRound
   dsimp only
   simp only [hdue, hstands, hwait, Bool.not_false, Bool.and_self, ↓reduceIte]
@@ -145,19 +158,22 @@ theorem facts :
   decide +kernel
 
 /-- The controls: the copy opens the round at the open round and after the linked rejection's tell, where the plant
-opens none; where `c` is owed, neither opens one. -/
+opens none; where `c` is owed, neither opens one. Restated for c2101c3a (old form: the kinds `[EffectRound]` and
+`[EffectRoleMessage, EffectRound]`, and the round effect's words to the reviewer, `(·.message.role) = [Reviewer]`):
+the core's round open is the generic `EffectOpen` of kind `round` and carries no words to the reviewer (`roundWords`
+is gone; the planted fault `Faults/RoundOpenRouted.lean`), so the last conjunct reads the obligation's kind. -/
 theorem controls :
     ((settleRound openCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map (·.kind)) =
-      [EffectRound] ∧
+      [EffectOpen] ∧
     ((settleRound undecidedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map
-      (·.kind)) = [EffectRoleMessage, EffectRound] ∧
+      (·.kind)) = [EffectRoleMessage, EffectOpen] ∧
     (settleRoundSilent openCase 1 (reviewerRow default) byCompletion 200 default default worked).effects = [] ∧
     ((settleRoundSilent undecidedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map
       (·.kind)) = [EffectRoleMessage] ∧
     (settleRound owedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects = [] ∧
     (settleRoundSilent owedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects = [] ∧
     ((settleRound openCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map
-      (·.message.role)) = [Reviewer] := by
+      (·.«open».kind)) = [ObligationRound] := by
   decide +kernel
 
 theorem refutes_open : ¬ RoundOpens settleRoundSilent := by
@@ -165,6 +181,8 @@ theorem refutes_open : ¬ RoundOpens settleRoundSilent := by
   exact h openCase 1 (reviewerRow default) 200 default default worked facts.1 facts.2.1 facts.2.2.1 facts.2.2.2.1
     controls.2.2.1
 
+/-- info: 'Workflow.Faults.SilentRound.settleRound_open_completion' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleRound_open_completion
 /-- info: 'Workflow.Faults.SilentRound.openRoundRule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms openRoundRule
 /-- info: 'Workflow.Faults.SilentRound.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

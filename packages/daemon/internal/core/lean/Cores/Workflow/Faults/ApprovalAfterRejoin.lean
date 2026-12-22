@@ -60,7 +60,8 @@ def oldRejoin (st : Stepping) (ti : Nat) : Stepping := Id.run do
   return st
 
 /-- `settleAttestations` as at #10082 6f689188: it rejoins by `oldRejoin`, and moves a waiting task on at reviewing on
-any approval of its pull request's head, a person's on a row with no report among them. -/
+any approval of its pull request's head, a person's on a row with no report among them; its move on binds the
+approval as at c2101c3a (`moveOnWithApproval`, the pull request of the selected run). -/
 def oldSettle (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -89,14 +90,20 @@ def oldSettle (st : Stepping) : Stepping := Id.run do
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    let pull := if ran then entry.pullRequest else t.pullNumber
+    let approvedHead :=
+      if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+      else ""
+    st := moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                                     body := row.report } ended worked approvedHead pull
   return st
 
 /-- `settleAttestations` without ruling (A), as the Go at 621108f3: it rejoins by the copy's `rejoinAttester` and holds
-a person's approval on a row with no report, but does not rejoin a task whose row holds only the kept completion. -/
+a person's approval on a row with no report, but does not rejoin a task whose row holds only the kept completion; its
+move on binds the approval as at c2101c3a. -/
 def stalledSettle (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -126,10 +133,15 @@ def stalledSettle (st : Stepping) : Stepping := Id.run do
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    let pull := if ran then entry.pullRequest else t.pullNumber
+    let approvedHead :=
+      if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+      else ""
+    st := moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                                     body := row.report } ended worked approvedHead pull
   return st
 
 /-! ## The state -/

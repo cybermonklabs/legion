@@ -71,12 +71,31 @@ theorem stuckRound_deferred (st : Stepping) (t : Task) (row : Row) (r : Round) (
   unfold stuckRound
   simp only [Id.run, hans, hpos, hcc, hopen, hdd, hf, Bool.not_false, Bool.and_true, ↓reduceIte] <;> rfl
 
-/-- The round's answer at a fact other than the reviewer's completion opens nothing. -/
-theorem roundOpens_other (st : Stepping) (ti : Nat) (b : String) (w : StepRecord) (h : b ≠ byCompletion) :
-    roundOpens st ti b w = st := by
+/-- The round's answer at a fact other than the reviewer's completion opens nothing. Since c2101c3a `roundOpens` takes
+no run (its old `worked` argument is gone). -/
+theorem roundOpens_other (st : Stepping) (ti : Nat) (b : String) (h : b ≠ byCompletion) :
+    roundOpens st ti b = st := by
   have hb : (b == byCompletion) = false := by simpa using h
   unfold roundOpens
   simp only [hb, Bool.false_eq_true, ↓reduceIte]
+
+/-- `settleRound` on a round stuck other than on the merge state: since c2101c3a it tells through `tellStuck`, which
+answers `stuckRound` there. -/
+theorem settleRound_stuck_other (st : Stepping) (ti : Nat) (row : Row) (by_ : String) (at_ : Core.Time) (c : Handoff)
+    (n : Notice) (w : StepRecord)
+    (ho : (reviewRound st.s (st.s.tasks.getD ti default) row at_).outcome = .roundStuck)
+    (hc : (reviewRound st.s (st.s.tasks.getD ti default) row at_).cause ≠ .stuckMergeState) :
+    settleRound st ti row by_ at_ c n w =
+      roundOpens (stuckRound st (st.s.tasks.getD ti default) row
+        (reviewRound st.s (st.s.tasks.getD ti default) row at_) by_) ti by_ := by
+  have e1 : (RoundOutcome.roundStuck == RoundOutcome.roundRejected) = false := by decide
+  have e2 : (RoundOutcome.roundStuck == RoundOutcome.roundApproved) = false := by decide
+  have e3 : (RoundOutcome.roundStuck == RoundOutcome.roundStuck) = true := by decide
+  have hc' : ((reviewRound st.s (st.s.tasks.getD ti default) row at_).cause == .stuckMergeState) = false := by
+    simpa using hc
+  unfold settleRound tellStuck
+  simp only [Id.run, ho, hc', e1, e2, e3, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
 
 /-- At a read whose answer is neither `MERGEABLE` nor `CONFLICTING`, the copy's `roundAfter` ends no deferral: it is
 the end of the round obligation (`endRound`; a read of the merge state asks no read) after its input, or after the
@@ -109,10 +128,10 @@ theorem copy_keeps : UnconfirmedKeepsDeferral Workflow.roundAfter := by
   rcases hZ with hZ | ⟨c, n, w, hZ⟩
   · rw [hZ] at hfm
     exact endRound_tells_nothing st ti f hfm
-  · rw [hZ, Round.settleRound_stuck st ti _ (summaryOf CauseMergeState) st.«at» c n w ho (by rw [hcause]; decide),
+  · rw [hZ, settleRound_stuck_other st ti _ (summaryOf CauseMergeState) st.«at» c n w ho (by rw [hcause]; decide),
       stuckRound_deferred st (st.s.tasks.getD ti default) _ _ (summaryOf CauseMergeState) hcause hother
         (by decide) hd hf,
-      roundOpens_other st ti (summaryOf CauseMergeState) w (by decide)] at hfm
+      roundOpens_other st ti (summaryOf CauseMergeState) (by decide)] at hfm
     exact endRound_tells_nothing st ti f hfm
 
 /-! ## The planted fault -/
@@ -139,12 +158,19 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return endRound st ti
 
-/-- The copy's `roundEvent`, through the planted `roundAfter`. -/
+/-- The copy's `roundEvent`, through the planted `roundAfter`; the rest as at c2101c3a (the expiry of a deferred
+merge-state read, and a review outside any round, changing nothing). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
+  if p.cause == CauseDeferredReviewExpired then
+    if !s.lingers && roundStands t then
+      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
+        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
+      return (st.s, st.effects)
+    return (s, [])
+  if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
@@ -211,6 +237,8 @@ theorem control :
 #guard_msgs in #print axioms stuckRound_deferred
 /-- info: 'Workflow.Faults.ConflictArmStale.roundOpens_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundOpens_other
+/-- info: 'Workflow.Faults.ConflictArmStale.settleRound_stuck_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleRound_stuck_other
 /-- info: 'Workflow.Faults.ConflictArmStale.roundAfter_unconfirmed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundAfter_unconfirmed
 /-- info: 'Workflow.Faults.ConflictArmStale.copy_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

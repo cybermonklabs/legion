@@ -14,8 +14,8 @@ step a role runs keeps a row of its own" (`phase_rows.go:18`). Then
 (`engine.go:1706`), refused unspent with nothing owed. A move that enters the step again between the two calls raises
 that row's entry, so the completion of the report call 1 recorded is refused, and its worker is owed nothing.
 
-`report` here is the copy's `report` with that one change: its behind-entry branch (doc.go rule 8) is `origin/main`'s
-`EntryFence` (`intake/facts.go:3499-3519`, with `BehindEntryClause` at `intake/facts.go:3585` and
+`report` here is the copy's `report` (at c2101c3a) with that one change: its behind-entry branch (doc.go rule 8) is
+`origin/main`'s `EntryFence` (`intake/facts.go:3499-3519`, with `BehindEntryClause` at `intake/facts.go:3585` and
 `record.EntriesDiffer` at `record/record.go:5715-5717`), copied branch for branch, with `pending = nil` and `current`
 the step's own row: the run of the report's role at its own task and place (the copy's `entry`), and `movedBack` that
 run's. Its refusal is `StaleEntry`'s, unspent, and owes nothing, as call 2's does, where doc.go rule 8c owes the
@@ -63,6 +63,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
   -- L15: origin/main's `EntryFence` (intake/facts.go:3499-3519), judged at the completion against the step's own
   -- row (engine.go:1681,1706): `current` is the entry of the role's run at the report's own task and place,
   -- `movedBack` that run's, `pending` nil; refused unspent, and nothing owed.
@@ -161,11 +164,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
-    st := moveOn st ti carried ended worked
+    st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
+    else if rerun then
+      st := rerunPassed st ti place worked
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
@@ -174,13 +180,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if rerun then
-        -- A fail of a step that runs again at the merge returns the task as R24 says (point 2); the return leaves the
-        -- merge (Q2), and the approval stays ended.
-        st := clearReruns st ti
-      st := returnWork st ti r.returnTo carried "" ended worked
+      if rerun && onMain t then
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := settleRound st' ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -192,7 +201,13 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return Workflow.report.settleStep st
+  st := settleAttestations st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
+                 outcome := Core.Answered } }).2
+  return (st.s, st.effects)
 
 /-- The copy's `step` over the faulted `report`. -/
 def step (s : State) (e : Event) : State × List Effect :=

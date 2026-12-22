@@ -25,7 +25,7 @@ namespace Workflow.Faults.ConsumeBeforeDecides
 
 open Workflow Workflow.Witnesses.ConsumeDeciding
 
-/-- The copy's `reviewOn` with every fresh review consumed before the tests of who decides. -/
+/-- The copy's `reviewOn` (at c2101c3a) with every fresh review consumed before the tests of who decides. -/
 def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let own := st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo && rv.number == st.s.pullRequest.number
@@ -72,24 +72,12 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
-  if !roundStands t && !roundHeld t then
-    if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
-      if standing t != Merging then
-        return resetOn st ti (.review rv)
-      if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
-      let st := startApproval st default rv
-      let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
-      let st := clearReruns st ti
-      return returnWork st ti 0 default rv.body default
-        { (default : StepRecord) with task := t.id, place := t.«at», role := Merger, claim := merger.claim,
-                                      entry := merger.entry }
-    return st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
   let st := decideEach st t rv d own li linked entry
-  let own' := own || d.head != "" && st.s.pullRequest.state == PullRequestOpen && st.s.pullRequest.head == d.head
+  let own' := own || mergesInRound pr own && d.head != "" && st.s.pullRequest.state == PullRequestOpen &&
+    st.s.pullRequest.head == d.head
   if own' then return startApproval st d rv
   return st
 
@@ -98,7 +86,13 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
+  if p.cause == CauseDeferredReviewExpired then
+    if !s.lingers && roundStands t then
+      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
+        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
+      return (st.s, st.effects)
+    return (s, [])
+  if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer

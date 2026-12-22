@@ -17,7 +17,8 @@ namespace Workflow.Faults.StaleEntryReowes
 
 open Workflow Workflow.StaleEntry
 
-/-- The copy's `report` before the decision: the stale-entry branch sends the entry again whatever its task does. -/
+/-- The copy's `report` before the decision: the stale-entry branch sends the entry again whatever its task does; the
+rest as at c2101c3a. -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -153,11 +154,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
-    st := moveOn st ti carried ended worked
+    st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
+    else if rerun then
+      st := rerunPassed st ti place worked
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
@@ -166,13 +170,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if rerun then
-        -- A fail of a step that runs again at the merge returns the task as R24 says (point 2); the return leaves the
-        -- merge (Q2), and the approval stays ended.
-        st := clearReruns st ti
-      st := returnWork st ti r.returnTo carried "" ended worked
+      if rerun && onMain t then
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := settleRound st' ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -184,7 +191,13 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  st := settleAttestations st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
+                 outcome := Core.Answered } }).2
+  return (st.s, st.effects)
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st

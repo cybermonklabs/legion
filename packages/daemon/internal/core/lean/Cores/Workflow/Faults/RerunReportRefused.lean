@@ -4,11 +4,11 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # RerunReportRefused: the report of a stale step that runs again at its task's merge is refused
 
-`report` here is the copy's `report` with one change: its `current` lacks the `|| rerun` disjunct (S3, LEGION
-2026-12-17 23:31Z, point 2: "the report of a stale step that runs again in place while its task stands at its merge is
-taken at its own place"), so such a report is judged at the phase its task stands at, the merge. Every other line,
-commit 3's `clearRound` before the reviewer's `settleRound` included, is the copy's. `stepWith` is the copy's `step`
-with this `report` at every event of kind `Report`.
+`report` here is the copy's `report` (at c2101c3a) with one change: its `current` lacks the `|| rerun` disjunct (S3,
+LEGION 2026-12-17 23:31Z, point 2: "the report of a stale step that runs again in place while its task stands at its
+merge is taken at its own place"), so such a report is judged at the phase its task stands at, the merge. Every other
+line, the reviewer's `clearRound` before its `settleRound` and the report's last close of the episode it cleared
+included, is the copy's. `stepWith` is the copy's `step` with this `report` at every event of kind `Report`.
 
 The state `here`: task `a` at its merge (3) on the line implement (1), test (2), merge (3), its test step owed again
 (`reruns = [2]`), its approval reading no since a reset; the tester's run of entry 1 at place 2 is given, its row holds
@@ -21,7 +21,8 @@ the pass that run made at 150. The event `ev`: that tester reports a pass again 
   (`RerunPassesFrom`), and the plant's answer is its refusal alone.
 - `control`: the copy meets it (`valid_report_advances_rule_settle`); `control_here` reads it on the same state and
   event: the copy takes the pass at place 2 (`rerunPassed`): place 2 leaves the reruns, the run ends passed, task `a`
-  stays at its merge and, no stale step left, its merger is told to hold while the approval reads no (A8).
+  stays at its merge and, no stale step left on a line with no reviewer's step, its merger is told it may merge (A8;
+  since c2101c3a such a line reads no approval).
 - `fires_rerunning`: where the run does run unreported (the rerun's entry 2 cleared its row, `enteredRow`), rule 10
   takes the plant's report as one that left its phase: it moves nothing and emits nothing, and task `a` still owes its
   rerun, where the copy passes it.
@@ -173,6 +174,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
+  let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
@@ -199,8 +201,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := settleRound st' ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -212,7 +215,13 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  st := settleAttestations st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
+                 outcome := Core.Answered } }).2
+  return (st.s, st.effects)
 where
   /-- Go's `st.settleAttestations(); return st.s, st.effects`. -/
   settleStep (st : Stepping) : State × List Effect :=
@@ -290,13 +299,16 @@ theorem refutes : ¬ ValidReportAdvancesRuleSettle stepWith := fun h => by
 theorem control : ValidReportAdvancesRuleSettle Workflow.step := valid_report_advances_rule_settle
 
 /-- The control on the same state and event: the copy takes the pass at place 2: no rerun is owed, task `a` stays at
-its merge, the run ends passed, and the merger is told to hold at `h2` (the approval reads no). -/
+its merge, the run ends passed, and the merger is told it may merge `h2`. Restated for c2101c3a (old form:
+`mergerTold = "hold@h2"`, "the approval reads no"): the line holds no reviewer's step, so its merger reads no approval
+and merges once no stale step remains (Go `tellMerger`, `core/workflow/approval.go:144-179`; the planted fault
+`Faults/MergerHoldsWithoutReviewer.lean`). -/
 theorem control_here :
     ((Workflow.step here ev).1.tasks.getD 0 default).reruns = [] ∧
     standing ((Workflow.step here ev).1.tasks.getD 0 default) = Merging ∧
     (Workflow.step here ev).2.map (fun f => (f.kind, f.step.place, f.step.result, f.message.to)) =
       [(EffectEndStep, 2, ResultPassed, ""), (EffectRoleMessage, 0, "", "LEG-7/merger")] ∧
-    (Workflow.step here ev).1.pullRequest.mergerTold = "hold@h2" := by
+    (Workflow.step here ev).1.pullRequest.mergerTold = "merge@h2" := by
   decide +kernel
 
 /-- While the rerun runs, the plant takes the pass as a report that left its phase: no effect, the rerun still owed;

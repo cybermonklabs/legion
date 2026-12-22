@@ -56,7 +56,11 @@ def stuckRound (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String)
       why := r.reason, topic } }).2
   return st
 
-/-- The copy's `settleRound`, through the planted `stuckRound`. -/
+/-- The copy's `tellStuck` (c2101c3a), through the planted `stuckRound`. -/
+def tellStuck (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping :=
+  if r.cause == .stuckMergeState then tellStuckMergeState st t row r by_ else stuckRound st t row r by_
+
+/-- The copy's `settleRound`, through the planted `stuckRound` (`tellStuck`); the rest as at c2101c3a. -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -73,9 +77,10 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_
     if reviewRerun t then
       st := clearReruns st ti
+    let carried := if row.commit == "" && row.record == "" then (default : Handoff) else carried
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     if reviewRerun t then
@@ -83,13 +88,11 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
-    return moveOn st ti carried ended worked
+      return roundOpens st ti by_
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- The reviewer's decision: none, the round already told undecided at `h2`. -/
 def told : ReviewDecision := { (default : ReviewDecision) with stuck := ["undecided@h2"] }

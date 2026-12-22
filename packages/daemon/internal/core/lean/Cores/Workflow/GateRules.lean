@@ -183,7 +183,9 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 /-! ## The stepping at a task's move -/
 
 /-- The body of `settlePass`'s loop, in the copy's own words, for the task `t` of the list `settled` that
-`finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. -/
+`finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. Since S3's Go c2101c3a the move
+on binds the approval of a review step's approved row to the pull request its run names, the task's preferred one only
+where no run is found (`moveOnWithApproval`, Go `core/workflow/attest.go:1095-1107`). -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -208,11 +210,15 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  let pull := if ran then entry.pullRequest else t.pullNumber
+  let approvedHead :=
+    if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+    else ""
+  return .yield (moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                            head := row.commit, verdict := row.verdict, summary := row.summary,
+                                            body := row.report } ended worked approvedHead pull)
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=

@@ -437,7 +437,7 @@ theorem return_exact : ReturnExact returnWork := by
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+    (returnAttested_implements c reason (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P

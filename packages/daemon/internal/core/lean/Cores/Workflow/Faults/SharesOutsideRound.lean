@@ -26,7 +26,8 @@ namespace Workflow.Faults.SharesOutsideRound
 
 open Workflow Workflow.RoundMembers Workflow.Witnesses.Round Workflow.Witnesses.RoundMembers
 
-/-- The copy's `decideEach` with the head shared with every open pull request at it, the round's membership unread. -/
+/-- The copy's `decideEach` (at c2101c3a) with the head shared with every open pull request at it, the round's
+membership unread. -/
 def decideEachShared (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (own : Bool) (li : Nat)
     (linked : Bool) (entry : Run) : Stepping := Id.run do
   let mut st := st
@@ -37,7 +38,7 @@ def decideEachShared (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecisio
     let row := rowAt st.s.rows t.id place Reviewer
     let mut row := { row with decision := { d with toldHead := row.decision.toldHead, toldState := row.decision.toldState,
                                                    told := row.decision.told, stuck := row.decision.stuck } }
-    if own && rv.byApp && rv.entry != 0 && rv.entry == entry.entry then
+    if own && rv.byApp && rv.entry != 0 && rv.entry == entry.entry && entry.given then
       row := { row with reviewedHead := rv.head,
                         reviews := put row.reviews { claim := rv.claim, head := rv.head, entry := rv.entry }
                           fun x y => compare x.claim y.claim }
@@ -52,7 +53,7 @@ def decideEachShared (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecisio
     i := i + 1
   return st
 
-/-- The copy's `reviewOn` with the approval started at any review at the own pull request's head. -/
+/-- The copy's `reviewOn` (at c2101c3a) with the approval started at any review at the own pull request's head. -/
 def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let own := st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo && rv.number == st.s.pullRequest.number
@@ -83,12 +84,12 @@ def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run
   if rv.byApp && rv.entry != 0 && ran && rv.entry != entry.entry then return st
   if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
-  let st := consume st
   if rv.byApp then
     if pr.commentReviews then return st
     let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
+      let st := consume st
       let why := s!"it was submitted at {rv.head}, not the head {pr.head}"
       if own then
         let row := rowAt st.s.rows t.id place Reviewer
@@ -99,19 +100,7 @@ def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run
         return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
-  if !roundStands t && !roundHeld t then
-    if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
-      if standing t != Merging then
-        return resetOn st ti (.review rv)
-      if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
-      let st := startApproval st default rv
-      let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
-      let st := clearReruns st ti
-      return returnWork st ti 0 default rv.body default
-        { (default : StepRecord) with task := t.id, place := t.«at», role := Merger, claim := merger.claim,
-                                      entry := merger.entry }
-    return st
+  let st := consume st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }

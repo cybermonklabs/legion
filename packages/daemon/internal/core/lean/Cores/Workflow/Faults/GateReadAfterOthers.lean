@@ -64,9 +64,9 @@ def oldPassAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- The copy's `moveOn` with that pass, in the shape `settleWith` takes. -/
-def oldMoveOn (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
-    Stepping := Id.run do
+/-- The copy's `moveOnWithApproval` (at c2101c3a) with that pass, in the shape `settleWith` takes. -/
+def oldMoveOn (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (approvedHead : String) (approvedPull : Int64) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := oldPassAttested st ti
@@ -76,6 +76,11 @@ def oldMoveOn (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended :
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  if approvedHead != "" then
+    st := (emit st { (default : Effect) with
+      kind := EffectBindApproval
+      bind := { task := t.id, head := approvedHead, entry := worked.entry, pullRequest := approvedPull } }).2
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id

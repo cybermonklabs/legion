@@ -45,8 +45,9 @@ def leftoverOut : State × List Effect := step leftover (NewReport 200 failsA2)
 /-- The stepping the report hands `returnAttested`. -/
 def base : Stepping := failBase leftover 200 failsA2
 
-/-- The copy's `returnAttested` with the attestation wait before LEGION's decision of 2026-12-16 17:05Z. -/
-def returnOld (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
+/-- The copy's `returnAttested` with the attestation wait before LEGION's decision of 2026-12-16 17:05Z; the rest as at
+c2101c3a (the return's `reason`, the tells only of failed inputs not on main). -/
+def returnOld (st : Stepping) (ti : Nat) (carried : Handoff) (reason : String) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
@@ -58,11 +59,12 @@ def returnOld (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping 
   if failed.length == 0 then
     return (false, st)
   st := AttestWaitKeepsOwed.waitOld st ti
-  for id in failed do
+  for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
+  let reviewBody := if carried == (default : Handoff) then reason else row.decision.body
   st := returnInputs st failed { (default : FailedInput) with
-    task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
+    task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody } carried
   return (true, st)
 
 /-- The copy's step on the report: the leftover start withdrawn (a moot of effect 1), `t` owed nothing and waiting for
@@ -90,9 +92,9 @@ theorem base_facts :
 
 /-- The old wait keeps `t`'s leftover start owed at its place and role, with `t` waiting for its attestation. -/
 theorem fires :
-    ((returnOld base 2 default).2.s.tasks.getD 2 default).wait = WaitAttestation ∧
-    (returnOld base 2 default).2.s.owed.contains leftoverOwe = true ∧
-    OwedAt (returnOld base 2 default).2.s (base.s.tasks.getD 2 default) := by
+    ((returnOld base 2 default "").2.s.tasks.getD 2 default).wait = WaitAttestation ∧
+    (returnOld base 2 default "").2.s.owed.contains leftoverOwe = true ∧
+    OwedAt (returnOld base 2 default "").2.s (base.s.tasks.getD 2 default) := by
   refine ⟨by decide +kernel, by decide +kernel, ?_⟩
   unfold OwedAt
   decide +kernel
@@ -100,7 +102,7 @@ theorem fires :
 /-- CLOSED: `RevokeMeetsWait` refuses the revoke with the old wait. -/
 theorem refutes : ¬ RevokeMeetsWait returnOld := fun h => by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  exact (h base 2 default hC hti ha himp hin hf hw).1 fires.2.2
+  exact (h base 2 default "" hC hti ha himp hin hf hw).1 fires.2.2
 
 /-- The control: the copy's `returnAttested` meets the statement over every stepping. -/
 theorem control : RevokeMeetsWait returnAttested := revoke_meets_wait
@@ -108,12 +110,12 @@ theorem control : RevokeMeetsWait returnAttested := revoke_meets_wait
 /-- The control on the same stepping: the copy leaves `t` owed nothing at its place and role, where the old wait keeps
 the leftover start, and `a` started at its implementation step. -/
 theorem control_here :
-    ¬ OwedAt (returnAttested base 2 default).2.s (base.s.tasks.getD 2 default) ∧
-    (returnAttested base 2 default).2.s.owed.contains leftoverOwe = false ∧
-    Started (base.s.tasks.getD 0 default) (returnAttested base 2 default).2.s
-      ((returnAttested base 2 default).2.s.tasks.getD 0 default) := by
+    ¬ OwedAt (returnAttested base 2 default "").2.s (base.s.tasks.getD 2 default) ∧
+    (returnAttested base 2 default "").2.s.owed.contains leftoverOwe = false ∧
+    Started (base.s.tasks.getD 0 default) (returnAttested base 2 default "").2.s
+      ((returnAttested base 2 default "").2.s.tasks.getD 0 default) := by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  have h := control base 2 default hC hti ha himp hin hf hw
+  have h := control base 2 default "" hC hti ha himp hin hf hw
   have hidx : (taskIndex base.s.tasks "a").1 = 0 := by decide +kernel
   have hmem : "a" ∈ failedFor base 2 := by decide +kernel
   have hs := h.2 "a" hmem (by rw [hidx]; decide +kernel) (by rw [hidx]; decide +kernel)

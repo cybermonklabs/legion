@@ -174,9 +174,12 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
 /-- The pull request the step reads: the event's, at a pull request event of the issue's own pull request; since S3
 only where the event's cause is not `review`, at which the core keeps the state's pull request and writes only its
 approval, the merger's mark and the reviews it consumed (LEGION's Q5; the restatement INFRA-6532 S3's owner approved on
-2026-12-18). -/
+2026-12-18); since c2101c3a nor where it is the expiry of a deferred merge-state read (`CauseDeferredReviewExpired`),
+which writes no pull request either: it only tells why a standing round is stuck (`roundEvent`,
+`tellDeferredReviewExpired`). A proof invariant of `Ok` alone: no C5 statement reads it. -/
 def EventPull (s : State) (e : Event) : PullRequest :=
-  if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest && e.pullRequest.cause != CauseReview
+  if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest && e.pullRequest.cause != CauseReview &&
+      e.pullRequest.cause != CauseDeferredReviewExpired
     then e.pullRequest.pullRequest else s.pullRequest
 
 /-- The move of `o`'s task into its merge at `o`'s place, whose step is of `o`'s role, finds the task's own pull
@@ -1920,6 +1923,25 @@ theorem Ok.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
     | exact h.lines
     | (split <;> simpa [emit] using h.lines)
 
+/-- Go's `tellStuck` (`core/workflow/review.go:468-474` at c2101c3a): a stuck round is told on its merge state or on
+its other causes. -/
+theorem Ok.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ok s e A st) :
+    Ok s e A (tellStuck st t row r by_) := by
+  unfold Workflow.tellStuck
+  split
+  · exact Ok.tellStuckMergeState h
+  · exact Ok.stuckRound h
+
+/-- Go's `tellDeferredReviewExpired` (`core/workflow/review.go:461-466` at c2101c3a): the expiry of a deferred
+merge-state read tells the owner why the round is stuck (`tellStuck`), and moves no task. -/
+theorem Ok.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Ok s e A st) :
+    Ok s e A (tellDeferredReviewExpired st t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  dsimp only
+  split
+  · exact Ok.tellStuck h
+  · exact h
+
 /-- The round's answer that moves no task: the round opens at the reviewer's completion (`roundOpens`, LEGION
 2026-12-17 23:07Z; c2101c3a `review.go:452-457`). -/
 theorem Ok.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st) :
@@ -3061,13 +3083,18 @@ theorem index_lt {l : List Task} {i : Nat} {id : String} (hti : taskIndex l id =
   have := (C5Frames.taskIndex_found (l := l) (id := id) (by rw [hti])).1
   rwa [hti] at this
 
-theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st)
-    (hmv : MovesOn s e st ti) (hre : RerunEvent s e) : Ok s e A (moveOn st ti c n w) := by
+/-- Go's `moveOnWithApproval` (`core/workflow/step.go:332-359` at c2101c3a): the move on of the task at `ti`, which,
+where `head` is not empty and the merge's gate does not hold the task, first binds that approval
+(`EffectBindApproval`, a quiet effect that writes no task, row or pull request). -/
+theorem Ok.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Ok s e A st) (hmv : MovesOn s e st ti) (hre : RerunEvent s e) :
+    Ok s e A (moveOnWithApproval st ti c n w head pull) := by
   have hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
     fun hd => (hmv hd).2
   have hF := (SettleFrame.passAttested_frame st ti).1
-  ok_unfold [Workflow.moveOn]
-  repeat' ok_step2
+  by_cases hb : (head != "") = true
+  all_goals ok_unfold [Workflow.moveOnWithApproval, hb, Bool.false_eq_true, ↓reduceIte]
+  all_goals repeat' ok_step2
   all_goals first
     | exact hev
     | exact (Ok.passAttested h hev).lines
@@ -3087,8 +3114,13 @@ theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
        intro hd
        obtain ⟨hti, -⟩ := hmv hd
        try dsimp only
-       try simp only [C5Reach.mootOwed_tasks]
+       try simp only [C5Reach.mootOwed_tasks, C5Reach.emit_tasks, Rows.ite_s_tasks, ite_self]
        exact ⟨ti, stands_put (index_kept hF.1.2.2.1 hti) rfl⟩)
+
+/-- Go's `moveOn` (`core/workflow/step.go:328-330` at c2101c3a): `moveOnWithApproval` binding no approval. -/
+theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st)
+    (hmv : MovesOn s e st ti) (hre : RerunEvent s e) : Ok s e A (moveOn st ti c n w) :=
+  Ok.moveOnWithApproval h hmv hre
 
 /-- The task at the index an id finds is found by its own id, at that index. -/
 theorem taskIndex_self {l : List Task} {id : String} (hl : (taskIndex l id).1 < l.length) :
@@ -3156,14 +3188,15 @@ theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : Faile
     · exact hb
   · exact hb
 
-/-- One failed input's return, its guard known: the input enters at its last implementation. -/
-theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
+/-- One failed input's return, its guard known: the input enters at its last implementation. Since c2101c3a its owe
+carries the return's review words (`reviewBody`). -/
+theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {reviewBody : String} {id : String}
     (h : Ok s e A p) (hrep : C5Frames.DistinctTasks s → ReturnEvent s e ∧ s.attests = true)
     (hre : RerunEvent s e) :
-    Ok s e A (returnInputStep p t row carried id) := by
+    Ok s e A (returnInputStep p t row carried reviewBody id) := by
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped p t row carried id hc]
+  · rw [returnInputStep_skipped p t row carried reviewBody id hc]
     exact h
   have hc' := Bool.of_not_eq_true hc
   have h0 : lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0 := by
@@ -3176,7 +3209,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
     · exfalso
       simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none] at h0
       exact h0 (by first | rfl | decide)
-  rw [returnInputStep_moved p t row carried id hc']
+  rw [returnInputStep_moved p t row carried reviewBody id hc']
   simp only [returnedInput]
   repeat' ok_step2
   all_goals first
@@ -3252,11 +3285,13 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       · exact Ok.rejoinAttester hp (Or.inr he) hat hal
       · exact hp
 
-theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
+/-- The return of an attester's failed inputs; since c2101c3a a return that carries no report gives each the return's
+`reason` as its review words (Go `core/workflow/attest.go:882-886`). -/
+theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : Ok s e A st)
     (hin : InputsReturn s e st)
     (hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1))
     (hre : RerunEvent s e) :
-    Ok s e A (returnAttested st ti c).2 := by
+    Ok s e A (returnAttested st ti c reason).2 := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -3273,7 +3308,7 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
+  rw [returnAttested_input_trace st ti c reason ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
     Ok.returnInputStep hp (fun hd => ⟨(hin hd).1.imp id Or.inl, (hin hd).2 ▸ ha⟩) hre
@@ -3289,8 +3324,8 @@ def ReturnsTo (s : State) (e : Event) (st : Stepping) (ti : Nat) (rt : Int64) : 
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnPlace (st.s.tasks.getD ti default) rt) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)
 
-theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
-    (h : (returnAttested st ti c).1 = false) : (returnAttested st ti c).2 = st := by
+theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff} {reason : String}
+    (h : (returnAttested st ti c reason).1 = false) : (returnAttested st ti c reason).2 = st := by
   revert h
   unfold returnAttested
   simp only [Id.run_bind, Id.run_pure]
@@ -3306,8 +3341,8 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   have hin : InputsReturn s e st := fun hd => (hrt hd).1
   have hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
     fun hd => (hrt hd).2.2.2
-  have hq := @returnAttested_false st ti c
-  cases hra : (Workflow.returnAttested st ti c).1
+  have hq := @returnAttested_false st ti c reason
+  cases hra : (Workflow.returnAttested st ti c reason).1
   · have hq' := hq hra
     ok_unfold [Workflow.returnWork]
     try simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
@@ -3507,7 +3542,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     all_goals first
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
-      | exact Ok.moveOn hx hmv (hev.imp id Or.inr)
+      | exact Ok.moveOnWithApproval hx hmv (hev.imp id Or.inr)
       | exact hxi'.skip
       | exact SettleFrame.rejoin_step hxi'
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
@@ -3517,7 +3552,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     all_goals first
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
-      | exact Ok.moveOn hx (fun hd' => absurd hd' hd) (hev.imp id Or.inr)
+      | exact Ok.moveOnWithApproval hx (fun hd' => absurd hd' hd) (hev.imp id Or.inr)
 
 /-- A pass of the settle keeps `SettleOK`: each task it leaves running and waiting for its attestation is one its
 input held so (`SettleWaits.waits_pass`), so a later pass moves on only a task the settle's input could. -/
@@ -3750,7 +3785,8 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     exact Ok.returnWork (Pre.ok hT he hp) (pre_returnsTo hT he hp) (Or.inl ⟨he, hT⟩)
   | settleRound row by_ at' c n w hp =>
     refine Ok.settleRound (Ok.clearRound (Pre.ok hT he hp))
-      (SettlesAt.roundSet (fun hd => ?_) (clearRound_tasks _ _) rfl) (Or.inl ⟨he, hT⟩)
+      (SettlesAt.roundSet (fun hd => ?_) (clearRound_tasks _ _) (by rw [clearRound_snd]; split <;> rfl))
+      (Or.inl ⟨he, hT⟩)
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
     refine ⟨⟨Or.inl ⟨he, hT⟩, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩,
       Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩⟩
@@ -3782,21 +3818,32 @@ theorem good_servesNoRun {t : Core.Time} {T : Task} {r : Report} (he : e.kind = 
     · exact good_refuse (ok_init t he)
     · exact good_refuse (ok_init t he)
 
-/-- A taken report's output: its report path's stepping, settled, `Ok`. -/
+/-- A taken report's output: its report path's stepping, settled, and since c2101c3a, where the reviewer's completion
+answered a round episode, that episode's `answered` close last (`RoundCloseOK`; Go `core/workflow/step.go:293-299`),
+`Ok`. Old form, before c2101c3a: `∃ st, report s e.at e.report = ((settleAttestations st).s,
+(settleAttestations st).effects) ∧ Ok s e _ (settleAttestations st)`; c2101c3a makes it false where the completion
+closes a round episode after the settle (`Faults/RoundCloseRouted.lean`). -/
 theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
-    ∃ st, report s e.«at» e.report = ((settleAttestations st).s, (settleAttestations st).effects) ∧
-      Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (settleAttestations st) := by
+    ∃ X : Stepping, report s e.«at» e.report = (X.s, X.effects) ∧
+      Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) X := by
   obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := e.«at») hT
   have hok := ReachAt.ok hT he hR
-  refine ⟨st, hout, Ok.settleAttestations hok (fun hd => ?_) (Or.inl ⟨he, hT⟩)⟩
-  obtain ⟨hw, hids⟩ := C5Reach.ReachAt.reached (s := s) (r := e.report) hT hR
-  have hid := hids hd
-  simp only [C5Reach.ids] at hid
-  refine ⟨by rw [hid]; exact hd, fun ha hl T hT' hs hwt => ?_⟩
-  rcases hw T hT' hs hwt with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | ⟨hid0, hat⟩
-  · exact Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inl ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0,
-      hw0, by rw [hat]⟩))⟩
-  · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
+  have hset : SettleOK s e st := by
+    intro hd
+    obtain ⟨hw, hids⟩ := C5Reach.ReachAt.reached (s := s) (r := e.report) hT hR
+    have hid := hids hd
+    simp only [C5Reach.ids] at hid
+    refine ⟨by rw [hid]; exact hd, fun ha hl T hT' hs hwt => ?_⟩
+    rcases hw T hT' hs hwt with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | ⟨hid0, hat⟩
+    · exact Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inl ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0,
+        hw0, by rw [hat]⟩))⟩
+    · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
+  have hsettled := Ok.settleAttestations hok hset (Or.inl ⟨he, hT⟩)
+  rcases hout with hout | ⟨f, ⟨hk, hck, hsub, hans, hep⟩, hout⟩
+  · exact ⟨_, hout, hsettled⟩
+  · have hmem : Case.task s e.report ∈ s.tasks :=
+      (C5Frames.taskIndex_found (OfTask.bools hT.1.1.1).2.1).2.1
+    exact ⟨_, hout, ok_closeEmit hsettled hk (Or.inr (Or.inr ⟨hck, hans, he, hep, _, hmem, hsub⟩))⟩
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
   rcases report_cases s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
@@ -4055,6 +4102,8 @@ theorem resetApproval_ids (st : Stepping) (ti : Nat) (why : String) (stale : Lis
   rcases Rows.resetApproval_tasks st ti why stale newCommit with hr | hr <;> rw [hr]
   exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
 
+/-- Since c2101c3a `resetOn`'s arm for an approval that reads no first keeps why the approval last reset, or else
+writes the event's reason (a write of the pull request alone), then runs the stale steps again. -/
 theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     (resetOn st ti o).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
   unfold resetOn
@@ -4064,9 +4113,22 @@ theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     · exact resetApproval_ids _ _ _ _ _
     · split
       · rw [Rows.rerunAgain_tasks]
-        exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+        exact C5Reach.ids_put rfl (by first | rfl | (split <;> rfl) | simp only [C5Reach.ids])
       · rfl
   · rfl
+
+/-- Go's `carryLegacyApproval` (`core/workflow/approval.go:531-550` at c2101c3a) writes the approval, or why it last
+reset and the reviewer's step's rerun: no task id. -/
+theorem carryLegacyApproval_ids (st : Stepping) (ti : Nat) (from_ : String) :
+    (carryLegacyApproval st ti from_).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  unfold carryLegacyApproval
+  dsimp only
+  split
+  · rfl
+  · split
+    · rfl
+    · rw [Rows.rerunAgain_tasks]
+      exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
 
 /-- `x` keeps the task ids of `st`. -/
 def IdsOf (st x : Stepping) : Prop := x.s.tasks.map (·.id) = st.s.tasks.map (·.id)
@@ -4215,8 +4277,17 @@ theorem Ok.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List
       exact hstale.2 p hp
     · exact ok_write h h.lines fun hp => hp
 
-/-- R13 v117: a reset event resets the approval, or, where it reads no, runs the stale steps again at a new commit at
-the merge, with the stale steps read on the input's tasks; any other event changes nothing. -/
+/-- Since c2101c3a `resetOn`'s arm for an approval that reads no keeps why it last reset, or else writes the event's
+reason (`approval.go:307-314`): a write of the pull request's `resetWhy` alone, which `Ok` does not read. -/
+theorem Ok.resetWhy {st : Stepping} {why : String} {c : Prop} [Decidable c] (h : Ok s e A st) :
+    Ok s e A (if c then { st with s.pullRequest.resetWhy := why } else st) := by
+  split
+  · exact ok_write h h.lines fun hp => hp
+  · exact h
+
+/-- R13 v117: a reset event resets the approval, or, where it reads no, runs the stale steps again at a head change
+without a forward merge of main at the merge (since c2101c3a whether or not a rerun is owed, `approval.go:307-314`),
+with the stale steps read on the input's tasks; any other event changes nothing. -/
 theorem Ok.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Ok s e A st) (hev : e.kind = EventPullRequest)
     (htasks : st.s.tasks = s.tasks) : Ok s e A (resetOn st ti o) := by
   unfold Workflow.resetOn
@@ -4225,11 +4296,33 @@ theorem Ok.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Ok s e A st) (
     split
     · exact Ok.resetApproval h hev (staleOK_of htasks)
     · split
-      · exact Ok.rerunAgain h hev (staleOK_of htasks)
+      · refine Ok.rerunAgain (Ok.resetWhy h) hev ⟨?_, fun p hp => ?_⟩
+        · split <;> exact htasks
+        · have hp' := C5Frames.stalePlaces_testing hp
+          split <;> exact hp'
       · exact h
   · exact h
 
-
+/-- Go's `carryLegacyApproval` (`core/workflow/approval.go:531-550` at c2101c3a), at a forward head move of the task at
+`ti` at its merge with no approval read yes, never reset and no rerun owed: the approval a reviewer's row approved at
+the starting head carries to it (a write of the pull request's approval alone), or the reviewer's step runs again in
+place (`rerunAgain`, its place the one stale step), with why. The rerun's place joins the task's reruns, so, as for
+every rerun, it is a stale step of the input task (`hrev`). -/
+theorem Ok.carryLegacyApproval {st : Stepping} {ti : Nat} {from_ : String} (h : Ok s e A st)
+    (hev : e.kind = EventPullRequest) (htasks : st.s.tasks = s.tasks)
+    (hrev : rolePlace (st.s.tasks.getD ti default) Reviewer ∈
+      stalePlaces st.s (st.s.tasks.getD ti default) true) :
+    Ok s e A (carryLegacyApproval st ti from_) := by
+  unfold Workflow.carryLegacyApproval
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact ok_write h h.lines fun hp => hp
+    · refine Ok.rerunAgain (ok_write h h.lines fun hp => hp) hev ⟨htasks, fun p hp => ?_⟩
+      simp only [List.mem_singleton] at hp
+      subst hp
+      exact hrev
 
 /-- A1, A5(d), R13 v117: the approval a deciding review sets or resets. -/
 theorem Ok.startApproval {st : Stepping} {d : ReviewDecision} {rv : Review} (h : Ok s e A st) :
@@ -4247,14 +4340,12 @@ theorem Ok.decideEach {st : Stepping} {t : Task} {rv : Review} {d : ReviewDecisi
   repeat' ok_step
 
 set_option maxHeartbeats 4000000 in
-/-- Q5, A1, A5(c), A5(d), N8, R13 v117: the review event. A dismissal resets the approval; a request for changes after
-the round resets it, and at the merge returns the task (`C5Frames.RoundEntry`). -/
+/-- Q5, A1, A5(c), A5(d), N8, R13 v117: the review event, in a standing or held round (since c2101c3a `roundEvent`
+refuses a review elsewhere, and `reviewOn` lost its branch for a review outside the round, which reset the approval and
+returned the task from its merge). A dismissal resets the approval. -/
 theorem Ok.reviewOn {st : Stepping} {ti : Nat} {rv : Review} (h : Ok s e A st) (hev : e.kind = EventPullRequest)
     (hr : RoundIds s e st ti) (hre : RerunEvent s e)
     (htasks : st.s.tasks = s.tasks := by rfl) : Ok s e A (reviewOn st ti rv) := by
-  have hret : ∀ x : Stepping, x.s.tasks = st.s.tasks → x.s.attests = s.attests →
-      ReturnsTo s e (Workflow.clearReruns x ti) ti 0 := fun x hx ha =>
-    ((hr.same (by rw [hx])).returnsTo ha 0).clearReruns
   ok_unfold [Workflow.reviewOn]
   repeat' ok_step
   all_goals first
@@ -4270,14 +4361,6 @@ theorem Ok.reviewOn {st : Stepping} {ti : Nat} {rv : Review} (h : Ok s e A st) (
     | exact htasks
     | (split
        all_goals first | exact h.lines | exact htasks)
-    | (refine hret _ ?_ (by
-        first
-          | exact h.settings.1
-          | (rw [startApproval_attests]; first | exact h.settings.1 | (split <;> exact h.settings.1)))
-       first
-         | exact startApproval_frame _ _ _
-         | (rw [startApproval_frame]; rfl)
-         | (rw [startApproval_frame]; split <;> rfl))
 
 /-- A change of the task's own pull request, which takes the place of the state's (its approval, why it last reset, the
 merger's mark and its seen reviews kept), resets its approval on a reset event and tells the merger; a linked one takes
@@ -4309,22 +4392,11 @@ theorem changeOn_ids (st : Stepping) (ti : Nat) (p : PullRequestEvent) :
 
 theorem reviewOn_ids (st : Stepping) (ti : Nat) (rv : Review) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hti : ti < st.s.tasks.length) : (reviewOn st ti rv).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  have hret : ∀ (Y : Stepping) (d : ReviewDecision) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
-      (w : StepRecord), Y.s.tasks = st.s.tasks →
-      IdsOf st (returnWork (clearReruns (startApproval Y d rv) ti) ti rt c reason n w) := by
-    intro Y d rt c reason n w hY
-    have h1 : C5Reach.ids (clearReruns (startApproval Y d rv) ti).s.tasks = C5Reach.ids st.s.tasks := by
-      rw [C5Reach.ids_clearReruns, startApproval_frame, hY]
-    have hl : ti < (clearReruns (startApproval Y d rv) ti).s.tasks.length := by
-      rw [C5Reach.clearReruns_length, startApproval_frame, hY]; exact hti
-    exact (C5Reach.ids_returnWork _ _ _ _ _ _ _ (by rw [h1]; exact hN) hl).trans h1
   show IdsOf st (reviewOn st ti rv)
   unfold reviewOn
   dsimp only [Id.run, pure, bind]
   repeat' (with_reducible apply idsOf_ite)
   all_goals first
-    | with_reducible exact (hret _ _ _ _ _ _ _
-        (by first | rfl | (simp only [Rows.ite_s_tasks, ite_self]) | (split <;> rfl)))
     | (unfold IdsOf
        first
          | with_reducible rfl

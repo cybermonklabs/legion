@@ -57,11 +57,11 @@ theorem revocable_iff (X : Task) :
   cases hb : X.pullMergedIntoIssueBase <;> cases hp : X.passedHeadOnMain <;>
     simp [hb, hp, beq_eq_false_iff_ne, and_assoc, or_assoc]
 
-theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
+theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) : (returnAttested st ti c).1 = true :=
-  (returnAttested_answers st ti c).2.1 ha himp hin hf
+    (hf : failedFor st ti ≠ []) : (returnAttested st ti c reason).1 = true :=
+  (returnAttested_answers st ti c reason).2.1 ha himp hin hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
     (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
@@ -407,13 +407,14 @@ theorem revokeInv_base (st : Stepping) (ti : Nat) (l : List String) :
 
 /-- One input's return keeps what the revoke keeps. -/
 theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List String} {a : String} {row : Row}
-    {c : Handoff} (hN : (st.s.tasks.map (·.id)).Nodup) (hsteps : ∀ u ∈ st.s.tasks, Rows.ImplementsAtSteps u)
+    {c : Handoff} {reviewBody : String} (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hsteps : ∀ u ∈ st.s.tasks, Rows.ImplementsAtSteps u)
     (hlen : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62) (hti : ti < st.s.tasks.length)
     (hT : st.s.tasks.getD ti default = T) (himp : implements T = false)
     (hWt : W.s.tasks = st.s.tasks.set ti { T with wait := WaitAttestation })
     (ha : a ∈ st.s.tasks.map (·.id)) (hdone : ∀ id ∈ done, id ∈ st.s.tasks.map (·.id))
     (hq : RevokeInv st W T done q) :
-    RevokeInv st W T (done ++ [a]) (returnInputStep q T row c a) := by
+    RevokeInv st W T (done ++ [a]) (returnInputStep q T row c reviewBody a) := by
   obtain ⟨hids, hall, hdone', hT0⟩ := hq
   have hNq : (q.s.tasks.map (·.id)).Nodup := hids ▸ hN
   have hlq : q.s.tasks.length = st.s.tasks.length := by simpa using congrArg List.length hids
@@ -430,7 +431,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     hlq ▸ (Rows.taskIndex_mem hm).1
   by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) == 0) = true
-  · rw [returnInputStep_skipped q T row c a hc]
+  · rw [returnInputStep_skipped q T row c reviewBody a hc]
     refine ⟨hids, hall, fun id hid hr hl => ?_, hT0⟩
     rcases List.mem_append.1 hid with hid | hid
     · exact hdone' id hid hr hl
@@ -491,9 +492,9 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     rintro (h | ⟨h, -⟩)
     · exact hR h
     · exact hM h
-  have hids' := C5Reach.ids_returnInputStep q T row c a
+  have hids' := C5Reach.ids_returnInputStep q T row c reviewBody a
     (by show a ∈ q.s.tasks.map (·.id); rw [hids]; exact ha) hNq
-  rw [returnInputStep_moved q T row c a hc'] at hids' ⊢
+  rw [returnInputStep_moved q T row c reviewBody a hc'] at hids' ⊢
   dsimp only at hids' ⊢
   -- the input leaves its place first (`leftFrom`): the tasks as they were, another task owed as before
   generalize hL : leftFrom q (q.s.tasks.getD (taskIndex q.s.tasks a).1 default)
@@ -519,8 +520,8 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
     (returnedInput q.s a) true c "" default = E at hEn hS hO hOw hids' ⊢
   obtain ⟨ws, hws⟩ := markAgentWait_eq
-    { E with effects := (oweFailedFrom E.effects L.effects.length a (returnWhy q.s T row a)) }
-    L.effects.length a (returnWhy q.s T row a)
+    { E with effects := (oweFailedFrom E.effects L.effects.length a (returnWhy q.s T row reviewBody a)) }
+    L.effects.length a (returnWhy q.s T row reviewBody a)
   rw [hws] at hids' ⊢
   have hmid : (returnedInput q.s a).id = (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id := rfl
   have hYk : Started (W.s.tasks.getD (taskIndex q.s.tasks a).1 default) { E.s with agentWaiters := ws }
@@ -570,17 +571,17 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
 /-- The revoke at `returnAttested`, from a stepping whose tasks meet the rows' contract: the attester, where it did
 not wait for its attestation already, is owed no start at its place and role, and each revocable failed input with an
 implementation step started there (`Started`). -/
-theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows.Contract st.s)
+theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) (hC : Rows.Contract st.s)
     (hti : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
     ((st.s.tasks.getD ti default).wait ≠ WaitAttestation →
-      ¬ OwedAt (returnAttested st ti c).2.s (st.s.tasks.getD ti default)) ∧
+      ¬ OwedAt (returnAttested st ti c reason).2.s (st.s.tasks.getD ti default)) ∧
     ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
-      Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (returnAttested st ti c).2.s
-        ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
+      Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (returnAttested st ti c reason).2.s
+        ((returnAttested st ti c reason).2.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
   obtain ⟨hN, hsteps, hlen⟩ := hC
   obtain ⟨-, -, -, -, hWt, -⟩ := waitAttestation_withdraws st ti
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
@@ -590,12 +591,15 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
     (fun id p => pure (ForInStep.yield (returnInputStep p (st.s.tasks.getD ti default)
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c id)))
+        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c
+      (if c == (default : Handoff) then reason
+       else (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).decision.body) id)))
     (RevokeInv st (waitAttestation st ti) (st.s.tasks.getD ti default)) (revokeInv_base st ti _)
     (fun done a rest b hl hb => ⟨_, rfl, revokeInv_step hN hsteps hlen hti rfl himp hWt
       (hfound a (show a ∈ failedFor st ti by rw [hl]; simp))
       (fun id hid => hfound id (show id ∈ failedFor st ti by rw [hl]; simp [hid])) hb⟩)
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c reason ha himp hin hf, returnInputTrace_loop]
   refine ⟨key.2.2.2, fun id hid hr hl => ?_⟩
   have hne : (taskIndex st.s.tasks id).1 ≠ ti := by
     intro he
@@ -612,21 +616,24 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
 /-- The revoke's meeting with the attestation wait, over a return function `ret`: from every stepping whose tasks meet
 the rows' contract, where the task at `ti` implements nothing on an attesting plan, attests inputs, failed some of them
 and did not wait for its attestation already, `ret` leaves it owed no start at its place and role, and each revocable
-failed input with an implementation step started there. -/
-def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
-  ∀ st ti c, Rows.Contract st.s → ti < st.s.tasks.length → st.s.attests = true →
+failed input with an implementation step started there. Since S3's Go c2101c3a the revoke takes the return's `reason`
+(`returnAttested`'s fourth argument, the review words a return with no report gives each failed input). Old form,
+before c2101c3a: `ret : Stepping → Nat → Handoff → Bool × Stepping`. -/
+def RevokeMeetsWait (ret : Stepping → Nat → Handoff → String → Bool × Stepping) : Prop :=
+  ∀ st ti c reason, Rows.Contract st.s → ti < st.s.tasks.length → st.s.attests = true →
     implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
     failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
-    ¬ OwedAt (ret st ti c).2.s (st.s.tasks.getD ti default) ∧
+    ¬ OwedAt (ret st ti c reason).2.s (st.s.tasks.getD ti default) ∧
     ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
-      Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (ret st ti c).2.s
-        ((ret st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)
+      Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (ret st ti c reason).2.s
+        ((ret st ti c reason).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)
 
 /-- The copy's `returnAttested` meets the attestation wait. -/
-theorem revoke_meets_wait : RevokeMeetsWait returnAttested := fun st ti c hC hti ha himp hin hf hw =>
-  ⟨(returnAttested_meets st ti c hC hti ha himp hin hf).1 hw, (returnAttested_meets st ti c hC hti ha himp hin hf).2⟩
+theorem revoke_meets_wait : RevokeMeetsWait returnAttested := fun st ti c reason hC hti ha himp hin hf hw =>
+  ⟨(returnAttested_meets st ti c reason hC hti ha himp hin hf).1 hw,
+    (returnAttested_meets st ti c reason hC hti ha himp hin hf).2⟩
 
 /-- The rows' contract reads only the tasks. -/
 theorem contract_of_eq {S S' : State} (h : S'.tasks = S.tasks) (hC : Rows.Contract S) : Rows.Contract S' := by

@@ -18,8 +18,10 @@ namespace Workflow.Faults.MergedInputTold
 
 open Workflow Workflow.Main9982Rules Workflow.Witnesses.Main9982
 
-/-- The copy's `returnAttested` before main's 22fa0ba1: every failed input's head told to the tasks that need it. -/
-def oldReturnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
+/-- The copy's `returnAttested` before main's 22fa0ba1: every failed input's head told to the tasks that need it; the
+rest as at c2101c3a (a return that carries no report gives each failed input the return's `reason` as its review
+words). -/
+def oldReturnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (reason : String) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
@@ -34,8 +36,9 @@ def oldReturnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × S
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
+  let reviewBody := if carried == (default : Handoff) then reason else row.decision.body
   st := returnInputs st failed { (default : FailedInput) with
-    task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
+    task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody } carried
   return (true, st)
 
 /-- `t`'s failed attestation of `input` at its tester, of entry 1 and join attempt 1, read at `t1`. -/
@@ -54,18 +57,20 @@ theorem control :
     revokeCase.s.attests = true ∧ implements (revokeCase.s.tasks.getD 3 default) = false ∧
     attestedInputs revokeCase.s (revokeCase.s.tasks.getD 3 default) (revokeCase.s.tasks.getD 3 default).«at» ≠ [] ∧
     failedFor revokeCase 3 ≠ [] ∧
-    (returnAttested revokeCase 3 default).2.effects.any (fun f => f.kind == EffectTell) = false ∧
-    (oldReturnAttested revokeCase 3 default).2.effects.any (fun f => f.kind == EffectTell && f.tell.task == "d") = true := by
+    (returnAttested revokeCase 3 default "").2.effects.any (fun f => f.kind == EffectTell) = false ∧
+    (oldReturnAttested revokeCase 3 default "").2.effects.any
+      (fun f => f.kind == EffectTell && f.tell.task == "d") = true := by
   decide +kernel
 
 /-- `revoke_tells_off_main` refuses the plant. -/
 theorem refutes : ¬ TellsOffMain oldReturnAttested := by
   intro h
   obtain ⟨ha, himp, hin, hf, hc, ho⟩ := control
-  have he : (oldReturnAttested revokeCase 3 default).2 = (returnAttested revokeCase 3 default).2 :=
-    (h revokeCase 3 default ha himp hin hf).trans (revoke_tells_off_main revokeCase 3 default ha himp hin hf).symm
+  have he : (oldReturnAttested revokeCase 3 default "").2 = (returnAttested revokeCase 3 default "").2 :=
+    (h revokeCase 3 default "" ha himp hin hf).trans
+      (revoke_tells_off_main revokeCase 3 default "" ha himp hin hf).symm
   rw [he] at ho
-  have : (returnAttested revokeCase 3 default).2.effects.any (fun f => f.kind == EffectTell) = true := by
+  have : (returnAttested revokeCase 3 default "").2.effects.any (fun f => f.kind == EffectTell) = true := by
     obtain ⟨f, hm, hk⟩ := List.any_eq_true.mp ho
     simp only [Bool.and_eq_true] at hk
     exact List.any_eq_true.mpr ⟨f, hm, hk.1⟩

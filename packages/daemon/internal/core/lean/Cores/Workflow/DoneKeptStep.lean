@@ -63,23 +63,30 @@ theorem put_state {l : List Task} {i : Nat} {u : Task} (hu : u.state = (l.getD i
   · rw [List.set_eq_of_length_le (by omega)]
 
 theorem clearRound_state (x : Stepping) (i : Nat) :
-    ((clearRound x i).s.tasks.getD i default).state = (x.s.tasks.getD i default).state :=
-  put_state rfl
+    ((clearRound x i).2.s.tasks.getD i default).state = (x.s.tasks.getD i default).state := by
+  rw [clearRound_snd]
+  split
+  · rfl
+  · exact put_state rfl
 
 theorem clearReruns_state (x : Stepping) (i : Nat) :
     ((clearReruns x i).s.tasks.getD i default).state = (x.s.tasks.getD i default).state :=
   put_state rfl
 
-theorem clearRound_length (x : Stepping) (i : Nat) : (clearRound x i).s.tasks.length = x.s.tasks.length := by
-  simp only [Workflow.clearRound, putTask, List.length_set]
+theorem clearRound_length (x : Stepping) (i : Nat) : (clearRound x i).2.s.tasks.length = x.s.tasks.length := by
+  rw [clearRound_snd]
+  split
+  · rfl
+  · simp only [putTask, List.length_set]
 
 theorem clearReruns_length (x : Stepping) (i : Nat) : (clearReruns x i).s.tasks.length = x.s.tasks.length := by
   simp only [Workflow.clearReruns, putTask, List.length_set]
 
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of the task at `ti`, which stands in the list: the writers of evidence keep the tasks, then the
-move, the return (S3: out of the merge's reruns first at a rerun, `clearReruns`), the pass of a rerun (`rerunPassed`),
-or a word to the owner; on work on main the reviewer is told first (`tellRejection`, which writes no task). -/
+move (since c2101c3a an approved round's binds the approval, `moveOnWithApproval`), the return (S3: out of the merge's
+reruns first at a rerun, `clearReruns`), the pass of a rerun (`rerunPassed`), or a word to the owner (`tellStuck`); on
+work on main the reviewer is told first (`tellRejection`, which writes no task). -/
 theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
@@ -122,9 +129,8 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     | exact KeepsPast.returnWork hR hti' hstR
     | exact KeepsPast.rerunPassed h
     | exact KeepsPast.roundOpens hA
-    | exact KeepsPast.moveOn hA
-    | exact KeepsPast.roundOpens (KeepsPast.tellStuckMergeState h)
-    | exact KeepsPast.roundOpens (KeepsPast.stuckRound h)
+    | exact KeepsPast.moveOnWithApproval hA
+    | exact KeepsPast.roundOpens (KeepsPast.tellStuck h)
     | exact KeepsPast.roundOpens h
 
 set_option maxHeartbeats 1000000 in
@@ -277,10 +283,14 @@ theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
       exact pastOut_refuseSpent hk
     · rw [hw]
       exact pastOut_refuse hk
-  · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
-    rw [hout]
-    exact pastOut_of (KeepsPast.settleAttestations
-      (reachAt_past hN (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
+  · -- Since c2101c3a a taken report's output may end with the `answered` close of the round episode it cleared
+    -- (`C5Reach.FinishesAt`'s second case), an effect that writes no task.
+    obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
+    have hP := KeepsPast.settleAttestations
+      (reachAt_past hN (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR)
+    rcases hout with hout | ⟨f, -, hout⟩ <;> rw [hout]
+    · exact pastOut_of hP
+    · exact pastOut_of (KeepsPast.emit hP)
 
 /-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
 implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
@@ -305,9 +315,11 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
-/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`), else the review event or the change, which make no task done (`din_reviewOn`, `din_changeOn`), then the
-round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read tells the owner of a
+stuck round only (`tellDeferredReviewExpired`, which writes no task); nothing at a review or a fact only the round reads
+where no round stands or is held (`roundOnly`), else the review event or the change, which make no task done
+(`din_reviewOn`, `din_changeOn`), then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION
+2026-12-17 22:52Z). -/
 theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (roundEvent s t p) := by
   have hk0 : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsDone.refl _ hN
@@ -318,6 +330,10 @@ theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   · rename_i hf
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+    split
+    · split
+      · exact pastOut_of (KeepsPast.tellDeferredReviewExpired (KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl))
+      · exact pastOut_same hN []
     split
     · exact pastOut_same hN []
     split
@@ -335,7 +351,7 @@ theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
               fun hy => Or.inl (done_of_doneIn hN hk hd _ hy))
       apply hY
       · split
-        · exact KeepsDone.reviewOn hk0 hti
+        · exact KeepsDone.reviewOn hk0
         · exact KeepsDone.changeOn hk0
       · split
         · exact din_reviewOn (AllDoneIn.refl _)

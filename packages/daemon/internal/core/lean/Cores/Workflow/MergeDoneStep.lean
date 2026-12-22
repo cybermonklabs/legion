@@ -56,19 +56,20 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
       (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
 
 /-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
-attestation at a step of its line. -/
+attestation at a step of its line; since c2101c3a the move may bind an approval (`moveOnWithApproval`, Go
+`core/workflow/attest.go:1095-1107`). -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
-          ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+          ∃ c e w hd pl, y = moveOnWithApproval st (taskIndex st.s.tasks t.id).1 c e w hd pl) := by
   unfold MergedNeverBack.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, _, _, rfl⟩)⟩ <;> simp_all)
 
 /-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
 which no task does at a merge, so it stands at a step of its line that is no merge. -/
@@ -113,7 +114,7 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | rfl | ⟨hwt, hok, c, e, w, hd, pl, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
@@ -130,8 +131,8 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       have hstep : stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
         rw [hat', Rows.stepAt_congr hline]
-      refine ⟨KeepsMain.moveOn hy (by rw [hstep]; exact hok) (by rw [hstep]; exact hph), ?_⟩
-      exact hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
+      refine ⟨KeepsMain.moveOnWithApproval hy (by rw [hstep]; exact hok) (by rw [hstep]; exact hph), ?_⟩
+      exact hother _ (SettleFrame.moveOnWithApproval_frame y _ c e w hd pl hti hy.nodup).1
   exact hP.1
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
@@ -204,9 +205,10 @@ def StepMoves (s : State) (r : Report) : Prop :=
 
 /-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. Since
 S3 a reviewer's round settles once the completion has cleared the task's round obligation (`clearRound`, INFRA-6532
-spec R7 revised 2026-12-19), and moves the task on only where it stands at its review step (`KeepsMain.settleRound`); a
-report of a stale step that runs again at the merge passes it (`rerunPassed`) or clears the task's reruns and returns it
-(`rerunReturn`); the round ends with the end of its obligation (`endRound`, 4acf7572). -/
+spec R7 revised 2026-12-19; since c2101c3a its stepping, `.2`, beside the episode it answers), and moves the task on only
+where it stands at its review step (`KeepsMain.settleRound`); a report of a stale step that runs again at the merge
+passes it (`rerunPassed`) or clears the task's reruns and returns it (`rerunReturn`); the round ends with the end of its
+obligation (`endRound`, 4acf7572). -/
 inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → RReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
@@ -215,7 +217,7 @@ inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       C5Reach.Pre s t r st → RReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : C5Reach.Pre s t r st →
-      RReach s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
+      RReach s t r (settleRound (clearRound st (Case.index s r)).2 (Case.index s r) row by_ at' c n w)
   | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : C5Reach.Pre s t r st →
       RReach s t r (rerunPassed st (Case.index s r) place w)
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
@@ -226,9 +228,17 @@ inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | ite {a b : Stepping} {p : Prop} [Decidable p] : RReach s t r a → RReach s t r b →
       RReach s t r (if p then a else b)
 
-/-- The output of a taken report: an `RReach` stepping, after the attestations settle. -/
+/-- The output of a taken report: an `RReach` stepping, after the attestations settle, and, where the completion
+answered a round episode, that episode's `answered` close as the last effect (Go `core/workflow/step.go:293-299` at
+c2101c3a; `ProofsBase.Finishes`). Old form, before c2101c3a: the first disjunct alone; c2101c3a makes it false at the
+reviewer's completion of a task that held a round episode (`Faults/RoundCloseRouted.lean`). -/
 def RFinishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, RReach s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
+  ∃ st, RReach s t r st ∧
+    (out = ((settleAttestations st).s, (settleAttestations st).effects) ∨
+      ∃ f, (f.kind = EffectClose ∧ f.close.kind = ObligationRound ∧
+          f.close.subject = roundSubject s.issue (Case.task s r).id ∧ f.close.outcome = Core.Answered ∧
+          f.close.episode ≠ 0) ∧
+        out = ((emit (settleAttestations st) f).2.s, (emit (settleAttestations st) f).2.effects))
 
 theorem rfinishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
     {a b : Id (State × List Effect)} (ha : p → RFinishes s t r a.run) (hb : ¬ p → RFinishes s t r b.run) :
@@ -238,10 +248,40 @@ theorem rfinishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decid
   · exact hb ‹_›
 
 theorem rfinishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : RReach s t r st) :
-    RFinishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    RFinishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, Or.inl rfl⟩
 
 theorem rfinishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : RReach s t r st) :
-    RFinishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    RFinishes s t r (report.settleStep st) := ⟨st, h, Or.inl rfl⟩
+
+/-- `report`'s tail since c2101c3a where its completion answered no round episode: the settle, inlined
+(`ProofsBase.finishes_settled`). -/
+theorem rfinishes_settled {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : RReach s t r st) :
+    RFinishes s t r
+      (pure ((settleAttestations st).s, (settleAttestations st).effects) : Id (State × List Effect)).run :=
+  ⟨st, h, Or.inl rfl⟩
+
+/-- `report`'s tail since c2101c3a (Go `core/workflow/step.go:293-299`): the settle, then, where the episode it
+answered is not 0 (`p`), that episode's `answered` close `f` (`ProofsBase.finishes_answered`). -/
+theorem rfinishes_answered {s : State} {t : Core.Time} {r : Report} {st : Stepping} {p : Prop} [Decidable p]
+    {f : Effect}
+    (hf : p → f.kind = EffectClose ∧ f.close.kind = ObligationRound ∧
+      f.close.subject = roundSubject s.issue (Case.task s r).id ∧ f.close.outcome = Core.Answered ∧
+      f.close.episode ≠ 0)
+    (h : RReach s t r st) :
+    RFinishes s t r
+      (pure ((if p then (emit (settleAttestations st) f).2 else settleAttestations st).s,
+        (if p then (emit (settleAttestations st) f).2 else settleAttestations st).effects) :
+        Id (State × List Effect)).run := by
+  refine ⟨st, h, ?_⟩
+  by_cases hp : p
+  · refine Or.inr ⟨f, hf hp, ?_⟩
+    show ((if p then (emit (settleAttestations st) f).2 else settleAttestations st).s,
+      (if p then (emit (settleAttestations st) f).2 else settleAttestations st).effects) = _
+    rw [if_pos hp]
+  · refine Or.inl ?_
+    show ((if p then (emit (settleAttestations st) f).2 else settleAttestations st).s,
+      (if p then (emit (settleAttestations st) f).2 else settleAttestations st).effects) = _
+    rw [if_neg hp]
 
 theorem RReach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : RReach s t r st) (hq : Quiet f) : RReach s t r (emit st f).2 := RReach.plain f hq h
@@ -348,7 +388,14 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
     C5Reach.returnWork_ite]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
-  all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
+  -- Since c2101c3a the tail settles, then closes the round episode the completion answered, if any
+  -- (`rfinishes_settled`, `rfinishes_answered`).
+  all_goals first
+    | with_reducible apply rfinishes_settle
+    | with_reducible apply rfinishes_settle'
+    | with_reducible apply rfinishes_settled
+    | (with_reducible apply rfinishes_answered
+       case hf => exact fun hp => ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp hp⟩)
   all_goals repeat' rreach_step
   all_goals first
     | (apply C5Reach.Pre.base'; rfl)
@@ -378,7 +425,12 @@ theorem report_rfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
     l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
-  all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
+  all_goals first
+    | with_reducible apply rfinishes_settle
+    | with_reducible apply rfinishes_settle'
+    | with_reducible apply rfinishes_settled
+    | (with_reducible apply rfinishes_answered
+       case hf => exact fun hp => ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp hp⟩)
   all_goals repeat' rreach_step
   all_goals (apply C5Reach.Pre.base'; rfl)
 
@@ -441,9 +493,14 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
     have hk := pre_main hc hm hp
     exact KeepsMain.returnWork hk (by rw [hk.2.2.1]; exact hlt)
   | settleRound row by_ at' c n w hp =>
+    rename_i X
     have hk := pre_main hc hm hp
-    exact KeepsMain.settleRound (KeepsMain.clearRound hk)
-      (by simp only [Workflow.clearRound, putTask, List.length_set]; rw [hk.2.2.1]; exact hlt)
+    have hlen : (clearRound X (Case.index s r)).2.s.tasks.length = X.s.tasks.length := by
+      rw [clearRound_snd]
+      split
+      · rfl
+      · simp only [putTask, List.length_set]
+    exact KeepsMain.settleRound (KeepsMain.clearRound hk) (by rw [hlen, hk.2.2.1]; exact hlt)
   | rerunPassed place w hp => exact KeepsMain.rerunPassed (pre_main hc hm hp)
   | rerunReturn c reason n w hp =>
     have hk := pre_main hc hm hp
@@ -489,10 +546,14 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mainOut_refuseSpent hk
     · rw [hw]; exact mainOut_refuse hk
-  · obtain ⟨st, hR, hout⟩ := report_rfinishes (t := t) h
-    rw [hout]
-    exact mainOut_of (KeepsMain.settleAttestations
-      (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
+  · -- Since c2101c3a a taken report's output may end with the `answered` close of the round episode it cleared
+    -- (`RFinishes`' second case), an effect that writes no task.
+    obtain ⟨st, hR, hout⟩ := report_rfinishes (t := t) h
+    have hK := KeepsMain.settleAttestations
+      (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR)
+    rcases hout with hout | ⟨f, -, hout⟩ <;> rw [hout]
+    · exact mainOut_of hK
+    · exact mainOut_of (KeepsMain.emit hK)
 
 /-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
 theorem impl_facts {T : Task} (h : ¬(standing T != Implementing) = true) :
@@ -529,9 +590,10 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
-/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`); at implementing the gate's own event; elsewhere the review event or the change, then the round after it,
-which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read tells the owner of a
+stuck round only (`tellDeferredReviewExpired`, which writes no task); nothing at a review or a fact only the round reads
+where no round stands or is held (`roundOnly`); at implementing the gate's own event; elsewhere the review event or the
+change, then the round after it, which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
     (hm : MergeContract s) : MainOut s (roundEvent s t p) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
@@ -548,6 +610,10 @@ theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   have hti := hfound rfl
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
+  · split
+    · exact mainOut_of (t := t) (KeepsMain.tellDeferredReviewExpired hk)
+    · exact mainOut_same hc hm []
+  split
   · exact mainOut_same hc hm []
   split
   · exact mainOut_pullRequestEvent s t p hc hm
@@ -561,7 +627,7 @@ theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
     · exact KeepsMain.roundAfter hX (by rw [hX.2.2.1]; exact hti)
   refine mainOut_of (t := t) (hE _ ?_ _)
   split
-  · exact KeepsMain.reviewOn hk hti
+  · exact KeepsMain.reviewOn hk
   · exact KeepsMain.changeOn hk
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/

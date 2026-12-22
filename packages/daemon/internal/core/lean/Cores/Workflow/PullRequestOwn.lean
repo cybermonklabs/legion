@@ -50,27 +50,49 @@ def settled (st : Stepping) (ti : Nat) (by_ : String) : State × List Effect :=
   let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   (st.s, st.effects)
 
+/-- The expiry of a deferred merge-state read at `at` for the task `t` (Go `roundEvent`, `core/workflow/approval.go:610-616`
+at c2101c3a): the owner is told why `t`'s round is stuck (`tellDeferredReviewExpired`), on the row of its review step,
+and nothing else changes. -/
+def expired (s : State) («at» : Core.Time) (t : Task) : State × List Effect :=
+  let st := tellDeferredReviewExpired { s, effects := [], «at» } t (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
+    «at»
+  (st.s, st.effects)
+
 /-- A pull request event of a pull request that is not the task's own (`¬ PullRequestRules.Own`) changes nothing but
 what S3's decided rules make of it:
 - S1's rule on its own domain, the implementing gate's own event (`cause = ""`): nothing changes (S1, unchanged);
-- a change of another pull request (a `cause` other than `review`): nothing changes where the task is not found, where
-  the change is one only the round reads and the task's round neither stands nor is held (`roundSkips`, Go 8b3e3a2f), or
-  where the task stands at implementing (S1's gate); else the state's one write is `Linked` (`linkedAfter`, N5), and
-  then the round settles (`settled`, R27), except for a passed task whose work is on main (S1's guard);
-- a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides).
+- a change of another pull request (a `cause` other than `review` and other than the expiry of a deferred merge-state
+  read): nothing changes where the task is not found, where the change is one only the round reads and the task's round
+  neither stands nor is held (`roundSkips`, Go 8b3e3a2f), or where the task stands at implementing (S1's gate); else the
+  state's one write is `Linked` (`linkedAfter`, N5), and then the round settles (`settled`, R27), except for a passed
+  task whose work is on main (S1's guard);
+- a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides);
+- the expiry of a deferred merge-state read (`cause = deferred_review_expired`, S3's Go c2101c3a): where the task is
+  found, the tree does not linger and the task's round stands, the owner is told why the round is stuck (`expired`);
+  else nothing changes.
 Restated from S3's, whose forward cause (`cause = forward`, the comparison's answer) is gone with the comparison
 (INFRA-3570 spec v117, R13; the owner's answer to D7): every word but `review` is now a change, a stronger statement.
-Restated for Go 8b3e3a2f (old form: the change clause's condition without `roundSkips`). -/
+Restated for Go 8b3e3a2f (old form: the change clause's condition without `roundSkips`). Restated for S3's Go c2101c3a
+(old form: the change clause without its premise `cause ≠ CauseDeferredReviewExpired`, and no expiry clause): c2101c3a
+makes the old form false, since the expiry tells the owner and settles no round (`Faults/ExpiryActsAsChange.lean`
+plants the expiry read as a change). -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
     (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
     (e.pullRequest.cause ≠ "" → e.pullRequest.cause ≠ CauseReview →
+      e.pullRequest.cause ≠ CauseDeferredReviewExpired →
       stepFn s e =
         if !(taskIndex s.tasks e.pullRequest.task).2 || roundSkips s e.pullRequest ||
             standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Implementing then (s, [])
         else settled { s := { s with linked := linkedAfter s.linked e.pullRequest.pullRequest }, effects := [],
                        «at» := e.«at» } (taskIndex s.tasks e.pullRequest.task).1 e.pullRequest.cause) ∧
-    (e.pullRequest.cause = CauseReview → stepFn s e = roundEvent s e.«at» e.pullRequest)
+    (e.pullRequest.cause = CauseReview → stepFn s e = roundEvent s e.«at» e.pullRequest) ∧
+    (e.pullRequest.cause = CauseDeferredReviewExpired →
+      stepFn s e =
+        if !(taskIndex s.tasks e.pullRequest.task).2 then (s, [])
+        else if (!s.lingers && roundStands (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)) = true then
+          expired s e.«at» (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)
+        else (s, []))
 
 /-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
 theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
@@ -85,14 +107,15 @@ theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
 theorem own_only : OwnOnly step := fun s e hk hn => by
   have hb : State.ownsPullRequest s e.pullRequest.pullRequest = false := by
     simpa [PullRequestRules.own_iff] using hn
-  refine ⟨fun hc => ?_, fun hc hr => ?_, fun hrv => ?_⟩
+  refine ⟨fun hc => ?_, fun hc hr hx => ?_, fun hrv => ?_, fun hx => ?_⟩
   · rw [pull_request_event_rule s e hk hc]
     unfold outcome
     simp only [hn, not_false_eq_true, ↓reduceIte]
   · rw [pull_request_round_event s e hk hc]
     unfold roundEvent settled roundSkips
     have hrb : (e.pullRequest.cause == CauseReview) = false := by simpa using hr
-    simp only [hrb, Bool.false_eq_true, ↓reduceIte]
+    have hxb : (e.pullRequest.cause == CauseDeferredReviewExpired) = false := by simpa using hx
+    simp only [hrb, hxb, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
     cases ht : (taskIndex s.tasks e.pullRequest.task) with
     | mk ti found =>
       cases found
@@ -115,6 +138,22 @@ theorem own_only : OwnOnly step := fun s e hk hn => by
   · have hc : e.pullRequest.cause ≠ "" := by
       rw [hrv]; decide
     exact pull_request_round_event s e hk hc
+  · have hc : e.pullRequest.cause ≠ "" := by
+      rw [hx]; decide
+    rw [pull_request_round_event s e hk hc]
+    unfold roundEvent expired
+    have hxb : (e.pullRequest.cause == CauseDeferredReviewExpired) = true := by simpa using hx
+    simp only [hxb, ↓reduceIte]
+    cases ht : (taskIndex s.tasks e.pullRequest.task) with
+    | mk ti found =>
+      cases found
+      · rfl
+      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        by_cases hg : (!s.lingers && roundStands (s.tasks.getD ti default)) = true
+        · rw [if_pos hg, if_pos hg]
+          rfl
+        · rw [if_neg hg, if_neg hg]
+          rfl
 
 /-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
 the task's own pull request. -/

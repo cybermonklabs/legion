@@ -42,7 +42,8 @@ def firstStartCase (head : String) : State :=
                completed := 50 }]
     lastEffect := 10 }
 
-/-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`. -/
+/-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`; its move on
+binds the approval as at c2101c3a (`moveOnWithApproval`, the pull request of the selected run). -/
 def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -71,10 +72,15 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    let pull := if ran then entry.pullRequest else t.pullNumber
+    let approvedHead :=
+      if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+      else ""
+    st := moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                                     body := row.report } ended worked approvedHead pull
   return st
 
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/

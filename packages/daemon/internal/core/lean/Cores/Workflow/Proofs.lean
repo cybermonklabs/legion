@@ -310,9 +310,10 @@ def takenSt (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.run d
     st := keepAttestations st (Case.index s r) r (keptOf s r)
   return st
 
-/-- `report` from rule 17 on, with `report`'s branches in `report`'s order: what it does with a taken report,
-before the attestations settle. -/
-def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.run do
+/-- `report` from rule 17 on, with `report`'s branches in `report`'s order: what it does with a taken report, before
+the attestations settle, beside the round episode a reviewer's completion answered (Go `core/workflow/step.go:280` at
+c2101c3a: `clearRound`'s episode, 0 where the report ends no review step or its task held none). -/
+def afterTakenA (s : State) («at» : Core.Time) (r : Report) : Core.EffectID × Stepping := Id.run do
   let ti := Case.index s r
   let t := Case.task s r
   let stands := Case.stands s r
@@ -329,7 +330,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
-    return st
+    return (0, st)
   let carried := carried s «at» r
   if Case.current s r && lateReviewReport s t (Case.row s r) entry r then
     let (run, _) := reportedRun s r
@@ -340,11 +341,12 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return st
+    return (0, st)
   let ended := ended s «at» r
   let worked := worked s «at» r
   let pr := s.pullRequest
   let phase := phaseOf s r
+  let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
     st := if Case.rerun s r then rerunPassed st ti (Case.place s r) worked else moveOn st ti carried ended worked
   else if phase == Implementing then
@@ -367,8 +369,9 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := settleRound st' ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -378,11 +381,37 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
         reason := r.reason } }).2
   if deferredRead s «at» r then
     st := (emit st (readMergeOf s)).2
-  return st
+  return (answeredRound, st)
+
+/-- `report` from rule 17 on, before the attestations settle (`afterTakenA`'s stepping). -/
+def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := (afterTakenA s «at» r).2
+
+/-- The round episode a taken report answers (`afterTakenA`'s episode): since S3's Go c2101c3a the reviewer's completion
+of a task that holds a round episode clears it (`clearRound`) and closes it `answered` as the report's last effect
+(`core/workflow/step.go:280` and `:293-299`); 0 where the report answers none. -/
+def answered (s : State) («at» : Core.Time) (r : Report) : Core.EffectID := (afterTakenA s «at» r).1
+
+/-- The `answered` close of the round episode the report answered (Go `core/workflow/step.go:293-299` at c2101c3a):
+kind `round` (`ObligationRound`), the subject of the report's task's round (`roundSubject`), outcome `answered`. -/
+def answerClose (s : State) («at» : Core.Time) (r : Report) : Effect :=
+  { (default : Effect) with
+    kind := EffectClose
+    close := { kind := ObligationRound, subject := roundSubject s.issue (Case.task s r).id,
+               episode := answered s «at» r, outcome := Core.Answered } }
+
+/-- The answer to a taken report from the stepping `st` its attestations settled to (Go `core/workflow/step.go:293-299` at
+c2101c3a): where the report answered a round episode (`answered` not 0), that episode's `answered` close as one effect
+more, the last. -/
+def closeAnswered (s : State) («at» : Core.Time) (r : Report) (st : Stepping) : State × List Effect :=
+  let st := if answered s «at» r != 0 then (emit st (answerClose s «at» r)).2 else st
+  (st.s, st.effects)
 
 set_option maxHeartbeats 1000000 in
+/-- A taken report's answer: `afterTaken`, its attestations settled, then the `answered` close of the round episode it
+answered, if any (`closeAnswered`). Old form, before S3's Go c2101c3a: `report s t r = report.settleStep (afterTaken s t
+r)`; c2101c3a makes it false where a reviewer's completion clears a round episode, which the report now closes last. -/
 theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
-    report s t r = report.settleStep (afterTaken s t r) := by
+    report s t r = closeAnswered s t r (settleAttestations (afterTaken s t r)) := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -395,13 +424,24 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
-      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
-    simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
+    by_cases hL : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
+    · simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
+        afterTakenA, answered, closeAnswered, answerClose, report.settleStep, takenSt, keptOf, worked, ended, carried,
+        completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
+      simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+        Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+        Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+        Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hL]
+      try simp only [apply_ite Id.run, Id.run_pure]
+    · have hL' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by simpa using hL
+      simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
+        afterTakenA, answered, closeAnswered, answerClose, report.settleStep, takenSt, keptOf, worked, ended, carried,
+        completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
+      simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+        Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+        Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+        Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hL']
+      try simp only [apply_ite Id.run, Id.run_pure]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     have hsite : site s r = stepOfRole (Case.task s r) r.role := by
@@ -409,16 +449,103 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
-      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
+      afterTakenA, answered, closeAnswered, answerClose, report.settleStep, takenSt, keptOf, worked, ended, carried,
+      completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
       hlf]
-    done
+    try simp only [apply_ite Id.run, Id.run_pure]
 
 /-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_afterTaken
+
+/-- The answer to a taken report before the round episode it answered closes: `afterTaken`, its attestations settled. -/
+def reportPre (s : State) (t : Core.Time) (r : Report) : State × List Effect := report.settleStep (afterTaken s t r)
+
+theorem reportPre_eq {s : State} {t : Core.Time} {r : Report} :
+    reportPre s t r = report.settleStep (afterTaken s t r) := rfl
+
+/-- `out` is the answer `pre` once the report closes the round episode it answered (Go `core/workflow/step.go:293-299`
+at c2101c3a): `pre` itself where the report answered none (`answered` 0), else `pre` with one effect more, the
+`answered` close of that episode (`answerClose`), numbered after `pre`'s last. -/
+def Closes (s : State) (t : Core.Time) (r : Report) (pre out : State × List Effect) : Prop :=
+  if answered s t r = 0 then out = pre
+  else out = ({ pre.1 with lastEffect := pre.1.lastEffect + 1 },
+    pre.2 ++ [{ answerClose s t r with id := pre.1.lastEffect + 1 }])
+
+/-- `P` of the answer to a report before the round episode it answered closes (`Closes`): S3's Go c2101c3a closes it
+as the report's last effect, after the attestations settle. -/
+def Answering (s : State) (t : Core.Time) (r : Report) (P : State × List Effect → Prop)
+    (out : State × List Effect) : Prop :=
+  ∃ pre, Closes s t r pre out ∧ P pre
+
+/-- A taken report's answer closes the episode it answered after `reportPre`. -/
+theorem closes_pre {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
+    Closes s t r (reportPre s t r) (report s t r) := by
+  rw [report_afterTaken h]
+  unfold Closes closeAnswered reportPre report.settleStep
+  by_cases h0 : answered s t r = 0
+  · rw [if_pos h0]
+    simp only [h0, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+  · rw [if_neg h0]
+    have h1 : (answered s t r != 0) = true := bne_iff_ne.mpr h0
+    simp only [h1, ↓reduceIte]
+    rfl
+
+/-- `P` of `reportPre` is `P` of the report before its close. -/
+theorem answering_of {s : State} {t : Core.Time} {r : Report} {P : State × List Effect → Prop} (h : Taken s r)
+    (hP : P (reportPre s t r)) : Answering s t r P (report s t r) :=
+  ⟨reportPre s t r, closes_pre h, hP⟩
+
+/-- A taken report that answered no round episode answers `reportPre`. -/
+theorem report_pre {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (h0 : answered s t r = 0) :
+    report s t r = reportPre s t r := by
+  have hc := closes_pre (t := t) h
+  unfold Closes at hc
+  rw [if_pos h0] at hc
+  exact hc
+
+/-- A report that is not current answers no round episode. -/
+theorem answered_left {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = false) :
+    answered s t r = 0 := by
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, answered, afterTakenA]
+  simp only [hc, Bool.not_false, ↓reduceIte, Id.run_pure]
+
+/-- A late review answers no round episode. -/
+theorem answered_late {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = true)
+    (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true) : answered s t r = 0 := by
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, answered, afterTakenA]
+  simp only [hc, hl, Bool.not_true, Bool.false_eq_true, Bool.and_self, ↓reduceIte, Id.run_pure]
+
+/-- A report that ends no review step answers no round episode. -/
+theorem answered_off {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = true)
+    (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
+    (hp : (phaseOf s r == Reviewing) = false) : answered s t r = 0 := by
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, answered, afterTakenA]
+  simp only [hc, hl, hp, Bool.not_true, Bool.false_eq_true, Bool.true_and, Bool.and_false, ↓reduceIte, Id.run_pure,
+    ite_self]
+
+/-- A report whose task stands at another phase than review or merge answers no round episode (its phase is no rerun's,
+`phaseOf`). -/
+theorem answered_stands {s : State} {t : Core.Time} {r : Report} (hs : Case.stands s r ≠ Reviewing)
+    (hm : Case.stands s r ≠ Merging) : answered s t r = 0 := by
+  cases hc : Case.current s r
+  · exact answered_left hc
+  cases hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
+  · refine answered_off hc hl ?_
+    have hr : Case.rerun s r = false := by
+      simp only [Case.rerun, Bool.and_eq_false_iff, beq_eq_false_iff_ne]
+      exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl hm))))
+    simp only [phaseOf, hr, Bool.false_eq_true, ↓reduceIte, beq_eq_false_iff_ne]
+    exact hs
+  · exact answered_late hc hl
+
+/-- A report on a plan that does not attest and is no reviewer's completion at review or merge answers `reportPre`. -/
+theorem report_pre_stands {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hs : Case.stands s r ≠ Reviewing)
+    (hm : Case.stands s r ≠ Merging) : report s t r = reportPre s t r :=
+  report_pre h (answered_stands hs hm)
 
 
 
@@ -553,31 +680,50 @@ read "where the round of `T`, as the step leaves it in `x`, waits on GitHub" (`r
 def waitRead (s : State) (t : Core.Time) (r : Report) : List Effect :=
   if deferredRead s t r = true then [readMergeOf s] else []
 
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: the round
-a review round that answers nothing asks (`openRound`), where `T` stands at its review, runs, waits for nothing and is
-owed to no one once rule 17 closed the run's waits, and its round, read in the state `x` the step leaves, stands
-(`roundStands`) and does not wait on GitHub (`roundWaits`): the reviewer's claim, `T`'s task, place and entry, and the
-words to the reviewer; none otherwise. A round that waits on GitHub asks none: its next move is GitHub's answer. It
-names no work limit of its own (the owner's ask d5dc55fd). -/
-def roundOf (s : State) (t : Core.Time) (r : Report) (x : State) : List Effect :=
+/-- The Open of `T`'s review round read in the state `x`, at the episode `k` (Go `openRound`,
+`core/workflow/review.go:546-548` at c2101c3a): kind `round` (`ObligationRound`), subject `roundSubject`, owed by the
+issue's owner with the start limit. `roundEffect x T` is it at the episode `openRound` emits it with, the effect's own id
+(`roundEffect_open`). -/
+def roundOpen (x : State) (T : Task) (k : Core.EffectID) : Effect :=
+  { (default : Effect) with
+    kind := EffectOpen
+    «open» := { kind := ObligationRound, subject := roundSubject x.issue T.id, episode := k, owner := x.owner,
+                workLimit := Core.StartBound, «until» := 0 } }
+
+theorem roundEffect_open (x : State) (T : Task) : roundEffect x T = roundOpen x T (x.lastEffect + 1) := rfl
+
+/-- The round a review round that answers nothing asks, at the episode `k`, read in the state `x`: one where `T` stands
+at its review, runs, waits for nothing and is owed to no one once rule 17 closed the run's waits, and its round, read in
+`x`, stands (`roundStands`) and does not wait on GitHub (`roundWaits`); none otherwise. -/
+def roundOfK (s : State) (r : Report) (x : State) (k : Core.EffectID) : List Effect :=
   if Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
       (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true ∧
       roundStands (x.tasks.getD (Case.index s r) default) = true ∧
       roundWaits x (x.tasks.getD (Case.index s r) default) = false then
-    [roundEffect (Case.task s r) (worked s t r)]
+    [roundOpen x (Case.task s r) k]
   else []
 
+/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: the round
+a review round that answers nothing asks (`openRound`), where `T` stands at its review, runs, waits for nothing and is
+owed to no one once rule 17 closed the run's waits, and its round, read in the state `x` the step leaves, stands
+(`roundStands`) and does not wait on GitHub (`roundWaits`); none otherwise. A round that waits on GitHub asks none: its
+next move is GitHub's answer. It names no work limit of its own (the owner's ask d5dc55fd). Restated for S3's Go
+c2101c3a (old form: `[roundEffect (Case.task s r) (worked s t r)]`, the `EffectRound` with the reviewer's claim, `T`'s
+task, place and entry, and the words to the reviewer): the core opens the round itself, the generic `EffectOpen` of kind
+`round` (`roundOpen`), whose episode is the open's own id, the round the task holds in `x` (`RoundOn`). -/
+def roundOf (s : State) (_t : Core.Time) (r : Report) (x : State) : List Effect :=
+  roundOfK s r x (x.tasks.getD (Case.index s r) default).round
+
 /-- `T` as a reviewer's completion settles its round from it: since INFRA-6532 spec R7 (revised 2026-12-19) the
-composed route closes the episode the task held on this report, so the completion clears its `round` (`clearRound`);
-any other report's task as it stands. -/
+completion clears its `round` (`clearRound`), and since S3's Go c2101c3a the report closes that episode `answered`
+last (`answered`); any other report's task as it stands. -/
 def roundTask (s : State) (r : Report) : Task :=
   if Case.stands s r = Reviewing then { Case.task s r with round := 0 } else Case.task s r
 
 /-- The tasks a report that moves no task leaves from `ts` (INFRA-6532 spec R7, revised 2026-12-19): `ts`, but at a
-reviewer's completion the `round` of its task, which the completion clears (the composed route closes that episode on
-this report, `clearRound`) and the round it asks writes (`openRound`, the round effect's id): 0 where the step asks no
-round (`roundOf`, read in the state `s'` the step leaves). The round's value where it asks one is stated by
-`RoundObligation.lean`. -/
+reviewer's completion the `round` of its task, which the completion clears (`clearRound`) and the round it asks writes
+(`openRound`, the round open's id): 0 where the step asks no round (`roundOf`, read in the state `s'` the step leaves).
+The round's value where it asks one is stated by `RoundObligation.lean`. -/
 def RoundOn (s : State) (t : Core.Time) (r : Report) (ts : List Task) (s' : State) : Prop :=
   if Case.stands s r = Reviewing then
     ∃ k, (roundOf s t r s' = [] → k = 0) ∧
@@ -601,10 +747,34 @@ def taken0 (s : State) (t : Core.Time) (r : Report) : Stepping :=
       owed := owedLeft s r, lastEffect := lastAfter s.lastEffect (s.owed.filter (runMatch s r)) },
     effects := closes s r, «at» := t }
 
+/-- The stepping `clearRound` leaves (`clearRound_snd_eq`): the task at `ti` holds no round episode. -/
+def roundCleared (st : Stepping) (ti : Nat) : Stepping :=
+  { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
+
+theorem task_round_zero (T : Task) (h : T.round = 0) : { T with round := 0 } = T := by
+  cases T
+  simp_all
+
+/-- `clearRound`'s stepping is the task at `ti` with its round 0: where it held none, already so. -/
+theorem clearRound_snd_eq (st : Stepping) (ti : Nat) : (clearRound st ti).2 = roundCleared st ti := by
+  rw [clearRound_snd]
+  unfold roundCleared
+  split
+  · rename_i h
+    have h0 : (st.s.tasks.getD ti default).round = 0 := by simpa using h
+    rw [task_round_zero _ h0]
+    show st = { st with s.tasks := st.s.tasks.set ti (st.s.tasks.getD ti default) }
+    rw [tasks_set_getD_self]
+  · rfl
+
+/-- `roundCleared` writes at most its task's round (`RoundSet`). -/
+theorem roundCleared_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (roundCleared st ti).s.tasks ti :=
+  ⟨0, rfl⟩
+
 /-- The stepping a current report moves from on a plan that does not attest: rule 17's taken step, at a reviewer's
 completion with its task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
 def takenR (s : State) (t : Core.Time) (r : Report) : Stepping :=
-  if Case.stands s r = Reviewing then clearRound (taken0 s t r) (Case.index s r) else taken0 s t r
+  if Case.stands s r = Reviewing then roundCleared (taken0 s t r) (Case.index s r) else taken0 s t r
 
 /-- The work after the entry holds: the owner's acceptance, a busy agent's held start, or the ready entry, then since S3
 what the entry of a merge does once the task's stale steps run again there (`afterEntry`). -/

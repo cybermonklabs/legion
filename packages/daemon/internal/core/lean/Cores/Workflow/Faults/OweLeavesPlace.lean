@@ -72,8 +72,8 @@ def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- The copy's `report` with rule 7a read or not (`rule7a`), the `runsAt` its rules read (`runs`) and the move on its
-passing phases call (`move`). -/
+/-- The copy's `report` (at c2101c3a) with rule 7a read or not (`rule7a`), the `runsAt` its rules read (`runs`) and the
+move on its passing phases call (`move`). -/
 def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
     (move : Stepping → Nat → Handoff → Notice → StepRecord → Stepping)
     (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
@@ -210,6 +210,7 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else move st ti carried ended worked
   else if phase == Implementing then
@@ -232,8 +233,9 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := settleRound st' ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -245,7 +247,13 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  st := settleAttestations st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
+                 outcome := Core.Answered } }).2
+  return (st.s, st.effects)
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st

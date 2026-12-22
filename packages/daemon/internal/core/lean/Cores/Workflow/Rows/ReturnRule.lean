@@ -193,8 +193,8 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
 
 /-! ## The theorem -/
 
-theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff)
-    (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c = (false, st) := by
+theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff) (reason : String)
+    (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c reason = (false, st) := by
   unfold returnAttested
   simp only [id_pure, id_run, h, Bool.or_true, Bool.true_or, ↓reduceIte]
 
@@ -273,7 +273,7 @@ theorem return_rule : ReturnRule returnWork := by
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+    (returnAttested_implements c reason (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   have heq' : returnWork st ti rt c reason ended worked =

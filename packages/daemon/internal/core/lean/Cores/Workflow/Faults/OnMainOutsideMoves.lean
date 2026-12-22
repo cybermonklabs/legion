@@ -52,7 +52,7 @@ def tellRejectionOld (st : Stepping) (t : Task) (row : Row) (other : Nat) (_by :
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
-/-- The copy's `settleRound` before 8594292a: on work on main the run passes at every fact. -/
+/-- The copy's `settleRound` before 8594292a: on work on main the run passes at every fact; the rest as at c2101c3a. -/
 def settleRoundOld (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -67,9 +67,10 @@ def settleRoundOld (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at»
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejectionOld st t row r.other by_) ti by_ worked
+      return roundOpens (tellRejectionOld st t row r.other by_) ti by_
     if reviewRerun t then
       st := clearReruns st ti
+    let carried := if row.commit == "" && row.record == "" then (default : Handoff) else carried
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
     if reviewRerun t then
@@ -77,13 +78,11 @@ def settleRoundOld (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at»
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
-    return moveOn st ti carried ended worked
+      return roundOpens st ti by_
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- The reviewer's request for changes at `h2`. -/
 def askChanges : ReviewDecision :=

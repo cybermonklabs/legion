@@ -35,30 +35,52 @@ def StaleIn (s : State) (id : String) (p : Int64) : Prop :=
   ∃ original ∈ s.tasks, original.id = id ∧ p ∈ stalePlaces s original true
 
 /-- S3: each rerun of `t` is one of `original`'s, or a stale step of an input task of its id (`StaleIn`): an ended
-approval adds the stale steps, a pass drops the first, a fail or a return clears them. -/
-def RerunsFrom (s : State) (original t : Task) : Prop :=
-  ∀ p ∈ t.reruns, p ∈ original.reruns ∨ StaleIn s original.id p
+approval adds the stale steps, a pass drops the first, a fail or a return clears them. Since S3's Go c2101c3a also a
+place `R` admits for `original`'s id: `carryLegacyApproval` (Go `core/workflow/approval.go:531-550`) reruns the
+reviewer's step in place at a widened pull request event, at a place that need not be a stale step (a line whose merge
+step is the reviewer's, or whose reviewer's step comes after the merge). C5 admits there the places that event may
+enter the task it names at (`Workflow.RoundAllow`); with no `R` (every other reader) none. A proof invariant: no C5
+statement reads it. -/
+def RerunsFrom (s : State) (original t : Task) (R : String → Int64 → Prop := fun _ _ => False) : Prop :=
+  ∀ p ∈ t.reruns, p ∈ original.reruns ∨ StaleIn s original.id p ∨ R original.id p
 
 /-- A task's identity, line and own pull request (`pullState`, `pullMergedIntoIssueBase`, which no step writes) come
 from the input, unless it is the empty task a lookup that finds nothing answers (`List.getD _ _ default`): empty line,
 empty id, and no round (INFRA-6532 spec R7 revised 2026-12-19; only `openRound` writes a round other than the task's
 own or 0, and only to a task whose round stands, so with a line). The own pull request is what the move into a merge
 reads (`takesMergeAtMove s t`, LEGION's decision of 2026-12-18 01:51Z). Since S3 its reruns come from the input task's
-too (`RerunsFrom`). -/
-def Linked (s : State) (t : Task) : Prop :=
+too (`RerunsFrom`, with the places `R` admits). -/
+def Linked (s : State) (t : Task) (R : String → Int64 → Prop := fun _ _ => False) : Prop :=
   t.line = [] ∧ t.id = "" ∧ t.round = 0 ∨
     ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧ original.pullState = t.pullState ∧
-      original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase ∧ RerunsFrom s original t
+      original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase ∧ RerunsFrom s original t R
 
-def LinesFrom (s : State) (tasks : List Task) : Prop :=
-  ∀ t ∈ tasks, Linked s t
+def LinesFrom (s : State) (tasks : List Task) (R : String → Int64 → Prop := fun _ _ => False) : Prop :=
+  ∀ t ∈ tasks, Linked s t R
 
-theorem lines_refl (s : State) : LinesFrom s s.tasks := by
+theorem lines_refl (s : State) {R : String → Int64 → Prop} : LinesFrom s s.tasks R := by
   intro t ht
   exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl, fun _ hp => Or.inl hp⟩
 
-theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
-    Linked s (tasks.getD i default) := by
+/-- Lines that admit more reruns (`R'`) hold where they admit fewer (`R`). -/
+theorem lines_mono {s : State} {tasks : List Task} {R R' : String → Int64 → Prop} (h : LinesFrom s tasks R)
+    (hR : ∀ id p, R id p → R' id p) : LinesFrom s tasks R' := by
+  intro t ht
+  rcases h t ht with h | ⟨original, ho, hi, hl, hp1, hp2, hrr⟩
+  · exact Or.inl h
+  · refine Or.inr ⟨original, ho, hi, hl, hp1, hp2, fun p hp => ?_⟩
+    rcases hrr p hp with hp | hp | hp
+    · exact Or.inl hp
+    · exact Or.inr (Or.inl hp)
+    · exact Or.inr (Or.inr (hR _ _ hp))
+
+/-- Lines whose allowance admits nothing the event can name (`hR`) are the plain lines (`R` none). -/
+theorem lines_of_none {s : State} {tasks : List Task} {R : String → Int64 → Prop} (h : LinesFrom s tasks R)
+    (hR : ∀ id p, ¬ R id p) : LinesFrom s tasks :=
+  lines_mono h fun id p hp => hR id p hp
+
+theorem linked_getD {s : State} {R : String → Int64 → Prop} {tasks : List Task} (h : LinesFrom s tasks R) (i : Nat) :
+    Linked s (tasks.getD i default) R := by
   by_cases hi : i < tasks.length
   · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
   · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]

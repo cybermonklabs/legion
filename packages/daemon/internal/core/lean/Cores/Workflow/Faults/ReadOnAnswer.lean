@@ -79,13 +79,19 @@ fact the round's wait on GitHub. -/
 def roundAfterWaits : Stepping → Nat → String → Stepping :=
   roundAfterWith fun st ti by_ => if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
 
-/-- The copy's `roundEvent`, through a planted `roundAfter`. -/
+/-- The copy's `roundEvent` (at c2101c3a), through a planted `roundAfter`. -/
 def roundEventWith (after : Stepping → Nat → String → Stepping) (s : State) («at» : Core.Time) (p : PullRequestEvent) :
     State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
+  if p.cause == CauseDeferredReviewExpired then
+    if !s.lingers && roundStands t then
+      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
+        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
+      return (st.s, st.effects)
+    return (s, [])
+  if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer

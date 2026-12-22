@@ -4,11 +4,12 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # ApprovalBool: six planted faults of the yes/no approval, each refuted, each with a control
 
-INFRA-3570 spec v117, R13, with the owner's answer to D7. Each fault is a copy of the implementing gate's own event
-(`pullRequestEvent`) with one rule broken, run as the whole step on that event (`stepWith`); every other event is the
-copy's. `copy_is_pullRequestEvent` shows the unbroken copy is the copy's own event, so each fault differs from the copy
-by the rule it breaks alone. Each property is the statement `ApprovalBool.lean` proves of the copy's `step` (the
-`control`), refuted for the fault on a state and event the copy passes (`control_*_here`, `decide +kernel`).
+INFRA-3570 spec v117, R13, with the owner's answer to D7, as S3's Go c2101c3a reads it. Each fault is a copy of the
+implementing gate's own event (`pullRequestEvent`) with one rule broken, run as the whole step on that event
+(`stepWith`); every other event is the copy's. `copy_is_pullRequestEvent` shows the unbroken copy is the copy's own
+event, so each fault differs from the copy by the rule it breaks alone. Each property is the statement
+`ApprovalBool.lean` proves of the copy's `step` (the `control`), refuted for the fault on a state and event the copy
+passes (`control_*_here`, `decide +kernel`).
 
 - `reset`: the gate takes the pull request as the event carries it, approval included (S1's gate before this change):
   a new commit that is no merge of main leaves yes. `ResetLeavesNo` refuses it.
@@ -16,10 +17,20 @@ by the rule it breaks alone. Each property is the statement `ApprovalBool.lean` 
 - `mainMerge`: the reset reads any new head, new work or not: a merge of main resets. `MergeOfMainKeeps` refuses it.
 - `base`: the reset reads a change of base (the comparison design's list): a change of base resets. `BaseChangeKeeps`
   refuses it.
-- `merge`: the merger is told merge whatever the approval reads (it drops `approval.yes` from `merges`): a merge on no.
-  `MergesOnlyOnYes` refuses it.
+- `merge`: the merger is told merge whatever the approval reads (it drops `approval.yes` from `merges`), on a line with
+  a reviewer's step: a merge on no. `MergesOnlyOnYes` refuses it.
 - `earlier`: the old "reads an earlier approval at another commit": the reset reads whether the head is the head the
   round's decision approved, so a merge of main away from that head resets. `MergeOfMainKeeps` refuses it.
+
+c2101c3a made four of the old statements false, each restated in `ApprovalBool.lean` and shown false here on the copy's
+`step` in its old text (`*Old`, `*_old_false`): a line with no reviewer's step merges on no
+(`merges_only_on_yes_old_false`, Go `core/workflow/approval.go:150` and `:156`); a forward move at the merge carries a
+pre-upgrade approval (`yes_only_by_review_old_false`, `merge_of_main_keeps_old_false`, `approval.go:531-550`, called at
+`:512-514`); and a review where no round stands or is held, or the expiry of a deferred read, resets nothing
+(`reset_reads_no_old_false`, `reset_reads_no_expiry_old_false`, `approval.go:609-623`). The plants that put back the
+old behaviour are `Faults/MergerHoldsWithoutReviewer.lean`, `Faults/LegacyApprovalDropped.lean` and
+`Faults/ReviewOutsideRoundDecides.lean`; the plants the restated exceptions must still refuse are
+`Faults/LegacyCarryNewWork.lean` and `Faults/LegacyCarryUnread.lean`.
 -/
 
 namespace Workflow.Faults.ApprovalBool
@@ -33,7 +44,8 @@ def gatePullWith (reset : State → OwnEvent → Option (String × Bool)) (s : S
   let pr := { p.pullRequest with approval := old.approval, resetWhy := old.resetWhy, mergerTold := old.mergerTold,
                                  seenAt := old.seenAt, seenId := old.seenId }
   match reset s (.change old pr p.newWork) with
-  | some (why, _) => if old.approval.yes then { pr with approval := { yes := false }, resetWhy := why } else pr
+  | some (why, _) => if old.approval.yes then { pr with approval := { yes := false, head := "" }, resetWhy := why }
+    else pr
   | none => pr
 
 /-- The copy's `pullRequestEvent`, the pull request it writes `gate`'s and the merger told by `tell`. -/
@@ -96,25 +108,63 @@ def stepWith (gate : State → PullRequestEvent → PullRequest) (tell : Steppin
 def ResetLeavesNo (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, ResetEvent s e → (stepFn s e).1.pullRequest.approval.yes = false
 
+/-- Restated for S3's Go c2101c3a (old form: `YesOnlyByApprovingReviewOld`): or the legacy carry (`LegacyCarry`). -/
 def YesOnlyByApprovingReview (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, s.pullRequest.approval.yes = false → (stepFn s e).1.pullRequest.approval.yes = true →
     e.kind = EventPullRequest ∧ e.pullRequest.cause = CauseReview ∧
       e.pullRequest.review.state = DecisionApproved ∧ e.pullRequest.review.head ≠ "" ∧
-      e.pullRequest.review.head = s.pullRequest.head
+      e.pullRequest.review.head = s.pullRequest.head ∨ LegacyCarry s e
 
+/-- Restated for S3's Go c2101c3a (old form: `MergeOfMainKeepsOld`): or the legacy carry to yes at the head the move
+starts from. -/
 def MergeOfMainKeeps (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause ≠ CauseReview → e.pullRequest.newWork = false →
-    (stepFn s e).1.pullRequest.approval = s.pullRequest.approval
+    (stepFn s e).1.pullRequest.approval = s.pullRequest.approval ∨
+      LegacyCarry s e ∧ (stepFn s e).1.pullRequest.approval = { yes := true, head := s.pullRequest.head }
 
 def BaseChangeKeeps (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause ≠ CauseReview →
     e.pullRequest.pullRequest.head = s.pullRequest.head →
     (stepFn s e).1.pullRequest.approval = s.pullRequest.approval
 
+/-- Restated for S3's Go c2101c3a (old form: `MergesOnlyOnYesOld`): or a task of the input stands on a line with no
+reviewer's step. -/
 def MergesOnlyOnYes (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ s e, (stepFn s e).1.pullRequest.mergerTold ≠ s.pullRequest.mergerTold →
     (stepFn s e).1.pullRequest.mergerTold = "merge@" ++ (stepFn s e).1.pullRequest.head →
+    (stepFn s e).1.pullRequest.approval.yes = true ∨ ∃ t ∈ s.tasks, noReviewerStep t.line
+
+/-! ### The old texts c2101c3a made false -/
+
+def YesOnlyByApprovingReviewOld (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ s e, s.pullRequest.approval.yes = false → (stepFn s e).1.pullRequest.approval.yes = true →
+    e.kind = EventPullRequest ∧ e.pullRequest.cause = CauseReview ∧
+      e.pullRequest.review.state = DecisionApproved ∧ e.pullRequest.review.head ≠ "" ∧
+      e.pullRequest.review.head = s.pullRequest.head
+
+def MergeOfMainKeepsOld (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause ≠ CauseReview → e.pullRequest.newWork = false →
+    (stepFn s e).1.pullRequest.approval = s.pullRequest.approval
+
+def MergesOnlyOnYesOld (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ s e, (stepFn s e).1.pullRequest.mergerTold ≠ s.pullRequest.mergerTold →
+    (stepFn s e).1.pullRequest.mergerTold = "merge@" ++ (stepFn s e).1.pullRequest.head →
     (stepFn s e).1.pullRequest.approval.yes = true
+
+/-- `ResetEvent` before c2101c3a: no conjunct on the expiry of a deferred read, and a review reset where no round stands
+or is held. -/
+def ResetEventOld (s : State) (e : Event) : Prop :=
+  e.kind = EventPullRequest ∧ (taskIndex s.tasks e.pullRequest.task).2 = true ∧
+  ((e.pullRequest.cause ≠ CauseReview ∧ State.ownsPullRequest s e.pullRequest.pullRequest = true ∧
+      (resetBy (.change s.pullRequest e.pullRequest.pullRequest e.pullRequest.newWork)).isSome = true ∧
+      roundSkips s e.pullRequest = false) ∨
+    (e.pullRequest.cause = CauseReview ∧ OwnReview s e.pullRequest.review ∧
+      (e.pullRequest.review.state = "dismissed" ∧ e.pullRequest.review.id ≠ 0 ∨
+        e.pullRequest.review.state = DecisionChangesRequested ∧
+          Decides s (taskIndex s.tasks e.pullRequest.task).1 e.pullRequest.review)))
+
+def ResetLeavesNoOld (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ s e, ResetEventOld s e → (stepFn s e).1.pullRequest.approval.yes = false
 
 theorem control_reset : ResetLeavesNo step := step_reset_reads_no
 theorem control_yes : YesOnlyByApprovingReview step := step_yes_only_by_approving_review
@@ -129,10 +179,19 @@ def gateEvent (head base : String) (approval : Approval) (newWork : Bool) : Even
   NewPullRequest 300 { task := "a", pullRequest := { pull head MergeStateClean with approval, base }, tells := false,
                        cause := "", newWork }
 
-/-- Task `a` at its merge, its approval reading `yes`, the reviewer's decision approving `h2`. -/
+/-- Task `a` at its merge, its approval reading `yes`, the reviewer's decision approving `h2`; an approval that reads no
+reset by a dismissal (`resetWhy`), so that the copy tells its merger to hold rather than nothing (since c2101c3a a
+never-reset no tells nothing, Go `core/workflow/approval.go:151-155`). -/
 def merging (yes : Bool) : State :=
   { atMerge (approval yes) with
+    pullRequest := { (atMerge (approval yes)).pullRequest with
+                     resetWhy := if yes then "" else "a review was dismissed" },
     rows := [reviewRow { (default : ReviewDecision) with state := DecisionApproved, head := "h2" }] }
+
+/-- Task `a`'s line has a reviewer's step, at place 2: no line of the state reads `noReviewerStep`. -/
+theorem merging_reviewed (yes : Bool) :
+    ∀ t ∈ (merging yes).tasks, rolePlace { (default : Task) with line := t.line } Reviewer ≠ 0 := by
+  cases yes <;> decide +kernel
 
 /-- The event of a new commit that is no merge of main: `h3`, carrying the yes the record holds. -/
 def newWork : Event := gateEvent "h3" "main" (approval true) true
@@ -144,7 +203,7 @@ def mainMerge : Event := gateEvent "h3" "main" (approval true) false
 def baseChange : Event := gateEvent "h2" "release" (approval true) false
 
 theorem newWork_resets : ResetEvent (merging true) newWork :=
-  ⟨rfl, by decide, Or.inl ⟨by decide, by decide, by decide, by decide⟩⟩
+  ⟨rfl, by decide, Or.inl ⟨by decide, by decide, by decide, by decide, by decide⟩⟩
 
 /-! ## `reset`: the gate takes the pull request as the event carries it -/
 
@@ -173,8 +232,9 @@ theorem fires_yes :
   decide +kernel
 
 theorem refutes_yes : ¬ YesOnlyByApprovingReview (stepWith wholesale tellNothing) := fun h => by
-  have e := (h _ _ fires_yes.1 fires_yes.2).2.1
-  exact absurd e (by decide)
+  rcases h _ _ fires_yes.1 fires_yes.2 with ⟨-, e, -⟩ | ⟨-, -, e, -⟩
+  · exact absurd e (by decide)
+  · exact e rfl
 
 theorem control_yes_here : (step (merging false) mainMerge).1.pullRequest.approval.yes = false := by
   decide +kernel
@@ -192,10 +252,11 @@ theorem fires_mainMerge :
   decide +kernel
 
 theorem refutes_mainMerge : ¬ MergeOfMainKeeps (stepWith (gatePullWith anyHead) tellMerger) := fun h => by
-  have e := h (merging true) mainMerge rfl (by decide) rfl
-  have f := fires_mainMerge
-  rw [e] at f
-  cases f
+  rcases h (merging true) mainMerge rfl (by decide) rfl with e | ⟨⟨-, -, e, -⟩, -⟩
+  · have f := fires_mainMerge
+    rw [e] at f
+    cases f
+  · exact e rfl
 
 theorem control_mainMerge_here : (step (merging true) mainMerge).1.pullRequest.approval = (merging true).pullRequest.approval := by
   decide +kernel
@@ -249,9 +310,10 @@ theorem fires_merge :
 
 theorem refutes_merge : ¬ MergesOnlyOnYes (stepWith (gatePullWith fun _ => resetBy) tellMergerOnNo) := fun h => by
   obtain ⟨h1, h2, h3⟩ := fires_merge
-  have e := h _ _ h1 h2
-  rw [h3] at e
-  cases e
+  rcases h _ _ h1 h2 with e | ⟨t, ht, hn⟩
+  · rw [h3] at e
+    cases e
+  · exact merging_reviewed false t ht (noReviewerStep_zero hn)
 
 /-- The control on the same state and event: the copy tells the merger to hold `h3`. -/
 theorem control_merge_here :
@@ -279,17 +341,131 @@ theorem fires_earlier :
   decide +kernel
 
 theorem refutes_earlier : ¬ MergeOfMainKeeps (stepWith (gatePullWith earlierApproval) tellMerger) := fun h => by
-  have e := h (merging true) mainMerge rfl (by decide) rfl
-  have f := fires_earlier.2
-  rw [e] at f
-  cases f
+  rcases h (merging true) mainMerge rfl (by decide) rfl with e | ⟨⟨-, -, e, -⟩, -⟩
+  · have f := fires_earlier.2
+    rw [e] at f
+    cases f
+  · exact e rfl
 
 /-- The control on the same state and event: a merge of main away from the approved head keeps yes. -/
 theorem control_earlier_here :
     (step (merging true) mainMerge).1.pullRequest.approval.yes = true := by
   decide +kernel
 
+/-! ## The old texts c2101c3a made false, on the copy's `step` -/
+
+open Workflow.Rows.Fixtures (task issue run implementer)
+
+/-- Implement (1) and merge (2): no reviewer's step. -/
+def unreviewedLine : List LineStep := [implementer, merger]
+
+/-- Task `a` at its merge on `unreviewedLine`, its own pull request open at `h2`, the approval reading no. -/
+def unreviewed : State :=
+  { issue [task "a" unreviewedLine 2] [run "a" 1 Implementer 1] with pullRequest := pull "h2" MergeStateClean }
+
+/-- A reopen of task `a`'s own pull request at `head`, no new work: a change only `changeOn` reads (no review, no fact
+only the round reads, not the gate's own event). -/
+def reopened (head : String) : Event :=
+  NewPullRequest 300 { task := "a", pullRequest := { pull head MergeStateClean with base := "main" }, tells := false,
+                       cause := "reopened" }
+
+/-- (1) c2101c3a (Go `core/workflow/approval.go:150` and `:156`): at a merge whose line has no reviewer's step the
+merger is told merge with the approval reading no. -/
+theorem merges_only_on_yes_old_false : ¬ MergesOnlyOnYesOld step := fun h => by
+  have hx : (step unreviewed (reopened "h2")).1.pullRequest.mergerTold ≠ unreviewed.pullRequest.mergerTold ∧
+      (step unreviewed (reopened "h2")).1.pullRequest.mergerTold =
+        "merge@" ++ (step unreviewed (reopened "h2")).1.pullRequest.head ∧
+      (step unreviewed (reopened "h2")).1.pullRequest.approval.yes = false := by
+    decide +kernel
+  have e := h _ _ hx.1 hx.2.1
+  rw [hx.2.2] at e
+  cases e
+
+/-- A person's approval of `head` on the reviewer's row. -/
+def approvedAt (head : String) : ReviewDecision :=
+  { (default : ReviewDecision) with state := DecisionApproved, head, person := true }
+
+/-- Task `a` at its merge with no saved approval (a pre-upgrade task), the reviewer's row approving `h2`. -/
+def legacy : State := withRow (atMerge (approval false)) (approvedAt "h2")
+
+/-- (2b) c2101c3a (Go `core/workflow/approval.go:531-550`, called at `:512-514`): a forward move at the merge carries
+the pre-upgrade approval to yes, with no review. -/
+theorem yes_only_by_review_old_false : ¬ YesOnlyByApprovingReviewOld step := fun h => by
+  have hx : legacy.pullRequest.approval.yes = false ∧
+      (step legacy (reopened "h3")).1.pullRequest.approval.yes = true := by
+    decide +kernel
+  exact absurd (h _ _ hx.1 hx.2).2.1 (by decide)
+
+/-- (3a) c2101c3a: the same forward move, no new work, changes the approval. -/
+theorem merge_of_main_keeps_old_false : ¬ MergeOfMainKeepsOld step := fun h => by
+  have e := h legacy (reopened "h3") rfl (by decide) rfl
+  have f : (step legacy (reopened "h3")).1.pullRequest.approval ≠ legacy.pullRequest.approval := by
+    decide +kernel
+  exact f e
+
+/-- The control on that state and event: the copy's move is the legacy carry, and it reads yes at `h2`. -/
+theorem control_carry_here :
+    LegacyCarry legacy (reopened "h3") ∧
+      (step legacy (reopened "h3")).1.pullRequest.approval = { yes := true, head := "h2" } := by
+  refine ⟨?_, by decide +kernel⟩
+  unfold LegacyCarry
+  decide +kernel
+
+/-- A dismissal of the review App's review 11 of task `a`'s own pull request. -/
+def dismissal : Event := reviewEvent (appReview "dismissed" 1) MergeStateClean
+
+/-- (2) c2101c3a (Go `core/workflow/approval.go:621-623`): a dismissal where no round stands or is held (task `a` at its
+merge) resets nothing. -/
+theorem reset_reads_no_old_false : ¬ ResetLeavesNoOld step := fun h => by
+  have hR : ResetEventOld (merging true) dismissal :=
+    ⟨rfl, by decide, Or.inr ⟨rfl, ⟨by decide, rfl, rfl⟩, Or.inl ⟨rfl, by decide⟩⟩⟩
+  have hx : (step (merging true) dismissal).1.pullRequest.approval.yes = true := by
+    decide +kernel
+  have e := h _ _ hR
+  rw [hx] at e
+  cases e
+
+/-- The expiry of a deferred merge-state read of task `a`'s own pull request, carrying new work at `h3`. -/
+def expiry : Event :=
+  NewPullRequest 300 { task := "a", pullRequest := { pull "h3" MergeStateClean with base := "main" }, tells := false,
+                       cause := CauseDeferredReviewExpired, newWork := true }
+
+/-- (2) c2101c3a (Go `core/workflow/approval.go:609-616`): the expiry of a deferred read resets nothing, whatever the
+pull request it carries. -/
+theorem reset_reads_no_expiry_old_false : ¬ ResetLeavesNoOld step := fun h => by
+  have hR : ResetEventOld (merging true) expiry :=
+    ⟨rfl, by decide, Or.inl ⟨by decide, by decide, by decide, by decide⟩⟩
+  have hx : (step (merging true) expiry).1.pullRequest.approval.yes = true := by
+    decide +kernel
+  have e := h _ _ hR
+  rw [hx] at e
+  cases e
+
 /-- info: 'Workflow.Faults.ApprovalBool.refutes_reset' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_reset
+/-- info: 'Workflow.Faults.ApprovalBool.refutes_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_merge
+/--
+info: 'Workflow.Faults.ApprovalBool.merges_only_on_yes_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms merges_only_on_yes_old_false
+/--
+info: 'Workflow.Faults.ApprovalBool.yes_only_by_review_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms yes_only_by_review_old_false
+/--
+info: 'Workflow.Faults.ApprovalBool.merge_of_main_keeps_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms merge_of_main_keeps_old_false
+/-- info: 'Workflow.Faults.ApprovalBool.control_carry_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_carry_here
+/-- info: 'Workflow.Faults.ApprovalBool.reset_reads_no_old_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reset_reads_no_old_false
+/--
+info: 'Workflow.Faults.ApprovalBool.reset_reads_no_expiry_old_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms reset_reads_no_expiry_old_false
 
 end Workflow.Faults.ApprovalBool

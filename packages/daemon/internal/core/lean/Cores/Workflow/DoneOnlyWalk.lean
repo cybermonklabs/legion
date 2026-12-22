@@ -610,8 +610,9 @@ theorem KeepsDone.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kd_step
 
-theorem KeepsDone.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsDone a x) :
-    KeepsDone a (openRound x ti w) := by
+/-- The round's open (`openRound`, since c2101c3a the generic `EffectOpen` of kind `round`, and no `worked` argument)
+writes the task's `round` back in its shape, state and heads. -/
+theorem KeepsDone.openRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' kd_step
 
@@ -619,6 +620,20 @@ theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Round}
     (h : KeepsDone a x) : KeepsDone a (stuckRound x t row r by_) := by
   ok_unfold [Workflow.stuckRound]
   repeat' kd_step
+
+/-- The tell of a stuck round (`tellStuck`, Go `core/workflow/review.go:468-474` at c2101c3a): on its merge state or on
+its other causes; neither writes a task or evidence. -/
+theorem KeepsDone.tellStuck {a x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
+    (h : KeepsDone a x) : KeepsDone a (tellStuck x t row r by_) := by
+  unfold Workflow.tellStuck
+  exact kd_ite (KeepsDone.tellStuckMergeState h) (KeepsDone.stuckRound h)
+
+/-- The expiry of a deferred merge-state read tells the owner of a stuck round (`tellDeferredReviewExpired`, Go
+`core/workflow/review.go:461-466` at c2101c3a), and writes no task or evidence. -/
+theorem KeepsDone.tellDeferredReviewExpired {a x : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : KeepsDone a x) : KeepsDone a (tellDeferredReviewExpired x t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  exact kd_ite (KeepsDone.tellStuck h) h
 
 theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
     (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
@@ -740,17 +755,18 @@ theorem KeepsDone.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
       exact TaskOK.congr (h.task ti) rfl rfl rfl
     · exact KeepsDone.tellMerger (KeepsDone.oweRerun hE)
 
-theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsDone a x) :
-    KeepsDone a (roundOpens x ti by_ w) := by
+theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsDone a x) :
+    KeepsDone a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsDone.openRound h
   · exact h
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
-task's `round`. -/
-theorem KeepsDone.clearRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearRound x ti) :=
-  KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)
+task's `round`; since c2101c3a `clearRound` returns the episode it answers beside the stepping (`clearRound_snd`). -/
+theorem KeepsDone.clearRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearRound x ti).2 := by
+  rw [clearRound_snd]
+  exact kd_ite h (KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl))
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsDone.endRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (endRound x ti) := by
@@ -875,10 +891,13 @@ theorem KeepsDone.passAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
   exact KeepsDone.passGate h
     (TaskOK.recorded (h.task ti) hd (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti))
 
-theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDone a (moveOn x ti c n w) := by
+/-- A move on (Go `moveOnWithApproval`, `core/workflow/step.go:332-359` at c2101c3a) of a task the gate of the walk did
+not make done: the binding of an approval it may emit writes no task and no evidence. -/
+theorem KeepsDone.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
+    KeepsDone a (moveOnWithApproval x ti c n w head pull) := by
   have hp : KeepsDone a (Workflow.passAttested x ti).2 := KeepsDone.passAttested h hd
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' kd_step
   all_goals first
     | exact hd
@@ -889,9 +908,14 @@ theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          rw [getD_default_of_le (by omega)] at hc
          exact hc (by decide))
 
+/-- Go's `moveOn` (`core/workflow/step.go:328-330` at c2101c3a): `moveOnWithApproval` binding no approval. -/
+theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDone a (moveOn x ti c n w) :=
+  KeepsDone.moveOnWithApproval h hd
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
-theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
-    (h : KeepsDone a p) : KeepsDone a (returnInputStep p t row carried id) := by
+theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {reviewBody : String}
+    {id : String} (h : KeepsDone a p) : KeepsDone a (returnInputStep p t row carried reviewBody id) := by
   unfold Workflow.returnInputStep
   dsimp only
   split
@@ -925,10 +949,11 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
         · exact KeepsDone.rejoinAttester hp
         · exact hp
 
-/-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
-theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :
-    KeepsDoneP a (returnAttested x ti c) := by
-  show KeepsDone a (Workflow.returnAttested x ti c).2
+/-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`; since c2101c3a
+with the return's `reason`, the review words of a return that carries no report). -/
+theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : KeepsDone a x) :
+    KeepsDoneP a (returnAttested x ti c reason) := by
+  show KeepsDone a (Workflow.returnAttested x ti c reason).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -947,7 +972,7 @@ theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
+  rw [returnAttested_input_trace x ti c reason ha himp hins hf', returnInputTrace_loop]
   refine forIn_inv (KeepsDone a) ?_ fun _ _ p hp => KeepsDone.returnInputStep hp
   unfold failedTells
   exact forIn_inv (KeepsDone a) (KeepsDone.waitAttestation h) fun _ _ p hp => KeepsDone.tellInputHead hp
@@ -955,8 +980,9 @@ theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
 theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :
     KeepsDone a (returnWork x ti rt c reason n w) := by
-  have hr : KeepsDone a (Workflow.returnAttested x ti c).2 := KeepsDone.returnAttested h
-  have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
+  have hr : KeepsDone a (Workflow.returnAttested x ti c reason).2 := KeepsDone.returnAttested h
+  have hti' : ti < (Workflow.returnAttested x ti c reason).2.s.tasks.length := by
+    rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
   -- The return enters the task running (Go 3b377c07), so it is entered as no done task (`EnterOK.notDone`), which
@@ -1111,18 +1137,20 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
       exact hc (by decide)
 
 /-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
-task that runs. -/
+task that runs; since c2101c3a the move may bind an approval (`moveOnWithApproval`, Go
+`core/workflow/attest.go:1095-1107`). -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
-        t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+        t.state = TaskRunning ∧
+          ∃ c e w hd pl, y = moveOnWithApproval st (taskIndex st.s.tasks t.id).1 c e w hd pl) := by
   unfold SettleAttest.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩)⟩; simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, _, _, rfl⟩)⟩; simp_all)
 
 /-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
 moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
@@ -1169,14 +1197,15 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | rfl | ⟨hr, c, e, w, hd', pl, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
     · have hd : DoneBefore a.s (taskIndex y.s.tasks t.id).1
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) :=
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)
-      exact ⟨KeepsDone.moveOn hy hd, hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1⟩
+      exact ⟨KeepsDone.moveOnWithApproval hy hd,
+        hother _ (SettleFrame.moveOnWithApproval_frame y _ c e w hd' pl hti hy.nodup).1⟩
   exact hP.1
 
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, makes a task done only through the
@@ -1233,6 +1262,15 @@ theorem KeepsDone.decideEach {a x : Stepping} {t : Task} {rv : Review} {d : Revi
   ok_unfold [Workflow.decideEach]
   repeat' kd_step
 
+/-- Go's `carryLegacyApproval` (`core/workflow/approval.go:531-550` at c2101c3a) writes the approval, or the reason
+and the reviewer's rerun (`rerunAgain`): no evidence, and no task but the task's reruns. -/
+theorem KeepsDone.carryLegacyApproval {a x : Stepping} {ti : Nat} {from_ : String} (h : KeepsDone a x) :
+    KeepsDone a (carryLegacyApproval x ti from_) := by
+  ok_unfold [Workflow.carryLegacyApproval]
+  repeat' kd_step
+
+/-- A change of a pull request of the task: since c2101c3a a head move that is no new work carries a pre-upgrade
+approval (`carryLegacyApproval`). -/
 theorem KeepsDone.changeOn {a x : Stepping} {ti : Nat} {p : PullRequestEvent} (h : KeepsDone a x) :
     KeepsDone a (changeOn x ti p) := by
   ok_unfold [Workflow.changeOn]
@@ -1246,14 +1284,12 @@ theorem KeepsDone.tellRejection {a x : Stepping} {t : Task} {row : Row} {other :
     fun i => by rw [hs]; exact h.task i⟩
 
 set_option maxHeartbeats 4000000 in
-/-- The review event: its return out of the merge (`clearReruns`, `returnWork`) reads the task at `ti`, which stands;
-on work on main it tells the reviewer instead (`tellRejection`). -/
-theorem KeepsDone.reviewOn {a x : Stepping} {ti : Nat} {rv : Review} (h : KeepsDone a x)
-    (hti : ti < x.s.tasks.length) : KeepsDone a (reviewOn x ti rv) := by
+/-- The review event: since c2101c3a it has no branch outside the round, so it returns no task (Go `reviewOn`,
+`core/workflow/approval.go:397-500` at c2101c3a). -/
+theorem KeepsDone.reviewOn {a x : Stepping} {ti : Nat} {rv : Review} (h : KeepsDone a x) :
+    KeepsDone a (reviewOn x ti rv) := by
   ok_unfold [Workflow.reviewOn]
   repeat' kd_step
-  all_goals simp only [Workflow.clearReruns, putTask, List.length_set, startApproval_frame]
-  all_goals exact hti
 
 /-- info: 'Workflow.KeepsDone.finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.finishPass

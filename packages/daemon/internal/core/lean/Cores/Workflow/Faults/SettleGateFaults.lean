@@ -18,9 +18,10 @@ namespace Workflow.Faults.SettleGateFaults
 
 open Workflow SettleFrame SettleAttest
 
-/-- The copy's loop body with its move on `move`. -/
-def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (settled : State) (t : Task)
-    (st : Stepping) : Id (ForInStep Stepping) := do
+/-- The copy's loop body (at c2101c3a) with its move on `move`, which takes the approval the move binds (the approved
+head, or "", and the pull request of the selected run, as `moveOnWithApproval` takes them). -/
+def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → String → Int64 → Stepping) (settled : State)
+    (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready &&
@@ -34,32 +35,40 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
+    return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
+  let pull := if ran then entry.pullRequest else t.pullNumber
+  let approvedHead :=
+    if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+    else ""
   return .yield (move st ti t { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report } ended worked approvedHead pull)
 
 /-- The settle's pass (`settlePass`) with its move on `move`. -/
-def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (st : Stepping) :
-    Stepping :=
+def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → String → Int64 → Stepping)
+    (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (body move (finishAttested st).s))
 
 /-- Holds the task wherever the merge's gate is read. -/
-def holdsOpen (st : Stepping) (ti : Nat) (t : Task) (c : Handoff) (n : Notice) (w : StepRecord) : Stepping :=
-  if (merges t && lastStepOf t) = true then st else moveOn st ti c n w
+def holdsOpen (st : Stepping) (ti : Nat) (t : Task) (c : Handoff) (n : Notice) (w : StepRecord) (head : String)
+    (pull : Int64) : Stepping :=
+  if (merges t && lastStepOf t) = true then st else moveOnWithApproval st ti c n w head pull
 
 /-- `moveOn` with the pass let through and its wait left, the gate never read. -/
-def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
-    Stepping := Id.run do
+def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (_ : String) (_ : Int64) : Stepping := Id.run do
   let mut t := st.s.tasks.getD ti default
   t := { t with wait := "" }
   let mut st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -76,7 +85,8 @@ def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended
   return st
 
 /-- Writes the step's `end_step` and leaves the task where it was. -/
-def endsInPlace (st : Stepping) (_ : Nat) (_ : Task) (_ : Handoff) (_ : Notice) (worked : StepRecord) : Stepping :=
+def endsInPlace (st : Stepping) (_ : Nat) (_ : Task) (_ : Handoff) (_ : Notice) (worked : StepRecord) (_ : String)
+    (_ : Int64) : Stepping :=
   (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
 
 /-- `settle_rule`'s conclusion for the settle's pass `settle`: the copy's settle repeats the pass, and the rule states

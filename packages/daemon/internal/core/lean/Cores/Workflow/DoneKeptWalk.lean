@@ -595,8 +595,9 @@ theorem KeepsPast.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kp_step
 
-theorem KeepsPast.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsPast a x) :
-    KeepsPast a (openRound x ti w) := by
+/-- The round's open (`openRound`, since c2101c3a the generic `EffectOpen` of kind `round`, and no `worked` argument)
+writes the task's `round` back in its shape, state and place. -/
+theorem KeepsPast.openRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' kp_step
 
@@ -604,6 +605,20 @@ theorem KeepsPast.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Round}
     (h : KeepsPast a x) : KeepsPast a (stuckRound x t row r by_) := by
   ok_unfold [Workflow.stuckRound]
   repeat' kp_step
+
+/-- The tell of a stuck round (`tellStuck`, Go `core/workflow/review.go:468-474` at c2101c3a): on its merge state or on
+its other causes; neither writes a task. -/
+theorem KeepsPast.tellStuck {a x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
+    (h : KeepsPast a x) : KeepsPast a (tellStuck x t row r by_) := by
+  unfold Workflow.tellStuck
+  exact kp_ite (KeepsPast.tellStuckMergeState h) (KeepsPast.stuckRound h)
+
+/-- The expiry of a deferred merge-state read tells the owner of a stuck round (`tellDeferredReviewExpired`, Go
+`core/workflow/review.go:461-466` at c2101c3a), and writes no task. -/
+theorem KeepsPast.tellDeferredReviewExpired {a x : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : KeepsPast a x) : KeepsPast a (tellDeferredReviewExpired x t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  exact kp_ite (KeepsPast.tellStuck h) h
 
 theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
     (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (holdRetro x ti t hold n) := by
@@ -688,17 +703,18 @@ theorem KeepsPast.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
       exact TaskPast.congr (h.task ti) rfl rfl rfl
     · exact KeepsPast.tellMerger (KeepsPast.oweRerun hE)
 
-theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsPast a x) :
-    KeepsPast a (roundOpens x ti by_ w) := by
+theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x) :
+    KeepsPast a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsPast.openRound h
   · exact h
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
-task's `round`. -/
-theorem KeepsPast.clearRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearRound x ti) :=
-  KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
+task's `round`; since c2101c3a `clearRound` returns the episode it answers beside the stepping (`clearRound_snd`). -/
+theorem KeepsPast.clearRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearRound x ti).2 := by
+  rw [clearRound_snd]
+  exact kp_ite h (KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl))
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsPast.endRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (endRound x ti) := by
@@ -758,12 +774,13 @@ theorem KeepsPast.passAttested {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     (TaskPast.congr (h.task ti) (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti)
       (C5Reach.passRecorded_at x ti))
 
-/-- A move on: past the task's line, it writes the task's done state (`doneState`) there, past its last step; else
-it moves the task one place on, which is not past its line. -/
-theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : KeepsPast a x) : KeepsPast a (moveOn x ti c n w) := by
+/-- A move on (Go `moveOnWithApproval`, `core/workflow/step.go:332-359` at c2101c3a): the binding of an approval it may
+emit first writes no task; past the task's line, it writes the task's done state (`doneState`) there, past its last
+step; else it moves the task one place on, which is not past its line. -/
+theorem KeepsPast.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : KeepsPast a x) : KeepsPast a (moveOnWithApproval x ti c n w head pull) := by
   have hp : KeepsPast a (Workflow.passAttested x ti).2 := KeepsPast.passAttested h
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' kp_step
   all_goals
     rename_i hc
@@ -779,9 +796,14 @@ theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
            rw [getD_default_of_le (by omega)] at hc
            exact hc (by decide))
 
+/-- Go's `moveOn` (`core/workflow/step.go:328-330` at c2101c3a): `moveOnWithApproval` binding no approval. -/
+theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsPast a x) : KeepsPast a (moveOn x ti c n w) :=
+  KeepsPast.moveOnWithApproval h
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
-theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
-    (h : KeepsPast a p) : KeepsPast a (returnInputStep p t row carried id) := by
+theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {reviewBody : String}
+    {id : String} (h : KeepsPast a p) : KeepsPast a (returnInputStep p t row carried reviewBody id) := by
   unfold Workflow.returnInputStep
   dsimp only
   split
@@ -815,10 +837,11 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
         · exact KeepsPast.rejoinAttester hp
         · exact hp
 
-/-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
-theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsPast a x) :
-    KeepsPastP a (returnAttested x ti c) := by
-  show KeepsPast a (Workflow.returnAttested x ti c).2
+/-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`; since c2101c3a
+with the return's `reason`, the review words of a return that carries no report). -/
+theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : KeepsPast a x) :
+    KeepsPastP a (returnAttested x ti c reason) := by
+  show KeepsPast a (Workflow.returnAttested x ti c reason).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -837,7 +860,7 @@ theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
+  rw [returnAttested_input_trace x ti c reason ha himp hins hf', returnInputTrace_loop]
   refine forIn_inv (KeepsPast a) ?_ fun _ _ p hp => KeepsPast.returnInputStep hp
   unfold failedTells
   exact forIn_inv (KeepsPast a) (KeepsPast.waitAttestation h) fun _ _ p hp => KeepsPast.tellInputHead hp
@@ -849,8 +872,9 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (returnWork x ti rt c reason n w) := by
-  have hr : KeepsPast a (Workflow.returnAttested x ti c).2 := KeepsPast.returnAttested h
-  have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.1, ← h.2.2.1]; exact hti
+  have hr : KeepsPast a (Workflow.returnAttested x ti c reason).2 := KeepsPast.returnAttested h
+  have hti' : ti < (Workflow.returnAttested x ti c reason).2.s.tasks.length := by
+    rw [hr.2.2.1, ← h.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kp_step
   -- The return enters the task running (Go 3b377c07): a task that is not done (`TaskPast.notDone`), which `kp_step`
@@ -858,7 +882,7 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   all_goals first
     | exact hr
     | (rename_i hret _
-       have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
+       have he : (Workflow.returnAttested x ti c reason).2 = x := returnAttested_false (by simpa using hret)
        first
          | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
          | exact TaskPast.notDone (hr.task ti) rfl (by dsimp only; decide)

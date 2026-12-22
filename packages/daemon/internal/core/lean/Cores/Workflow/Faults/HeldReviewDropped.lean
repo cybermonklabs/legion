@@ -7,7 +7,9 @@ import Cores.Workflow.Witnesses.HeldReview
 line `if !roundStands t && !roundHeld t then` planted back as `if !roundStands t then`. `roundStands` is false at a hold
 (`standing` is `Held`), so a decision that arrives while the task is held from its review step is dropped, unlike the
 engine's (`TaskScope.reviewRoundStands`, `workflow/scope.go:158-161` at 3e5132c7, which counts that hold as standing
-at the round). `roundEvent` and `step` route each widened pull request event through the planted `reviewOn`.
+at the round). `roundEvent` and `step` route each widened pull request event through the planted `reviewOn`. Since
+c2101c3a the copy's `reviewOn` has no branch for a review outside the round (`roundEvent` refuses such a review before
+it), so the planted guard returns the consumed review with nothing decided; the rest is the copy's at c2101c3a.
 
 On the table's case (`Witnesses/HeldReview.lean`, the engine's `hold_test.go:754-786`) the person's request for changes
 at the hold records nothing, so the retry after the release finds no decision: the round is stuck undecided and task `a`
@@ -71,17 +73,6 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   else if !rv.canWrite then return st
   let st := consume st
   if !roundStands t then
-    if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
-      if standing t != Merging then
-        return resetOn st ti (.review rv)
-      if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
-      let st := startApproval st default rv
-      let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
-      let st := clearReruns st ti
-      return returnWork st ti 0 default rv.body default
-        { (default : StepRecord) with task := t.id, place := t.«at», role := Merger, claim := merger.claim,
-                                      entry := merger.entry }
     return st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
@@ -97,7 +88,13 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
+  if p.cause == CauseDeferredReviewExpired then
+    if !s.lingers && roundStands t then
+      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
+        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
+      return (st.s, st.effects)
+    return (s, [])
+  if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
