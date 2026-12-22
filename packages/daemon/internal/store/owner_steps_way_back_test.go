@@ -93,22 +93,27 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		}
 		return ""
 	}
+	if row.Kind == record.OutboxKindNotice {
+		// Read the kind by the historical list, not by this release's decode: this release no longer
+		// writes retro-held and refuses it (record.validNoticeKinds), but an earlier release queued it.
+		var notice record.Notice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, notice.Kind) {
+			return fmt.Sprintf("unknown notice kind %q", notice.Kind)
+		}
+		if notice.StoppedBy != "" {
+			return `unknown field "stoppedBy"`
+		}
+		return ""
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
 	}
-	switch value := payload.(type) {
-	case record.Notice:
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, value.Kind) {
-			return fmt.Sprintf("unknown notice kind %q", value.Kind)
-		}
-		if value.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
-		}
-	case record.SuperviseRequest:
-		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
-			return fmt.Sprintf("unknown supervise operation %q", value.Op)
-		}
+	if value, ok := payload.(record.SuperviseRequest); ok && !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
+		return fmt.Sprintf("unknown supervise operation %q", value.Op)
 	}
 	return ""
 }
