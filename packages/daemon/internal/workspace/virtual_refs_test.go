@@ -125,7 +125,7 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
 			for _, read := range []struct {
 				name string
-				read func(func(...string) (string, error), string, string, []string, ...string) (string, bool, []string, error)
+				read func(func(...string) (string, error), string, string, string, []string, ...string) (string, bool, []string, error)
 			}{{"read", ReadWork}, {"read of all heads", ReadAllWork}} {
 				if _, _, work, err := read.read(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
 					t.Fatalf("control: the checkout's %s found work %v (%v), want no %s", read.name, work, err, at)
