@@ -113,7 +113,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 func TestDomainMembershipKeepsAMemberOfTheDomain(t *testing.T) {
 	rig := newDomainMembershipRig(t)
 	rig.now = rig.now.Add(time.Hour)
-	if err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
 		t.Fatalf("Confirm after an hour: %v", err)
 	}
 	if refreshes := rig.issuer.Refreshes(); refreshes != 1 {
@@ -142,7 +142,7 @@ func TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies(
 			rig := newDomainMembershipRig(t)
 			rig.issuer.UpdateGrants(change)
 			rig.now = rig.now.Add(2 * time.Hour)
-			if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+			if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 				t.Fatalf("Confirm: err = %v, want ErrNoIdentity", err)
 			}
 			assertSessionEnded(t, rig)
@@ -152,7 +152,7 @@ func TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies(
 		rig := newDomainMembershipRig(t)
 		rig.issuer.RevokeGrants()
 		rig.now = rig.now.Add(2 * time.Hour)
-		if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+		if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 			t.Fatalf("Confirm: err = %v, want ErrNoIdentity", err)
 		}
 		assertSessionEnded(t, rig)
@@ -186,7 +186,10 @@ func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *
 	rig.now = rig.now.Add(2 * time.Hour)
 	before := len(rig.issuer.TokenRequests())
 	result := make(chan error, 1)
-	go func() { result <- rig.membership.Confirm(t.Context(), memberEmail) }()
+	go func() {
+		_, err := rig.membership.Confirm(t.Context(), memberEmail)
+		result <- err
+	}()
 	fake.AwaitArmedAt(t, "the membership refresh bound", start.Add(refreshTimeout))
 	fake.AwaitArmedAt(t, "the token request bound", start.Add(oidc.TokenTimeout))
 	fake.AwaitArmedAt(t, "the issuer's answer", start.Add(slowAnswer))
@@ -223,7 +226,7 @@ func TestDomainMembershipEndsTheSessionOfARowWithNoSubject(t *testing.T) {
 	rig.people.mu.Unlock()
 	rig.now = rig.now.Add(2 * time.Hour)
 	refreshes := rig.issuer.Refreshes()
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm of a row with no subject: err = %v, want ErrNoIdentity", err)
 	}
 	if got := rig.issuer.Refreshes(); got != refreshes {
@@ -235,7 +238,7 @@ func TestDomainMembershipEndsTheSessionOfARowWithNoSubject(t *testing.T) {
 func TestMembershipConfirmedWithinTheHourAsksTheIssuerNothing(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.now = rig.now.Add(59 * time.Minute)
-	if err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
 		t.Fatalf("Confirm within the hour: %v", err)
 	}
 	if refreshes := rig.issuer.Refreshes(); refreshes != 0 {
@@ -248,7 +251,7 @@ func TestMembershipConfirmedWithinTheHourAsksTheIssuerNothing(t *testing.T) {
 func TestMembershipRefreshesOnceTheConfirmationIsAnHourOld(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.now = rig.now.Add(time.Hour)
-	if err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
 		t.Fatalf("Confirm after an hour: %v", err)
 	}
 	if refreshes := rig.issuer.Refreshes(); refreshes != 1 {
@@ -261,7 +264,7 @@ func TestMembershipRefreshesOnceTheConfirmationIsAnHourOld(t *testing.T) {
 	if generation := rig.sessions.generation(memberEmail); generation != 0 {
 		t.Fatalf("a successful refresh moved the session generation to %d", generation)
 	}
-	if err := rig.membership.Confirm(context.Background(), memberEmail); err != nil || rig.issuer.Refreshes() != 1 {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); err != nil || rig.issuer.Refreshes() != 1 {
 		t.Fatalf("Confirm right after the refresh: err=%v refreshes=%d, want nil and still 1", err, rig.issuer.Refreshes())
 	}
 }
@@ -270,7 +273,7 @@ func TestMembershipEndsTheSessionWhenTheRefreshFails(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.issuer.RevokeGrants()
 	rig.now = rig.now.Add(2 * time.Hour)
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm with a revoked refresh token: err = %v, want ErrNoIdentity", err)
 	}
 	assertSessionEnded(t, rig)
@@ -299,7 +302,7 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 			tc.fail(rig.issuer)
 			rig.now = rig.now.Add(2 * time.Hour)
 			for range 2 {
-				if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) || !errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, ErrNoIdentity) {
+				if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) || !errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, ErrNoIdentity) {
 					t.Fatalf("Confirm while the issuer answers %s: err = %v, want ErrSignInUnavailable carrying oidc.ErrIssuerUnavailable and not ErrNoIdentity", tc.name, err)
 				}
 			}
@@ -315,7 +318,7 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 			}
 
 			rig.issuer.FailToken(0, "")
-			if err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
+			if _, err := rig.membership.Confirm(context.Background(), memberEmail); err != nil {
 				t.Fatalf("Confirm once the issuer answers again: %v", err)
 			}
 			if membership, _ := rig.people.get(memberEmail); !membership.ConfirmedAt.Equal(rig.now) {
@@ -330,7 +333,7 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 		rig := newMembershipRig(t)
 		rig.issuer.FailToken(http.StatusBadRequest, "invalid_grant")
 		rig.now = rig.now.Add(2 * time.Hour)
-		if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+		if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 			t.Fatalf("Confirm when the issuer refuses the refresh token: err = %v, want ErrNoIdentity", err)
 		}
 		assertSessionEnded(t, rig)
@@ -341,7 +344,7 @@ func TestMembershipEndsTheSessionWhenThePersonLeavesTheGroup(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
 	rig.now = rig.now.Add(2 * time.Hour)
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm after leaving the group: err = %v, want ErrNoIdentity", err)
 	}
 	assertSessionEnded(t, rig)
@@ -352,7 +355,7 @@ func TestMembershipEndsTheSessionWhenTheRefreshNamesSomeoneElse(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:username"] = "ExampleIdP_other@d.example" })
 	rig.now = rig.now.Add(2 * time.Hour)
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm with a refresh naming someone else: err = %v, want ErrNoIdentity", err)
 	}
 	assertSessionEnded(t, rig)
@@ -366,7 +369,7 @@ func TestMembershipWithoutARefreshTokenIsNoIdentity(t *testing.T) {
 		t.Fatalf("record: %v", err)
 	}
 	for _, email := range []string{"migrated@d.example", "never-seen@d.example"} {
-		if err := rig.membership.Confirm(context.Background(), email); !errors.Is(err, ErrNoIdentity) {
+		if _, err := rig.membership.Confirm(context.Background(), email); !errors.Is(err, ErrNoIdentity) {
 			t.Errorf("Confirm %s: err = %v, want ErrNoIdentity", email, err)
 		}
 	}
@@ -382,7 +385,7 @@ func TestMembershipRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 	rig.now = rig.now.Add(2 * time.Hour)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := rig.membership.Confirm(ended, memberEmail); err != nil {
+	if _, err := rig.membership.Confirm(ended, memberEmail); err != nil {
 		t.Fatalf("Confirm on an ended request: %v", err)
 	}
 	if generation := rig.sessions.generation(memberEmail); generation != 0 {
@@ -398,7 +401,10 @@ func TestMembershipRefreshesOnceForConcurrentRequests(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
 	for range 16 {
-		wg.Go(func() { errs <- rig.membership.Confirm(context.Background(), memberEmail) })
+		wg.Go(func() {
+			_, err := rig.membership.Confirm(context.Background(), memberEmail)
+			errs <- err
+		})
 	}
 	testwait.Returns(t, "all concurrent Confirm calls to return", wg.Wait)
 	close(errs)
@@ -422,7 +428,7 @@ func assertSessionEnded(t *testing.T, rig *membershipRig) {
 		t.Fatalf("person after the membership ended = %#v (found %t), want kept with no refresh token or confirmation", membership, found)
 	}
 	refreshes := rig.issuer.Refreshes()
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm after the membership ended: err = %v, want ErrNoIdentity", err)
 	}
 	if rig.issuer.Refreshes() != refreshes {
@@ -455,7 +461,7 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 		newGeneration = generation
 		return oidc.Session{}, fmt.Errorf(`oidc: refresh: %w: oauth2: "invalid_grant"`, oidc.ErrGrantRefused)
 	})
-	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
+	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("the old account's failed confirmation: err = %v, want ErrNoIdentity", err)
 	}
 	login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
