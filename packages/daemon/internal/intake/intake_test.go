@@ -2420,7 +2420,7 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 		t.Fatalf("review with an id and a submission time = %#v, unread %q, %v", decoded.Fact, decoded.Unread, err)
 	}
 	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"action": "dismissed",
-		"state": "dismissed", "review_id": "5325101010", "submitted_at": "2026-09-26T12:03:00+02:00"})
+		"state": "approved", "review_id": "5325101010", "submitted_at": "2026-09-26T12:03:00+02:00"})
 	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.State != "dismissed" ||
 		review.ID != 5325101010 || !review.SubmittedAt.Equal(submitted) || len(decoded.Unread) != 0 {
 		t.Fatalf("dismissed review = %#v, unread %q, %v; want the dismissed review's id and submission time", decoded.Fact, decoded.Unread, err)

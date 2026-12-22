@@ -114,9 +114,81 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 			if late {
 				r.apply("late-submission", dismissed)
 			}
-			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != "changes_requested" || d.ReviewID != rejection.ID {
-				t.Fatalf("decision while the inputs are away = %+v; want request %d", d, rejection.ID)
+			// A dismissal waits with the step: a dismissed submission still decides during the wait,
+			// and the end of the step's next join clears it (dropDismissedDecisions).
+			want, state := rejection.ID, "changes_requested"
+			if late {
+				want, state = dismissed.ID, "approved"
+			}
+			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != state || d.ReviewID != want {
+				t.Fatalf("decision while the inputs are away = %+v; want %s %d", d, state, want)
 			}
 		})
+	}
+}
+
+// GitHub dismisses the held approval of
+// TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges (review 3) while C waits
+// for its attestation, its submission delivered before or after the dismissal. The end of C's next
+// join clears the approval, so in either order C's reviewer reports on that join with no decision,
+// C does not pass, and both orders end the same. With no dismissal C passes at head-c.
+func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
+	t.Parallel()
+	type end struct {
+		state    record.TaskState
+		passed   string
+		decision string
+	}
+	ends := map[string]end{}
+	for _, variant := range []string{"held", "held then dismissed", "dismissed then held"} {
+		t.Run(variant, func(t *testing.T) {
+			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			f, apply, key := r.f, r.apply, r.f.issue.Key
+			mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
+			approval := r.review(3, "head-c", "approved", "Looks good.")
+			dismissal := approval
+			dismissal.State = "dismissed"
+			switch variant {
+			case "held":
+				apply("review-3", approval)
+			case "held then dismissed":
+				apply("review-3", approval)
+				apply("dismiss-3", dismissal)
+			case "dismissed then held":
+				apply("dismiss-3", dismissal)
+				apply("review-3", approval)
+			}
+			deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
+			third := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
+			third.Commit, third.HandoffRecord = "head-a", "a-third"
+			third.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
+			mustTake(t, "A's implementation a third time at head-a", apply("a-third", third))
+			joinEnds(t, f.pool, f.engine, key, "c")
+			joined := joinWaitDecision(reviewerRowOf(t, f.pool, key, "c"))
+			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+			done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
+			done.Commit, done.HandoffRecord = "head-c", "c-review-new-join"
+			done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
+			reported := apply("c-review-new-join", done)
+			c := tasksOf(t, f.pool, f.engine, key)["c"]
+			e := end{c.State, c.PassedHead, joinWaitDecision(reviewerRowOf(t, f.pool, key, "c"))}
+			ends[variant] = e
+			t.Logf("C's reviewer's row after C's join: decision %s; after its report (refusal %+v): C %+v", joined, reported.Refusal, e)
+			if variant == "held" {
+				if e.state != record.TaskPassed || e.passed != "head-c" {
+					t.Errorf("C with no dismissal = %+v; want it passed at head-c on the held approval", e)
+				}
+				return
+			}
+			if joined != "none" {
+				t.Errorf("C's reviewer's row after C's join holds %s; want the dismissed approval cleared", joined)
+			}
+			if e.state == record.TaskPassed {
+				t.Errorf("C passed at %q on a dismissed approval", e.passed)
+			}
+		})
+	}
+	if a, b := ends["held then dismissed"], ends["dismissed then held"]; a != b {
+		t.Errorf("the end depends on the delivery order: held then dismissed = %+v; dismissed then held = %+v", a, b)
 	}
 }

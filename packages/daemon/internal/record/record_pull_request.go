@@ -143,12 +143,16 @@ type PullRequest struct {
 	// It lasts across rounds, a reopen, and a new generation while the pull request is open;
 	// a new generation deletes a record that is not open.
 	ReviewSeen ReviewOrder
-	// DismissedReviewIDs survives reordering and replay of GitHub deliveries. A dismissal alone
+	// DismissedReviewIDs holds the GitHub id of each review of this pull request that GitHub
+	// dismissed, whether its submission arrived before or after the dismissal. A dismissal alone
 	// cannot advance ReviewSeen because it does not establish that the submission could decide.
 	DismissedReviewIDs []int64
 	// ReviewApplied is the latest review applied to this target, including one from a pull request
 	// sharing its head. It outlives the decision so a late submission cannot revive an older verdict.
 	ReviewApplied ReviewOrder
+	// ReviewAppliedHead is the head of the review ReviewApplied names; a review of another head
+	// is not ordered against it, since the pull request may have left that head.
+	ReviewAppliedHead string
 	// ReviewDecision is the newest deciding review of the review round for this pull request, at
 	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
 	// a round over several open pull requests judges each of them by its own. The store keeps it as

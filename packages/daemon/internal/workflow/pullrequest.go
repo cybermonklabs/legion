@@ -427,7 +427,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
 		pr.DismissedReviewIDs = carried.DismissedReviewIDs
-		pr.ReviewApplied = carried.ReviewApplied
+		pr.ReviewApplied, pr.ReviewAppliedHead = carried.ReviewApplied, carried.ReviewAppliedHead
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice

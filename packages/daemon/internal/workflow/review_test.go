@@ -1363,6 +1363,98 @@ func TestADismissedSharedReviewStillFencesAnOlderSubmission(t *testing.T) {
 	}
 }
 
+// Own #42 and linked #43 share headOne. X (id 100, t) is older than Y (id 200, t+1m), each on
+// either pull request, and GitHub dismisses one of them. With X dismissed Y decides both; with Y
+// dismissed nothing does. Every delivery order of the two submissions and the dismissal ends the
+// same.
+func TestASharedHeadDismissalEndsTheSameInEveryDeliveryOrder(t *testing.T) {
+	t.Parallel()
+	orders := [][]string{{"X", "Y", "D"}, {"X", "D", "Y"}, {"Y", "X", "D"}, {"Y", "D", "X"}, {"D", "X", "Y"}, {"D", "Y", "X"}}
+	for _, place := range []struct {
+		name string
+		x, y int
+	}{
+		{"X#42 Y#43", 42, 43}, {"X#43 Y#42", 43, 42}, {"X#43 Y#43", 43, 43},
+	} {
+		for _, gone := range []string{"X", "Y"} {
+			for _, order := range orders {
+				name := fmt.Sprintf("%s D=%s %s", place.name, gone, strings.Join(order, " "))
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					apply, base, pool := dismissalFixture(t, false, false)
+					linked := seedDismissalLink(t, pool, base.Repo)
+					x, y := base, base
+					x.Number, x.ID = place.x, 100
+					y.Number, y.ID, y.SubmittedAt = place.y, 200, base.SubmittedAt.Add(time.Minute)
+					dismissal, want := x, y.ID
+					if gone == "Y" {
+						dismissal, want = y, 0
+					}
+					dismissal.State = "dismissed"
+					facts := map[string]intake.PullRequestReview{"X": x, "Y": y, "D": dismissal}
+					for _, step := range order {
+						apply(facts[step])
+					}
+					pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+					if pr == nil {
+						t.Fatal("linked pull request not recorded")
+					}
+					for where, d := range map[string]*record.ReviewDecision{"reviewer row": reviewerDecision(t, pool), "#43": pr.ReviewDecision} {
+						if want == 0 && d != nil && d.State != "" || want != 0 && (d == nil || d.State != "approved" || d.ReviewID != want) {
+							t.Errorf("%s has decision %+v; want approval %d (zero means none)", where, d, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// Own #42 and linked #43 stand at headOne. #42 is pushed to headTwo (P); X approves #42 at headTwo
+// (id 200, t+1m); Y approves #43 at headOne (id 300, t+2m). Y is newer, but of a head #42 has
+// left, so it cannot fence X: GitHub counts X for #42, whether the push reaches the record before
+// or after Y.
+func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"Y P X", "P X Y", "P Y X", "X P Y"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			apply, base, pool := dismissalFixture(t, false, false)
+			seedDismissalLink(t, pool, base.Repo)
+			x, y := base, base
+			x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
+			y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
+			facts := map[string]intake.PullRequestReview{"X": x, "Y": y}
+			for _, step := range strings.Fields(order) {
+				if step == "P" {
+					pushed := *storedPullRequest(t, pool, base.Repo, 42)
+					pushed.HeadSHA = headTwo
+					seedPR(t, pool, pushed)
+					continue
+				}
+				apply(facts[step])
+			}
+			if d := reviewerDecision(t, pool); d == nil || d.State != "approved" || d.ReviewID != x.ID || d.Head != headTwo {
+				t.Errorf("reviewer row has decision %+v; want approval %d at %s, the review of #42's head", d, x.ID, headTwo)
+			}
+		})
+	}
+}
+
+// A review with no id and no submission time is ordered by when it is processed, so the review
+// applied before it does not hold it back.
+func TestAReviewWithNoIDDecidesAfterAnAppliedReview(t *testing.T) {
+	t.Parallel()
+	apply, approval, pool := dismissalFixture(t, false, false)
+	apply(approval)
+	untimed := approval
+	untimed.ID, untimed.SubmittedAt = 0, time.Time{}
+	apply(untimed)
+	if d := reviewerDecision(t, pool); d == nil || d.State != "approved" || d.ReviewID != 0 {
+		t.Fatalf("reviewer row has decision %+v; want the approval with no id", d)
+	}
+}
+
 func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.PullRequest {
 	t.Helper()
 	linked := record.PullRequest{Issue: "LEGION-208", Repo: repo, Number: 43,
@@ -1419,12 +1511,19 @@ func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(inta
 		if review.State == "dismissed" {
 			action = "dismissed"
 		}
-		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d.review", review.Number), "github", map[string]any{
+		// A listener that predates review_id and submitted_at carries neither.
+		payload := map[string]any{
 			"kind": "review", "action": action, "repo": review.Repo, "number": strconv.Itoa(review.Number),
-			"parent_kind": "pr", "state": review.State, "review_id": strconv.FormatInt(review.ID, 10),
-			"submitted_at": review.SubmittedAt.Format(time.RFC3339), "commit_id": review.CommitID,
+			"parent_kind": "pr", "state": review.State, "commit_id": review.CommitID,
 			"head_sha": review.HeadSHA, "author": review.Author,
-		})
+		}
+		if review.ID != 0 {
+			payload["review_id"] = strconv.FormatInt(review.ID, 10)
+		}
+		if !review.SubmittedAt.IsZero() {
+			payload["submitted_at"] = review.SubmittedAt.Format(time.RFC3339)
+		}
+		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d.review", review.Number), "github", payload)
 	}
 	return apply, approval, pool
 }
