@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -402,9 +403,9 @@ func TestACommentStoredWithADecisionBlockIsStillReadWholeAndIndexedAsAnAsk(t *te
 	if read.Comment.Body != body {
 		t.Fatalf("the stored comment reads back %q, want the %q it holds", read.Comment.Body, body)
 	}
-	listed := decodeBody[model.ItemBlocks](t, dispatchRequest(t, handler,
+	listed := decodeBody[displaymodel.ItemBlocks](t, dispatchRequest(t, handler,
 		http.MethodGet, "/api/v1/comments/"+id+"/blocks", nil, "alice"))
-	asks := []model.ItemBlock{}
+	asks := []displaymodel.ItemBlock{}
 	for _, block := range listed.Blocks {
 		if block.Type == "ask" {
 			asks = append(asks, block)
