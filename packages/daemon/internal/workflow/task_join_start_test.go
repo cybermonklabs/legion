@@ -275,16 +275,17 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 	t.Run("the gate's second task, on a branch of its own and needing none, waits for its join", func(t *testing.T) {
 		t.Parallel()
-		// z, needing a and b and never started, is the plan's one task that no task needs, as intake
-		// requires (record.HoldPlanSinks).
+		// z, needing default and b and never started, is the plan's one task that no task needs, as
+		// intake requires (record.HoldPlanSinks). Only the task default takes the issue's own branch
+		// (plan.TaskBranchInPlan, #11579), so default starts on it at once.
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+			planTask{id: "default", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
-			planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: []string{"default", "b"}, state: record.TaskWaiting})
 
 		firstStepRaw(t, pool, engine, root.Key)
 
@@ -295,17 +296,17 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		if branch, want := tasks["b"].BranchOf(root.Key), claim.IssueBranch(root.Key)+".b"; branch != want {
 			t.Fatalf("task b works on %s, want its own branch %s", branch, want)
 		}
-		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasks, "default", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitJoin)
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 || starts[0].PlanTask != "a" {
-			t.Fatalf("the implementer's starts of %s = %+v, want a's one: b's step waits for its join", root.Key, starts)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 || starts[0].PlanTask != "default" {
+			t.Fatalf("the implementer's starts of %s = %+v, want default's one: b's step waits for its join", root.Key, starts)
 		}
 
 		joinEnds(t, pool, engine, root.Key, "b")
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 2 {
-			t.Fatalf("the implementer's starts of %s after b's join = %+v, want a's and b's", root.Key, starts)
+			t.Fatalf("the implementer's starts of %s after b's join = %+v, want default's and b's", root.Key, starts)
 		}
 	})
 }
