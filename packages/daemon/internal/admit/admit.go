@@ -4215,7 +4215,8 @@ func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issue
 	}
 	for i, root := range roots {
 		architect := architects[tokens[i]]
-		if architect == nil || architect.Tree != root.Key || !supervise.SaidReady(architect.State) || architect.Session == "" {
+		if architect == nil || architect.Tree != root.Key || architect.Session == "" ||
+			!record.CanAskForDesignReport(architect.State, architect.SuspendedBy) {
 			continue
 		}
 		fresh, err := a.store.MarkDesignReportNotice(ctx, tx, root.Key, root.Generation, architect.Launch, architect.Session)

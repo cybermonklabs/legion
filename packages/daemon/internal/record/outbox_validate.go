@@ -143,7 +143,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if value.DesignReportGeneration == 0 || value.DesignReportLaunch == 0 || value.DesignReportSession == "" {
 				return fmt.Errorf("a design report request requires its issue generation, architect launch and session")
 			}
-		} else if value.DesignReportGeneration != 0 || value.DesignReportLaunch != 0 || value.DesignReportSession != "" {
+		} else if value.DesignReportGeneration != 0 || value.DesignReportLaunch != 0 || value.DesignReportSession != "" || value.DesignReportWaking {
 			return fmt.Errorf("only a design report request carries its issue generation, architect launch and session")
 		}
 		if err := value.validateObligation(issue); err != nil {
@@ -211,7 +211,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
-		if value.DesignReportGeneration != 0 || value.DesignReportLaunch != 0 || value.DesignReportSession != "" {
+		if value.DesignReportGeneration != 0 || value.DesignReportLaunch != 0 || value.DesignReportSession != "" || value.DesignReportWaking {
 			return fmt.Errorf("a controller notice does not carry design_report_generation")
 		}
 		if err := value.validateObligation(); err != nil {

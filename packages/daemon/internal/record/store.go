@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -122,6 +123,21 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 // MarkDesignReportNotice keeps only the current ask for a root. Admission serializes this
 // with queueing the notice, and delivery never clears the mark for a failed send.
 func (s *Postgres) MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
+	var waking bool
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2
+			and payload->>'design_report_generation' = $3 and payload->>'design_report_session' = $4
+			and payload->>'design_report_waking' = 'true')`,
+		issue, DesignReportNeededNotice, strconv.FormatUint(generation, 10), session).Scan(&waking); err != nil {
+		return false, fmt.Errorf("read the design report request waking %s's architect: %w", issue, err)
+	}
+	if waking {
+		return false, nil
+	}
+	return s.markDesignReportLaunch(ctx, tx, issue, generation, launch, session)
+}
+
+func (s *Postgres) markDesignReportLaunch(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
 	source := string(DesignReportNeededNotice) + ":" + issue
 	key := fmt.Sprintf("%d:%d:%s", generation, launch, session)
 	fresh, err := s.MarkProcessed(ctx, tx, source, key)

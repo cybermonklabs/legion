@@ -635,10 +635,12 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 	t.Parallel()
 	const root, session = "LEGION-1", "ses-idle-architect"
 	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		missing bool
-		refusal string
+		name                string
+		state               supervise.ClaimState
+		suspendedBy         supervise.SuspendSource
+		suspendedAfterQueue bool
+		missing             bool
+		refusal             string
 	}{
 		{name: "deliver to an idle architect", state: supervise.StateIdle},
 		{name: "report accepted while held", state: supervise.StateIdle, missing: true},
@@ -646,6 +648,11 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 		{name: "failed architect returns", state: supervise.StateFailed, missing: true},
 		{name: "delivery mode stays refused", state: supervise.StateIdle, refusal: "capability"},
 		{name: "listener grant stays denied", state: supervise.StateIdle, refusal: "publish_denied"},
+		{name: "wake its released architect", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased},
+		{name: "wake its exit-suspended architect", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByExit},
+		{name: "wake its architect released after queueing", state: supervise.StateSuspended,
+			suspendedBy: supervise.SuspendedByReleased, suspendedAfterQueue: true},
+		{name: "do not ask its retired architect", state: supervise.StateRetired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, pool, records := t.Context(), isolatedOutboxPool(t), record.NewStore()
@@ -710,7 +717,7 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 			durable := outboxTreeStore(t, pool)
 			sup.store, sup.deps.Store = durable, durable
 			initial := supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
-				Role: claim.RoleArchitect, State: tc.state, Session: session, SessionFile: "/tmp/architect.jsonl",
+				Role: claim.RoleArchitect, State: tc.state, SuspendedBy: tc.suspendedBy, Session: session, SessionFile: "/tmp/architect.jsonl",
 				Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1}
 			machine, _, err := createPinnedForTest(t, sup, ctx, initial, "")
 			if err != nil {
@@ -720,16 +727,16 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 				t.Fatalf("architect = %s serving generation %d, want %s serving generation 1", got.State, got.ServingRun(), tc.state)
 			}
 			initial = machine.Claim()
-			if tc.state == supervise.StateFailed {
-				// The admission pass saw this launch before its failure reached the durable store.
+			if tc.state == supervise.StateFailed || tc.suspendedAfterQueue {
 				wasIdle := initial
+				wasIdle.SuspendedBy = ""
 				wasIdle.State = supervise.StateIdle
 				if err := durable.PutClaim(ctx, wasIdle); err != nil {
 					t.Fatal(err)
 				}
 			}
 			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", project: "legion", records: records,
-				supervisor: sup, notices: notify.New(listener.URL, ""), now: func() time.Time { return clock },
+				supervisor: sup, trees: durable, notices: notify.New(listener.URL, ""), now: func() time.Time { return clock },
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			tick := func(event string) {
 				t.Helper()
@@ -742,17 +749,79 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 				}
 			}
 			queued := func() int { return len(noticesOfKind(t, pool, root, "design-report-needed")) }
+			readyAgain := func() {
+				t.Helper()
+				machine.Wait()
+				launched := machine.Claim()
+				if launched.Generation != initial.Generation+1 || launched.Session != session {
+					t.Fatalf("architect launched at %d with session %q; want the next launch of %q",
+						launched.Generation, launched.Session, session)
+				}
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: launched.Generation},
+					supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
+						SessionFile: initial.SessionFile, PluginContract: sup.deps.PluginContract},
+					supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T from the resumed architect: %v", ev, err)
+					}
+				}
+			}
+			if tc.state == supervise.StateRetired {
+				for i := range 3 {
+					tick(fmt.Sprintf("retired-pass-%d", i))
+					if got := queued(); got != 0 {
+						t.Fatalf("queued %d design requests for a retired architect, want none", got)
+					}
+					run()
+				}
+				if attempts.Load() != 0 || len(rt.Calls()) != 0 {
+					t.Fatalf("retired architect: attempted=%d runtime calls=%v, want neither publish nor wake", attempts.Load(), rt.Calls())
+				}
+				return
+			}
 			tick("first-pass")
 			if got := queued(); got != 1 {
 				t.Fatalf("after the first pass %d design requests are queued, want one", got)
 			}
-			if tc.state == supervise.StateFailed {
+			var original int64
+			if tc.state == supervise.StateSuspended {
+				if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = 'design-report-needed'`, root).Scan(&original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.state == supervise.StateFailed || tc.suspendedAfterQueue {
 				if err := durable.PutClaim(ctx, initial); err != nil {
 					t.Fatal(err)
 				}
 			}
 			run()
 			switch tc.name {
+			case "wake its released architect", "wake its exit-suspended architect", "wake its architect released after queueing":
+				if got := queued(); got != 1 || attempts.Load() != 0 {
+					t.Fatalf("first attempt: queued=%d attempted=%d, want the original request still pending while the architect wakes",
+						got, attempts.Load())
+				}
+				readyAgain()
+				clock = clock.Add(time.Minute)
+				tick("ready-again")
+				var same int64
+				if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = 'design-report-needed'`, root).Scan(&same); err != nil || same != original {
+					t.Fatalf("the pending request is row %d (%v), want original row %d", same, err, original)
+				}
+				if got := queued(); got != 1 {
+					t.Fatalf("after the wake %d design requests are queued, want only the original", got)
+				}
+				run()
+				tick("after-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 {
+					t.Fatalf("after the wake: queued=%d attempted=%d delivered=%d, want one delivery and no second request",
+						got, attempts.Load(), delivered.Load())
+				}
 			case "delivery mode stays refused", "listener grant stays denied":
 				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 0 {
 					t.Fatalf("first refusal: queued=%d attempted=%d delivered=%d, want one failed send and a finished row",
@@ -809,22 +878,7 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 				if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 					t.Fatalf("retry the failed architect: %v", err)
 				}
-				machine.Wait()
-				launched := machine.Claim()
-				if launched.Generation != initial.Generation+1 || launched.Session != session {
-					t.Fatalf("retry launched generation %d with session %q; want the next launch of %q",
-						launched.Generation, launched.Session, session)
-				}
-				for _, ev := range []supervise.Event{
-					supervise.StreamHello{Claim: token, Generation: launched.Generation},
-					supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
-						SessionFile: initial.SessionFile, PluginContract: sup.deps.PluginContract},
-					supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session},
-				} {
-					if err := machine.Handle(ctx, ev); err != nil {
-						t.Fatalf("handle %T from the retried architect: %v", ev, err)
-					}
-				}
+				readyAgain()
 				missing.Store(false)
 				tick("after-architect-retry")
 				run()

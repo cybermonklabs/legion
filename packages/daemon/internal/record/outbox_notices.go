@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
@@ -228,6 +229,12 @@ type Notice struct {
 	DesignReportGeneration uint64 `json:"design_report_generation,omitempty"`
 	DesignReportLaunch     uint64 `json:"design_report_launch,omitempty"`
 	DesignReportSession    string `json:"design_report_session,omitempty"`
+	// A notice that began a wake may follow that session to its resumed launch.
+	DesignReportWaking bool `json:"design_report_waking,omitempty"`
+}
+
+func CanAskForDesignReport(state supervise.ClaimState, by supervise.SuspendSource) bool {
+	return supervise.HoldsRole(state, by) || (supervise.Claim{State: state, SuspendedBy: by}).ExitSuspended()
 }
 
 // validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation

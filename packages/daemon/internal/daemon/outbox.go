@@ -3217,11 +3217,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	if payload.Kind == record.DesignReportNeededNotice &&
-		(!supervise.SaidReady(held.State) || held.Stopping ||
-			payload.DesignReportLaunch != held.Generation || payload.DesignReportSession != held.Session) {
-		return nil
-	}
 	if stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
@@ -3239,13 +3234,50 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// A launch of the architect the wake pacing holds is waited for until it runs, the claim read
 	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait), and the wait is
 	// a notice held for its architect still (errNoticeWaits).
-	if waits, turn, err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); err != nil {
+	wake, err := r.claimWakeOf(ctx, architect)
+	if err != nil {
+		return err
+	}
+	designReport := payload.Kind == record.DesignReportNeededNotice
+	if designReport {
+		// Bind the request to the same claim read that deliveryWake will act on. The
+		// architect can be released between notice routing and this read.
+		if wake.machine != nil {
+			held = wake.view
+		}
+		if !record.CanAskForDesignReport(held.State, held.SuspendedBy) || payload.DesignReportSession != held.Session ||
+			held.Generation < payload.DesignReportLaunch || (held.Generation != payload.DesignReportLaunch && !payload.DesignReportWaking) {
+			return nil
+		}
+		if held.Stopping {
+			return wait.Errorf("%s's design report request waits for the architect's stop to finish", row.Issue)
+		}
+		if !payload.DesignReportWaking && wake.resume {
+			payload.DesignReportWaking = true
+			if err := r.setDesignReportWake(ctx, row, payload); err != nil {
+				return err
+			}
+		}
+	}
+	if waits, turn, err := r.deliveryWake(ctx, architect, wake, "a notice of "+row.Issue, row.HeldByPause); err != nil {
 		return err
 	} else if !turn.IsZero() {
 		return fmt.Errorf("%w: %w", errNoticeWaits, r.parkedWait(turn, fmt.Sprintf("notice row %d waits for %s's launch, which the wake pacing holds until %s",
 			row.ID, architect, turn.UTC().Format(time.RFC3339))))
 	} else if waits {
 		return fmt.Errorf("%w: %s's pod was released and is coming back for notice row %d", errNoticeWaits, architect, row.ID)
+	}
+	if designReport {
+		if !supervise.SaidReady(held.State) {
+			return wait.Errorf("%s's design report request waits for its architect to be ready", row.Issue)
+		}
+		if payload.DesignReportWaking {
+			payload.DesignReportLaunch, payload.DesignReportWaking = held.Generation, false
+			if err := r.setDesignReportWake(ctx, row, payload); err != nil {
+				return err
+			}
+			notice, key = payload.Published(row.ID)
+		}
 	}
 	if earlier, due, held := earlierNoticeFor(tree, architect, r.holdsItsRole); earlier != 0 {
 		// A catch-up the wake pacing still holds in its queue has no moment of its own
@@ -3304,6 +3336,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+}
+
+func (r *outbox) setDesignReportWake(ctx context.Context, row record.OutboxRow, notice record.Notice) error {
+	return serializedTx(ctx, r.pool, "serialize the design report wake with admission", func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.SetDesignReportWake(ctx, tx, row, notice)
+	})
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one
