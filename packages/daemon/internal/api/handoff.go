@@ -663,7 +663,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
 		if !position.lingers && position.ciFix {
-			if !s.requireTaskCompletionHead(w, r, position, req.Commit, "HANDOFF_CI_HEAD_CHANGED") {
+			const code = "HANDOFF_CI_HEAD_CHANGED"
+			whole, allowed := s.checkCompletionHeadBackoff(w, r, position, req.Commit, code)
+			if !allowed || !s.requireTaskCompletionHead(w, r, position, req.Commit, code, whole) {
 				return
 			}
 		} else if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
@@ -1046,6 +1048,16 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if applied[eventID] {
 		return true, false
 	}
+	const branchHeadChanged = "HANDOFF_BRANCH_HEAD_CHANGED"
+	branchOnly := position.usesTaskBranchCompletion()
+	var whole bool
+	if branchOnly {
+		var allowed bool
+		whole, allowed = s.checkCompletionHeadBackoff(w, r, position, commit, branchHeadChanged)
+		if !allowed {
+			return false, false
+		}
+	}
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return false, false
@@ -1098,8 +1110,8 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return goesOnUnread(err)
 	}
 	if len(pulls) == 0 {
-		if position.usesTaskBranchCompletion() {
-			return s.requireTaskCompletionHead(w, r, position, commit, "HANDOFF_BRANCH_HEAD_CHANGED"), false
+		if branchOnly {
+			return s.requireTaskCompletionHead(w, r, position, commit, branchHeadChanged, whole), false
 		}
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
 		// implementation move on (record.LetsImplementationMove) only merged still does here: a
@@ -1174,11 +1186,53 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 }
 
+// A mismatched report may need several GitHub requests to recover its head.
+// Give the webhook or the previous read time to arrive before trying again.
+const completionHeadReadInterval = 30 * time.Second
+
+func (s *server) checkCompletionHeadBackoff(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string) (whole, allowed bool) {
+	whole = commitid.Valid(commit) && !commitid.Zero(commit)
+	if !whole || commit == position.taskHead || s.readCompletionHead == nil {
+		return whole, true
+	}
+	if wait := s.reserveCompletionHeadRead(position.taskID); wait > 0 {
+		seconds := (wait + time.Second - 1) / time.Second
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", seconds))
+		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+			"A check of the GitHub head was already requested for task %s. Nothing was recorded. Retry after %d seconds, or when Legion records the push.",
+			position.task, seconds))
+		return whole, false
+	}
+	return whole, true
+}
+
+func (s *server) reserveCompletionHeadRead(task record.TaskID) time.Duration {
+	s.completionHeadMu.Lock()
+	defer s.completionHeadMu.Unlock()
+	now := s.now()
+	if wait := s.completionHeadReads[task].Sub(now); wait > 0 {
+		return wait
+	}
+	if s.completionHeadReads == nil {
+		s.completionHeadReads = make(map[record.TaskID]time.Time)
+	}
+	next := now.Add(completionHeadReadInterval)
+	if !now.Before(s.completionHeadSweep) {
+		for task, until := range s.completionHeadReads {
+			if !now.Before(until) {
+				delete(s.completionHeadReads, task)
+			}
+		}
+		s.completionHeadSweep = next
+	}
+	s.completionHeadReads[task] = next
+	return 0
+}
+
 // A whole commit that differs from the held head can still be a valid
 // completion: GitHub may have taken its push before the webhook got here.
-func (s *server) requireTaskCompletionHead(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string) bool {
-	valid := commitid.Valid(commit) && !commitid.Zero(commit)
-	if valid && commit != position.taskHead && s.readCompletionHead != nil {
+func (s *server) requireTaskCompletionHead(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string, whole bool) bool {
+	if whole && commit != position.taskHead && s.readCompletionHead != nil {
 		ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 		err := s.readCompletionHead(ctx, position.taskID, position.issue.GitHubRepo, position.branch, position.taskPull)
 		if err == nil {
@@ -1194,7 +1248,7 @@ func (s *server) requireTaskCompletionHead(w http.ResponseWriter, r *http.Reques
 			s.log.Warn("api: could not refresh the completing task's GitHub head", "issue", position.issue.Key, "task", position.task, "error", err)
 		}
 	}
-	if valid && commit == position.taskHead {
+	if whole && commit == position.taskHead {
 		return true
 	}
 	current := position.taskHead

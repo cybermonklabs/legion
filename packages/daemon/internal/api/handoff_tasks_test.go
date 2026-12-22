@@ -248,6 +248,96 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 	}
 }
 
+func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
+	now := time.Now().UTC()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
+	var reads []string
+	h, facts := newHandoffHarnessWith(t, github, nil, nil, func(opts *Options) {
+		opts.Now = func() time.Time { return now }
+		opts.ReadCompletionHead = func(_ context.Context, task record.TaskID, _, _ string, _ *record.PullRequest) error {
+			reads = append(reads, task.String())
+			return nil // GitHub still has the already recorded head.
+		}
+	})
+	const key = "LEGION-211"
+	seedIssueAt(t, h, key, phase.Implementing)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		plan := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: now}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Implement the first input.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Implement the second input.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "merge", PlanVersion: 1, BlockText: "Integrate both inputs.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+			{Issue: key, Generation: 1, Task: "merge", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
+		}
+		if err := records.PutPlan(ctx, tx, plan, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, key, 1, key, now, true); err != nil {
+			return err
+		}
+		for _, task := range []string{"a", "b"} {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task),
+				record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `update plan_tasks set ci_branch_head = $2, ci_branch_pushed_at = $3
+			where issue = $1 and generation = 1 and task in ('a', 'b')`, key, headSHA, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := newLiveClaim(t, h, key, claim.RoleImplementer)
+	ranStep(t, h, key, "a", 1, a.token, true)
+	token, err := claim.AgentToken(testProject, key, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, boot := h.launchAs(key, key, claim.RoleImplementer, token)
+	b := liveClaim{h: h, token: token, session: "ses_implementer_2", tree: key, issue: key}
+	b.secret = h.registered(boot, b.session).Secret
+	working(t, h, b.token, key)
+	ranStep(t, h, key, "b", 1, b.token, true)
+	send := func(c liveClaim, commit string) string {
+		t.Helper()
+		response := h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "implemented", Commit: commit,
+			Report: c.report("implement", 1)})
+		refused(t, response, http.StatusConflict, "HANDOFF_BRANCH_HEAD_CHANGED")
+		return response.Header().Get("Retry-After")
+	}
+	for i := range 8 {
+		send(a, fmt.Sprintf("%040x", 100+i)) // Changing the claimed SHA must not reset the window.
+	}
+	send(b, pushedSHA)
+	now = now.Add(29 * time.Second)
+	retry := send(a, pushedSHA)
+	if want := []string{"a", "b"}; !slices.Equal(reads, want) {
+		t.Fatalf("GitHub recovery attempts before the window closes = %v, want %v", reads, want)
+	}
+	if got, want := github.serves(), []string{"pulls", "pulls"}; !slices.Equal(got, want) {
+		t.Fatalf("GitHub pull request reads before the window closes = %v, want %v", got, want)
+	}
+	if retry != "1" {
+		t.Fatalf("a throttled request with one second remaining names retry %q, want 1", retry)
+	}
+	now = now.Add(time.Second)
+	send(a, pushedSHA)
+	if want := []string{"a", "b", "a"}; !slices.Equal(reads, want) {
+		t.Fatalf("the first task may read again when its window closes: got %v, want %v", reads, want)
+	}
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: a.grant(t), Summary: "implemented", Commit: headSHA,
+		Report: a.report("implement", 1)}))
+	if got := facts.recorded(); len(got) != 1 || len(reads) != 3 {
+		t.Fatalf("the recorded head must still complete without recovery: facts %v; reads %v", got, reads)
+	}
+}
+
 // The completion route tells the daemon's hook (Options.HandoffCompleted) the issue and the task
 // whose step completed, so the read of GitHub the hook queues judges that task's pull request:
 // with task a at its tester's step and task b at its implementer's, the tester's completion tells

@@ -517,8 +517,11 @@ type server struct {
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
-	handoffCompleted   func(issue, task string)
-	readCompletionHead func(context.Context, record.TaskID, string, string, *record.PullRequest) error
+	handoffCompleted    func(issue, task string)
+	readCompletionHead  func(context.Context, record.TaskID, string, string, *record.PullRequest) error
+	completionHeadMu    sync.Mutex
+	completionHeadReads map[record.TaskID]time.Time
+	completionHeadSweep time.Time
 	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
 	workingCopyArg func(issue record.Issue, branch string) string
