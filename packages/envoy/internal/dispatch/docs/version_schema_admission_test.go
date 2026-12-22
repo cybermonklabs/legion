@@ -197,7 +197,7 @@ func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
 	// the test's own, writing its lines to the test's own log (Deps.Logger).
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -239,7 +239,7 @@ func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	// service of the test's own, writing its lines to the test's own log (Deps.Logger).
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

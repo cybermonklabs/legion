@@ -1185,9 +1185,9 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 // the envelope's own `trees` map keyed by the payload field's path: a browser can set no header
 // on a socket, so the frame never waits to be asked. The tree is the one ReadForDisplay makes of
 // that text.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 	frame := liveFixtureEventFrame(t)
 	var carried struct {
 		Trees map[string]json.RawMessage `json:"trees"`
