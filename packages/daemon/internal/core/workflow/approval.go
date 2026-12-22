@@ -293,38 +293,33 @@ func (st *stepping) bindMergePull(ti int) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
 }
 
-// boundToOwn is t with its merge bound to its own pull request, whose state and head the bound
-// row's are then.
+// boundToOwn is t with its merge bound to its own pull request, whose head the bound row's is then.
 func boundToOwn(t Task) Task {
-	t.MergePull, t.MergePullState, t.MergePullHead = t.PullNumber, t.PullState, t.PullHead
+	t.MergePull, t.MergePullHead = t.PullNumber, t.PullHead
 	return t
 }
 
-// ReplacedAtMerge says whether t stands at its merge bound to a pull request (Task.MergePull) that
-// no longer stands open (MergePullState: closed, or no row), while its own pull request
-// (Task.PullNumber, the one the record ranks the task's own) is another one, open: a replacement
-// opened on the task's branch after the one its merge stood on closed. Where the bound pull request
-// still stands open the merge stays on it, whatever the ranking now names, and a task bound to none,
-// as one that stood at its merge before the upgrade is, has no replacement. The loader reads it to
-// load the replacement's row as the state's pull request (workflowcore's subjectOf, settleSubject).
+// ReplacedAtMerge says whether t stands at its merge bound to a pull request (Task.MergePull) while
+// its own pull request (Task.PullNumber) is another one that stands open or merged to main: a
+// replacement opened on the task's branch, which no binding chose. The record gives the task the
+// bound pull request as its own while that one stands open or merged (record's mergeStandsOn), so
+// another one is its own only once the bound one closed unmerged or its row is gone, and the core
+// alone decides to bind the merge to it (resetForReplacement). A task bound to none, as one that
+// stood at its merge before the upgrade, has no replacement. The loader reads it to load the
+// replacement's row for a settle (workflowcore's settleSubject); every other read of the task at its
+// merge loads it already (workflowcore's pullRequestRow, record's boundMergeRun).
 func ReplacedAtMerge(t Task) bool {
-	return standing(t) == Merging && t.MergePull != 0 && t.MergePullState != PullRequestOpen && t.PullNumber != 0 &&
-		t.PullState == PullRequestOpen && t.PullNumber != t.MergePull
-}
-
-// MergeBound says whether t stands at its merge bound to a pull request (Task.MergePull): the loader
-// then loads that pull request as the state's (workflowcore's subjectRow), the replacement's where
-// one took the merge (ReplacedAtMerge), whatever an earlier run of the merge names.
-func MergeBound(t Task) bool {
-	return standing(t) == Merging && t.MergePull != 0
+	return standing(t) == Merging && t.MergePull != 0 && t.PullNumber != 0 && t.PullNumber != t.MergePull &&
+		(t.PullState == PullRequestOpen || onMainByOwnPullRequest(t))
 }
 
 // resetForReplacement is the one rule for a replacement pull request at the task's merge
 // (ReplacedAtMerge), which the settle (oweCarriedReruns) and each pull request event of the task
 // (pullRequestStep) apply: the replacement is a reset of its own. It inherits neither the approval
 // nor the reruns of the pull request it replaced, and holds no approval of its own, so its approval
-// reads no, told why (replacedWhy), the merger is told to hold, and the task is bound to it. What it
-// owes in place is joined with the stale steps the replaced one still owed (bindReruns):
+// reads no, told why (replacedWhy), the merger is told to hold while it stands open, and the task is
+// bound to it. What it owes in place is joined with the stale steps the replaced one still owed
+// (bindReruns):
 //
 //   - at the head the replaced pull request last stood at (MergePullHead), the same code, its own
 //     review round alone (stalePlaces without testing, as a dismissal leaves the code unchanged), and
@@ -333,9 +328,12 @@ func MergeBound(t Task) bool {
 //     was tested, so it owes what a new commit owes (stalePlaces with testing), and the first starts
 //     again even where an earlier start of it was delivered.
 //
-// The bind, the reset and the merger's word happen together, and only where the state's pull request
-// is the task's own, the replacement's row (the loader selects it, workflowcore's subjectOf): with
-// another one loaded nothing changes, and the rule applies again at the next settle or event.
+// A replacement GitHub merged before any event of the task loaded it open is reset the same way:
+// its merge is taken only once the steps it owes passed (rerunPassed, takesMergeNow), as the merge
+// of a bound pull request that merges while its reruns run is. The bind, the reset and the merger's
+// word happen together, and only where the state's pull request is the task's own, the
+// replacement's row (the loader selects it, workflowcore's pullRequestRow): with another one loaded
+// nothing changes, and the rule applies again at the next settle or event.
 func (st *stepping) resetForReplacement(ti int) {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest

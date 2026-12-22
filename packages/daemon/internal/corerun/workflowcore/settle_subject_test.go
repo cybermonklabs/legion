@@ -23,13 +23,15 @@ import (
 // run (the quality and deep reviews of PR #11469 at 33b5d587). Task default stands at its merge,
 // bound to #43 (plan_tasks.merge_pull), #43 approved at c3, and its merger's run there ended naming
 // #43: an ended run keeps the pull request it named (record's nameRunsPullRequest names only open
-// runs), so the loader's run selection reads #43. #43 then closes unmerged and #44 opens on the
-// same branch. The event of #44 loads #44's own row (workflowcore's subjectRow), so the core resets
-// the task for it, all together (core/workflow's resetForReplacement): #44's approval reads no for
-// why, its merger is told to hold, the merge is bound to #44, and the review step is owed in place;
-// at another head nothing proves #44's head was tested, so the tester's step is owed too. The
-// control: #43 still open while #44, onto the task's base, now ranks first. That is no replacement:
-// the merge stays on #43 and #44 holds no reset.
+// runs), yet no run of a bound merge decides the task's pull request (record's boundMergeRun). #43
+// then closes unmerged and #44 opens on the same branch. With #43 no longer open the record ranks
+// #44 the task's own (record's mergeStandsOn), so the event of #44 loads #44's row
+// (workflowcore's pullRequestRow) and the core resets the task for it, all together
+// (core/workflow's resetForReplacement): #44's approval reads no for why, its merger is told to
+// hold, the merge is bound to #44, and the review step is owed in place; at another head nothing
+// proves #44's head was tested, so the tester's step is owed too. The control: #43 still open while
+// #44, onto the task's base, would rank first. That is no replacement: the bound #43 stays the
+// task's own, the merge stays on it, and #44 holds no reset.
 func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

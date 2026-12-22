@@ -894,8 +894,10 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // scopePullRequest reads whole the own pull request of s's task: the one its applicable run names,
 // the run s holds, else the latest run of its task's place at its generation, open or ended
 // (record.Store.PullRequestOfLatestRun), none where that run names none; before that place has a
-// run, the stored task's own (record.Store.PullRequestOfTask); and for a scope with no task row,
-// the issue's merge pull request.
+// run, and at the merge of a task bound to a pull request, whose runs decide nothing
+// (record.PlanTask.MergeBound), the stored task's own (record.Store.PullRequestOfTask), which at a
+// bound merge is the one the merge stands on; and for a scope with no task row, the issue's merge
+// pull request.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	switch {
 	case s.run != (record.StepRef{}):
@@ -931,9 +933,10 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 // such a run: the run s holds (record.Store.PullRequestRowOfRun), else the latest run of s's task
 // at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
 // that names no pull request is still the applicable run, true with no row, whose readers never
-// rank the task's branch again. A scope with no task row and a place with no run of that
-// generation yet answer false, where a caller keeps the lookup it makes before the task's first
-// run.
+// rank the task's branch again. A scope with no task row, a place with no run of that generation
+// yet, and the merge of a task bound to a pull request (record.PlanTask.MergeBound), whose runs
+// decide nothing, answer false, where a caller keeps the lookup it makes before the task's first
+// run: the task's own, the one a bound merge stands on.
 func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
 	switch {
 	case s.run != (record.StepRef{}):

@@ -305,16 +305,19 @@ func (r issueRecords) pullRequest() *record.PullRequest {
 }
 
 // judgedRun is whether task, the task of issue's plan the per-issue read judges, has a run of its
-// place at the issue's generation, open or ended, and the pull request that run names, nil for
-// none. Where the caller read the issue's runs (read: record.Store.Runs, the latest run of each of
-// its places, an empty answer among them), the run is the one of them at that place and
-// generation, and nothing more is read; otherwise its two stored pull request identity columns
-// are read alone (record.Store.LatestRunPullRequest), without decoding another run or loading a
-// pull request row. A task that has not started stands at no place, and has none.
+// place at the issue's generation, open or ended, that decides its pull request, and the pull
+// request that run names, nil for none. Where the caller read the issue's runs (read:
+// record.Store.Runs, the latest run of each of its places, an empty answer among them), the run is
+// the one of them at that place and generation, and nothing more is read; otherwise its two stored
+// pull request identity columns are read alone (record.Store.LatestRunPullRequest), without
+// decoding another run or loading a pull request row. A task that has not started stands at no
+// place, and has none; a task at its merge bound to a pull request (record.PlanTask.MergeBound) has
+// none that decides, as the store reads it too: its pull request is the one its merge stands on,
+// its own first among its rows (record.Store.TaskPullRequestRows).
 func judgedRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.PlanTask, runs []record.Run,
 	read bool,
 ) (bool, *record.RunPullRequest, error) {
-	if !task.Place.Started() {
+	if !task.Place.Started() || task.MergeBound() {
 		return false, nil, nil
 	}
 	if read {

@@ -497,8 +497,9 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return nil
 }
 
-// ownOfTask says whether pr is the pull request of s's applicable run, or the task's
-// pre-run own pull request where no run exists (scopePullRequestRow).
+// ownOfTask says whether pr is the pull request of s's applicable run, or the task's own where no
+// run decides, as before its first run and at a merge bound to a pull request, which the merge
+// then stands on (scopePullRequestRow).
 func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || own == nil {

@@ -562,9 +562,11 @@ func takesMergeAtMove(s State, t Task) bool {
 // task's own pull request merged to main and no close is held (takesMergeAtMove). Since S3 it waits
 // while a stale step of t still has to pass again (t.Reruns): the merge holds until every owed rerun
 // passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
-// LEGION 2026-12-18 16:27Z).
+// LEGION 2026-12-18 16:27Z). Nor is a merge taken of a replacement the task's merge is not bound to
+// yet (ReplacedAtMerge): the merge taken is the one its merge stands on (Task.MergePull), and a
+// replacement's is taken once its reset's stale steps passed (resetForReplacement).
 func takesMergeNow(s State, t Task) bool {
-	return takesMergeAtMove(s, t) && len(t.Reruns) == 0
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0 && !ReplacedAtMerge(t)
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:

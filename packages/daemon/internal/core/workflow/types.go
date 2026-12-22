@@ -202,16 +202,15 @@ type Task struct {
 	// to none (bindMergePull), and moved to a replacement (resetForReplacement). 0 for none, as for a
 	// task that stood at its merge before the upgrade; the record clears it on each move out of the
 	// merge (record.Store.MoveTask, StopTask), and the core reads it only at the merge
-	// (ReplacedAtMerge). Where that pull request no longer stands open and the task's own pull
-	// request is another one, open, the other replaced it and holds no approval of its own.
+	// (ReplacedAtMerge). The loader reads the binding the core decides: while the bound pull request
+	// stands open or merged it is the task's own (PullNumber; record's mergeStandsOn), so a task's
+	// own pull request that is another one replaced it (ReplacedAtMerge).
 	MergePull int64
-	// MergePullState and MergePullHead are the state and head of the pull request MergePull names,
-	// as the record holds its row (the loader's read, like PullState and PullHead of the task's own):
-	// "" for both where the record holds no such row, as after a re-admission's clear deleted it.
-	// A replacement at that head carries the same code (resetForReplacement); at any other head, or
-	// with no row, nothing proves its head was tested.
-	MergePullState string
-	MergePullHead  string
+	// MergePullHead is the head of the pull request MergePull names, as the record holds its row (the
+	// loader's read, like PullHead of the task's own): "" where the record holds no such row, as after
+	// a re-admission's clear deleted it. A replacement at that head carries the same code
+	// (resetForReplacement); at any other head, or with no row, nothing proves its head was tested.
+	MergePullHead string
 	// Round is the episode of the task's open round obligation, as the core asked it (openRound: the round
 	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
 	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
@@ -231,8 +230,11 @@ type Task struct {
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
-	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
-	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
+	// PullRepo and PullNumber name the task's own pull request, as the record reads it: at a merge
+	// bound to a pull request (MergePull) the bound one while it stands open or merged (record's
+	// mergeStandsOn), else the one the record ranks first. It is the merge its move into merging and
+	// the last pass of its stale steps take (takeMerge) and the one whose close's holds that move tells
+	// (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
 }

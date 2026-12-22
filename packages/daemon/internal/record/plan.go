@@ -413,6 +413,13 @@ func (t PlanTask) BranchOf(issueKey string) string {
 	return t.Branch
 }
 
+// MergeBound says whether t stands at its merge bound to a pull request (MergePull), which the
+// workflow core binds (core/workflow's bindMergePull, resetForReplacement): its pull request is then
+// the one its merge stands on (mergeStandsOn), and no run of the merge decides it (boundMergeRun).
+func (t PlanTask) MergeBound() bool {
+	return t.Place.Kind == PlaceMerge && t.MergePull != 0
+}
+
 // JoinBranchOf is the join branch of task, for the task of the issue keyed issueKey: its branch
 // (BranchOf) with claim.JoinBranchSuffix, the branch the join of its needs is made on where it
 // needs several tasks.
