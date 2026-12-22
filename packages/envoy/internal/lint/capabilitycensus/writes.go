@@ -87,11 +87,7 @@ const (
 	depsType       = "Deps"
 	docsPath       = report.ModulePath + "/internal/dispatch/docs"
 	graphstorePath = report.ModulePath + "/internal/dispatch/graphstore"
-	pgxModule      = "github.com/jackc/pgx/v5"
 	pgtypePath     = pgxModule + "/pgtype"
-	// pgxVersion is the version of pgx go.mod requires, which pgxReads and the entries of pgx in
-	// methodsRun, scanRuns, statementRuns and argumentRuns were read against.
-	pgxVersion = "v5.13.0"
 	// cutEnd ends the read-only transaction the pool opens under a cut, which Census.AtCut may
 	// name only while no cut reaches the capability route's context (asOfReadFault), and
 	// asOfAnswers the kind of a row's Read that asOfGate runs at a cut.

@@ -355,6 +355,10 @@ const (
 	ygoVersion      = "v1.55.1-legion.26"
 	joseModule      = "github.com/go-jose/go-jose/v4"
 	joseVersion     = "v4.1.6"
+	// pgxReads, ThirdParty's pgx entries and the entries of pgx in methodsRun, scanRuns,
+	// statementRuns and argumentRuns were read against pgxVersion.
+	pgxModule  = "github.com/jackc/pgx/v5"
+	pgxVersion = "v5.13.0"
 
 	grafanaAzureModule      = "github.com/grafana/ai-sdk/providers/azure"
 	grafanaAzureVersion     = "v0.1.0-alpha.1"
