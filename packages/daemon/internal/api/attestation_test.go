@@ -301,6 +301,58 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 	}
 }
 
+// The restore path (Review11126, Review11126Deep on #11126): a rollback's roll forward marks the
+// step's run uncounted, and the boot opens a run of entry 0 in its place
+// (record.Store.OpenUncountedStep, workflow's OpenUncountedRuns), while the claim still serves the
+// entry the ended run raised, 1. The route's ancestry read names the open run's entry, 0
+// (readEntry), and rule 14c compares entries only where both are above 0, so the completion is
+// taken rather than refused at every try.
+func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	records, ctx := record.NewStore(), context.Background()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
+			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			return err
+		}
+		// The fixture's run of c's step raised entry 1, the entry the claim serves; it ends, and
+		// the boot opens the step's run again with no entry raised.
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, r := range open {
+			if r.Ref.Task().String() == "c" {
+				if _, _, err := records.EndRun(ctx, tx, r.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		started := time.Now()
+		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 0, Task: "Attest the work of A and B."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
+					Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, tester.grant(t)
+	completion(t, h.complete(req))
+	if last := lastCompletion(t, facts); last.AttestationRead == nil || last.AttestationRead.Entry != 0 {
+		t.Fatalf("the completion's read is %+v, want a read of the uncounted run's entry 0", last.AttestationRead)
+	}
+}
+
 // A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names
 // the wait: a task held while the merging task verifies, passed or running, names that verifying and
 // that task, not its inputs or its gate (the fault it catches); a wait for attestation keeps the

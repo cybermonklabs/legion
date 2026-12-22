@@ -61,6 +61,8 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 		open, beneath, works bool
 	}{
 		{name: "waiting in verifying", stands: phase.Verifying, status: "testing", beneath: true},
+		{name: "verification parked in backlog", stands: phase.Verifying, status: "backlog", beneath: true},
+		{name: "verification parked in icebox", stands: phase.Verifying, status: "icebox", beneath: true},
 		{name: "control: at work in implementing", stands: phase.Implementing, status: "in_progress", open: true, beneath: true, works: true},
 		{name: "control: done", stands: phase.Done, status: "done"},
 	} {
