@@ -86,12 +86,20 @@ func TestAttesterHistoryUsesGitTrailerRules(t *testing.T) {
 	}{
 		{"Git accepts a mixed trailer paragraph",
 			"Implement\n\nOmp-Session: named\nOne plain line\nLegion-Role: builder\nSigned-off-by: A <a@example.test>", true},
+		{"the producer appended the sole session after a role already present",
+			"Implement\n\nLegion-Role: builder\nOmp-Session: named", true},
 		{"attribution quoted only in the body",
 			"Document the footer\n\nOmp-Session: named\nLegion-Role: builder\n\nThose are examples.", false},
 		{"a later amend preserves the original implementation attribution",
 			"Implement\n\nOmp-Session: named\nLegion-Role: builder\nOmp-Session: other\nLegion-Role: reviewer", true},
-		{"role belongs to the preceding session",
-			"Implement\n\nOmp-Session: named\nOmp-Session: other\nLegion-Role: builder", false},
+		{"an amend adds the session but reuses the implementation role",
+			"Implement\n\nOmp-Session: other\nLegion-Role: builder\nOmp-Session: named", true},
+		{"the named session only reviewed",
+			"Implement\n\nOmp-Session: named\nLegion-Role: reviewer", false},
+		{"no trailer names the session",
+			"Implement\n\nThe note mentions named\n\nOmp-Session: other\nLegion-Role: builder", false},
+		{"a role alone gives no author",
+			"Implement\n\nThe note mentions named\n\nLegion-Role: builder", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Compare only this commit. A match found by the first case must

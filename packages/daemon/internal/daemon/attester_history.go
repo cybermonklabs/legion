@@ -86,7 +86,7 @@ func compareHistory(ctx context.Context, github githubrest.Client, repo ghrepo.R
 	}
 	for _, input := range history.Inputs {
 		for _, head := range history.Heads {
-			contained, err := holdsCommit(ctx, github, input, head)
+			contained, err := attesterHeadContains(ctx, github, input, head)
 			if err != nil {
 				return false, err
 			}
@@ -102,7 +102,7 @@ func compareHistory(ctx context.Context, github githubrest.Client, repo ghrepo.R
 	return false, nil
 }
 
-func holdsCommit(ctx context.Context, github githubrest.Client, ancestor, head string) (bool, error) {
+func attesterHeadContains(ctx context.Context, github githubrest.Client, ancestor, head string) (bool, error) {
 	if ancestor == head {
 		return true, nil
 	}
@@ -206,7 +206,7 @@ func authoredRoles(ctx context.Context, message, session string, roles []string)
 
 func outsideOwnerInputs(ctx context.Context, github githubrest.Client, candidate string, inputs []string) (bool, error) {
 	for _, input := range inputs {
-		inherited, err := holdsCommit(ctx, github, candidate, input)
+		inherited, err := attesterHeadContains(ctx, github, candidate, input)
 		if err != nil || inherited {
 			return false, err
 		}
