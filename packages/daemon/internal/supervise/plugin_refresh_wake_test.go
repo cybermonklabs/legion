@@ -83,9 +83,8 @@ func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 }
 
 // refreshWakeRate is twice the rate these tests chose, which puts the turn of a second wake 7.5s
-// out rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
-// holdSuspension), so a test of what the turn does to that hold reads the turn rather than the
-// deadline that would otherwise have run first.
+// out rather than 11.25s, inside the stop deadline (testStop), so a test of what the turn does
+// reads the turn rather than the deadline that would otherwise have run first.
 const refreshWakeRate = 2 * wakeRate
 
 func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWaiting) {

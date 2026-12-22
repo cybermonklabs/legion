@@ -612,9 +612,9 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 // be by kind. The live claim's feed holds its end until the refresh pass has posted, so this test
 // reads the round standing at both passes every time.
 //
-// The suspended claim is driven beside it because the boot posts for every claim in a round,
+// The queued claim is driven beside it because the boot posts for every claim in a round,
 // not only the live ones: its round is as durable as a live one's, and nothing but this end
-// would ever take it off. It is left suspended, as the lane leaves every claim with no process
+// would ever take it off. It is left queued, as the lane leaves every claim with no process
 // to replace (supervise's refreshPlugin reads HoldsCapability).
 //
 // The negative controls are one each: the de-round pass dropped from supervision.start, which
@@ -626,7 +626,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	sup, rt := newPluginSupervisor(t, 24, true)
 	project, _ := claim.ProjectToken("legion")
 	live, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
-	suspended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
+	queued, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
 	round := supervise.PluginRoundPrefix + "24"
 	now := time.Now()
 	inRound := func(token claim.Token, role claim.Role, state supervise.ClaimState, loc *runtime.Locator) supervise.Claim {
@@ -645,7 +645,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	// end of its session let its own go (supervise's letGo).
 	working := inRound(live, claim.RoleImplementer, supervise.StateWorking, pluginTestLocator(live))
 	working.LastTurnStart = now.Add(-time.Minute)
-	claims := []supervise.Claim{working, inRound(suspended, claim.RoleTester, supervise.StateQueued, nil)}
+	claims := []supervise.Claim{working, inRound(queued, claim.RoleTester, supervise.StateQueued, nil)}
 	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
 	// the round still standing on the claim as published (refreshStalePlugins, Published).
 	passed := make(chan struct{})
@@ -674,7 +674,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	s.refreshStalePlugins(context.Background(), s.claims, "boot")
 	letEndsGo()
 
-	for _, token := range []claim.Token{live, suspended} {
+	for _, token := range []claim.Token{live, queued} {
 		m, ok := sup.Machine(token)
 		if !ok {
 			t.Fatalf("%s is not supervised", token)
@@ -718,13 +718,13 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	if c := m.Claim(); c.State != supervise.StateLaunching {
 		t.Fatalf("the live claim after its turn's end is %s, want %s", c.State, supervise.StateLaunching)
 	}
-	if calls := resumesOf(rt, suspended); len(calls) != 0 {
-		t.Fatalf("resumed the suspended claim %v, want it left suspended: it has no process to replace", calls)
+	if calls := resumesOf(rt, queued); len(calls) != 0 {
+		t.Fatalf("resumed the queued claim %v, want it left queued: it has no process to replace", calls)
 	}
-	sus, _ := sup.Machine(suspended)
-	sus.Wait()
-	if c := sus.Claim(); c.State != supervise.StateQueued {
-		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
+	q, _ := sup.Machine(queued)
+	q.Wait()
+	if c := q.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the queued claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
 	}
 }
 
