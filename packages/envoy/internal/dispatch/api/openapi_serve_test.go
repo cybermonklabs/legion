@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+//nolint:paralleltest // rendered-once captures the default logger with logtest.SetDefault.
 func TestServedOpenAPIDocument(t *testing.T) {
-	// Not parallel: rendered-once captures the default logger with logtest.SetDefault.
 	mounts := []struct {
 		name  string
 		hooks bool
