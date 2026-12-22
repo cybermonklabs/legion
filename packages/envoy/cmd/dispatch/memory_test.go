@@ -964,14 +964,13 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 // refused, 413 CAP_EXCEEDED with the refusal's next step, leaving the versions and the stored
 // history as they were.
 //
-// The test reads no memory, so both servers start as writers (startWriter), at Go's default
-// GOGC=100, as production runs. At a measured server's GOGC=25 the collector took about half of
-// the first server's CPU (INFRA-6469).
+// Neither process measures memory. The first writes and reads twenty large versions with
+// more room between garbage collections. The second uses the normal collector and settlement.
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
 	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
-	server := memory.startWriter(t)
+	server := memory.startWriter(t, "GOGC=200")
 	numbered := func(format string) string {
 		var markdown strings.Builder
 		for index := range 16_000 {
