@@ -32,9 +32,10 @@
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
-// each in the statement that writes the process's server_processes row, and deregister and prune
-// delete each in the statement that deletes it.
+// highest version form the process reads (VersionForms, migration 20261222010750), which the
+// version pass reads before it writes a delta row (LackingVersionForms). admit writes each in the
+// statement that writes the process's server_processes row, and deregister and prune delete each
+// in the statement that deletes it.
 package processes
 
 import (
@@ -163,6 +164,10 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
+	// VersionForms is the highest version form the process's build reads, as admit wrote it in
+	// server_process_version_forms: VersionForms for this build, and 0 for a process with no row
+	// there, a build before that table, which reads a delta row as a file version.
+	VersionForms int
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -178,13 +183,15 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
-// the oldest process first, with its keyword registration (missing reads as 0) and whether it
-// registered a row in server_process_excerpts_owed_by_document.
+// the oldest process first, with its keyword registration (missing reads as 0), whether it
+// registered a row in server_process_excerpts_owed_by_document, and its version forms (missing
+// reads as 0).
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
+		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -322,7 +329,7 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument); err != nil {
+			&p.ExcerptsOwedByDocument, &p.VersionForms); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -367,6 +374,24 @@ func NarrowingKeywordVersions(ctx context.Context, db store.Queryer) ([]Process,
 		}
 	}
 	return narrowing, nil
+}
+
+// LackingVersionForms returns the live processes (Live) whose version forms are below
+// VersionForms: a process with no row in server_process_version_forms, of a build that reads a
+// delta row as a file version. The version pass (versions.Pass) writes no delta row while it
+// names any. The oldest comes first.
+func LackingVersionForms(ctx context.Context, db store.Queryer) ([]Process, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	var lacking []Process
+	for _, process := range live {
+		if process.VersionForms < VersionForms {
+			lacking = append(lacking, process)
+		}
+	}
+	return lacking, nil
 }
 
 // selectExcerptsOwedByRow is ExcerptsOwedByRow's read: whether a row whose heartbeat is within $1

@@ -321,6 +321,7 @@ go_test(
         "version_count_migrations_test.go",
         "version_count_test.go",
         "version_form_migrations_lock_test.go",
+        "version_pass_marks_test.go",
         "version_text_inventory_test.go",
         "version_text_row_shape_test.go",
         "word_questions_test.go",

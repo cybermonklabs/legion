@@ -32,6 +32,7 @@ go_test(
         "processes_test.go",
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
+        "version_forms_test.go",
     ],
     data = [
         "//packages/envoy/scripts:excerpt-writes.sh",  # keep

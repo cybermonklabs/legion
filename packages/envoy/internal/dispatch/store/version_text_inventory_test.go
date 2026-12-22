@@ -2049,7 +2049,7 @@ func (a *versionTextSQL) readColumns() {
 
 // versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
-	"artifact_version_text":           "0b965a52b67fd892934e17c30fd464c1",
+	"artifact_version_text":           "2d00f44852f70d2895f25d386ba3babe",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
 	"artifact_version_text_sha256":    "0dc6268b8e15037eebe453a20d488d57",
 	"artifact_versions_search":        "6c4473abb0a915466d1f2ce360999da8",
@@ -2070,6 +2070,14 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	"artifact_versions_document_search": {
 		md5:    "5da9d6cb2ff1e9afe31a3d6438ed32d6",
 		reason: "it reads new.search of a whole row, under its trigger's when (new.markdown is not null)",
+	},
+	"artifact_versions_question_revisions": {
+		md5:    "1943aa253bc690295d14dabe346f84de",
+		reason: "it reads markdown's nullness alone, to skip a demotion",
+	},
+	"search_coverage_artifact_versions_refresh": {
+		md5:    "ba2c918c89f6e52eb5564322f5f18d8a",
+		reason: "it reads markdown's nullness alone, to skip a demotion",
 	},
 }
 

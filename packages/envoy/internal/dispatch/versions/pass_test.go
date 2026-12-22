@@ -1,0 +1,933 @@
+package versions_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+// noProcessLacks is the gate of a fleet whose every live process reads delta rows.
+func noProcessLacks(context.Context, versions.Querier) ([]string, error) { return nil, nil }
+
+// testWriter writes a logger's lines to t's log.
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(p []byte) (int, error) {
+	w.t.Helper()
+	w.t.Log(strings.TrimSuffix(string(p), "\n"))
+	return len(p), nil
+}
+
+func passLogger(t *testing.T) *slog.Logger {
+	return slog.New(slog.NewTextHandler(testWriter{t}, nil))
+}
+
+// passOnce runs one call of the pass with limits, failing t on its error.
+func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
+	t.Helper()
+	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, limits, passLogger(t))
+	if err != nil {
+		t.Fatalf("versions.Pass: %v", err)
+	}
+	return report
+}
+
+// passOwes reports whether the pass still owes db anything: an owed mark, or a sweep not finished.
+func passOwes(t *testing.T, db *store.Store) bool {
+	t.Helper()
+	var owes bool
+	if err := db.Pool.QueryRow(context.Background(), `
+		select exists (select from artifact_version_pass_owed)
+		    or exists (select from artifact_version_pass_sweep where finished_at is null)`).Scan(&owes); err != nil {
+		t.Fatalf("read what the pass owes: %v", err)
+	}
+	return owes
+}
+
+// passToTheEnd calls the pass with limits until it owes nothing, and answers the calls' reports.
+func passToTheEnd(t *testing.T, db *store.Store, limits versions.PassLimits) []versions.PassReport {
+	t.Helper()
+	var reports []versions.PassReport
+	for passOwes(t, db) {
+		if len(reports) == 10_000 {
+			t.Fatalf("the pass still owes something after %d calls; the last reported %+v", len(reports), reports[len(reports)-1])
+		}
+		report := passOnce(t, db, limits)
+		if report.Failed > 0 {
+			t.Fatalf("a call failed %v", report.FailedArtifacts)
+		}
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+// storedForm is a version row's stored form as the test reads it: whole, a delta on base, or a
+// file.
+type storedForm struct {
+	form string
+	base int
+}
+
+// storedForms reads the stored form of every version of artifactID, keyed by number.
+func storedForms(t *testing.T, q versions.Querier, artifactID string) map[int]storedForm {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select v.number,
+		       case when v.markdown is not null then 'whole' when f.text_form = 2 then 'delta' else 'file' end,
+		       coalesce(f.delta_base, 0)
+		  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid`, artifactID)
+	if err != nil {
+		t.Fatalf("read the stored forms: %v", err)
+	}
+	forms := map[int]storedForm{}
+	for rows.Next() {
+		var number int
+		var form storedForm
+		if err := rows.Scan(&number, &form.form, &form.base); err != nil {
+			t.Fatalf("read the stored forms: %v", err)
+		}
+		forms[number] = form
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stored forms: %v", err)
+	}
+	return forms
+}
+
+// fileVersion marks a file version in a test's texts.
+const fileVersion = "\x00file"
+
+// requireTheRule holds the stored forms of artifactID, whose versions hold texts (fileVersion for
+// a file), to the storage rule: the newest document version is whole; a member (a version whose
+// next version holds its text) is a delta on its run's top; every other delta is on the version
+// after it; and a read of every version walks at most 15 steps.
+func requireTheRule(t *testing.T, q versions.Querier, artifactID string, texts []string) {
+	t.Helper()
+	forms := storedForms(t, q, artifactID)
+	document := func(number int) bool { return number >= 1 && number <= len(texts) && texts[number-1] != fileVersion }
+	member := func(number int) bool {
+		return document(number) && document(number+1) && texts[number-1] == texts[number]
+	}
+	steps := make([]int, len(texts)+2)
+	top := 0
+	for number := len(texts); number >= 1; number-- {
+		if !member(number) {
+			top = number
+		}
+		form := forms[number]
+		if !document(number) {
+			if form.form != "file" {
+				t.Errorf("file version %d is %+v", number, form)
+			}
+			continue
+		}
+		if member(number) && form.form != "delta" {
+			t.Errorf("member %d is %+v, holding a body", number, form)
+		}
+		if form.form != "delta" {
+			continue
+		}
+		want := number + 1
+		if member(number) {
+			want = top
+		}
+		if form.base != want {
+			t.Errorf("version %d is a delta on %d, want %d", number, form.base, want)
+			continue
+		}
+		steps[number] = 1 + steps[form.base]
+		if steps[number] > 15 {
+			t.Errorf("a read of version %d walks %d steps", number, steps[number])
+		}
+	}
+	for number := len(texts); number >= 1; number-- {
+		if document(number) {
+			if forms[number].form != "whole" {
+				t.Errorf("the newest document version %d is %+v", number, forms[number])
+			}
+			break
+		}
+	}
+}
+
+// requireTexts reads every version of artifactID through versions.Text and requires texts.
+func requireTexts(t *testing.T, q versions.Querier, artifactID string, texts []string) {
+	t.Helper()
+	for i, want := range texts {
+		got, err := versions.Text(context.Background(), q, artifactID, i+1)
+		if err != nil {
+			t.Fatalf("read version %d: %v", i+1, err)
+		}
+		if want == fileVersion {
+			if !got.File {
+				t.Errorf("version %d reads as a document, want a file", i+1)
+			}
+			continue
+		}
+		if got.File || got.Text != want {
+			t.Errorf("version %d reads %q (file %t), want %q", i+1, got.Text, got.File, want)
+		}
+	}
+}
+
+// insertFileVersion writes version number of artifactID as a file version.
+func insertFileVersion(t *testing.T, db *store.Store, artifactID string, number int) {
+	t.Helper()
+	if _, err := db.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256)
+		values ($1::uuid, $2, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd')`, artifactID, number); err != nil {
+		t.Fatalf("insert file version %d: %v", number, err)
+	}
+}
+
+// writeVersions writes texts as versions 1 to len(texts) of artifactID, whole or a file.
+func writeVersions(t *testing.T, db *store.Store, artifactID string, texts []string) {
+	t.Helper()
+	for i, text := range texts {
+		if text == fileVersion {
+			insertFileVersion(t, db, artifactID, i+1)
+			continue
+		}
+		insertWholeVersion(t, db, artifactID, i+1, text, 1)
+	}
+}
+
+// distinctTexts is n texts of name, each its own.
+func distinctTexts(name string, n int) []string {
+	texts := make([]string, n)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("# %s\n\nVersion %d of %s.\nA line that stays.\n", name, i+1, name)
+	}
+	return texts
+}
+
+// versionFacts is what a reader of a version reads besides its text, each as the accessor or the
+// row gives it.
+type versionFacts struct {
+	size, sha, search, schema, summary, acceptedFrom, renamedByDelete *string
+}
+
+// readFacts reads the versionFacts of every version of artifactID, and their count.
+func readFacts(t *testing.T, q versions.Querier, artifactID string) map[int]versionFacts {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select v.number, (`+versions.DocumentSizeOf("v")+`)::text, artifact_version_text_sha256(v.artifact_id, v.number),
+		       md5((`+versions.SearchOf("v")+`)::text), (`+versions.SchemaVersionOf("v")+`)::text,
+		       v.summary, v.accepted_from::text, v.renamed_by_delete::text
+		  from artifact_versions v where v.artifact_id = $1::uuid`, artifactID)
+	if err != nil {
+		t.Fatalf("read the facts of each version: %v", err)
+	}
+	facts := map[int]versionFacts{}
+	for rows.Next() {
+		var number int
+		var f versionFacts
+		if err := rows.Scan(&number, &f.size, &f.sha, &f.search, &f.schema, &f.summary, &f.acceptedFrom, &f.renamedByDelete); err != nil {
+			t.Fatalf("read the facts of each version: %v", err)
+		}
+		facts[number] = f
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the facts of each version: %v", err)
+	}
+	return facts
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return "null"
+	}
+	return *p
+}
+
+// TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead: once the pass has run to its end,
+// every version of each document stores the form the rule gives it, and reads back as before
+// through Text, Texts and TextOf, with the same size, approval hash, search vector, schema
+// version, summary, accepted_from and renamed_by_delete, and no version is deleted.
+func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+
+	equalRun := distinctTexts("equal run", 33)
+	for number := 16; number <= 21; number++ {
+		equalRun[number-1] = equalRun[15]
+	}
+	withFile := distinctTexts("former file", 20)
+	withFile[9] = fileVersion
+	empty := distinctTexts("empty", 6)
+	empty[1], empty[2], empty[4] = "", "", ""
+	multibyte := make([]string, 18)
+	for i := range multibyte {
+		multibyte[i] = fmt.Sprintf("日本語のテキスト %d 🚀\nCafé résumé — «%d»\ne\u0301 combining %d\n", i, i*3, i%4)
+	}
+	type document struct {
+		name   string
+		slug   string
+		texts  []string
+		wholes []int
+		id     string
+	}
+	documents := []*document{
+		{name: "33 distinct versions", slug: "distinct", texts: distinctTexts("distinct", 33), wholes: []int{16, 32, 33}},
+		{name: "33 versions whose 16 to 21 hold one text", slug: "equal-run", texts: equalRun, wholes: []int{15, 33}},
+		{name: "a former file version at 10", slug: "former-file", texts: withFile},
+		{name: "empty texts", slug: "empty", texts: empty},
+		{name: "multibyte texts", slug: "multibyte", texts: multibyte},
+		{name: "renamed and accepted versions", slug: "metadata", texts: distinctTexts("metadata", 20)},
+	}
+	for _, d := range documents {
+		d.id = seedDocument(t, db, "PAS", "PAS-1", 1, d.slug)
+		writeVersions(t, db, d.id, d.texts)
+	}
+	second := &document{name: "a second artifact with the same numbers", slug: "second", texts: distinctTexts("second", 33), wholes: []int{16, 32, 33}}
+	second.id = seedDocument(t, db, "PAS", "PAS-2", 2, second.slug)
+	writeVersions(t, db, second.id, second.texts)
+	documents = append(documents, second)
+
+	metadata := documents[5].id
+	if _, err := db.Pool.Exec(ctx, `
+		update artifact_versions set renamed_by_delete = gen_random_uuid(), summary = 'renamed by a deleted comment'
+		 where artifact_id = $1::uuid and number = 7`, metadata); err != nil {
+		t.Fatalf("mark version 7 renamed by a deleted comment: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		update artifact_versions set accepted_from = gen_random_uuid(), summary = 'accepted from a suggestion'
+		 where artifact_id = $1::uuid and number = 8`, metadata); err != nil {
+		t.Fatalf("mark version 8 accepted from a suggestion: %v", err)
+	}
+
+	before := map[string]map[int]versionFacts{}
+	for _, d := range documents {
+		before[d.id] = readFacts(t, db.Pool, d.id)
+	}
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+
+	for _, d := range documents {
+		t.Run(d.name, func(t *testing.T) {
+			requireTheRule(t, db.Pool, d.id, d.texts)
+			if d.wholes != nil {
+				var wholes []int
+				for number, form := range storedForms(t, db.Pool, d.id) {
+					if form.form == "whole" {
+						wholes = append(wholes, number)
+					}
+				}
+				slices.Sort(wholes)
+				if !slices.Equal(wholes, d.wholes) {
+					t.Errorf("whole versions %v, want %v", wholes, d.wholes)
+				}
+			}
+			requireTexts(t, db.Pool, d.id, d.texts)
+			numbers := make([]int, len(d.texts))
+			for i := range numbers {
+				numbers[i] = i + 1
+			}
+			read, err := versions.Texts(ctx, db.Pool, d.id, numbers)
+			if err != nil {
+				t.Fatalf("versions.Texts: %v", err)
+			}
+			for i, want := range d.texts {
+				if want != fileVersion && read[i+1].Text != want {
+					t.Errorf("versions.Texts reads version %d as %q, want %q", i+1, read[i+1].Text, want)
+				}
+			}
+			rows, err := db.Pool.Query(ctx, `select v.number, `+versions.TextOf("v")+` from artifact_versions v where v.artifact_id = $1::uuid`, d.id)
+			if err != nil {
+				t.Fatalf("read TextOf: %v", err)
+			}
+			for rows.Next() {
+				var number int
+				var text *string
+				if err := rows.Scan(&number, &text); err != nil {
+					t.Fatalf("read TextOf: %v", err)
+				}
+				if want := d.texts[number-1]; want != fileVersion && (text == nil || *text != want) {
+					t.Errorf("TextOf reads version %d as %q, want %q", number, deref(text), want)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read TextOf: %v", err)
+			}
+			after := readFacts(t, db.Pool, d.id)
+			if len(after) != len(before[d.id]) {
+				t.Errorf("%d versions after the pass, %d before", len(after), len(before[d.id]))
+			}
+			for number, was := range before[d.id] {
+				if now := after[number]; fmt.Sprint(derefAll(now)) != fmt.Sprint(derefAll(was)) {
+					t.Errorf("version %d reads %v after the pass, %v before", number, derefAll(now), derefAll(was))
+				}
+			}
+		})
+	}
+}
+
+func derefAll(f versionFacts) []string {
+	return []string{deref(f.size), deref(f.sha), deref(f.search), deref(f.schema), deref(f.summary), deref(f.acceptedFrom), deref(f.renamedByDelete)}
+}
+
+// breakMembersBetween sets, in tx, the delta of every version of artifactID above from and below
+// top to a JSON string no read can apply.
+func breakMembersBetween(t *testing.T, tx pgx.Tx, artifactID string, from, top int) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `
+		update artifact_version_forms f set delta = '"x"'::jsonb
+		  from artifact_versions v
+		 where v.id = f.version_id and v.artifact_id = $1::uuid and v.number > $2 and v.number < $3`, artifactID, from, top); err != nil {
+		t.Fatalf("break the members between %d and %d: %v", from, top, err)
+	}
+}
+
+// TestThePassStoresNoSecondBodyForAnUnchangedSave saves each history one version at a time and
+// runs the pass to its end after each save: no member holds a body, each member names its run's
+// top, every version reads back, and no delta row is whole again. The middle member of a run of
+// 300 reads back with every member between it and the top unreadable.
+func TestThePassStoresNoSecondBodyForAnUnchangedSave(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	run := func(texts []string, from, to int) []string {
+		for number := from; number <= to; number++ {
+			texts[number-1] = texts[from-1]
+		}
+		return texts
+	}
+	sixteen := distinctTexts("sixteen", 16)
+	histories := []struct {
+		name  string
+		texts []string
+	}{
+		{"16 distinct versions, then 17 and 18 equal to 16", slices.Concat(sixteen, []string{sixteen[15], sixteen[15]})},
+		{"15 distinct, 16 to 140 equal, then 141 and 142 distinct", run(distinctTexts("long run", 142), 16, 140)},
+		{"one version, 300 equal versions and one more", run(distinctTexts("three hundred", 302), 2, 301)},
+	}
+	for i, history := range histories {
+		t.Run(history.name, func(t *testing.T) {
+			artifactID := seedDocument(t, db, "UNC", "UNC-1", 1, fmt.Sprintf("history-%d", i))
+			wasDelta := map[int]bool{}
+			for k, text := range history.texts {
+				insertWholeVersion(t, db, artifactID, k+1, text, 1)
+				passToTheEnd(t, db, versions.DefaultPassLimits)
+				saved := history.texts[:k+1]
+				requireTheRule(t, db.Pool, artifactID, saved)
+				for number, form := range storedForms(t, db.Pool, artifactID) {
+					if wasDelta[number] && form.form != "delta" {
+						t.Fatalf("after save %d, version %d is %+v, a delta before", k+1, number, form)
+					}
+					wasDelta[number] = form.form == "delta"
+				}
+				if t.Failed() {
+					t.Fatalf("after save %d", k+1)
+				}
+			}
+			requireTexts(t, db.Pool, artifactID, history.texts)
+			if len(history.texts) != 302 {
+				return
+			}
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			breakMembersBetween(t, tx, artifactID, 150, 301)
+			got, err := versions.Text(ctx, tx, artifactID, 150)
+			if err != nil || got.Text != history.texts[149] {
+				t.Fatalf("the middle member reads %q, %v; want %q", got.Text, err, history.texts[149])
+			}
+		})
+	}
+}
+
+// TestACallCutShortInsideAGrowingRunKeepsEveryRead: when an unchanged save grows the run 15 to 17
+// to 18, calls of one change each repoint 15 and 16 onto 18 before they demote 17, so version 1
+// reads back after every call.
+func TestACallCutShortInsideAGrowingRunKeepsEveryRead(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "CUT", "CUT-1", 1, "growing")
+	texts := distinctTexts("growing", 15)
+	texts = append(texts, texts[14], texts[14])
+	writeVersions(t, db, artifactID, texts)
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	insertWholeVersion(t, db, artifactID, 18, texts[14], 1)
+	texts = append(texts, texts[14])
+	calls := 0
+	for passOwes(t, db) {
+		calls++
+		if calls > 100 {
+			t.Fatal("the pass owes something after 100 calls")
+		}
+		report := passOnce(t, db, versions.PassLimits{Documents: 1, Rows: 1, TextBytes: versions.DefaultPassLimits.TextBytes})
+		if report.Failed > 0 {
+			t.Fatalf("call %d failed: %+v", calls, report)
+		}
+		got, err := versions.Text(context.Background(), db.Pool, artifactID, 1)
+		if err != nil || got.Text != texts[0] {
+			t.Fatalf("after call %d, version 1 reads %q, %v; want %q", calls, got.Text, err, texts[0])
+		}
+	}
+	requireTheRule(t, db.Pool, artifactID, texts)
+	requireTexts(t, db.Pool, artifactID, texts)
+}
+
+// oldFormCount is the test's own count of the rows the pass still owes a document of distinct
+// texts and no file: each whole version below the newest whose number is not a multiple of 16.
+func oldFormCount(t *testing.T, db *store.Store) int {
+	t.Helper()
+	var count int
+	if err := db.Pool.QueryRow(context.Background(), `
+		select count(*) from artifact_versions v
+		 where v.markdown is not null and v.number % 16 <> 0
+		   and v.number < (select max(n.number) from artifact_versions n where n.artifact_id = v.artifact_id)`).Scan(&count); err != nil {
+		t.Fatalf("count the old-form rows: %v", err)
+	}
+	return count
+}
+
+// versionCount is the count of every version row.
+func versionCount(t *testing.T, db *store.Store) int {
+	t.Helper()
+	var count int
+	if err := db.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions`).Scan(&count); err != nil {
+		t.Fatalf("count the versions: %v", err)
+	}
+	return count
+}
+
+// markOf reads the owed mark of artifactID: whether it exists and whether a claim holds it.
+func markOf(t *testing.T, db *store.Store, artifactID string) (owed, claimed bool) {
+	t.Helper()
+	err := db.Pool.QueryRow(context.Background(), `
+		select true, claimed_until is not null from artifact_version_pass_owed where artifact_id = $1::uuid`, artifactID).Scan(&owed, &claimed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false
+	}
+	if err != nil {
+		t.Fatalf("read the mark of %s: %v", artifactID, err)
+	}
+	return owed, claimed
+}
+
+// TestThePassResumesAtAnyBatchAndCountsWhatIsLeft: the pass, called with small limits, goes on
+// from the stored state after every call; after each call Left equals the test's own count and no
+// version is deleted; a document cut short keeps its mark for the next call; a version written
+// behind the sweep is demoted by a later call; and a call's unreached claims are cleared.
+func TestThePassResumesAtAnyBatchAndCountsWhatIsLeft(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("three documents behind a sweep, one change at a time", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		var ids []string
+		for i := range 3 {
+			id := seedDocument(t, db, "RES", "RES-1", 1, fmt.Sprintf("old-%d", i))
+			writeVersions(t, db, id, distinctTexts(fmt.Sprintf("old %d", i), 40))
+			ids = append(ids, id)
+		}
+		if _, err := db.Pool.Exec(ctx, `
+			delete from artifact_version_pass_owed;
+			update artifact_version_pass_sweep set after_artifact = null, marked = 0, finished_at = null`); err != nil {
+			t.Fatalf("reset the marks and the sweep: %v", err)
+		}
+		total := versionCount(t, db)
+		limits := versions.PassLimits{Documents: 1, Rows: 3, TextBytes: versions.DefaultPassLimits.TextBytes}
+		inserted := false
+		for calls := 1; passOwes(t, db); calls++ {
+			if calls > 200 {
+				t.Fatal("the pass owes something after 200 calls")
+			}
+			report := passOnce(t, db, limits)
+			if report.Failed > 0 {
+				t.Fatalf("call %d failed: %+v", calls, report)
+			}
+			left, err := versions.Left(ctx, db.Pool)
+			if err != nil {
+				t.Fatalf("versions.Left: %v", err)
+			}
+			if want := oldFormCount(t, db); left != want {
+				t.Fatalf("after call %d, Left is %d, the test counts %d", calls, left, want)
+			}
+			if got := versionCount(t, db); got != total {
+				t.Fatalf("after call %d, %d versions, %d before", calls, got, total)
+			}
+			if report.Changed == 3 {
+				if owed, claimed := markOf(t, db, ids[0]); calls == 1 && (!owed || claimed) {
+					t.Fatalf("after a call cut short, the document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+				}
+			}
+			if report.FinishedSweep != nil && !inserted {
+				insertWholeVersion(t, db, ids[0], 41, distinctTexts("behind", 1)[0], 1)
+				total++
+				inserted = true
+			}
+		}
+		if !inserted {
+			t.Fatal("no call reported the sweep finished")
+		}
+		if left, err := versions.Left(ctx, db.Pool); err != nil || left != 0 {
+			t.Fatalf("Left is %d, %v at the end; want 0", left, err)
+		}
+		if form := storedForms(t, db.Pool, ids[0])[40]; form.form != "delta" || form.base != 41 {
+			t.Errorf("version 40, written over by a version behind the sweep, is %+v; want a delta on 41", form)
+		}
+		if report := passOnce(t, db, limits); report.Changed != 0 {
+			t.Errorf("one more call changed %d rows", report.Changed)
+		}
+	})
+
+	t.Run("a document of 70 old-form versions over two calls", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = now()`); err != nil {
+			t.Fatalf("finish the sweep: %v", err)
+		}
+		id := seedDocument(t, db, "RES", "RES-2", 2, "seventy")
+		texts := distinctTexts("seventy", 70)
+		writeVersions(t, db, id, texts)
+		limits := versions.PassLimits{Documents: 16, Rows: 64, TextBytes: versions.DefaultPassLimits.TextBytes}
+		first := passOnce(t, db, limits)
+		if owed, _ := markOf(t, db, id); first.Changed != 64 || !owed {
+			t.Fatalf("the first call changed %d rows and left the mark %t; want 64 and the mark", first.Changed, owed)
+		}
+		second := passOnce(t, db, limits)
+		if owed, _ := markOf(t, db, id); second.Changed != 1 || owed {
+			t.Fatalf("the second call changed %d rows and left the mark %t; want 1 and no mark", second.Changed, owed)
+		}
+		requireTheRule(t, db.Pool, id, texts)
+		requireTexts(t, db.Pool, id, texts)
+	})
+
+	t.Run("a call's unreached claims are cleared", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = now()`); err != nil {
+			t.Fatalf("finish the sweep: %v", err)
+		}
+		var ids []string
+		for i, n := range []int{3, 6, 6} {
+			id := seedDocument(t, db, "RES", "RES-3", 3, fmt.Sprintf("claims-%d", i))
+			writeVersions(t, db, id, distinctTexts(fmt.Sprintf("claims %d", i), n))
+			ids = append(ids, id)
+		}
+		limits := versions.PassLimits{Documents: 16, Rows: 2, TextBytes: versions.DefaultPassLimits.TextBytes}
+		first := passOnce(t, db, limits)
+		if first.Changed != 2 {
+			t.Fatalf("the first call changed %d rows, want 2", first.Changed)
+		}
+		if owed, _ := markOf(t, db, ids[0]); owed {
+			t.Errorf("the oldest document's mark is left after its 2 changes")
+		}
+		for _, id := range ids[1:] {
+			if owed, claimed := markOf(t, db, id); !owed || claimed {
+				t.Errorf("an unreached document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+			}
+		}
+		second := passOnce(t, db, limits)
+		changed := 0
+		for _, id := range ids[1:] {
+			for _, form := range storedForms(t, db.Pool, id) {
+				if form.form == "delta" {
+					changed++
+				}
+			}
+		}
+		if second.Changed != 2 || changed != 2 {
+			t.Errorf("the second call changed %d rows, %d of the other two documents; want 2", second.Changed, changed)
+		}
+	})
+}
+
+// TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark: a version committed after the pass
+// read a document's rows and before it writes them leaves the call's write of that document
+// skipped, its mark stamped again, and the next call's plan made with the new version.
+func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a version committed after the claim", func(t *testing.T) {
+		db := storetest.Open(t)
+		id := seedDocument(t, db, "HLD", "HLD-1", 1, "claimed")
+		texts := distinctTexts("claimed", 5)
+		writeVersions(t, db, id, texts)
+		if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = now()`); err != nil {
+			t.Fatalf("finish the sweep: %v", err)
+		}
+		var stampedBefore time.Time
+		if err := db.Pool.QueryRow(ctx, `select owed_at from artifact_version_pass_owed where artifact_id = $1::uuid`, id).Scan(&stampedBefore); err != nil {
+			t.Fatalf("read the mark: %v", err)
+		}
+		var once sync.Once
+		versions.SetBeforeWriteForTest(t, func(artifactID string) {
+			if artifactID == id {
+				once.Do(func() { insertWholeVersion(t, db, id, 6, "# a sixth text\n", 1) })
+			}
+		})
+		texts = append(texts, "# a sixth text\n")
+		report := passOnce(t, db, versions.DefaultPassLimits)
+		if report.Skipped != 1 || report.Changed != 0 {
+			t.Fatalf("the call reported %+v; want the document skipped and no row changed", report)
+		}
+		for number, form := range storedForms(t, db.Pool, id) {
+			if form.form != "whole" {
+				t.Errorf("version %d is %+v after the skipped call", number, form)
+			}
+		}
+		var stamped time.Time
+		if err := db.Pool.QueryRow(ctx, `select owed_at from artifact_version_pass_owed where artifact_id = $1::uuid`, id).Scan(&stamped); err != nil {
+			t.Fatalf("read the mark after the call: %v", err)
+		}
+		if !stamped.After(stampedBefore) {
+			t.Errorf("the mark's stamp is %s, not after %s", stamped, stampedBefore)
+		}
+		passToTheEnd(t, db, versions.DefaultPassLimits)
+		if form := storedForms(t, db.Pool, id)[5]; form.form != "delta" || form.base != 6 {
+			t.Errorf("version 5 is %+v; want a delta on the new version 6", form)
+		}
+		requireTexts(t, db.Pool, id, texts)
+	})
+
+	t.Run("an unchanged save while the first call waits to write its plan made at 17", func(t *testing.T) {
+		db := storetest.Open(t)
+		id := seedDocument(t, db, "HLD", "HLD-2", 2, "growing")
+		texts := distinctTexts("growing", 14)
+		texts = append(texts, texts[13]+"run\n", texts[13]+"run\n", texts[13]+"run\n")
+		writeVersions(t, db, id, texts)
+		if _, err := db.Pool.Exec(ctx, `update artifact_version_pass_sweep set finished_at = now()`); err != nil {
+			t.Fatalf("finish the sweep: %v", err)
+		}
+		reached, resume := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		t.Cleanup(release)
+		// Not a sync.Once: a later call's Do would wait for the first call's, which waits on resume.
+		var stopped atomic.Bool
+		versions.SetBeforeWriteForTest(t, func(artifactID string) {
+			if artifactID != id || !stopped.CompareAndSwap(false, true) {
+				return
+			}
+			close(reached)
+			<-resume
+		})
+		type result struct {
+			report versions.PassReport
+			err    error
+		}
+		firstDone := make(chan result, 1)
+		go func() {
+			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, passLogger(t))
+			firstDone <- result{report, err}
+		}()
+		select {
+		case <-reached:
+		case <-time.After(time.Minute):
+			t.Fatal("the first call did not reach its write")
+		}
+		insertWholeVersion(t, db, id, 18, texts[16], 1)
+		texts = append(texts, texts[16])
+		second := passOnce(t, db, versions.PassLimits{Documents: 1, Rows: 1, TextBytes: versions.DefaultPassLimits.TextBytes})
+		if second.Changed != 1 {
+			t.Fatalf("the second call reported %+v; want one row changed", second)
+		}
+		if form := storedForms(t, db.Pool, id)[17]; form.form != "delta" || form.base != 18 {
+			t.Fatalf("version 17 is %+v; want a delta on 18", form)
+		}
+		formsBefore := storedForms(t, db.Pool, id)
+		release()
+		var first result
+		select {
+		case first = <-firstDone:
+		case <-time.After(time.Minute):
+			t.Fatal("the first call did not end")
+		}
+		if first.err != nil || first.report.Skipped != 1 || first.report.Failed != 0 {
+			t.Fatalf("the first call reported %+v, %v; want the document skipped and nothing failed", first.report, first.err)
+		}
+		if after := storedForms(t, db.Pool, id); fmt.Sprint(after) != fmt.Sprint(formsBefore) {
+			t.Errorf("the first call changed the document's rows: %v, before %v", after, formsBefore)
+		}
+		if got, err := versions.Text(ctx, db.Pool, id, 1); err != nil || got.Text != texts[0] {
+			t.Fatalf("version 1 reads %q, %v; want %q", got.Text, err, texts[0])
+		}
+		passToTheEnd(t, db, versions.DefaultPassLimits)
+		requireTheRule(t, db.Pool, id, texts)
+		requireTexts(t, db.Pool, id, texts)
+	})
+}
+
+// TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms: while the gate names a process,
+// a call writes nothing and names it.
+func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	id := seedDocument(t, db, "GAT", "GAT-1", 1, "gated")
+	writeVersions(t, db, id, distinctTexts("gated", 5))
+	lacking := func(context.Context, versions.Querier) ([]string, error) {
+		return []string{"commit before instance 1"}, nil
+	}
+	report, err := versions.Pass(ctx, db.Pool, lacking, versions.DefaultPassLimits, passLogger(t))
+	if err != nil {
+		t.Fatalf("versions.Pass: %v", err)
+	}
+	if report.Changed != 0 || !slices.Equal(report.Waiting, []string{"commit before instance 1"}) {
+		t.Errorf("the call reported %+v; want no change and the process waited on", report)
+	}
+	var deltas int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from artifact_version_forms where text_form = 2`).Scan(&deltas); err != nil {
+		t.Fatalf("count the delta rows: %v", err)
+	}
+	if deltas != 0 {
+		t.Errorf("%d delta rows after a gated call", deltas)
+	}
+}
+
+// TestThePassLeavesADocumentWhoseRoomIsHeld: a document whose room lock another transaction holds
+// keeps its rows and an unclaimed mark, the other document is repacked, and the next call after
+// the lock's release repacks the first.
+func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	held := seedDocument(t, db, "ROM", "ROM-1", 1, "held")
+	free := seedDocument(t, db, "ROM", "ROM-1", 1, "free")
+	texts := distinctTexts("room", 5)
+	writeVersions(t, db, held, texts)
+	writeVersions(t, db, free, texts)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := docs.LockDocumentRoom(ctx, tx, held); err != nil {
+		t.Fatalf("hold the room: %v", err)
+	}
+	report := passOnce(t, db, versions.DefaultPassLimits)
+	if report.Skipped != 1 {
+		t.Errorf("the call skipped %d documents, want 1", report.Skipped)
+	}
+	for number, form := range storedForms(t, db.Pool, held) {
+		if form.form != "whole" {
+			t.Errorf("version %d of the held document is %+v", number, form)
+		}
+	}
+	if owed, claimed := markOf(t, db, held); !owed || claimed {
+		t.Errorf("the held document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+	}
+	requireTheRule(t, db.Pool, free, texts)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("release the room: %v", err)
+	}
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	requireTheRule(t, db.Pool, held, texts)
+	requireTexts(t, db.Pool, held, texts)
+}
+
+// orphanForms counts the form rows whose version row is gone.
+func orphanForms(t *testing.T, db *store.Store) int {
+	t.Helper()
+	var count int
+	if err := db.Pool.QueryRow(context.Background(), `
+		select count(*) from artifact_version_forms f
+		 where not exists (select from artifact_versions v where v.id = f.version_id)`).Scan(&count); err != nil {
+		t.Fatalf("count the form rows of missing versions: %v", err)
+	}
+	return count
+}
+
+// removeDocument deletes every version of artifactID under its room lock, as a removal does.
+func removeDocument(t *testing.T, db *store.Store, artifactID string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the removal: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := docs.LockDocumentRoom(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock the room: %v", err)
+	}
+	if _, err := tx.Exec(ctx, versions.DeleteVersionsOf, artifactID); err != nil {
+		t.Fatalf("delete the versions: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the removal: %v", err)
+	}
+}
+
+// TestARemovedDocumentLeavesThePassNoFormRow: a document removed before the pass claims it, and
+// one removed while the pass computes its deltas, leave no form row of a missing version and no
+// mark.
+func TestARemovedDocumentLeavesThePassNoFormRow(t *testing.T) {
+	db := storetest.Open(t)
+	before := seedDocument(t, db, "REM", "REM-1", 1, "before")
+	during := seedDocument(t, db, "REM", "REM-1", 1, "during")
+	writeVersions(t, db, before, distinctTexts("before", 5))
+	writeVersions(t, db, during, distinctTexts("during", 5))
+	removeDocument(t, db, before)
+	var once sync.Once
+	versions.SetBeforeWriteForTest(t, func(artifactID string) {
+		if artifactID == during {
+			once.Do(func() { removeDocument(t, db, during) })
+		}
+	})
+	passToTheEnd(t, db, versions.DefaultPassLimits)
+	if n := orphanForms(t, db); n != 0 {
+		t.Errorf("%d form rows of missing versions", n)
+	}
+	for _, id := range []string{before, during} {
+		if owed, _ := markOf(t, db, id); owed {
+			t.Errorf("document %s keeps a mark", id)
+		}
+	}
+}
+
+// TestADocumentWithACorruptChainStopsOnlyItself: a stored delta that the pass's read of a base
+// walks, changed by one byte, rolls that document's work back and names it, and the other document
+// is repacked.
+func TestADocumentWithACorruptChainStopsOnlyItself(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	corrupt := seedDocument(t, db, "COR", "COR-1", 1, "corrupt")
+	sound := seedDocument(t, db, "COR", "COR-1", 1, "sound")
+	texts := distinctTexts("chain", 5)
+	writeVersions(t, db, corrupt, texts)
+	writeVersions(t, db, sound, texts)
+	delta := strings.Replace(string(versions.Encode(texts[4], texts[3])), "4", "5", 1)
+	sum := sha256.Sum256([]byte(texts[3]))
+	plantDelta(t, db, corrupt, 4, 5, delta, sum[:], len(texts[3]))
+
+	report := passOnce(t, db, versions.DefaultPassLimits)
+	if report.Failed != 1 || !slices.Equal(report.FailedArtifacts, []string{corrupt}) {
+		t.Fatalf("the call reported %+v; want the corrupt document failed and named", report)
+	}
+	forms := storedForms(t, db.Pool, corrupt)
+	for number := 1; number <= 3; number++ {
+		if forms[number].form != "whole" {
+			t.Errorf("version %d of the corrupt document is %+v after its work rolled back", number, forms[number])
+		}
+	}
+	requireTheRule(t, db.Pool, sound, texts)
+	requireTexts(t, db.Pool, sound, texts)
+	var stored string
+	if err := db.Pool.QueryRow(ctx, `select encode(text_sha256, 'hex') from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+		where v.artifact_id = $1::uuid and v.number = 4`, corrupt).Scan(&stored); err != nil || stored != hex.EncodeToString(sum[:]) {
+		t.Fatalf("version 4's form row: %s, %v", stored, err)
+	}
+}

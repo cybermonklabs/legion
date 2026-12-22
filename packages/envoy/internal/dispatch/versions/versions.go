@@ -418,11 +418,13 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 }
 
 // DeleteVersionsOf is the statement that deletes every version of document $1 with the form row
-// of each, in one statement: no foreign key ties a form row to its version row
-// (20261222010748_artifact_versions_text_form), so a delete of the version rows alone would leave
-// their form rows.
+// of each, and the document's owed mark of the version pass (Pass), in one statement: no foreign
+// key ties a form row to its version row (20261222010748_artifact_versions_text_form), or a mark to
+// its document (20261222142145_artifact_version_pass), so a delete of the version rows alone would
+// leave them.
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id),
+	owed as (delete from public.artifact_version_pass_owed where artifact_id = $1)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 // Stored is one version row read through the accessor.

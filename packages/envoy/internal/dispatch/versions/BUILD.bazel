@@ -4,6 +4,9 @@ go_library(
     name = "versions",
     srcs = [
         "delta.go",
+        "pass.go",
+        "plan.go",
+        "repack_check.go",
         "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",
@@ -18,14 +21,22 @@ go_library(
 
 go_test(
     name = "versions_test",
-    srcs = ["versions_test.go"],
+    srcs = [
+        "export_test.go",
+        "pass_test.go",
+        "plan_test.go",
+        "repack_check_test.go",
+        "text_runs_test.go",
+        "versions_test.go",
+    ],
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    embed = [":versions"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        ":versions",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
