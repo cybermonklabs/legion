@@ -581,6 +581,51 @@ function cachedThread(id: string, firstBody: string) {
   };
 }
 
+test.each(["before", "after"] as const)(
+  "a worded Dispatch link keeps the same focused node and selection made %s viewport entry",
+  async (when) => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread(
+      "comment-1",
+      "[A stable written link](dispatch://CORE-1/comment/comment-1)."
+    );
+    const read = serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const link = await screen.findByRole("link", { name: "A stable written link" });
+    const card = viewport.observed().find((node) => node.contains(link));
+    if (card === undefined) throw new Error("the reply is not watched");
+    if (when === "after") await act(async () => viewport.show(card));
+    const text = [...link.childNodes].find((node) => node instanceof Text);
+    const selection = document.getSelection();
+    if (!(text instanceof Text) || selection === null) throw new Error("missing selectable words");
+    try {
+      link.focus();
+      expect(link).toHaveFocus();
+      selection.setBaseAndExtent(text, 14, text, 0);
+      expect(selection.toString()).toBe("A stable writt");
+
+      if (when === "before") await act(async () => viewport.show(card));
+
+      expect(viewport.observed()).not.toContain(card);
+      expect(link.contains(text)).toBe(true);
+      expect(selection.toString()).toBe("A stable writt");
+      expect(selection.anchorNode === text && selection.focusNode === text).toBe(true);
+      expect(selection.anchorOffset).toBe(14);
+      expect(selection.focusOffset).toBe(0);
+      expect(link).toHaveFocus();
+      expect(link.textContent).toBe("A stable written link");
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      selection.removeAllRanges();
+    }
+  }
+);
+
 for (const kind of ["snippet", "pull request"] as const) {
   test(`an offscreen earlier reply holds its GitHub ${kind} preview`, async () => {
     const viewport = installIntersectionObserver();
