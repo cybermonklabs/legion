@@ -625,8 +625,7 @@ test_suite(
 # keep
 with_tools_test(
     name = "pack_envoy_binaries",
-    size = "large",
-    timeout = "long",
+    size = "medium",
     args = [
         "--in",
         "packages/envoy",
