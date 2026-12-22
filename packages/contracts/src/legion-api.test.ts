@@ -1658,6 +1658,7 @@ test("the held words include the older daemon's accepted_ancestor reason", () =>
   expect(LEGION_HELD_REASONS).toEqual([
     "taking_in",
     "awaiting_plan",
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
