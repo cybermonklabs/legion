@@ -938,17 +938,19 @@ function expectSelectedFragmentEnqueue(endpoint: string) {
     "fragment Forward on Mutation { ...Enqueue }",
     'fragment Enqueue on Mutation { enqueuePullRequest(input: {pullRequestId: "PR_41", expectedHeadOid: $target}) { pullRequest { state } } }',
   ].join("\n");
-  const result = ask(
-    run,
-    "api",
-    endpoint,
-    "-f",
-    `query=${query}`,
-    "-f",
-    "operationName=Queue",
-    "-f",
-    `target=${targetHead}`
-  );
+  const argv = ["api", endpoint];
+  if (endpoint === "graphql") {
+    argv.push("-f", `query=${query}`, "-f", "operationName=Queue", "-f", `target=${targetHead}`);
+  } else {
+    // The CLI only turns field flags into variables for the short `graphql` endpoint.
+    const input = path.join(run, "enqueue-input.json");
+    writeFileSync(
+      input,
+      JSON.stringify({ query, operationName: "Queue", variables: { target: targetHead } })
+    );
+    argv.push("-H", "Content-Type: application/json", "--input", input);
+  }
+  const result = ask(run, ...argv);
   expect({
     code: result.code,
     enqueue: result.call.enqueue,
