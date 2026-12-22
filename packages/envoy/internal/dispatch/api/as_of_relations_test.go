@@ -356,6 +356,11 @@ const asOfStatementLength = 600
 // 404 at the cut. And each row must send at least one statement that the store bound under the
 // cut, so that no row passes with nothing to hold.
 //
+// The server has the related-words embedder, as the harness's own rig has (newAsOfRig), so the
+// search rows' read by meaning of comments runs its meaning statement at the cut, the moved posts'
+// arm's reads of moved_comment_vectors and its partitions among them, where with no embedder it
+// would answer by its words.
+//
 // The world, the cut, the fill and what a statement may scan outside the shadows are the
 // parent's. Each row's reads then run as a subtest of its own, named by the row's route, one row
 // after another. A row's subtest sends its reads, waits for their detached work
@@ -370,7 +375,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	rig := newAsOfRigOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
-	}), testServerOptions{})
+	}), testServerOptions{embedder: &relatedWordsEmbedder{}})
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	rig.settle(t)
@@ -419,6 +424,22 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	}
 	for name := range asof.MachineryTables {
 		outside["public."+name] = true
+	}
+	// admitted is whether a statement may scan relation outside the shadows: a table of outside,
+	// or a partition of one, which a list cannot name, since a project made later gets its
+	// partition then (moved_comment_vectors).
+	admitted := func(relation string) bool {
+		if outside[relation] {
+			return true
+		}
+		var parent *string
+		if err := database.Pool.QueryRow(t.Context(), `select (select n.nspname || '.' || p.relname from pg_inherits h
+			join pg_class p on p.oid = h.inhparent join pg_namespace n on n.oid = p.relnamespace
+			where h.inhrelid = to_regclass($1))`, relation).Scan(&parent); err != nil {
+			t.Errorf("read the table %s is a partition of: %v", relation, err)
+			return false
+		}
+		return parent != nil && outside[*parent]
 	}
 
 	// plans is the plan of each statement that the store bound under the cut, by its materialized
@@ -469,7 +490,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			}
 			for relation := range scans {
 				scannedOutside[relation]++
-				if !outside[relation] {
+				if !admitted(relation) {
 					fail(fmt.Sprintf("a statement that the store bound under the cut scans %s outside the shadows, which no shadow reads "+
 						"and neither asof.MachineryTables nor asof.CutReadTables lists: %s", relation, describe(statement.sql)), statement.read)
 				}

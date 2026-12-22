@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -26,11 +29,24 @@ import (
 // agent token; T, a session outside them; and carol, a restricted member named on REL. No answer
 // names any of the four posts.
 //
+// Then the meaning rows: each post's windows hold the embedder's vectors, none of them is copied
+// into moved_comment_vectors, which holds no window of a post of no project, and the comment kind
+// has no meaning arm but the moved posts' (searchMovedCommentArm), which reads comments of an issue
+// alone. So a search by meaning of each post's word, whose vector is the post's own, of REL and of
+// every project, at the present and at a cut taken once the windows hold their vectors, names none
+// of the posts to bob, bob's agent token, T or carol. A copy of the direct post's window written by
+// SQL under REL, the readers' project, gives that arm no row of it among the rows kinds holds, read
+// through the statement observer before the comment kind's meaning list, which drops a post of no
+// issue and no document whatever arm offers it, could hide one.
+//
 // Negative control: with the comment arms' filter (searchCommentOwned) answering true, the search
-// at a cut names the posts to alice.
+// at a cut names the posts to alice. With the moved posts' arm's join of the issue removed, the
+// direct post's copy is among the arm's rows kinds holds.
 func TestNoSearchFindsADirectPost(t *testing.T) {
 	t.Parallel()
-	rig := newDirectPostRig(t)
+	embedder := &relatedWordsEmbedder{}
+	observed := &meaningListObserver{}
+	rig := newDirectPostRigOn(t, testServerOptions{embedder: embedder, statementObserved: observed.observe})
 	ctx := context.Background()
 	rig.database.TextVersionsReachMargin = asOfReachMargin
 	words := map[string]string{
@@ -128,6 +144,77 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 						}
 					}
 				}
+			}
+		}
+	}
+
+	awaitBackgroundWrites(t, rig.served)
+	windowOwedOwners(t, rig.served.deps)
+	processAllPending(t, rig.database, embedder)
+	for what, id := range posts {
+		var windows, embedded, copies int
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where e.embedding is not null),
+			       (select count(*) from moved_comment_vectors v where v.comment_id = $1::uuid)
+			  from embeddings e where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, id).
+			Scan(&windows, &embedded, &copies); err != nil {
+			t.Fatalf("read the windows of %s: %v", what, err)
+		}
+		if windows == 0 || embedded != windows || copies != 0 {
+			t.Fatalf("%s holds %d windows, %d of them embedded, and %d copies, want each window embedded and none copied", what, windows, embedded, copies)
+		}
+	}
+	safeHorizon(t, rig.served)
+	embeddedCut := databaseCut(t, rig.database)
+	fillTextVersionsPast(t, rig.database, embeddedCut)
+	observed.clear()
+	meaningSearch := func(caller, word, project string, at *asof.Cut) (displaymodel.SearchResponse, meaningListReading) {
+		t.Helper()
+		query := url.Values{"q": {word}, "limit": {"50"}}
+		if project != "" {
+			query.Set("project", project)
+		}
+		target, when := "/api/v1/search/results?"+query.Encode(), "at the present"
+		if at != nil {
+			target, when = withAsOf(t, target, *at), "at "+at.String()
+		}
+		what := fmt.Sprintf("%s's search by meaning of %q %s (project %q)", caller, word, when, project)
+		response := callers[caller](target)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if answer.Degraded != "" {
+			t.Errorf("%s answered degraded %q, want its meaning statement's answer", what, answer.Degraded)
+		}
+		for _, hit := range answer.Results {
+			if found, ok := named[hit.ID]; ok {
+				t.Errorf("%s found %s, a %s hit", what, found, hit.Kind)
+			}
+		}
+		return answer, observed.take(t, what)
+	}
+	readers := slices.DeleteFunc(slices.Sorted(maps.Keys(callers)), func(caller string) bool { return caller == "alice" })
+	for _, caller := range readers {
+		for _, word := range words {
+			for _, project := range []string{"REL", ""} {
+				for _, at := range []*asof.Cut{nil, &embeddedCut} {
+					meaningSearch(caller, word, project, at)
+				}
+			}
+		}
+	}
+
+	direct, word := posts["a direct post written on this build"], words["a direct post written on this build"]
+	seedExec(t, rig.database, "a copy of the direct post's window under REL", `
+		insert into moved_comment_vectors (project_key, id, comment_id, covers, model, embedded_at, embedded_hash, content_hash, embedding)
+		select 'REL', e.id, $1::uuid, e.covers, e.model, e.embedded_at, e.embedded_hash, e.content_hash, e.embedding
+		  from embeddings e where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, direct)
+	for _, caller := range readers {
+		for _, project := range []string{"REL", ""} {
+			if _, reading := meaningSearch(caller, word, project, nil); reading.kinds[direct] != 0 {
+				t.Errorf("%s's search by meaning of %q (project %q): kinds holds %d rows of the direct post %s, whose window's copy stands under REL, want none: the moved posts' arm reads comments of an issue alone",
+					caller, word, project, reading.kinds[direct], direct)
 			}
 		}
 	}
