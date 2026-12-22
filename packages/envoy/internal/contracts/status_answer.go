@@ -21,7 +21,8 @@ type statusListBody struct {
 }
 
 // StatusListAnswerBody is the JSON body of a status answer: statuses, GitHub's REST status objects
-// as GitHub gives them (id, state, context, created_at, target_url, description, creator).
+// as GitHub gives them (id, state, context, created_at, target_url, description; a creator they name
+// is not read).
 func StatusListAnswerBody(statuses []map[string]any) json.RawMessage {
 	if statuses == nil {
 		statuses = []map[string]any{}
@@ -33,9 +34,8 @@ func StatusListAnswerBody(statuses []map[string]any) json.RawMessage {
 
 // DecodeStatusListAnswer reads a status answer's body (StatusListAnswerBody). Each status maps as
 // a delivery's does (GithubStatusEventObservation): every state, each text capped, a context past
-// the cap kept as its digest; its creator is the list's creator, and a null creator, or GitHub's
-// ghost placeholder, is an unknown one. A status with no context, no state or no created_at is an
-// error.
+// the cap kept as its digest, and no creator. A status with no context, no state or no created_at is
+// an error.
 func DecodeStatusListAnswer(body json.RawMessage) (StatusListAnswer, error) {
 	var decoded struct {
 		Statuses *[]map[string]any `json:"statuses"`
@@ -58,10 +58,6 @@ func DecodeStatusListAnswer(body json.RawMessage) (StatusListAnswer, error) {
 		}
 		if observation.Context == "" || observation.State == "" || observation.CreatedAt == "" {
 			return StatusListAnswer{}, fmt.Errorf("decode a status list answer: status %d names no context, state or created_at", i)
-		}
-		if login := nestedString(status, "creator", "login"); login != "" && !strings.EqualFold(login, githubGhostLogin) {
-			observation.CreatorLogin = truncateWithEllipsis(login, maxEnvelopeTextRunes)
-			observation.CreatorID = nestedNumberString(status, "creator", "id")
 		}
 		answer.Statuses = append(answer.Statuses, observation)
 	}

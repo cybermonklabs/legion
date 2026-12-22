@@ -38,7 +38,6 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 	return cievidence.Status{
 		ID: id, Context: context, State: state, CreatedAt: observedAt.Add(time.Duration(id) * time.Second),
 		TargetURL: "https://example.test/" + context, Description: "the " + string(state) + " of " + context,
-		CreatorLogin: "legion-tester[bot]", CreatorID: 271000,
 	}
 }
 
@@ -148,13 +147,14 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	}
 }
 
-// TestEachCommitStatusKeepsItsStateCreatedAtAndCreator holds a commit status of each state GitHub
+// TestEachCommitStatusKeepsItsStateCreatedAtAndTexts holds a commit status of each state GitHub
 // gives, pending among them, to every field the contract names for it, each kept through a
-// revision under the names a reader reads.
-func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
+// revision under the names a reader reads. A status names no creator (INFRA-7179's spec v29 dropped
+// it), and a revision holding one encodes.
+func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
 	statusMembers := map[string]string{
 		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
-		"Description": "description", "CreatorLogin": "creator_login", "CreatorID": "creator_id", "ID": "id",
+		"Description": "description", "ID": "id",
 	}
 	statusType := reflect.TypeFor[cievidence.Status]()
 	if statusType.NumField() != len(statusMembers) {

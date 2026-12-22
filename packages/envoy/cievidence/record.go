@@ -210,14 +210,12 @@ func (s StatusState) known() bool {
 // status of that context in any state, pending included (CompareStatus).
 type Status struct {
 	// ID is GitHub's id of the status.
-	ID           int64       `json:"id"`
-	Context      string      `json:"context"`
-	State        StatusState `json:"state"`
-	CreatedAt    time.Time   `json:"created_at"`
-	TargetURL    string      `json:"target_url"`
-	Description  string      `json:"description"`
-	CreatorLogin string      `json:"creator_login"`
-	CreatorID    int64       `json:"creator_id"`
+	ID          int64       `json:"id"`
+	Context     string      `json:"context"`
+	State       StatusState `json:"state"`
+	CreatedAt   time.Time   `json:"created_at"`
+	TargetURL   string      `json:"target_url"`
+	Description string      `json:"description"`
 }
 
 // problem names what keeps status from being a commit status a revision carries, "" for none.
@@ -231,8 +229,6 @@ func (status Status) problem() string {
 		return fmt.Sprintf("the status of context %q has the state %q, which GitHub does not give", status.Context, status.State)
 	case status.CreatedAt.IsZero():
 		return fmt.Sprintf("the status of context %q has no created_at", status.Context)
-	case status.CreatorLogin == "" || status.CreatorID <= 0:
-		return fmt.Sprintf("the status of context %q names no creator", status.Context)
 	}
 	return ""
 }

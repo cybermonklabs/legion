@@ -200,7 +200,7 @@ target type `integration` and that App's id) goes onto the records the listener 
 the same way, in `success`, `failure` or `error` alone, and is logged `github ci status record
 refused` or `failed` the same way; a `pending` status, one whose delivery lists one to nine
 branches none of which is at the commit, and a `status` delivery of any other webhook change no
-record. Dispatch's own CI record keeps every state of each status, `pending` included, with its
+record. Dispatch's own CI record keeps every state of each status, `pending` included, and no
 creator (the [CI intake](/legion/dispatch/server/ci-intake/) guide).
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.

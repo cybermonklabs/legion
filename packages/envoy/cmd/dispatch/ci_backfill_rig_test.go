@@ -681,14 +681,14 @@ func (r *backfillRig) storeRunAt(sha string, id, suite int64, name string, creat
 }
 
 // storeStatusAt stores the status id of context name at sha in the record, in state, GitHub's
-// created_at created, by creator (login, creatorID), its messages written now on the wall clock, as
+// created_at created, its messages written now on the wall clock, as
 // the lane's publish times are.
-func (r *backfillRig) storeStatusAt(sha, name, state, login string, creatorID, id int64, created time.Time) {
+func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created time.Time) {
 	r.t.Helper()
-	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at, creator_login,
-			creator_id, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9, 1, 1, $10)`,
-		backfillRepo, sha, name, id, state, created, login, creatorID, time.Now().UTC(), "seeded-"+name)
+	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
+			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, $4, $5, $6, $7, $7, $7, 1, 1, $8)`,
+		backfillRepo, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
 }
 
 // fakeRunURL is the html_url of check run id, in the record and on the fake alike.
