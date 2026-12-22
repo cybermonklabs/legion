@@ -119,69 +119,69 @@ theorem round_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Ro
   exact ⟨SettleKeeps.Kept.settlePass (SettleKeeps.Kept.settleSignOffs (SettleKeeps.Kept.refl st)),
     SignOffRest.attestRound_ids st hN, settleSignOffs st, SignOffRules.signOffs_settled st hN, pass_settled _ hSN⟩
 
-/-- The attestations settle from `st`: a chain of rounds, each `RoundSettled` and each changing something, at most one
-more than the tasks, ending at `A`, where one more round changes nothing. -/
+/-- The settle from `st`: a chain of changing rounds, at most one more than the tasks, ends at
+a fixpoint of the round. The final verification pass takes that fixpoint to `A`. -/
 def AttestationsRepeated (st A : Stepping) : Prop :=
-  ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
-    (∀ i, i < k → RoundSettled (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ RoundSettled A A
+  ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ A = verifyUnmerged (X k) ∧
+    (∀ i, i < k → RoundSettled (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ RoundSettled (X k) (X k)
 
 /-- The copy's settle of the attestations meets `AttestationsRepeated` (`SettleFixpoint.settle_repeats`). -/
 theorem copy_repeated (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsRepeated st (settleAttestations st) := by
   obtain ⟨k, hk, he, hne, hfix⟩ := SettleFixpoint.settle_repeats st hN
-  refine ⟨k, fun i => SettleRepeat.rounds i st, hk, rfl, he.symm, fun i hi => ⟨?_, hne i hi⟩, ?_⟩
+  refine ⟨k, fun i => SettleRepeat.rounds i st, hk, rfl, he, fun i hi => ⟨?_, hne i hi⟩, ?_⟩
   · show RoundSettled (SettleRepeat.rounds i st) (SettleRepeat.rounds (i + 1) st)
     rw [SettleRepeat.rounds_succ']
     exact round_settled _ (SettleFixpoint.rounds_ids i st hN).1
   · have h := round_settled (SettleRepeat.rounds k st) (SettleFixpoint.rounds_ids k st hN).1
     rw [hfix] at h
-    rw [he]
     exact h
 
-/-- A relation each round's input stands in to its output, reflexive and transitive, holds from
-`AttestationsRepeated`'s input to its output. -/
+/-- A reflexive and transitive relation that each round and the final verification pass preserve
+holds from `AttestationsRepeated`'s input to its output. -/
 theorem AttestationsRepeated.rel {st A : Stepping} (h : AttestationsRepeated st A) (P : Stepping → Stepping → Prop)
     (hrefl : ∀ x, P x x) (htrans : ∀ a b c, P a b → P b c → P a c)
-    (hstep : ∀ x y, RoundSettled x y → P x y) : P st A := by
+    (hstep : ∀ x y, RoundSettled x y → P x y) (hV : ∀ x, P x (verifyUnmerged x)) : P st A := by
   obtain ⟨k, X, -, h0, hk, hs, -⟩ := h
   have : ∀ i, i ≤ k → P st (X i) := by
     intro i hi
     induction i with
     | zero => rw [h0]; exact hrefl st
     | succ i ih => exact htrans _ _ _ (ih (by omega)) (hstep _ _ (hs i (by omega)).1)
-  rw [← hk]
-  exact this k (Nat.le_refl k)
+  rw [hk]
+  exact htrans _ _ _ (this k (Nat.le_refl k)) (hV _)
 
 /-- `AttestationsRepeated` keeps what each round keeps (`SettleKeeps.Kept`). -/
 theorem AttestationsRepeated.kept {st A : Stepping} (h : AttestationsRepeated st A) : SettleKeeps.Kept st A :=
-  h.rel SettleKeeps.Kept SettleKeeps.Kept.refl (fun _ _ _ => SettleKeeps.Kept.trans) fun _ _ hs => hs.1
+  h.rel SettleKeeps.Kept SettleKeeps.Kept.refl (fun _ _ _ => SettleKeeps.Kept.trans) (fun _ _ hs => hs.1)
+    (fun x => by unfold verifyUnmerged; split <;> exact SettleKeeps.Kept.refl x)
 
 /-- `AttestationsRepeated` keeps the tasks' ids, as each round does. -/
 theorem AttestationsRepeated.ids {st A : Stepping} (h : AttestationsRepeated st A) :
     A.s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
   h.rel (fun a b => b.s.tasks.map (·.id) = a.s.tasks.map (·.id)) (fun _ => rfl)
-    (fun _ _ _ h1 h2 => h2.trans h1) fun _ _ hs => hs.2.1
+    (fun _ _ _ h1 h2 => h2.trans h1) (fun _ _ hs => hs.2.1)
+    (fun _ => by rw [SettleRepeat.verifyUnmerged_tasks])
 
-/-- Where every round from `st` leaves `st`, `AttestationsRepeated` names `st`: the chain has no round. -/
+/-- If no round changes the input, only final verification can act. -/
 theorem AttestationsRepeated.still {st A : Stepping} (h : AttestationsRepeated st A)
-    (hs : ∀ y, RoundSettled st y → y = st) : A = st := by
+    (hs : ∀ y, RoundSettled st y → y = st) : A = verifyUnmerged st := by
   obtain ⟨k, X, -, h0, hk, hst, -⟩ := h
   cases k with
-  | zero => rw [← hk, h0]
+  | zero => rw [hk, h0]
   | succ k =>
     exfalso
     obtain ⟨h1, hne⟩ := hst 0 (Nat.zero_lt_succ k)
     rw [h0] at h1 hne
     exact hne (hs _ h1)
 
-/-- Where the tree lingers, or the plan does not attest and no task stands signed off, `AttestationsRepeated` names
-its input: the round's sign-off pass moves nothing there (a lingering tree holds every sign-off), and its pass of the
-attestations changes nothing, so the chain has no round. -/
+/-- Where the tree lingers, or the plan does not attest and no task stands signed off,
+the chain of rounds is empty and only final verification can act. -/
 theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st A)
     (hi : st.s.lingers = true ∨
       (st.s.attests = false ∧
         ∀ k < st.s.tasks.length, ¬ SignOffRules.SignedOff st.s (st.s.tasks.getD k default))) :
-    A = st := by
+    A = verifyUnmerged st := by
   refine h.still fun y hy => ?_
   obtain ⟨-, -, P, hS, hP⟩ := hy
   have hP0 : P = st := by
@@ -193,10 +193,11 @@ theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st
   · exact hP.2.1 (Or.inr hl)
   · exact hP.2.1 (Or.inl ha)
 
-/-- `AttestationsRepeated` ends at a stepping its round leaves. -/
-theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st A) : RoundSettled A A := by
-  obtain ⟨-, -, -, -, -, -, h⟩ := h
-  exact h
+/-- The end of the rounds is a fixpoint before final verification. -/
+theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st A) :
+    ∃ x, A = verifyUnmerged x ∧ RoundSettled x x := by
+  obtain ⟨k, X, -, -, he, -, hf⟩ := h
+  exact ⟨X k, he, hf⟩
 
 /-- `settle_moves`' relation fixes its output: two outputs of one input are one. Where the plan does not attest or the
 tree lingers the relation names the input; elsewhere the chain of the pass's steps fixes the output
@@ -247,10 +248,11 @@ theorem AttestationsRepeated.is_the_copy {st A : Stepping} (hN : (st.s.tasks.map
       have h1 := (hstep i (by omega)).1
       rw [ih (by omega)] at h1
       rw [round_eq (SettleFixpoint.rounds_ids i st hN).1 h1, SettleRepeat.rounds_succ']
-  have hAk : A = SettleRepeat.rounds k st := by rw [← hA, hX k (Nat.le_refl k)]
-  have hNA : (A.s.tasks.map (·.id)).Nodup := by rw [hAk]; exact (SettleFixpoint.rounds_ids k st hN).1
+  have hXk := hX k (Nat.le_refl k)
+  have hAk : A = verifyUnmerged (SettleRepeat.rounds k st) := by rw [hA, hXk]
   have hfk : attestRound (SettleRepeat.rounds k st) = SettleRepeat.rounds k st := by
-    rw [← hAk]; exact (round_eq hNA hfix).symm
+    rw [hXk] at hfix
+    exact (round_eq (SettleFixpoint.rounds_ids k st hN).1 hfix).symm
   obtain ⟨k', -, he', hne', hfix'⟩ := SettleFixpoint.settle_repeats st hN
   rw [hAk, he']
   rcases Nat.lt_trichotomy k k' with hlt | heq | hgt

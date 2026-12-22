@@ -554,7 +554,8 @@ theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs s
 /-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
 changes nothing, writes no point, as each pass. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
-  SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx) st h
+  SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx)
+    (fun y hy => by unfold verifyUnmerged; split <;> exact hy) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by

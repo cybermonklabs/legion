@@ -926,7 +926,8 @@ quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx)
-    (fun _ hx => KeepsPast.settleSignOffs hx) x h
+    (fun _ hx => KeepsPast.settleSignOffs hx)
+    (fun y hy => by unfold verifyUnmerged; split <;> exact hy) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by

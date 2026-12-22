@@ -83,7 +83,7 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
-    doneState s t = TaskPassed := by
+    doneState s t = (if noWork s.tasks t then TaskDone else TaskPassed) := by
   simp [doneState, ha, hm]
 
 theorem returnedInput_running (s : State) (id : String) : (returnedInput s id).state = TaskRunning := rfl
@@ -340,6 +340,7 @@ theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nod
       (fun y p t k hy => hy.acceptedMove p t k) x hx hr)
     (fun a x hx hr => SignOffRest.settleSignOffs_signed (PassLine a)
       (fun b ti _ hb hlt hNb _ _ => (hb.moveOn _ _ _ hlt hNb).acceptedMove _ _ _) x hx hr)
+    (fun _ _ _ hr => by unfold verifyUnmerged; split <;> exact hr)
     st st hN (fun _ _ => ⟨rfl, rfl⟩)
 
 /-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation

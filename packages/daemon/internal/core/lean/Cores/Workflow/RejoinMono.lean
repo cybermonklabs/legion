@@ -458,8 +458,10 @@ private theorem attestation_at_mark_rej {a b : State} (h : Rej a b) (e : Attesta
       (taskOf b.tasks e.attester).1.line = (taskOf a.tasks e.attester).1.line ∧
       (taskOf b.tasks e.attester).1.attestationTargets = (taskOf a.tasks e.attester).1.attestationTargets := by
     rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl, rfl⟩
-  exact attestation_head_read_eq e h.attests hfound hv'.1 hv'.2.2.1 hv'.2.1 hv'.2.2.2
-    (h.tasks.taskOf e.task).1 hm
+  have hi : (taskOf b.tasks e.task).1.line = (taskOf a.tasks e.task).1.line := by
+    rcases (h.tasks.taskOf e.task).2 with he | he | he <;> rw [he] <;> rfl
+  exact attestation_head_read_eq e h.attests hfound hv'.1 hv'.2.2.1 hv'.2.2.2
+    (h.tasks.taskOf e.task).1 hi hm
 
 private theorem skip_head_rej {a b : State} (h : Rej a b) (t : Task)
     (hm : ∀ id ∈ implementationInputs a.tasks t,

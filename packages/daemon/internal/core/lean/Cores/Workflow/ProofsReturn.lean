@@ -186,28 +186,39 @@ theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)
   cases taskIndex b id with
   | mk i ok => cases ok <;> rfl
 
-theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
-    (hids : a.map (·.id) = b.map (·.id)) (hn : t.needs = u.needs)
-    (ht : t.attestationTargets = u.attestationTargets)
-    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
-    integrationAttestationTargets a t = integrationAttestationTargets b u := by
-  cases he : u.attestationTargets <;>
-    simp only [integrationAttestationTargets, ht.trans he, he, hn, taskOf_found_of_ids hids, hi]
+def listedAttestationInputs (tasks : List Task) (t : Task) : List String :=
+  (t.attestationTargets.getD []).eraseDups.filter fun id =>
+    let (input, found) := taskOf tasks id
+    id != t.id && found && implements input && !input.endedUnmerged
 
-theorem integrationAttestationTargets_mem {tasks : List Task} {t : Task} {id : String}
-    (h : id ∈ integrationAttestationTargets tasks t) : id ∈ tasks.map (·.id) := by
-  cases ht : t.attestationTargets with
-  | none => simp [integrationAttestationTargets, ht] at h
-  | some explicit =>
-    have hok : (taskOf tasks id).2 = true := by
-      cases hf : (taskOf tasks id).2
-      · simp [integrationAttestationTargets, ht, hf] at h
-      · rfl
-    unfold taskOf at hok
-    rw [taskIndex_eq] at hok
-    cases hi : firstIndex id (tasks.map (·.id)) with
-    | none => simp [hi] at hok
-    | some k => exact firstIndex_mem hi
+theorem listedAttestationInputs_congr {a b : List Task} {t u : Task}
+    (hids : a.map (·.id) = b.map (·.id)) (hid : t.id = u.id)
+    (ht : t.attestationTargets = u.attestationTargets)
+    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1)
+    (he : ∀ id, (taskOf a id).1.endedUnmerged = (taskOf b id).1.endedUnmerged) :
+    listedAttestationInputs a t = listedAttestationInputs b u := by
+  unfold listedAttestationInputs
+  rw [hid, ht]
+  congr 1
+  funext id
+  change (id != u.id && (taskOf a id).2 && implements (taskOf a id).1 &&
+      !(taskOf a id).1.endedUnmerged) =
+    (id != u.id && (taskOf b id).2 && implements (taskOf b id).1 &&
+      !(taskOf b id).1.endedUnmerged)
+  rw [taskOf_found_of_ids hids id, hi id, he id]
+
+theorem listedAttestationInputs_mem {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ listedAttestationInputs tasks t) : id ∈ tasks.map (·.id) := by
+  have hok := (List.mem_filter.mp h).2
+  change (id != t.id && (taskOf tasks id).2 && implements (taskOf tasks id).1 &&
+    !(taskOf tasks id).1.endedUnmerged) = true at hok
+  simp only [Bool.and_eq_true, and_assoc] at hok
+  have hf := hok.2.1
+  unfold taskOf at hf
+  rw [taskIndex_eq] at hf
+  cases hi : firstIndex id (tasks.map (·.id)) with
+  | none => simp [hi] at hf
+  | some k => exact firstIndex_mem hi
 
 theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
     ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by
@@ -225,16 +236,96 @@ theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
       exact hid
   · exact hacc
 
-theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : implements t = false) :
-    ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) := by
+/-- A failed input other than the reporter names an existing task, even when the reporter implements. -/
+theorem failedForeignInput_found {s : State} {t : Task} {place entry : Int64} {id : String}
+    (h : id ∈ failedInputs s t place entry) (hne : id ≠ t.id) :
+    id ∈ s.tasks.map (·.id) := by
+  have hm := failedInputs_mem s t place entry id h
+  unfold attestedInputs at hm
+  split at hm
+  · simp at hm
+  · rcases List.mem_append.mp hm with own | listed
+    · split at own <;> simp_all
+    · exact listedAttestationInputs_mem listed
+
+private def failsInput (s : State) (t : Task) (place entry : Int64) (id : String) : Bool :=
+  let (a, ok) := evidenceOf s.evidence id t.id place
+  ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt
+
+private theorem failedInputs_filter (s : State) (t : Task) (place entry : Int64) :
+    failedInputs s t place entry = (attestedInputs s t place).filter (failsInput s t place entry) := by
+  let p := failsInput s t place entry
+  unfold failedInputs
+  simp only [Id.run_bind, Id.run_pure]
+  rw [CaseRules.forIn_congr _ _
+    (g := fun id acc => pure (ForInStep.yield (acc ++ (Option.guard p id).toList))) ?_,
+    CaseRules.forIn_filterMap]
+  · simp only [List.nil_append, List.filterMap_eq_filter, p]
+  · intro id acc
+    change (if p id then pure (ForInStep.yield (acc ++ [id])) else pure (ForInStep.yield acc)) = _
+    cases h : p id <;> simp [Option.guard, h]
+
+/-- Removing the own failure, when present, leaves only failures of listed inputs. -/
+theorem failedInputs_other {s : State} {t : Task} {place entry : Int64} :
+    let ids := failedInputs s t place entry
+    ∀ id ∈ (if ids.headD "" == t.id then ids.drop 1 else ids), id ≠ t.id := by
+  dsimp only
+  intro id
+  rw [failedInputs_filter]
+  unfold attestedInputs
+  split
+  · simp
+  · rw [List.filter_append]
+    let others := (listedAttestationInputs s.tasks t).filter (failsInput s t place entry)
+    have hn : ∀ id ∈ others, id ≠ t.id := by
+      intro id hi he
+      subst id
+      exact (by simp [listedAttestationInputs] : t.id ∉ listedAttestationInputs s.tasks t)
+        (List.mem_filter.mp hi).1
+    let own := (if lastImplementation t != 0 && place > lastImplementation t then [t.id] else []).filter
+      (failsInput s t place entry)
+    change id ∈ (if (own ++ others).headD "" == t.id then (own ++ others).drop 1 else own ++ others) → id ≠ t.id
+    have hOthers : id ∈ (if others.headD "" == t.id then others.drop 1 else others) → id ≠ t.id := by
+      split <;> intro h
+      · exact hn id (List.mem_of_mem_drop h)
+      · exact hn id h
+    by_cases hOwn : (lastImplementation t != 0 && decide (place > lastImplementation t)) = true
+    · by_cases hFail : failsInput s t place entry t.id = true
+      · simpa [own, hOwn, hFail] using hn id
+      · simpa [own, hOwn, hFail] using hOthers
+    · simpa [own, hOwn] using hOthers
+
+/-- A task that implements nothing has no implementing place: `lastImplementation` answers 0. -/
+theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by
+  have hall : ∀ s ∈ t.line.reverse, s.implements = false := by
+    intro s hs
+    unfold implements at h
+    simpa using List.any_eq_false.mp h s (List.mem_reverse.mp hs)
+  unfold lastImplementation
+  simp only [Id.run_bind]
+  generalize t.line.reverse = l at hall ⊢
+  generalize Int64.ofNat t.line.length = p
+  induction l generalizing p with
+  | nil => rfl
+  | cons s rest ih =>
+    rw [List.forIn_cons]
+    simp only [hall s List.mem_cons_self, Bool.false_eq_true, ↓reduceIte]
+    exact ih (fun x hx => hall x (List.mem_cons_of_mem _ hx)) (p - 1)
+
+private theorem failedInputs_listed {s : State} {t : Task} {place entry : Int64} (himp : implements t = false) :
+    ∀ x ∈ failedInputs s t place entry, x ∈ listedAttestationInputs s.tasks t := by
   intro x hx
   have ha := failedInputs_mem s t place entry x hx
   unfold attestedInputs at ha
-  simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
-  repeat' split at ha
-  all_goals first
-    | exact absurd ha (by simp)
-    | exact integrationAttestationTargets_mem ha
+  simp only [lastImplementation_of_implements himp, bne_self_eq_false, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte, List.nil_append] at ha
+  split at ha
+  · simp at ha
+  · exact ha
+
+theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : implements t = false) :
+    ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) :=
+  fun x hx => listedAttestationInputs_mem (failedInputs_listed himp x hx)
 
 /-! ## What `enter` writes -/
 
@@ -776,37 +867,43 @@ theorem returns_of_shape {st q : Stepping} {ti : Nat} {L : List String} (hi : ti
   intro j hj hL
   rw [qo j fun id hid => by rw [wj j hj]; exact hL id hid, wj j hj]
 
-/-- The two guards `returnAttested` passes on a non-implementing task whose step attests inputs, one
-of which failed. -/
-theorem returnAttested_guards {st : Stepping} {ti : Nat} (ha : st.s.attests = true)
+abbrev failedFor (st : Stepping) (ti : Nat) : List String :=
+  let t := st.s.tasks.getD ti default
+  failedInputs st.s t t.«at» (entryRun st.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry
+
+/-- A nonimplementing attester with a failed input has a step, a nonempty failed list, and no own failure. -/
+theorem returnAttested_guards {st : Stepping} {ti : Nat}
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-      (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry ≠ []) :
-    (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-      (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = false ∧
-    ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-      (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
-      false := by
-  have hl : ((attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) =
-      false := by
-    simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-    exact hin
-  refine ⟨by simp only [ha, himp, hl, Bool.not_true, Bool.or_self, Bool.false_or], ?_⟩
-  simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-  exact hf
+    (hf : failedFor st ti ≠ []) :
+    let t := st.s.tasks.getD ti default
+    (stepAt t t.«at»).2 = true ∧ ((failedFor st ti).length == 0) = false ∧
+      ((failedFor st ti).headD "" == t.id) = false := by
+  let t := st.s.tasks.getD ti default
+  have hok : (stepAt t t.«at»).2 = true := by
+    change attestedInputs st.s t t.«at» ≠ [] at hin
+    unfold attestedInputs at hin
+    rcases h : stepAt t t.«at» with ⟨step, ok⟩
+    cases ok
+    · simp [h] at hin
+    · rfl
+  refine ⟨hok, ?_, ?_⟩
+  · simpa only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] using hf
+  · cases hl : failedFor st ti with
+    | nil => exact (hf hl).elim
+    | cons id ids =>
+      have hd : id ∈ failedFor st ti := by rw [hl]; exact List.mem_cons_self
+      have hh := (List.mem_filter.mp (failedInputs_listed himp id hd)).2
+      have hne : id ≠ t.id := by
+        simp only [listedAttestationInputs, Bool.and_eq_true, bne_iff_ne, and_assoc] at hh
+        exact hh.1
+      simp [hl, hne]
 
 theorem returnShape_keep {st q r : Stepping} {ts : List Task} {L : List String} {id : String} {ti : Nat}
     {T : Task} (hq : ReturnShape st ts L q ∧ q.s.tasks.getD ti default = T) (hL : id ∈ L)
     (hf : id ∈ ts.map (·.id)) (hne : (taskIndex q.s.tasks id).1 ≠ ti)
     (hr : ReturnStep q r (taskIndex q.s.tasks id).1 id) : ReturnShape st ts L r ∧ r.s.tasks.getD ti default = T :=
   ⟨returnShape_step hq.1 hL hf hr, (ReturnStep.keep hr hne).trans hq.2⟩
-
-abbrev failedFor (st : Stepping) (ti : Nat) : List String :=
-  let t := st.s.tasks.getD ti default
-  failedInputs st.s t t.«at» (entryRun st.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry
 
 /-- The failed inputs of the task at `ti` whose failed head the tasks that need them are told: each failed input whose
 work is not on main (`onMain`), as `returnAttested` reads it after the task waits for attestation (main's
@@ -1001,9 +1098,9 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     let first := failedTells (waitAttestation st ti) t (toldFor st ti)
     (returnAttested st ti carried).2 =
       (returnInputTrace first t row carried (failedFor st ti)).2 := by
-  obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
+  obtain ⟨hg, hfe, hown⟩ := returnAttested_guards himp hin hf
   unfold returnAttested returnInputs
-  simp only [Id.run_pure, Id.run_bind, hg, hfe, hv, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run_pure, Id.run_bind, hg, hfe, hown, hv, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
@@ -1026,9 +1123,9 @@ theorem returnAttested_held_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (returnAttested st ti carried).2 =
       holdInputs (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
         (failedFor st ti) := by
-  obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
+  obtain ⟨hg, hfe, hown⟩ := returnAttested_guards himp hin hf
   unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind, hg, hfe, hv, ↓reduceIte]
+  simp only [Id.run_pure, Id.run_bind, hg, hfe, hown, hv, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   unfold failedTells
   rfl
 
@@ -1079,23 +1176,6 @@ private theorem forIn_yield_invariant {α β : Type} (l : List α) (init : β) (
     (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (g a b)) :
     P (Id.run (forIn l init fun a b => pure (ForInStep.yield (g a b)))) :=
   forIn_invariant_mem l init _ P h0 hs
-
-/-- A task that implements nothing has no implementing place: `lastImplementation` answers 0. -/
-theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by
-  have hall : ∀ s ∈ t.line.reverse, s.implements = false := by
-    intro s hs
-    unfold implements at h
-    simpa using List.any_eq_false.mp h s (List.mem_reverse.mp hs)
-  unfold lastImplementation
-  simp only [Id.run_bind]
-  generalize t.line.reverse = l at hall ⊢
-  generalize Int64.ofNat t.line.length = p
-  induction l generalizing p with
-  | nil => rfl
-  | cons s rest ih =>
-    rw [List.forIn_cons]
-    simp only [hall s List.mem_cons_self, Bool.false_eq_true, ↓reduceIte]
-    exact ih (fun x hx => hall x (List.mem_cons_of_mem _ hx)) (p - 1)
 
 /-- `waitAttestation` keeps the line of the task it holds. -/
 theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
@@ -1174,9 +1254,9 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
       ∃ m, q.effects = st.effects ++ m :=
     fun _ h => returns_of_shape hi h.2 h.1
   have hfst : (returnAttested st ti c).1 = true := by
-    obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
+    obtain ⟨hg, hfe, hown⟩ := returnAttested_guards himp hin hf
     unfold returnAttested
-    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+    simp only [Id.run_pure, Id.run_bind, hg, hfe, hown, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   refine ⟨hfst, ?_⟩
   by_cases hv : aTaskVerifies st.s.tasks = true
   · rw [returnAttested_held_trace st ti c ha himp hin hf hv]

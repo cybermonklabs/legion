@@ -1196,7 +1196,7 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReviewReturnSol": [
         "Cores.Workflow.Rows.Fixtures",
-        "Cores.Workflow.Rows.ReturnRule",
+        "Cores.Workflow.Rows.ReturnWhole",
     ],
     "Cores.Workflow.Faults.ReviewReturnWholeSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
@@ -1796,7 +1796,9 @@ MODULES = {
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.ReturnRule": [
+        "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.Rows.StartsExact",
     ],
     "Cores.Workflow.Rows.ReturnWhole": [
         "Cores.Workflow.Rows.EnterExact",

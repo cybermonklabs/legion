@@ -150,7 +150,8 @@ theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMai
 quiet. -/
 theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx)
-    (fun _ hx => KeepsMain.settleSignOffs hx) x h
+    (fun _ hx => KeepsMain.settleSignOffs hx)
+    (fun y hy => by unfold verifyUnmerged; split <;> exact hy) x h
 
 namespace DoneKept
 

@@ -18,8 +18,7 @@ Every proof that a property survives the sign-off pass, the attestation pass or 
   the frame of the settle, `SettleFrame.settled_settle`, reads).
 - `settlePass_of`: a property `finishAttested`, a rejoin, a move of a task that runs and waits for its attestation at a
   step, and the mark of the accepted place keep survives one pass of the attestation settle.
-- `settleAttestations_of`: a property those moves and the sign-off pass's own moves keep survives the settle, every
-  round of it.
+- `settleAttestations_of`: a property the two passes of the round and final verification keep survives the settle.
 - `moveOn_waits_at`: a move leaves its task waiting for its attestation only at the place it stood at.
 -/
 
@@ -155,7 +154,8 @@ theorem settlePass_of (K : Stepping → Prop)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hx (fun _ _ _ _ => hS n), hRej x n _ hK hxl⟩
+    · rename_i hIdle
+      exact ⟨_, rfl, rejoin_step hx (hS n) (Or.inr (idle_rejoin_implements hIdle)), hRej x n _ hK hxl⟩
     split
     · exact ⟨_, rfl, hx.skip, hK⟩
     rename_i hB
@@ -166,7 +166,7 @@ theorem settlePass_of (K : Stepping → Prop)
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.skip, hK⟩
-      | with_reducible exact ⟨rejoin_step hx (fun _ _ _ _ => hS n), hRej x n _ hK hxl⟩
+      | with_reducible exact ⟨rejoin_step hx (hS n) (Or.inl hw), hRej x n _ hK hxl⟩
       | exact ⟨(move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.len _ _,
           hAcc _ _ _ _ (hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw)
             (by rw [hT]; exact hok))⟩
@@ -177,8 +177,7 @@ theorem attestRound_ids (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
   have hS : (settleSignOffs x).s.tasks.map (·.id) = x.s.tasks.map (·.id) := settleSignOffs_ids x hN
   rw [SettleRepeat.attestRound_eq, (settled_pass _ (by rw [hS]; exact hN)).2.2.1, hS]
 
-/-- **The settle of the attestations keeps every property of a stepping that its moves keep**: each round is the
-sign-off pass (`settleSignOffs_signed`), then the pass (`settlePass_of`), and keeps the task ids. -/
+/-- The settle keeps properties preserved by its two passes and by final verification. -/
 theorem settleAttestations_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti c, K st → ti < st.s.tasks.length → K (rejoinAttester st ti c))
@@ -194,6 +193,7 @@ theorem settleAttestations_of (K : Stepping → Prop)
         (moveOn b ti (acceptedReport b.s t) default
           (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
             (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
+    (hVerify : ∀ x, K x → K (verifyUnmerged x))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => (x.s.tasks.map (·.id)).Nodup ∧ K x)
     (fun x hx => by
@@ -202,6 +202,7 @@ theorem settleAttestations_of (K : Stepping → Prop)
       refine ⟨by rw [attestRound_ids x hx.1]; exact hx.1, ?_⟩
       rw [SettleRepeat.attestRound_eq]
       exact settlePass_of K hFin hRej hMove hAcc _ hSN (settleSignOffs_signed K hSign x hx.1 hx.2))
+    (fun x hx => ⟨by simpa only [SettleRepeat.verifyUnmerged_tasks] using hx.1, hVerify x hx.2⟩)
     st ⟨hN, h⟩).2
 
 /-- A move on leaves its task running and waiting for its attestation only at the place it stood at: only where the

@@ -2877,8 +2877,9 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
-        fun _ => SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hW.2 n)⟩
+    · rename_i hIdle
+      exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
+        fun _ => SettleFrame.rejoin_step hxi' (hW.2 n) (Or.inr (SettleFrame.idle_rejoin_implements hIdle))⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
@@ -2904,7 +2905,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       | exact Ok.moveOn hx hmv
       | exact Ok.acceptedMove (Ok.moveOn hx hmv)
       | exact hxi'.skip
-      | exact SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hS n)
+      | exact SettleFrame.rejoin_step hxi' (hS n) (Or.inl hw)
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
       | exact (SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)).acceptedMove
           hxi'.len _ _
@@ -3118,12 +3119,16 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
-    InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
-      (Serves s r ∧
-        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
+    AuxiliaryRoute s r ∨ (InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
+      (Serves s r ∧ (r.role = Architect ∨ NoAuxiliaryReport s r ∧
+        ((taskIndex s.tasks (scopeTask s r)).2 = false ∨
+          ¬ PendingAuxiliaryMerger s r ∧ (Case.task s r).state = TaskPassed))) ∨
       AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
-      Taken s r := by
+      Taken s r) := by
+  by_cases hAux : AuxiliaryRoute s r
+  · exact Or.inl hAux
+  right
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
   have hF : Fresh s r := Int64.not_lt.mp h0
@@ -3139,10 +3144,23 @@ theorem report_cases (s : State) (r : Report) :
   rcases hS with hS | hS | hS
   · exact Or.inr (Or.inl hS)
   · exact Or.inr (Or.inr (Or.inl hS))
-  by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
-  simp only [not_or, Bool.not_eq_false] at hx
-  have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
+  by_cases ha : r.role = Architect
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inl ha⟩)))
+  have hno : NoAuxiliaryReport s r := by
+    cases hx : exactReportRun s.runs r with
+    | none => simp [NoAuxiliaryReport, hx]
+    | some run =>
+      cases hr : run.auxiliaryRead with
+      | none => simp [NoAuxiliaryReport, hx, hr]
+      | some read => exact (hAux ⟨hS, ha, Or.inl ⟨run, read, hx, hr⟩⟩).elim
+  by_cases hf : (taskIndex s.tasks (scopeTask s r)).2 = false
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr ⟨hno, Or.inl hf⟩⟩)))
+  have hfound : (taskIndex s.tasks (scopeTask s r)).2 = true := by simpa using hf
+  have hnoPending : ¬ PendingAuxiliaryMerger s r :=
+    fun hp => hAux ⟨hS, ha, Or.inr ⟨hno, hfound, hp⟩⟩
+  by_cases hp : (Case.task s r).state = TaskPassed
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr ⟨hno, Or.inr ⟨hnoPending, hp⟩⟩⟩)))
+  have hO : OfTask s r := ⟨hS, ha, hfound, hp, hno, hnoPending⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hwd : (Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r := by
@@ -3342,6 +3360,75 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   rcases hw _ (WaitsFrame.getD_mem hi) hs hwt with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | ⟨hid0, hat⟩
   · exact Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inl ⟨ha, hl, t0, ht0, hid0, hs0, Or.inl hw0, by rw [hat]⟩))⟩
   · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
+
+private theorem tellInputHead_applied (st : Stepping) (id source verdict head : String) :
+    (tellInputHead st id source verdict head).s.applied = st.s.applied := by
+  unfold tellInputHead
+  refine forIn_inv (fun p : Stepping => p.s.applied = st.s.applied) rfl ?_
+  intro _ _ p hp
+  dsimp only
+  repeat' split
+  all_goals exact hp
+
+private theorem returnInput_applied (st : Stepping) (id : String) (place : Int64)
+    (why : FailedInput) (carried : Handoff) :
+    (returnInput st id place why carried).s.applied = st.s.applied := by
+  unfold returnInput
+  simp only [Id.run_bind]
+  refine forIn_inv (fun p : Stepping => p.s.applied = st.s.applied) ?_ ?_
+  · change (enter _ _ true carried "" default).s.applied = st.s.applied
+    refine (enter_append _ _ true carried "" default).1.trans ?_
+    obtain ⟨_, _, _, he, -⟩ := leftFrom_eq st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
+    simp only [he]
+  · intro f _ p hp
+    dsimp only
+    split
+    · split
+      · exact (keeps_setAgentWaitFailure p f.id why).applied.trans hp
+      · exact hp
+    · exact hp
+
+/-- An extra-attestation callback either refuses before spending or records its key once. -/
+theorem completeAuxiliary_applied (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Report) :
+    (∃ status code words, completeAuxiliary st run read r = refuse st status code words) ∨
+      (completeAuxiliary st run read r).1.applied =
+        putApplied st.s.applied { key := r.key, report := r.body } := by
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · right
+    simp only [endAuxiliary, emit_eq, mootOwed_eq, spend]
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  right
+  refine forIn_inv (fun p : Stepping => p.s.applied =
+    putApplied st.s.applied { key := r.key, report := r.body }) ?_ ?_
+  · simp only [endAuxiliary, emit_eq, closeOwed_eq, spend]
+  · intro input _ p hp
+    have told (xs : List Attestation) (verdict : String) :
+        (tellInputHead { p with s.evidence := xs } input.key input.head verdict read.head).s.applied =
+          putApplied st.s.applied { key := r.key, report := r.body } :=
+      (tellInputHead_applied _ _ _ _ _).trans hp
+    dsimp only
+    split
+    · split
+      · split
+        · split
+          · exact (Workflow.waitVerifying_frame _ _).2.1.trans (told _ _)
+          · exact (returnInput_applied _ _ _ _ _).trans (told _ _)
+        · exact told _ _
+      · exact hp
+    · exact hp
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
   rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h

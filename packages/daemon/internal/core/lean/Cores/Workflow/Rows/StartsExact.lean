@@ -93,36 +93,33 @@ theorem starts_enterReady_le (i : String) (st : Stepping) (t : Task) (step : Lin
          omega)
 
 theorem holdsStart_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    {reason : String} (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    {reason : String} :
     ((holdsStart st t mb c ended reason).1 = true ∧
         starts i (holdsStart st t mb c ended reason).2 ≤ starts i st + one t.id i) ∨
       ((holdsStart st t mb c ended reason).1 = false ∧
         starts i (holdsStart st t mb c ended reason).2 = starts i st) := by
-  have hheld : (heldBefore t).2 = false := by
-    unfold heldBefore
-    have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
-    have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
-    simp [hr', hm']
-  have hretro : (retroHoldOf st.s t).2 = false := by
-    unfold retroHoldOf
-    simp [hheld]
   unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-    Bool.false_and]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · exact Or.inl ⟨rfl, starts_awaitChildren_le _ _ _ _ _ _ _⟩
-  · exact Or.inr ⟨rfl, rfl⟩
+  · refine Or.inl ⟨rfl, ?_⟩
+    unfold holdRetro
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite',
+      count_emit, count_mk, count_tellEnded]
+    kinds
+    repeat' split
+    all_goals exact Nat.le_add_right _ _
+  · split
+    · exact Or.inl ⟨rfl, starts_awaitChildren_le _ _ _ _ _ _ _⟩
+    · split <;> exact Or.inr ⟨rfl, rfl⟩
 
-/-- Entering `t` at a step place that is neither its retro nor its merge adds at most one start of `t`
-and none of any other task. -/
+/-- Entering `t` adds at most one start of `t` and none of any other task. -/
 theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
-    (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    (ended : Notice) (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     starts i (enter st t mb c reason ended) ≤ starts i st + one t.id i := by
   have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
     (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
   rw [clearSignOff_tasks, forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_le i (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason) hr hm
+  have hs := holdsStart_le i (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
   rw [show starts i (clearSignOff (forgetRunningAgent st t.id) t) = starts i st from count_enterFirst _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
@@ -166,7 +163,7 @@ theorem starts_enter_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts i (enter st t mb c reason ended) = starts i st + one t.id i := by
-  have hle := starts_enter_le i st t mb c reason ended hk hr hm
+  have hle := starts_enter_le i st t mb c reason ended hk
   by_cases h : t.id = i
   · subst h
     have hlt := enter_starts st t mb c reason ended hk ha hr hm

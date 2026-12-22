@@ -113,7 +113,7 @@ change no more and does not hold its commit (`Settled`); the task stays at its s
 request is held, not refused. Neither the refusal nor the hold advances the task. The refusal records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
-  else if current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧
+  else if current = true ∧ t.skipsMerge = false ∧ implementationCompletion t (standing t) r.verdict = true ∧
       Settled s.pullRequest r then "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
@@ -431,9 +431,9 @@ theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s f
 
 theorem implementsOnSettledPullRequest_iff (s : State) (t : Task) (r : Report) :
     implementsOnSettledPullRequest s t r = true ↔
-      implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r := by
+      t.skipsMerge = false ∧ implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r := by
   unfold implementsOnSettledPullRequest Settled
-  simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne]
+  simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne, and_assoc]
 
 /-- The copy's `attestationOf` refuses with the code doc.go rule 14c and LEGION's rule give. -/
 theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
@@ -450,8 +450,8 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     simp only [Bool.and_eq_true] at h
     exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
   rw [ite_f hb, ite_f hO]
-  by_cases hP : current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧
-      Settled s.pullRequest r
+  by_cases hP : current = true ∧ t.skipsMerge = false ∧
+      implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r
   · have hb2 : (current && implementsOnSettledPullRequest s t r) = true := by
       simp only [Bool.and_eq_true]
       exact ⟨hP.1, (implementsOnSettledPullRequest_iff s t r).mpr hP.2⟩

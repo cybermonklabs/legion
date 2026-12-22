@@ -179,7 +179,8 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -194,9 +195,11 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+  else if implementationCompletion t stands r.verdict then
+    if t.skipsMerge then
+      st := moveOn st ti carried ended worked
+    else if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -205,7 +208,17 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
+      if failedWorklessTestMovesOn s t stands r then
+        st := moveOn st ti carried ended { worked with result := ResultFailed }
+      else
+        st := returnWork st ti r.returnTo carried "" ended worked
+  else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
+      (row.verdict == VerdictPass || row.verdict == VerdictFail) then
+    if row.verdict == VerdictFail && !noWork s.tasks t then
       st := returnWork st ti r.returnTo carried "" ended worked
+    else
+      let outcome := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
+      st := moveOn st ti carried ended outcome
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then

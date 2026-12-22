@@ -98,7 +98,7 @@ def attestedByX : Attestation :=
 def xTask : Task :=
   { (default : Task) with
     id := "x", line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "test-x", attests := true }],
-    «at» := 1, state := TaskDone, needs := ["a"] }
+    «at» := 1, state := TaskDone, needs := ["a"], attestationTargets := some ["a"] }
 
 /-- The read of `head-c` that found `a@head-a`, and `a`'s attestation by `x` added since. -/
 def attestationAdded : State :=

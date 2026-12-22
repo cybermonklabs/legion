@@ -24,10 +24,7 @@ set_option linter.unusedSimpArgs false
 /-! ## A return that adds `f m` where the copy adds `m` -/
 
 /-- The copy's return, adding `f st T m` where the copy adds `m`. -/
-def withAdded (f : Stepping → Task → List Effect → List Effect) : ReturnFn :=
-  fun st ti rt c reason ended worked =>
-    let out := returnWork st ti rt c reason ended worked
-    { out with effects := st.effects ++ f st (st.s.tasks.getD ti default) (out.effects.drop st.effects.length) }
+def withAdded (f : Stepping → Task → List Effect → List Effect) : ReturnFn := withOwnAdded f
 
 /-- `withAdded f` meets `ReturnExactR3` where `f` keeps the count of each task's starts, adds no start that does not
 carry the spec, and keeps the opens. -/
@@ -36,12 +33,16 @@ theorem meets_r3_of (f : Stepping → Task → List Effect → List Effect)
     (hwrong : ∀ st T m sp, m.countP (wrongStart sp) = 0 → (f st T m).countP (wrongStart sp) = 0)
     (hopen : ∀ st T m, OpensRight st.s.issue st.s.owner m → OpensRight st.s.issue st.s.owner (f st T m)) :
     ReturnExactR3 (withAdded f) := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  have h' := returnExact_r3 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only [withAdded]
-  simp only [] at h' ⊢
-  generalize returnWork st ti rt c reason ended worked = out at h' ⊢
-  generalize st.s.tasks.getD ti default = T at h' hN ⊢
+  intro before ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h' := returnExact_r3 return_exact before ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  simp only [withAdded, withOwnAdded]
+  dsimp only at h' ⊢
+  by_cases hHeld : (returnAttested before ti c).1 = true
+  · simpa only [hHeld, ↓reduceIte] using h'
+  simp only [hHeld, ↓reduceIte] at h' ⊢
+  let st := (returnAttested before ti c).2
+  generalize returnWork before ti rt c reason ended worked = out at h' ⊢
+  generalize st.s.tasks.getD ti default = T at h' ⊢
   obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
   have hdrop : out.effects.drop st.effects.length = m := by rw [← hm, List.drop_left]
   rw [hdrop] at ho

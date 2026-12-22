@@ -84,23 +84,39 @@ theorem settle_keeps_of (K : Stepping → Prop)
         (moveOn b ti (acceptedReport b.s t) default
           (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
             (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
+    (hVerify : ∀ x, K x → K (verifyUnmerged x))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) :=
-  SignOffRest.settleAttestations_of K hFin hRej hMove hAcc hSign st hN h
+  SignOffRest.settleAttestations_of K hFin hRej hMove hAcc hSign hVerify st hN h
 
-/-- The settle of the attestations keeps every property of a stepping that `finishAttested`, `rejoinAttester`,
-`moveOn` and `acceptedMove` keep at any index: each round's sign-off pass and pass do. -/
+/-- The passes of each round and final verification preserve the property through the settle. -/
 theorem settle_preserves (K : Stepping → Prop) (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti c, K st → K (rejoinAttester st ti c))
     (hMove : ∀ st ti c n w, K st → K (moveOn st ti c n w))
     (hAcc : ∀ st p t n, K st → K (acceptedMove p t n st))
+    (hVerify : ∀ x, K x → K (verifyUnmerged x))
     (st : Stepping) (h : K st) : K (settleAttestations st) :=
-  SettleRepeat.settle_inv_of K (pass_preserves K hFin hRej hMove hAcc) (signOffs_preserves K hMove hAcc) st h
+  SettleRepeat.settle_inv_of K (pass_preserves K hFin hRej hMove hAcc)
+    (signOffs_preserves K hMove hAcc) hVerify st h
 
 /-- The distinct task ids of a state that keeps the invariant (`Rows.Contract`). -/
 theorem invAt_nodup {P : List (String × Int64)} {s : State} (h : Progress.InvAt P s) :
     (s.tasks.map (·.id)).Nodup := by
   obtain ⟨⟨⟨hN, -⟩, -⟩, -⟩ := h
   exact hN
+
+private theorem grows_verifyUnmerged (st : Stepping) : ProgressEntry.Grows st (verifyUnmerged st) := by
+  unfold verifyUnmerged
+  split
+  · exact (show ProgressEntry.Grows st { st with s.ownState := Verifying } from ProgressEntry.Grows.refl st).trans
+      (ProgressEntry.grows_emit _ _)
+  · exact ProgressEntry.Grows.refl st
+
+private theorem verifyUnmerged_keeps {P : List (String × Int64)} {st : Stepping}
+    (h : ProgressEntry.Keeps P st) : ProgressEntry.Keeps P (verifyUnmerged st) := by
+  unfold verifyUnmerged
+  split
+  · exact ProgressEntry.emit_keeps (st := { st with s.ownState := Verifying }) h _
+  · exact h
 
 /-- **The settle of the attestations keeps the invariant within a fact**, from what `finishAttested`,
 `rejoinAttester` and `moveOn` keep of it and of the effects (`ProgressEntry.Keeps`, `ProgressEntry.Grows`): `hMove` of
@@ -126,9 +142,10 @@ theorem settleAttestations_keeps_of {P : List (String × Int64)}
   rcases h with hb | hi
   · exact Or.inl (settle_preserves ProgressEntry.Bad (fun x hx => hx.grows (hFinG x))
       (fun x ti c hx => hx.grows (hRejG x ti c)) (fun x ti c n w hx => hx.grows (hMoveG x ti c n w))
-      (fun x p t n hx => hx.grows (grows_acceptedMove p t n x)) st hb)
+      (fun x p t n hx => hx.grows (grows_acceptedMove p t n x))
+      (fun x hx => hx.grows (grows_verifyUnmerged x)) st hb)
   · refine settle_keeps_of (ProgressEntry.Keeps P) hFin hRej hMove (fun _ p t n h => acceptedMove_keeps h p t n)
-      (fun b ti t hb hlt hNb hcur hs => ?_) st (invAt_nodup hi) (Or.inr hi)
+      (fun b ti t hb hlt hNb hcur hs => ?_) (fun _ hx => verifyUnmerged_keeps hx) st (invAt_nodup hi) (Or.inr hi)
     have hok : (stepAt t t.«at»).2 = true ∧ t.state = TaskRunning := by
       unfold signedOff at hs
       generalize stepAt t t.«at» = q at hs ⊢
@@ -145,7 +162,8 @@ theorem settleAttestations_grows_of (hFinG : ∀ st, ProgressEntry.Grows st (fin
     ProgressEntry.Grows st (settleAttestations st) :=
   settle_preserves (ProgressEntry.Grows st) (fun x hx => hx.trans (hFinG x))
     (fun x ti c hx => hx.trans (hRejG x ti c))
-    (fun x ti c n w hx => hx.trans (hMoveG x ti c n w)) (fun x p t n hx => hx.trans (grows_acceptedMove p t n x)) st
+    (fun x ti c n w hx => hx.trans (hMoveG x ti c n w)) (fun x p t n hx => hx.trans (grows_acceptedMove p t n x))
+    (fun x hx => hx.trans (grows_verifyUnmerged x)) st
     (ProgressEntry.Grows.refl st)
 
 /-- **The settle of the attestations keeps the invariant within a fact.** -/

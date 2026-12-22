@@ -32,76 +32,64 @@ def view (u : Task) : JoinView :=
 /-- With the attester's plan unchanged, clearing marks can add inputs but cannot remove one. -/
 theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)
     (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
-    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (ht : x.attestationTargets = y.attestationTargets)
     (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      (taskOf a.tasks id).1.line = (taskOf b.tasks id).1.line ∧
       ((taskOf b.tasks id).1.endedUnmerged = true → (taskOf a.tasks id).1.endedUnmerged = true)) :
     ∀ id ∈ attestedInputs a x p, id ∈ attestedInputs b y p := by
   have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
   have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
   unfold attestedInputs
-  simp only [hatt, hstep, hlast, hid, hn, ht]
+  simp only [hatt, hstep, hlast, hid, ht]
   split
   · intro id h; exact h
-  · intro id h
-    rcases List.mem_append.1 h with h | h
-    · exact List.mem_append_left _ h
-    · apply List.mem_append_right
-      obtain ⟨hm, hp⟩ := List.mem_filter.1 h
-      obtain ⟨hf, hmark⟩ := hlookup id
-      have hup : (taskOf b.tasks id).1.endedUnmerged = false := by
-        apply Bool.not_eq_true _ |>.mp
-        intro hb
-        have ha := hmark hb
-        simp [ha] at hp
-      exact List.mem_filter.2 ⟨hm, by
-        change (id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
-          !(taskOf b.tasks id).1.endedUnmerged) = true
-        have hp' : (id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
-            !(taskOf a.tasks id).1.endedUnmerged) = true := hp
-        simp only [← hf, hup, Bool.not_false, Bool.and_true]
-        simp only [Bool.and_eq_true] at hp' ⊢
-        exact hp'.1⟩
+  · intro id
+    simp only [List.mem_append, List.mem_filter]
+    rintro (hm | ⟨hm, hp⟩)
+    · exact Or.inl hm
+    obtain ⟨hf, hline, hmark⟩ := hlookup id
+    refine Or.inr ⟨hm, ?_⟩
+    cases hb : (taskOf b.tasks id).1.endedUnmerged
+    · simpa only [implements, ← hf, ← hline, hb, Bool.not_false, Bool.and_true] using
+        (show (id != y.id && (taskOf a.tasks id).2 && implements (taskOf a.tasks id).1) = true by
+          simp only [Bool.and_eq_true] at hp ⊢
+          exact hp.1)
+    · simp [hmark hb] at hp
 
-/-- Exact resolved inputs when every lookup keeps both its found bit and carried mark. -/
+/-- Exact resolved inputs when the lookups keep their implementing lines and carried marks. -/
 theorem attestedInputs_read_eq {a b : State} {x y : Task} (p : Int64)
     (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
-    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (ht : x.attestationTargets = y.attestationTargets)
     (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      (taskOf a.tasks id).1.line = (taskOf b.tasks id).1.line ∧
       (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
     attestedInputs a x p = attestedInputs b y p := by
   have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
   have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
-  have hp : (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+  have hp : (fun id => id != y.id && (taskOf a.tasks id).2 && implements (taskOf a.tasks id).1 &&
       !(taskOf a.tasks id).1.endedUnmerged) =
-      (fun id => id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+      (fun id => id != y.id && (taskOf b.tasks id).2 && implements (taskOf b.tasks id).1 &&
       !(taskOf b.tasks id).1.endedUnmerged) := by
     funext id
-    rw [(hlookup id).1, (hlookup id).2]
+    simp only [implements, (hlookup id).1, (hlookup id).2.1, (hlookup id).2.2]
   unfold attestedInputs
-  simp only [hatt, hstep, hlast, hid, hn, ht]
-  change (if _ then [] else _ ++ List.filter _ _) = (if _ then [] else _ ++ List.filter _ _)
-  rw [show (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
-      !(taskOf a.tasks id).1.endedUnmerged) = _ from hp]
+  simp only [hatt, hstep, hlast, hid, ht, hp]
 
-/-- To decide whether one input is named, only that input's found bit and carried mark are read. -/
+/-- Membership reads the input's own found bit, implementing line and carried mark. -/
 theorem attestedInputs_mem_eq {a b : State} {x y : Task} (p : Int64) (id : String)
     (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
-    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (ht : x.attestationTargets = y.attestationTargets)
     (hf : (taskOf a.tasks id).2 = (taskOf b.tasks id).2)
+    (hi : (taskOf a.tasks id).1.line = (taskOf b.tasks id).1.line)
     (hm : (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
     id ∈ attestedInputs a x p ↔ id ∈ attestedInputs b y p := by
   have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
   have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
   unfold attestedInputs
-  simp only [hatt, hstep, hlast, hid, hn, ht]
+  simp only [hatt, hstep, hlast, hid, ht]
   split
   · rfl
-  · simp only [List.mem_append, List.mem_filter]
-    change (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
-      !(taskOf a.tasks id).1.endedUnmerged) = true)) ↔
-      (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
-        !(taskOf b.tasks id).1.endedUnmerged) = true))
-    rw [hf, hm]
+  · simp only [List.mem_filter, List.mem_append, implements, hf, hi, hm]
 
 /-- Both current-plan tests on one record need that attester's plan and that input's carried mark. -/
 theorem attestation_head_read_eq {a b : State} (e : Attestation)
@@ -109,18 +97,18 @@ theorem attestation_head_read_eq {a b : State} (e : Attestation)
     (found : (taskOf a.tasks e.attester).2 = (taskOf b.tasks e.attester).2)
     (id : (taskOf a.tasks e.attester).1.id = (taskOf b.tasks e.attester).1.id)
     (line : (taskOf a.tasks e.attester).1.line = (taskOf b.tasks e.attester).1.line)
-    (needs : (taskOf a.tasks e.attester).1.needs = (taskOf b.tasks e.attester).1.needs)
     (targets : (taskOf a.tasks e.attester).1.attestationTargets = (taskOf b.tasks e.attester).1.attestationTargets)
     (hf : (taskOf a.tasks e.task).2 = (taskOf b.tasks e.task).2)
+    (hi : (taskOf a.tasks e.task).1.line = (taskOf b.tasks e.task).1.line)
     (hm : (taskOf a.tasks e.task).1.endedUnmerged = (taskOf b.tasks e.task).1.endedUnmerged) :
     attestationDeclared a e = attestationDeclared b e ∧ attestationNamed a.tasks e = attestationNamed b.tasks e := by
   have hs : isStepPlace (taskOf a.tasks e.attester).1 e.position =
       isStepPlace (taskOf b.tasks e.attester).1 e.position := by unfold isStepPlace stepAt; rw [line]
-  have hd := attestedInputs_mem_eq e.position e.task ha id line needs targets hf hm
+  have hd := attestedInputs_mem_eq e.position e.task ha id line targets hf hi hm
   have hn := attestedInputs_mem_eq
     (a := { (default : State) with tasks := a.tasks, attests := true })
     (b := { (default : State) with tasks := b.tasks, attests := true })
-    e.position e.task rfl id line needs targets hf hm
+    e.position e.task rfl id line targets hf hi hm
   rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
   rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
   simp only [h₁, h₂] at found hs hd hn
@@ -296,6 +284,10 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
+  if retriesListedInput settled t step.role then
+    if (completionInputs settled t t.«at»).2 then
+      return .yield (rejoinAttester st ti)
+    return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
@@ -387,6 +379,7 @@ def RejoinsWaiting (s : State) (t : Task) : Prop :=
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
+    retriesListedInput s t (stepAt t t.«at»).1.role = false ∧
     ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
     ReviewLets s t
 
@@ -400,6 +393,11 @@ def RejoinsUnjoined (s : State) (t : Task) : Prop :=
   implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
     (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (latestRunAt s.runs t.id (firstAttesting t)).2 = false
 
+/-- A failed listed input rejoins the implementing task at this step once its completion inputs are ready. -/
+def RejoinsListed (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧
+    retriesListedInput s t (stepAt t t.«at»).1.role = true ∧ (completionInputs s t t.«at»).2 = true
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
@@ -410,28 +408,33 @@ instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold Wait
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsListed s t) := by unfold RejoinsListed; infer_instance
 
-/-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
-idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
-waiting before its first join at a step whose work does not stand (`RejoinsUnjoined`). -/
-def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t
+/-- The settle's three ordinary rejoin cases and the listed-input retry. -/
+def Rejoins (s : State) (t : Task) : Prop :=
+  RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t
 
 instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
 
 theorem Rejoins.idle {s : State} {t : Task} (h : RejoinsIdle s t) : Rejoins s t := Or.inl h
 theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoins s t := Or.inr (Or.inl h)
-theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr h)
+theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inl h))
+theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inr h))
 
-/-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked, and its carried mark ended (`endedUnmerged`): the rejoin is its own work again. -/
+/-- An implementing task retries its current place; an attester-only task rejoins at its first attesting place. -/
+def rejoinPlace (t : Task) : Int64 := if implements t then t.«at» else firstAttesting t
+
+/-- The rejoin enters its destination, counts a pass and join attempt, and ends its carried mark. -/
 def Rejoined (t : Task) : Task :=
-  { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
+  { t with «at» := rejoinPlace t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
            joinAttempt := t.joinAttempt + 1, endedUnmerged := false }
 
-/-- The join asked for `t` at its first attesting place, its attempt raised. -/
+/-- The join asked for `t` at its rejoin place, with its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=
   ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = t.joinAttempt + 1 ∧
-    f.join.place = firstAttesting t
+    f.join.place = rejoinPlace t
 
 /-- `t`'s step ended, passed, carrying its row's claim and record. -/
 def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=

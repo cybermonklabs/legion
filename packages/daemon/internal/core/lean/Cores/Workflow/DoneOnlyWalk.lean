@@ -1199,7 +1199,8 @@ changes nothing, makes a task done only through the gate, as each pass does. -/
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx)
-    (fun _ hx => KeepsDone.settleSignOffs hx) x h
+    (fun _ hx => KeepsDone.settleSignOffs hx)
+    (fun y hy => by unfold verifyUnmerged; split <;> exact hy) x h
 
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by

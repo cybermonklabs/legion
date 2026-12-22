@@ -873,9 +873,59 @@ theorem accOut_refuseSpent {X : Stepping} {r : Report} {code w : String} (h : Ac
     AccOut s (refuseSpent X r code w) :=
   accOut_refuse (AccIn.spend h)
 
+/-- An auxiliary return can reopen ordinary work, but cannot attach an acceptance to a start. -/
+private theorem AccIn.returnInput {p : Stepping} {id : String} {place : Int64}
+    {why : FailedInput} {carried : Handoff} (h : AccIn s p) :
+    AccIn s (returnInput p id place why carried) := by
+  unfold Workflow.returnInput
+  dsimp only
+  exact AccIn.markAgentWait (acc_oweFailedFrom (AccIn.enter (acc_mk (AccIn.leftFrom h))))
+
+private theorem AccIn.endAuxiliary {p : Stepping} {ending : StepRecord} (h : AccIn s p) :
+    AccIn s (endAuxiliary p ending) := AccIn.emit (acc_mk h) rfl
+
+private theorem accOut_completeAuxiliary {p : Stepping} {run : Run} {read : AuxiliaryRead} {r : Report}
+    (h : AccIn s p) : AccOut s (completeAuxiliary p run read r) := by
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact accOut_refuse h
+  split
+  · exact accOut_refuse h
+  split
+  · exact accOut_refuse h
+  split
+  · exact accOut_refuse h
+  split
+  · exact accOut_of (AccIn.endAuxiliary (AccIn.mootOwed (AccIn.spend h)))
+  split
+  · exact accOut_refuse h
+  split
+  · exact accOut_refuse h
+  apply accOut_of
+  apply forIn_inv (AccIn s) (AccIn.endAuxiliary (AccIn.closeOwed (AccIn.spend h)))
+  intro input _ p hp
+  have he (evidence : List Attestation) : AccIn s { p with s.evidence := evidence } := hp
+  dsimp only
+  split
+  · split
+    · have ht := AccIn.tellInputHead (he _)
+      split
+      · split
+        · exact AccIn.waitVerifying ht
+        · exact AccIn.returnInput ht
+      · exact ht
+    · exact he _
+  · exact he _
+
 theorem accOut_report (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (report s t r) := by
   have ha : AccIn s { s, effects := [], «at» := t } := acc_nil
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he]
+      exact accOut_completeAuxiliary ha
+    · rw [he]
+      exact accOut_refuse ha
   · rw [report_invalidReturnTo h]
     exact accOut_refuse ha
   · rw [report_noRun h]

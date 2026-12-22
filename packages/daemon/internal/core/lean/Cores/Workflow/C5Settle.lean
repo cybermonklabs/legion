@@ -547,7 +547,11 @@ theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a
 run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
-    (fun _ hx => AddsOwes.settleSignOffs hx) x h
+    (fun _ hx => AddsOwes.settleSignOffs hx) (fun y hy => by
+      unfold verifyUnmerged
+      split
+      · exact AddsOwes.emit (by not_run_end) (hy.mk rfl rfl)
+      · exact hy) x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by

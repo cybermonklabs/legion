@@ -23,8 +23,8 @@ a later version makes the plan's sink (`corerun/workflowcore/line.go` `verifiesO
 
 The join's carried-need case is the copy's own `joinInputs` (`Attest.lean`, `joinIds`): a need carried from an ended
 change joins only as what of it merged, until a return sends it back to its own work, which ends its mark
-(`returnInput_unmarks`, `returned_pass_read`). `in_change_join` states that every join with no carried need is the
-unfiltered join (`joinInputsUnfiltered`), so the in-change statements that read it are unchanged.
+(`returnInput_unmarks`, `returned_pass_read`). Without carried marks, `in_change_join` reads each
+candidate except a passed task without work, whether or not that task reported a head.
 -/
 
 namespace Workflow
@@ -703,20 +703,18 @@ theorem taskOf_cases (tasks : List Task) (id : String) :
     | none => exact Or.inr rfl
     | some x => exact Or.inl (List.mem_of_getElem? h)
 
-/-- **The in-change join is unchanged**: where no task is a carried need marked unmerged, the join reads every need and
-implementation input at its passed head, as the unfiltered join does. -/
+/-- Go's `joinIds` (`attest.go:471–485`) skips passed no-work inputs even where no carried mark is set. -/
 theorem in_change_join (tasks : List Task) (t : Task) (h : ∀ u ∈ tasks, u.endedUnmerged = false) :
-    joinInputs tasks t = joinInputsUnfiltered tasks t := by
+    joinInputs tasks t = joinInputsAt tasks t ((t.needs ++ implementationInputs tasks t).filter fun id =>
+      let (u, found) := taskOf tasks id
+      !found || !(stepsPassed u && noWork tasks u)) := by
   have hf : ∀ id, (taskOf tasks id).1.endedUnmerged = false := fun id => by
     rcases taskOf_cases tasks id with hm | hm
     · exact h _ hm
     · rw [hm]; rfl
-  have hids : joinIds tasks t = t.needs ++ implementationInputs tasks t := by
-    unfold joinIds
-    refine List.filter_eq_self.mpr fun id _ => ?_
-    simp [carriedUnmerged, hf id]
-  unfold joinInputs joinInputsUnfiltered
-  rw [hids]
+  unfold joinInputs joinIds
+  congr 1
+  exact List.filter_congr fun id _ => by simp [joinsAsNothing, carriedUnmerged, hf id]
 
 /-- The carry keeps whether a task's steps passed: the task the verifying stood over is done. -/
 theorem stepsPassed_carry (t : Task) (e : Bool) :
@@ -833,12 +831,13 @@ theorem rejoinAttester_unmarks (x : Stepping) (n : Nat) (hn : n < x.s.tasks.leng
   rw [(SettleAttest.rejoin_exact x n hn hi hok hv).1]
   rfl
 
-/-- A join reads a task whose carried mark is unset as the unfiltered join reads it. -/
+/-- An existing unmarked candidate joins unless it passed without work. -/
 theorem joinIds_unmarked (tasks : List Task) (t : Task) (id : String)
-    (hm : (taskOf tasks id).1.endedUnmerged = false) :
-    id ∈ joinIds tasks t ↔ id ∈ t.needs ++ implementationInputs tasks t := by
+    (hf : (taskOf tasks id).2 = true) (hm : (taskOf tasks id).1.endedUnmerged = false) :
+    id ∈ joinIds tasks t ↔ id ∈ t.needs ++ implementationInputs tasks t ∧
+      ¬ (stepsPassed (taskOf tasks id).1 = true ∧ noWork tasks (taskOf tasks id).1 = true) := by
   unfold joinIds
-  simp [List.mem_filter, carriedUnmerged, hm]
+  simp [List.mem_filter, joinsAsNothing, carriedUnmerged, hm, hf, Bool.and_eq_true]
 
 /-- An attesting step reads a task whose carried mark is unset as the unfiltered attested inputs read it. -/
 theorem attested_unmarked (s : State) (X : Task) (p : Int64) (id : String)
@@ -867,10 +866,8 @@ def passedAgain (ret : Stepping → String → Int64 → FailedInput → Handoff
       { (ret st id place why carried).s.tasks.getD (taskIndex st.s.tasks id).1 default with
         state := TaskPassed, passedHead := h } }
 
-/-- **A task returned to its own work and passed again at a new head is read as any task**: the task `returnInput`
-returns, then passed at `h`, is found at `h`, its steps passed and no carried need of any join; a join reads it where the
-unfiltered join reads it (`joinInputs` then takes it at `h`), and an attesting step where the unfiltered attested inputs
-read it. -/
+/-- A returned task passes at `h` and loses its carried mark. A join skips it only if it has
+no work, even if `h` is nonempty. The attestation reader still ignores the cleared mark. -/
 theorem returned_pass_read (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (h : String) (hf : (taskIndex st.s.tasks id).2 = true)
     (ha : (stepAt (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).1.phase ≠ Accepting)
@@ -881,7 +878,9 @@ theorem returned_pass_read (st : Stepping) (id : String) (place : Int64) (why : 
       stepsPassed (taskOf (passedAgain returnInput st id place why carried h).tasks id).1 = true ∧
       carriedUnmerged (taskOf (passedAgain returnInput st id place why carried h).tasks id).1 = false ∧
       (∀ x : Task, id ∈ joinIds (passedAgain returnInput st id place why carried h).tasks x ↔
-        id ∈ x.needs ++ implementationInputs (passedAgain returnInput st id place why carried h).tasks x) ∧
+        id ∈ x.needs ++ implementationInputs (passedAgain returnInput st id place why carried h).tasks x ∧
+          noWork (passedAgain returnInput st id place why carried h).tasks
+            (taskOf (passedAgain returnInput st id place why carried h).tasks id).1 = false) ∧
       ∀ (X : Task) (p : Int64), id ∈ attestedInputs (passedAgain returnInput st id place why carried h) X p ↔
         id ∈ attestedInputsUnfiltered (passedAgain returnInput st id place why carried h) X p := by
   have hmark := returnInput_unmarks st id place why carried hf ha hr hm
@@ -922,7 +921,14 @@ theorem returned_pass_read (st : Stepping) (id : String) (place : Int64) (why : 
     exact hmark
   refine ⟨by rw [hT], by rw [hT], by rw [hT] <;> simp [stepsPassed],
     by unfold carriedUnmerged; rw [hTm, Bool.false_and],
-    fun x => joinIds_unmarked _ x id hTm, fun X p => attested_unmarked _ X p id hTm⟩
+    ?_, fun X p => attested_unmarked _ X p id hTm⟩
+  intro x
+  have hFound : (taskOf (passedAgain returnInput st id place why carried h).tasks id).2 = true := by rw [hT]
+  have hPassed : stepsPassed (taskOf (passedAgain returnInput st id place why carried h).tasks id).1 = true := by
+    rw [hT]
+    simp [stepsPassed]
+  rw [joinIds_unmarked _ x id hFound hTm]
+  simp [hPassed]
 
 /-! ## The probe's case -/
 
