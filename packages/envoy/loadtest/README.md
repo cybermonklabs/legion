@@ -5306,3 +5306,14 @@ leaves half:
   route-mix file and `routes.go` stay its GET generator.
 - `run-series.sh` passes no `-replay-*` flag: a replay step is one `run-step.sh <name> --replay`
   (The replay, above).
+
+## Access log fields (scratch control)
+
+- `artifact_id`
+- `artifact_version`
+- `as_of`
+- `caller_kind`
+- `db_calls`
+- `db_ms`
+- `db_wait_ms`
+- `dispatch_message_id`
