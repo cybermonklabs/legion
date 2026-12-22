@@ -34,9 +34,10 @@
 // the history tree, refused tool starts, stopped turns, child closure, input
 // survival, and one checkpoint per rewind request. TestForkReplay maps the P,
 // F and K roles in tests/models/agentsession-fork traces to real sessions,
-// including targeted child-close and child-end-copy traces. Its conversation
-// comparison excludes workspace_set, not inputs; a control checks that
-// dropping an input fails the comparison.
+// including targeted child-close, child-end-copy and refused-start traces.
+// The physical line comparison includes every record on the line. The model
+// comparison leaves out administrative workspace requests; a control checks
+// that dropping an input fails that comparison.
 //
 // # Controls
 //

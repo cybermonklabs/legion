@@ -24,6 +24,13 @@ import (
 
 const forkModel = "agentsessionFork"
 
+const forkReplayCall = "t1s1_replay"
+
+var forkWitnesses = []string{
+	"forkedMidTurn", "rewoundWhileRunning", "rewoundInsideRunningTurn",
+	"rewoundToAbandoned", "inputRefusedDuringRewind", "childClosed",
+}
+
 func TestForkReplay(t *testing.T) {
 	db := openDatabase(t, time.Hour)
 	const traces = 90
@@ -48,6 +55,7 @@ func TestForkReplay(t *testing.T) {
 	}{
 		{"closeChild", "not(childClosedByRewind)", 1000},
 		{"child-end-copied", `not(P::newestCopies.exists(i => P::sources.get(i) == "child_end"))`, 3000},
+		{"start-refusal", `not(P::rewindQueue != Set() and P::callStatus == "planned" and P::leaseLive and P::runEpoch == P::leaseEpoch)`, 3000},
 	} {
 		if !t.Run(witness.name, func(t *testing.T) {
 			search := opts
@@ -66,9 +74,14 @@ func TestForkReplay(t *testing.T) {
 		}
 	}
 	t.Logf("Quint actions replayed: %v", covered)
-	for _, action := range []string{"gwInput", "gwRewind", "gwFork", "refuseInput", "acquire", "startTurn", "reply", "sendRun", "executorRun", "applyCancel", "exit", "appendResult", "endTurn", "startChild", "endChild", "writeRewind", "closeChild", "child-end-copied", "administrativeRequest", "driverCrash", "pause", "cancelled-exit", "projection-control", "gap-refusal"} {
+	for _, action := range []string{"gwInput", "gwRewind", "gwFork", "refuseInput", "acquire", "startTurn", "reply", "sendRun", "executorRun", "applyCancel", "exit", "appendResult", "endTurn", "startChild", "endChild", "writeRewind", "closeChild", "child-end-copied", "administrativeRequest", "driverCrash", "pause", "cancelled-exit", "projection-control", "gap-refusal", "start-refusal"} {
 		if covered[action] == 0 {
 			t.Errorf("no replayed trace reached %s", action)
+		}
+	}
+	for _, name := range forkWitnesses {
+		if covered["witness:"+name] == 0 {
+			t.Errorf("no final replay state reached witness %s", name)
 		}
 	}
 }
@@ -119,6 +132,7 @@ type forkReplay struct {
 	turn               int
 	turnStart          int64
 	activeStillPending []int64
+	closes             []replayClose
 }
 
 func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covered map[string]int) {
@@ -164,6 +178,14 @@ func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covere
 		if err := r.compare(next, administrative); err != nil {
 			t.Fatalf("state %d %s: %v", step.Index, step.Action, err)
 		}
+		if next.probesStart() {
+			start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: forkReplayCall, ExecutorID: "sim-executor"})
+			epoch := next.n("runEpoch") + 1
+			if _, err := r.db.log.Write(r.ctx, r.sid, epoch, start); !errors.Is(err, sessionlog.ErrCancelled) {
+				t.Fatalf("NoStartAfterRewind: state %d %s accepted or wrongly refused %s at epoch %d: %v", step.Index, step.Action, forkReplayCall, epoch, err)
+			}
+			covered["start-refusal"]++
+		}
 		if i > 0 {
 			if action != "closeChild" || (!prev.b("childClosed") && next.b("childClosed")) {
 				covered[action]++
@@ -185,6 +207,16 @@ func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covere
 		}
 		prev = next
 	}
+	for _, name := range forkWitnesses {
+		if prev.b(name) {
+			covered["witness:"+name]++
+		}
+	}
+}
+
+func (s forkState) probesStart() bool {
+	return len(set(s.value("rewindQueue"))) != 0 && s.text("callStatus") == "planned" &&
+		s.b("leaseLive") && s.n("runEpoch") == s.n("leaseEpoch")
 }
 
 func (r *forkReplay) write(sid uuid.UUID, epoch int64, ev event.Event) int64 {
@@ -213,7 +245,7 @@ func (r *forkReplay) step(action string, prev, next forkState) error {
 	de := func(kind event.Kind, b any) event.Event { return mustEvent(r.t, kind, event.AuthorDriver, b) }
 	ge := func(kind event.Kind, b any) event.Event { return mustEvent(r.t, kind, event.AuthorGateway, b) }
 	write := func(kind event.Kind, b any) int64 { return r.write(r.sid, epoch, de(kind, b)) }
-	const call = "t1s1_replay"
+	const call = forkReplayCall
 	switch action {
 	case "acquire":
 		got, err := r.db.log.Acquire(r.ctx, r.sid, next.text("holder"))
@@ -333,12 +365,40 @@ func (r *forkReplay) step(action string, prev, next forkState) error {
 		}
 	case "closeChild":
 		if !prev.b("childClosed") && next.b("childClosed") {
-			return r.drive(prev, event.KindCloseRequested, 0)
+			return r.closeChild(prev)
 		}
 	default:
 		return fmt.Errorf("unknown model action %q", action)
 	}
 	return nil
+}
+
+type replayClose struct {
+	event event.Event
+	actor event.Actor
+	opts  sessionlog.AppendOpts
+}
+
+func (r *forkReplay) closeChild(prev forkState) error {
+	cp, err := r.db.log.NewestRewind(r.ctx, r.sid)
+	if err != nil {
+		return err
+	}
+	if cp != nil && slices.Contains(cp.ClosedChildren, r.child) {
+		return r.drive(prev, event.KindCloseRequested, 0)
+	}
+	// The model can delay an older close past a newer cut. Resume only reads
+	// the latest checkpoint, so deliver the request captured from the first.
+	if len(r.closes) == 0 {
+		return errors.New("RewindStopsChildren: model close has no captured request")
+	}
+	close := r.closes[0]
+	r.closes = r.closes[1:]
+	_, dup, err := r.db.log.AppendInput(r.ctx, r.child, close.actor, close.event, close.opts)
+	if err == nil && dup {
+		return errors.New("RewindStopsChildren: captured first close was already present")
+	}
+	return err
 }
 
 // One real driver step borrows the already acquired model lease. Stop its other
@@ -349,6 +409,9 @@ type forkReplayLog struct {
 	epoch, unseen int64
 	want          event.Kind
 	result        chan error
+	delivery      string
+	awaitClose    bool
+	deferred      []replayClose
 }
 
 var errReplayBoundary = errors.New("sim: next effect belongs to a later model step")
@@ -371,25 +434,61 @@ func (l *forkReplayLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, e
 	}
 	l.want = ""
 	seq, err := l.Log.Write(ctx, sid, epoch, evs...)
+	if err == nil && isRewind(evs[0]) {
+		cp, decodeErr := event.Decode[event.Checkpoint](evs[0].Body)
+		if decodeErr != nil {
+			err = decodeErr
+		} else if len(cp.Rewind.ClosedChildren) != 0 {
+			l.delivery = sessionlog.RewindCloseDeliveryID(l.parent, cp.Rewind.RequestSeq)
+			l.awaitClose = true
+			return seq, nil
+		}
+	}
 	l.result <- err
 	return seq, err
 }
 func (l *forkReplayLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, ev event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
-	if sid != l.child || ev.Kind != event.KindCloseRequested {
+	if ev.Kind != event.KindCloseRequested {
 		return 0, false, errReplayBoundary
 	}
+	close, err := event.Decode[event.CloseRequested](ev.Body)
+	if err == nil && (sid != l.child || close.DeliveryID != l.delivery || l.delivery == "") {
+		err = fmt.Errorf("RewindStopsChildren: close %q for %s has no matching committed checkpoint", close.DeliveryID, sid)
+	}
+	if err != nil {
+		select {
+		case l.result <- err:
+		default:
+		}
+		return 0, false, err
+	}
 	if l.want != event.KindCloseRequested {
-		// The model queues the close separately from other source writes.
+		// Leave the close queued until Quint takes its outbox step.
+		l.deferred = append(l.deferred, replayClose{ev, actor, opts})
+		if l.awaitClose {
+			l.awaitClose = false
+			l.result <- nil
+		}
 		return 0, true, nil
 	}
 	l.want = ""
 	seq, dup, err := l.Log.AppendInput(ctx, sid, actor, ev, opts)
+	if err == nil && dup {
+		err = errors.New("RewindStopsChildren: recovered first close was already present")
+	}
 	l.result <- err
 	return seq, dup, err
 }
 
 func (r *forkReplay) drive(prev forkState, want event.Kind, unseen int64) error {
 	l := &forkReplayLog{Log: r.db.log, parent: r.sid, child: r.child, epoch: prev.n("leaseEpoch") + 1, unseen: unseen, want: want, result: make(chan error, 1)}
+	cp, err := r.db.log.NewestRewind(r.ctx, r.sid)
+	if err != nil {
+		return err
+	}
+	if cp != nil && slices.Contains(cp.ClosedChildren, r.child) {
+		l.delivery = sessionlog.RewindCloseDeliveryID(r.sid, cp.RewindRequest)
+	}
 	var before core.State
 	var lastStep core.Event
 	d, err := driver.New(driver.Config{Log: l, Owner: prev.text("holder"), Logger: testLogger(r.t),
@@ -409,12 +508,23 @@ func (r *forkReplay) drive(prev forkState, want event.Kind, unseen int64) error 
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, stepBound)
 	d.Kick(ctx, r.sid)
-	defer func() { cancel(); d.Wait() }()
+	defer func() {
+		cancel()
+		d.Wait()
+		for _, item := range l.deferred {
+			if !slices.ContainsFunc(r.closes, func(old replayClose) bool { return slices.Equal(old.event.Body, item.event.Body) }) {
+				r.closes = append(r.closes, item)
+			}
+		}
+	}()
 	select {
 	case err := <-l.result:
 		return err
 	case <-ctx.Done():
 		d.Wait()
+		if want == event.KindCloseRequested || l.awaitClose {
+			return fmt.Errorf("RewindStopsChildren: driver did not send the committed close for %s: %w", r.child, ctx.Err())
+		}
 		return fmt.Errorf("driver did not write %s: %w; last core step %T at turn %d, phase %v, waiting %v", want, ctx.Err(), lastStep, before.Turn, before.Phase, before.Waiting)
 	}
 }
@@ -427,8 +537,13 @@ func loggedKind(t *testing.T, ev event.Event) string {
 }
 
 func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
-	p := r.logEvents(r.sid)
-	p = slices.DeleteFunc(p, func(ev event.Event) bool { return r.hidden[ev.Seq] })
+	full := r.logEvents(r.sid)
+	p := make([]event.Event, 0, len(full))
+	for _, ev := range full {
+		if !r.hidden[ev.Seq] {
+			p = append(p, ev)
+		}
+	}
 	if int64(len(p)) != next.n("pHead") {
 		return fmt.Errorf("P has %d projected events, model %d", len(p), next.n("pHead"))
 	}
@@ -483,6 +598,13 @@ func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
 			if !slices.Equal(b.Rewind.ClearedInputs, wantCleared) {
 				return fmt.Errorf("P:%d cleared %v, model %v", n, b.Rewind.ClearedInputs, wantCleared)
 			}
+			var wantChildren []uuid.UUID
+			if k := next.n("childParentSeq"); k > 0 && !next.b("childEnded") && !slices.Contains(r.line[to], k) {
+				wantChildren = []uuid.UUID{r.child}
+			}
+			if !slices.Equal(b.Rewind.ClosedChildren, wantChildren) {
+				return fmt.Errorf("RewindStopsChildren: P:%d records children %v, model %v", n, b.Rewind.ClosedChildren, wantChildren)
+			}
 			var copies []int64
 			for _, slot := range next.inputSeqs("newestCopies") {
 				copies = append(copies, p[slot-1].Seq)
@@ -491,9 +613,10 @@ func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
 				return fmt.Errorf("P:%d replacement inputs %v, model %v", n, b.Rewind.Reappended, copies)
 			}
 			line = r.line[to]
-		case "workspace_set": // The model has no conversation content for this event.
 		default:
-			line = append(slices.Clone(line), n)
+			if !administrative(ev.Kind) {
+				line = append(slices.Clone(line), n)
+			}
 		}
 		r.line[n] = line
 	}
@@ -546,6 +669,11 @@ func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
 	if err := r.compareSourceLine(p, next.n("pHead"), skip); err != nil {
 		return err
 	}
+	physical := replayPhysicalTree(r.t, full)
+	at := full[len(full)-1].Seq
+	if got := lineSeqs(r.t, r.simWorld, r.sid, at); !slices.Equal(got, physical[at]) {
+		return fmt.Errorf("LineMatchesTree: P physical line at %d is %v, want %v", at, got, physical[at])
+	}
 	if pt := next.n("forkSeq"); pt > 0 {
 		f := r.logEvents(r.fork)
 		if len(f) != 1 || f[0].Seq != r.pSeq[pt]+1 || loggedKind(r.t, f[0]) != next.logKind("fLog", pt+1) {
@@ -556,11 +684,16 @@ func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
 			return fmt.Errorf("F copied %+v, want P at %d", b.Fork, r.pSeq[pt])
 		}
 		want := slices.DeleteFunc(integers(next.value("forkPrefix")), func(n int64) bool {
-			return next.logKind("pLog", n) == "workspace_set"
+			return administrative(event.Kind(next.logKind("pLog", n)))
 		})
 		if got := r.projectLine(r.fork, f[0].Seq, p, administrative); !slices.Equal(got, want) {
 			return fmt.Errorf("F projected prefix %v, model %v", got, want)
 		}
+		wantPhysical := physical[r.pSeq[pt]]
+		if got := lineSeqs(r.t, r.simWorld, r.fork, f[0].Seq); !slices.Equal(got, wantPhysical) {
+			return fmt.Errorf("LineMatchesTree: F physical prefix %v, want %v", got, wantPhysical)
+		}
+		assertForkWindow(r.t, full, b, wantPhysical)
 	}
 	if parent := next.n("childParentSeq"); parent > 0 {
 		k := r.logEvents(r.child)
@@ -578,6 +711,29 @@ func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
 		}
 	}
 	return nil
+}
+
+// The physical ghost preserves the concrete events the model does not number,
+// including tool decisions and administrative records in an uncovered gap.
+func replayPhysicalTree(t *testing.T, evs []event.Event) map[int64][]int64 {
+	t.Helper()
+	lines := make(map[int64][]int64, len(evs))
+	var line []int64
+	for _, ev := range evs {
+		if isRewind(ev) {
+			b := bodyOf[event.Checkpoint](t, ev)
+			line = slices.Clone(lines[b.Rewind.ToSeq])
+			for n := b.CoversToSeq + 1; n < ev.Seq; n++ {
+				if evs[n-1].Kind != event.KindCheckpoint {
+					line = append(line, n)
+				}
+			}
+		} else if ev.Kind != event.KindCheckpoint {
+			line = append(slices.Clone(line), ev.Seq)
+		}
+		lines[ev.Seq] = line
+	}
+	return lines
 }
 
 // The physical line retains a workspace request even in a rewind gap. Quint

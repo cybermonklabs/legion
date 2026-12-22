@@ -23,6 +23,7 @@ fork-rewrite-after-crash) run='^TestForkSimulation$/^P-after-checkpoint$' want='
 fork-cover-request-only) run='^TestForkSimulation$/^P-after-checkpoint$' want='LineMatchesTree:' ;;
 fork-rewind-before-turn-ends) run='^TestForkSimulation$/^P-after-checkpoint$' want='AbandonedTurnOffLine:' ;;
 fork-clear-unlisted-input) run='^TestForkSimulation$/^P-after-checkpoint$' want='InputsSurviveRewind:' ;;
+fork-reads-head) run='^TestForkSimulation$/^P-after-checkpoint$' want='ForkReadsFixedPrefix:' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2

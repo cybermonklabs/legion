@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -141,8 +143,15 @@ func doneReply(model, text string) agentloop.CallResult {
 	return agentloop.CallResult{Step: agentloop.Step{Model: model, Finish: "stop", Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: text}}}}
 }
 
-func workModel(_ context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+func workModel(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
 	msgs := slices.Concat(req.History, req.Input)
+	for _, msg := range msgs {
+		if msg.Role == agentloop.User && slices.ContainsFunc(msg.Blocks, func(b agentloop.Block) bool { return b.Text == "queued" }) {
+			// Hold the copied input's turn until the second rewind.
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		}
+	}
 	if len(msgs) == 0 {
 		return doneReply(req.Model.ID, "done"), nil
 	}
@@ -205,6 +214,18 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 	}})
 	var armed, fired atomic.Bool
 	w.callModel = workModel
+	releaseChildEnd := make(chan struct{})
+	w.beforeInput = func(ctx context.Context, sid uuid.UUID, ev event.Event) error {
+		if sid != w.sid || ev.Kind != event.KindInput || bodyOf[event.Input](t, ev).Source != event.SourceChildEnd {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-releaseChildEnd:
+			return nil
+		}
+	}
 	w.commitFault = func(d *simDriver, sid uuid.UUID, evs []event.Event, after bool) error {
 		if !armed.Load() || w.role(sid) != fault.role || after != fault.after || !slices.ContainsFunc(evs, func(ev event.Event) bool { return ev.Kind == fault.kind }) || !fired.CompareAndSwap(false, true) {
 			return nil
@@ -223,8 +244,9 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 		t.Fatal(got.err)
 	}
 	w.waitEvent(w.sid, "anchor turn end", func(ev event.Event) bool { return ev.Kind == event.KindTurnEnded })
-	if got := <-w.front.submit(w.sid, "parent-work", "parent-work"); got.err != nil {
-		t.Fatal(got.err)
+	parentWork := <-w.front.submit(w.sid, "parent-work", "parent-work")
+	if parentWork.err != nil {
+		t.Fatal(parentWork.err)
 	}
 	var kid sessionlog.ChildRef
 	w.waitFor("a live task child", func() bool {
@@ -252,6 +274,11 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 	key := "write/" + callOf(late)
 	w.waitFor("executor at the late tool's fenced write", func() bool { return xg.count(key) == 1 })
 	forkPoint := int64(1 + rng.IntN(int(late.Seq)))
+	if fault.role == sourceRole && fault.kind == event.KindCheckpoint && fault.after {
+		// This saved boundary has no later user input at the moment of
+		// forking, but does have later tool calls.
+		forkPoint = parentWork.res.Seq
+	}
 	fork := w.front.forkAt(w.sid, forkPoint, w.m.work)
 	w.join(forkRole, fork)
 	armed.Store(true)
@@ -272,16 +299,15 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 	first := w.waitEvent(w.sid, "first rewind", isRewind)
 	firstCP := bodyOf[event.Checkpoint](t, first)
 	assertRewindTrace(t, w, w.sid, map[int64]int64{request: firstTo})
-	if firstCP.Rewind == nil || !slices.Contains(firstCP.Rewind.ClosedChildren, kid.ID) {
+	if firstCP.Rewind == nil || !slices.Equal(firstCP.Rewind.ClosedChildren, []uuid.UUID{kid.ID}) {
 		t.Fatalf("RewindStopsChildren: rewind %d did not record the detached child %s", first.Seq, kid.ID)
 	}
 	if got := <-w.front.submit(fork, "fork-work", "fork-work"); got.err != nil {
 		t.Fatal(got.err)
 	}
-	w.waitFor("RewindStopsChildren: detached child to end after recovery", func() bool {
-		return w.sessionHead(kid.ID).State == sessionlog.StateEnded
+	nextWrite := w.waitEvent(w.sid, "source driver's first write after the cut", func(ev event.Event) bool {
+		return ev.Seq > first.Seq && ev.Author == event.AuthorDriver && ev.Kind != event.KindInput
 	})
-	w.waitEvent(kid.ID, "child end publication", func(ev event.Event) bool { return ev.Kind == event.KindChildEndPublished })
 	closes := 0
 	for _, ev := range w.logEvents(kid.ID) {
 		if ev.Kind == event.KindCloseRequested {
@@ -293,22 +319,36 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 		}
 	}
 	if closes != 1 {
-		t.Errorf("RewindStopsChildren: child's close requests = %d, want 1", closes)
+		t.Fatalf("RewindStopsChildren: K holds %d close_requested once P wrote %s at %d, want 1", closes, nextWrite.Kind, nextWrite.Seq)
 	}
+	close(releaseChildEnd)
+	w.waitFor("detached child to end after recovery", func() bool {
+		return w.sessionHead(kid.ID).State == sessionlog.StateEnded
+	})
+	w.waitEvent(kid.ID, "child end publication", func(ev event.Event) bool { return ev.Kind == event.KindChildEndPublished })
 	w.waitEvent(fork, "fork continuation", func(ev event.Event) bool { return ev.Kind == event.KindTurnEnded })
 	if seq := w.rewindFrom(w.sid, firstTo, request-1, true); seq != request {
 		t.Fatalf("OneRewindPerRequest: retry returned %d, want %d", seq, request)
 	}
-	w.waitFor("source idle after the delivered child end", func() bool {
-		h := w.sessionHead(w.sid)
-		return h.OpenTurn == 0 && len(h.PendingInputs) == 0
+	childEnd := w.waitEvent(w.sid, "child-end input waiting during the copied input's turn", func(ev event.Event) bool {
+		return ev.Kind == event.KindInput && bodyOf[event.Input](t, ev).Source == event.SourceChildEnd
 	})
+	if h := w.sessionHead(w.sid); h.OpenTurn == 0 || !slices.Contains(h.PendingInputs, childEnd.Seq) {
+		t.Fatalf("InputsSurviveRewind: child end %d is not pending in the open turn: pending=%v turn=%d", childEnd.Seq, h.PendingInputs, h.OpenTurn)
+	}
 	assertRewindTrace(t, w, w.sid, map[int64]int64{request: firstTo})
 	// Pick from the old turn's committed suffix. None of it lies on the first cut.
 	archived := kid.ParentSeq + int64(rng.IntN(int(late.Seq-kid.ParentSeq+1)))
 	secondReq := w.rewindAt(w.sid, archived)
-	w.waitEvent(w.sid, "rewind to an abandoned event", func(ev event.Event) bool {
+	second := w.waitEvent(w.sid, "rewind to an abandoned event", func(ev event.Event) bool {
 		return isRewind(ev) && bodyOf[event.Checkpoint](t, ev).Rewind.RequestSeq == secondReq
+	})
+	if b := bodyOf[event.Checkpoint](t, second); !slices.Contains(b.Rewind.ClearedInputs, childEnd.Seq) {
+		t.Fatalf("InputsSurviveRewind: second cut %d did not clear child end %d", second.Seq, childEnd.Seq)
+	}
+	w.waitFor("source to finish the copied child end", func() bool {
+		h := w.sessionHead(w.sid)
+		return h.OpenTurn == 0 && len(h.PendingInputs) == 0
 	})
 	assertRewindTrace(t, w, w.sid, map[int64]int64{request: firstTo, secondReq: archived})
 	assertForkPrefix(t, w, fork, forkPoint, request)
@@ -319,9 +359,9 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 
 // historyTree materializes every historical line from observed appends and the
 // client-selected rewind targets. A checkpoint's coverage and index are not inputs.
-func historyTree(t *testing.T, evs []event.Event, targets map[int64]int64, prefix []int64) map[int64][]int64 {
+func historyTree(t *testing.T, evs []event.Event, targets map[int64]int64) map[int64][]int64 {
 	t.Helper()
-	line := prefix
+	var line []int64
 	tree := make(map[int64][]int64, len(evs))
 	for _, ev := range evs {
 		switch {
@@ -362,7 +402,7 @@ func assertForkPrefix(t *testing.T, w *simWorld, fork uuid.UUID, point, firstReq
 	t.Helper()
 	p := w.logEvents(w.sid)
 	p = p[:slices.IndexFunc(p, func(ev event.Event) bool { return ev.Seq == firstRequest })]
-	want := historyTree(t, p, nil, nil)[point]
+	want := historyTree(t, p, nil)[point]
 	f := w.logEvents(fork)
 	if len(f) == 0 || f[0].Seq != point+1 || f[0].Kind != event.KindCheckpoint {
 		t.Fatalf("ForkReadsFixedPrefix: no fork checkpoint at %d", point+1)
@@ -371,20 +411,47 @@ func assertForkPrefix(t *testing.T, w *simWorld, fork uuid.UUID, point, firstReq
 	if cp.Method != event.MethodFork || cp.Fork == nil || cp.Fork.Session != w.sid || cp.Fork.Seq != point || cp.CoversToSeq != point {
 		t.Fatalf("ForkReadsFixedPrefix: fork checkpoint references %+v at coverage %d; want P:%d", cp.Fork, cp.CoversToSeq, point)
 	}
-	if got := lineSeqs(t, w, fork, f[0].Seq); !slices.Equal(got, want) {
-		t.Errorf("ForkReadsFixedPrefix: F:%d line %v, want %v", f[0].Seq, got, want)
+	assertForkWindow(t, p, cp, want)
+	continued := slices.Clone(want)
+	for _, ev := range f[1:] {
+		if ev.Kind != event.KindCheckpoint {
+			continued = append(continued, ev.Seq)
+		}
 	}
+	if head := f[len(f)-1].Seq; !slices.Equal(lineSeqs(t, w, fork, head), continued) {
+		t.Errorf("ForkReadsFixedPrefix: F at head %d does not extend prefix %v with its own events", head, want)
+	}
+}
+
+func assertForkWindow(t *testing.T, source []event.Event, cp event.Checkpoint, want []int64) {
+	t.Helper()
 	var got, inputText []string
-	for _, ev := range p {
-		if ev.Kind == event.KindInput && slices.Contains(want, ev.Seq) {
+	var wantCalls, gotCalls []event.Item
+	results := map[string]int{}
+	for _, seq := range want {
+		ev := source[seq-1]
+		switch ev.Kind {
+		case event.KindInput:
 			for _, it := range bodyOf[event.Input](t, ev).Items {
 				for _, part := range it.Content {
 					inputText = append(inputText, part.Text)
 				}
 			}
+		case event.KindModelReply:
+			for _, it := range bodyOf[event.ModelReply](t, ev).Items {
+				if it.Type == event.ItemFunctionCall {
+					wantCalls = append(wantCalls, it)
+				}
+			}
 		}
 	}
 	for _, it := range slices.Concat(cp.WindowItems, cp.AfterItems) {
+		switch it.Type {
+		case event.ItemFunctionCall:
+			gotCalls = append(gotCalls, it)
+		case event.ItemFunctionCallOutput:
+			results[it.CallID]++
+		}
 		if it.Role == event.RoleUser && it.Type == event.ItemMessage {
 			for _, part := range it.Content {
 				got = append(got, part.Text)
@@ -394,6 +461,18 @@ func assertForkPrefix(t *testing.T, w *simWorld, fork uuid.UUID, point, firstReq
 	if !slices.Equal(got, inputText) {
 		t.Errorf("ForkReadsFixedPrefix: copied user inputs %q, want %q", got, inputText)
 	}
+	if !reflect.DeepEqual(gotCalls, wantCalls) {
+		t.Errorf("ForkReadsFixedPrefix: copied tool calls %+v, want %+v", gotCalls, wantCalls)
+	}
+	for _, call := range wantCalls {
+		if results[call.CallID] != 1 {
+			t.Errorf("ForkReadsFixedPrefix: copied call %q has %d results, want 1", call.CallID, results[call.CallID])
+		}
+		delete(results, call.CallID)
+	}
+	if len(results) != 0 {
+		t.Errorf("ForkReadsFixedPrefix: copied results for calls outside the prefix: %v", results)
+	}
 }
 
 func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int64]int64) {
@@ -402,7 +481,9 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 	head := w.sessionHead(sid)
 	evs := w.logEvents(sid)
 	evs = slices.DeleteFunc(evs, func(ev event.Event) bool { return ev.Seq > head.HeadSeq })
-	tree := historyTree(t, evs, targets, nil)
+	tree := historyTree(t, evs, targets)
+	lines := make(map[int64][]int64, len(evs))
+	waiting := map[int64]bool{}
 	var open int
 	pending := map[int64]int{}
 	completed := map[int64]int{}
@@ -417,16 +498,28 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 	}
 	var cuts []turnCut
 	for _, ev := range evs {
+		actual := lineSeqs(t, w, sid, ev.Seq)
+		lines[ev.Seq] = actual
+		if want := tree[ev.Seq]; !slices.Equal(actual, want) {
+			t.Errorf("LineMatchesTree: at event %d, log %v, tree %v", ev.Seq, actual, want)
+		}
 		switch ev.Kind {
 		case event.KindInput:
 			in := bodyOf[event.Input](t, ev)
 			if in.Wake {
 				inputs[ev.Seq] = in
+				waiting[ev.Seq] = true
 			}
 		case event.KindTurnStarted:
 			b := bodyOf[event.TurnStarted](t, ev)
 			open = b.Turn
 			turnInput[open] = b.InputSeqs
+			for _, seq := range b.InputSeqs {
+				if !waiting[seq] {
+					t.Errorf("InputsSurviveRewind: turn %d started with non-pending input %d at event %d", b.Turn, seq, ev.Seq)
+				}
+				delete(waiting, seq)
+			}
 			turnTail[open] = append(turnTail[open], ev.Seq)
 		case event.KindModelReply:
 			b := bodyOf[event.ModelReply](t, ev)
@@ -448,10 +541,14 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 			b := bodyOf[event.TurnEnded](t, ev)
 			turnTail[b.Turn] = append(turnTail[b.Turn], ev.Seq)
 			open = 0
-			delete(turnInput, b.Turn)
 			for _, seq := range b.InputSeqs {
+				if !waiting[seq] && !slices.Contains(turnInput[b.Turn], seq) {
+					t.Errorf("InputsSurviveRewind: turn %d ended with input %d it did not start with or join", b.Turn, seq)
+				}
+				delete(waiting, seq)
 				accounted[seq]++
 			}
+			delete(turnInput, b.Turn)
 		case event.KindRewindRequested:
 			pending[ev.Seq] = open
 		case event.KindCheckpoint:
@@ -468,16 +565,14 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 			if open != 0 {
 				t.Errorf("AbandonedTurnOffLine: checkpoint %d committed while turn %d was open", ev.Seq, open)
 			}
-			actual := lineSeqs(t, w, sid, ev.Seq)
-			for _, seq := range turnTail[pending[rw.RequestSeq]] {
-				if seq > rw.ToSeq && slices.Contains(actual, seq) {
-					t.Errorf("AbandonedTurnOffLine: stopped turn event %d is on line at cut %d", seq, ev.Seq)
-				}
-			}
-			if want := tree[ev.Seq]; !slices.Equal(actual, want) {
-				t.Errorf("LineMatchesTree: at cut %d, log %v, tree %v", ev.Seq, actual, want)
-			}
 			delete(pending, rw.RequestSeq)
+			wantCleared := slices.Sorted(maps.Keys(waiting))
+			gotCleared := slices.Clone(rw.ClearedInputs)
+			slices.Sort(gotCleared)
+			if !slices.Equal(gotCleared, wantCleared) {
+				t.Errorf("InputsSurviveRewind: cut %d clears %v, want all pending inputs %v", ev.Seq, gotCleared, wantCleared)
+			}
+			clear(waiting)
 			var wantCopies []event.Input
 			for _, seq := range rw.ClearedInputs {
 				accounted[seq]++
@@ -504,33 +599,34 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 				if original == "" {
 					original = old.DeliveryID
 				}
-				if in.OriginalDeliveryID != original || !in.Wake || in.Prompt || in.Source != old.Source || in.DeliveryID != fmt.Sprintf("rewound:%d:%s", rw.RequestSeq, old.DeliveryID) {
+				if in.OriginalDeliveryID != original || !in.Wake || in.Prompt || in.Source != old.Source ||
+					in.DeliveryID != fmt.Sprintf("rewound:%d:%s", rw.RequestSeq, old.DeliveryID) ||
+					!reflect.DeepEqual(in.Items, old.Items) || !reflect.DeepEqual(in.ChildEnd, old.ChildEnd) {
 					t.Errorf("InputsSurviveRewind: replacement %d is %+v, want original %s with source %s", seq, in, original, old.Source)
 				}
 			}
 		}
 	}
-	headLine := lineSeqs(t, w, sid, head.HeadSeq)
-	if actual, want := headLine, tree[head.HeadSeq]; !slices.Equal(actual, want) {
-		t.Errorf("LineMatchesTree: at head %d, log %v, tree %v", head.HeadSeq, actual, want)
-	}
 	for i, cut := range cuts {
 		if cut.turn == 0 {
 			continue
 		}
-		lastHead, line := head.HeadSeq, headLine
+		lastHead := head.HeadSeq
 		// A later explicit rewind can select an archived event; verify the
 		// current cut through the last head before that new cut takes effect.
 		if i+1 < len(cuts) {
 			lastHead = cuts[i+1].seq - 1
-			line = lineSeqs(t, w, sid, lastHead)
 		}
 		for _, seq := range turnTail[cut.turn] {
-			switch {
-			case seq > cut.seq:
+			if seq > cut.seq {
 				t.Errorf("AbandonedTurnOffLine: stopped turn %d wrote event %d after cut %d", cut.turn, seq, cut.seq)
-			case seq > cut.to && slices.Contains(line, seq):
-				t.Errorf("AbandonedTurnOffLine: stopped turn %d event %d is on line at head %d after cut %d", cut.turn, seq, lastHead, cut.seq)
+				continue
+			}
+			for at := cut.seq; seq > cut.to && at <= lastHead; at++ {
+				if slices.Contains(lines[at], seq) {
+					t.Errorf("AbandonedTurnOffLine: stopped turn %d event %d is on line at head %d after cut %d", cut.turn, seq, at, cut.seq)
+					break
+				}
 			}
 		}
 	}

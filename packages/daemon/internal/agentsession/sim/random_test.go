@@ -415,6 +415,11 @@ func (l *driverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) err
 }
 
 func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+	if gate := l.s.w.beforeInput; gate != nil {
+		if err := gate(ctx, sid, in); err != nil {
+			return 0, false, err
+		}
+	}
 	if err := l.s.enter(); err != nil {
 		return 0, false, err
 	}
@@ -482,6 +487,7 @@ type simWorld struct {
 	agent       []byte
 	callModel   func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error)
 	commitFault func(*simDriver, uuid.UUID, []event.Event, bool) error
+	beforeInput func(context.Context, uuid.UUID, event.Event) error
 	sessions    map[uuid.UUID]sessionRole
 
 	mu         sync.Mutex
