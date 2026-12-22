@@ -136,11 +136,13 @@ _RUNFILES_ENV = _STALL_ENV | {
 # binaries of their own runfiles (_RUNFILES_ENV), as the suites above do.
 _DISPATCH_SERVICES = ["postgres_bun"]
 
+# The large suites keep the calibrated startup and row guards that need more than 300 seconds.
 # Job test-arm64: the stall test of envoy-client's NATS connection options, through the package's
 # test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says how it was
 # sized).
 bun_test(
     name = "bun_test_nats_stall",
+    size = "large",
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -153,6 +155,7 @@ bun_test(
 # script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
+    size = "large",
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -163,6 +166,7 @@ bun_test(
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
+    size = "large",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     bun_args = [
         "--preload",
@@ -180,6 +184,7 @@ bun_test(
 # which starts the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
+    size = "large",
     srcs = ["src/__tests__/nats-credential.test.ts"],
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
@@ -212,6 +217,7 @@ bun_test(
 # test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
+    size = "large",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -233,6 +239,7 @@ bun_test(
 # how it was sized); its stack is test/envoy-stack.ts's natsd and listener.
 bun_test(
     name = "bun_test_newer_subject_delivery",
+    size = "large",
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -243,6 +250,7 @@ bun_test(
 # The standalone NKey stack links the same natsd and listener as the other live tests.
 bun_test(
     name = "bun_test_standalone_nkey",
+    size = "medium",
     srcs = ["src/__tests__/standalone-nkey.test.ts"],
     bun_args = [
         "--timeout",
@@ -250,7 +258,7 @@ bun_test(
         "src/__tests__/standalone-nkey.test.ts",
     ],
     data = _STALL_DATA,
-    deadline = 900,
+    deadline = 300,
     env = _STALL_ENV,
     script = None,
 )
@@ -260,6 +268,7 @@ bun_test(
 [
     bun_test(
         name = "bun_test_" + lane,
+        size = "large",
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,

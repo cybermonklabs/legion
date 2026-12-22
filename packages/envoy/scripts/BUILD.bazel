@@ -965,15 +965,16 @@ bun_script_test(
 # postgres_bun service, a Postgres of its own, which gives it DISPATCH_TEST_DATABASE_URL. It reads
 # the bundle nowhere in its own copy of the tree, so the BUN_RUNNER_RUNFILE_ONLY_ entry keeps the
 # bundle out of that copy (bazel/bun/runner.sh). It reads no server a job runs, so it runs in the
-# sandbox under block-network with a 900-second deadline, and Bazel reuses its pass.
+# sandbox under block-network with a 300-second deadline, and Bazel reuses its pass.
 bun_script_test(
     name = "count_filters",
+    size = "medium",
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 900,
+    deadline = 300,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
