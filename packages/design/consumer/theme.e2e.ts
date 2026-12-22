@@ -1,13 +1,9 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 
-import { EXPECTED_COLOURS } from "./expected-colours";
+import { expectedRoles, openPage, SCHEMES, type Scheme, seriousAxeFindings } from "./rows";
 
 // The consumer draws Dispatch's existing roles in both schemes. The switch, focus outline and
 // accessibility checks exercise the built page, independently of Dispatch's application code.
-
-const SCHEMES = ["light", "dark"] as const;
-type Scheme = (typeof SCHEMES)[number];
 
 /** Each swatch's role and the background colour it draws. */
 function drawnRoles(page: Page): Promise<Record<string, string>> {
@@ -23,31 +19,8 @@ function drawnRoles(page: Page): Promise<Record<string, string>> {
     );
 }
 
-/** Normalize the fixture colours with the same browser that draws the swatches. */
-async function expectedRoles(page: Page, scheme: Scheme): Promise<Record<string, string>> {
-  const index = scheme === "light" ? 0 : 1;
-  const values = Object.fromEntries(
-    Object.entries(EXPECTED_COLOURS).map(([role, pair]) => [role, pair[index]])
-  );
-  return page.evaluate((colours) => {
-    const probe = document.createElement("span");
-    document.body.append(probe);
-    const result = Object.fromEntries(
-      Object.entries(colours).map(([role, colour]) => {
-        probe.style.color = colour;
-        return [role, getComputedStyle(probe).color];
-      })
-    );
-    probe.remove();
-    return result;
-  }, values);
-}
-
-async function openTheme(page: Page, scheme: Scheme): Promise<void> {
-  await page.emulateMedia({ colorScheme: scheme });
-  await page.goto("/#theme");
-  await expect(page.getByRole("heading", { name: "Colour roles" })).toBeVisible();
-}
+const openTheme = (page: Page, scheme: Scheme) =>
+  openPage(page, { hash: "theme", heading: "Colour roles", scheme });
 
 for (const scheme of SCHEMES) {
   const other: Scheme = scheme === "light" ? "dark" : "light";
@@ -87,11 +60,6 @@ for (const scheme of SCHEMES) {
 
   test(`no serious or critical axe finding in ${scheme}`, async ({ page }) => {
     await openTheme(page, scheme);
-    const { violations } = await new AxeBuilder({ page }).analyze();
-    expect(
-      violations
-        .filter(({ impact }) => impact === "serious" || impact === "critical")
-        .map(({ id, nodes }) => `${id}: ${nodes.map(({ target }) => target.join(" ")).join(", ")}`)
-    ).toEqual([]);
+    expect(await seriousAxeFindings(page)).toEqual([]);
   });
 }
