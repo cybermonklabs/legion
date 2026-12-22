@@ -1501,6 +1501,7 @@ func TestStackedBranchReadsRequireCoveringScope(t *testing.T) {
 	}{
 		{"unnamed without rows", "feature-x", root.Key, []bool{true, false}, 0},
 		{"named without rows", claim.IssueBranch(root.Key), root.Key, []bool{true}, 0},
+		{"named without rows outside the held tree", claim.IssueBranch(owner), root.Key, []bool{true, false}, 0},
 		{"recorded outside the held tree", recordedBranch, root.Key, []bool{true, false}, 19},
 		{"recorded inside the held tree", recordedBranch, owner, []bool{true}, 19},
 	}
