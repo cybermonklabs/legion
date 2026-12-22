@@ -1259,9 +1259,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
         file: "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx",
         test: "a closed row draws its description's excerpt from the tree the priorities read sends",
       },
+      {
+        file: "packages/dispatch/web/src/features/priorities/PriorityDescription.test.tsx",
+        test: "the titles the priorities read answers stand in the drawn text and in the first commit that shows the editor, and no reference is read",
+      },
+      {
+        file: "packages/dispatch/web/src/features/doc/drawn-titles.test.ts",
+        test: "a one-line excerpt reads the references the read answered by the seed's names",
+      },
     ],
     reach: "/priorities/<ID>, the Description editor, and /priorities, a closed row's excerpt",
-    reason: `A priority's description is no record of the reference graph: a priority is none of the four kinds a \`TextSource\` names (an artifact, an ask, a comment, a message), and the priority write stores the description as an attribute of the priority and indexes nothing from it - so a \`#id\` in it declares nothing and names nothing. Whole, it is drawn in the documents' editor, as a document's body is: ${EDITOR_REASON} A closed row of the priorities table shows its start: ${PLAIN_WORDS_REASON}`,
+    reason: `A priority's description is no record of the reference graph: a priority is none of the four kinds a \`TextSource\` names (an artifact, an ask, a comment, a message), and the priority write stores the description as an attribute of the priority and indexes nothing from it - so a \`#id\` in it declares nothing and names nothing. Whole, it is drawn in the documents' editor, as a document's body is: ${EDITOR_REASON} The priorities read resolves the references each description cites in one batched read (\`description_references\`), so until that editor is built the renderer draws the text in the editor's own boxes, as the editor will draw it (\`MarkdownBody\`'s \`editor\` variant): each reference the read answered as the title the editor draws over it, and every other as its words, as the editor draws one until its title is read. Neither reads a reference the read answered. A closed row of the priorities table shows its start, each reference the same read answered named by that answer (\`PlainText\`'s \`names\`): ${PLAIN_WORDS_REASON}`,
     record: false,
     rendered: false,
     surface: "priority-description",

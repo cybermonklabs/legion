@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var (
@@ -70,9 +71,11 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 // judgeIssueWrite judges call as writeIssueAttempt decides it, in its order, reading on q with no
 // lock what the write reads under its locks. A close or a reopen whose document work can refuse is
 // at-call (issueAskStatesAtCall), named once every later rule the stored rows alone decide has run,
-// so a refusal of one of those is the step's denial. A rule over what the write itself wrote is
-// at-call where the call's inputs make it apply: the wait-path check of a parent link the write
-// writes (assertParentLeavesNoDependencyCycle), and of blockers beside it.
+// so a refusal of one of those is the step's denial; a reopen's document work includes that of
+// each closed issue above it that the parent-status rule reopens with it (reopenAboveAskStatesAtCall).
+// A rule over what the write itself wrote is at-call where the call's inputs make it apply: the
+// wait-path check of a parent link the write writes (assertParentLeavesNoDependencyCycle), and of
+// blockers beside it.
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
 	if move := input.Rank; move != nil {
@@ -91,6 +94,15 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
+		}
+		var replacement *[]string
+		if input.Labels != nil {
+			replacement = &read.labels
+		}
+		if s.closeChecksRights(call.writer, replacement) {
+			if err := s.unauthorizedCloseRefusal(ctx, q, call, read.parentProvided, read.parent, replacement, read.labelsAdd); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, err := planBoardMove(ctx, q, call); err != nil {
@@ -129,8 +141,24 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	}
 	closing := read.closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !read.closes && before.ClosedAt != nil
-	if err := closedIssueWriteRefusal(input, read, before, call.gates != nil); err != nil {
+	fields, err := closedIssueWriteRefusal(call, read, before)
+	if err != nil {
 		return nil, err
+	}
+	var reopen patchReopenDecision
+	var above []string
+	if reopening {
+		if s.deps.ParentStatusRule.On() {
+			if above, err = refs.IssueAncestors(ctx, q, key); err != nil {
+				return nil, err
+			}
+		}
+		if reopen, err = s.deps.ParentStatusRule.decidePatchReopen(ctx, q, call, before, above, fields); err != nil {
+			return nil, err
+		}
+		if reopen == reopenUndoKept {
+			return nil, nil
+		}
 	}
 	var needsChange issueNeedsChange
 	if read.changesBlockers {
@@ -139,21 +167,30 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 	}
 	own := ownRepoLabel(before.Labels, before.ExternalLinks)
+	labels := read.labels
 	var labelsMerged error
 	if input.LabelsAdd != nil {
-		_, labelsMerged = mergeIssueLabels(before.Labels, read.labelsAdd, own)
+		labels, labelsMerged = mergeIssueLabels(before.Labels, read.labelsAdd, own)
 	}
 	if input.Labels != nil {
-		if _, err := normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return nil, err
 		}
 	}
-	if s.deps.ParentStatusRule.On() {
-		var statusAfter *string
-		if input.Status != nil {
-			statusAfter = &read.status
-		}
-		conflict, err := parentStatusConflictOf(ctx, q, issueWritePlanOfPatch(before, statusAfter, read.parentProvided, read.parent), callerProject)
+	var labelsAfter *[]string
+	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
+		labelsAfter = &labels
+	}
+	var statusAfter *string
+	if input.Status != nil {
+		statusAfter = &read.status
+	}
+	plan := issueWritePlanOfPatch(before, statusAfter, read.parentProvided, read.parent)
+	if _, _, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen); err != nil {
+		return nil, err
+	}
+	if rule := s.deps.ParentStatusRule; rule.On() {
+		conflict, err := parentStatusConflictOf(ctx, q, plan, rule.holds, callerProject)
 		if err != nil {
 			return nil, err
 		}
@@ -182,6 +219,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
+	if documents == nil && reopening {
+		if documents, err = s.reopenAboveAskStatesAtCall(ctx, q, above); err != nil {
+			return nil, err
+		}
+	}
 	// The first at-call in the write's order ends the step: a pending one of the document work
 	// comes before any found further on.
 	atCall := func(found *ruleAtCall) *ruleAtCall {
@@ -195,17 +237,8 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	if _, err := recheckPatchP0(ctx, q, controllerP0Select, decision, before.Project, key, call.writer.actor.ID, read.p0, move); err != nil {
+	if _, err := recheckPatchP0(ctx, q, controllerP0SessionSelect, decision, before.Project, key, call.writer.actor.ID, read.p0, move); err != nil {
 		return nil, err
-	}
-	if closing && s.deps.ParentStatusRule.On() {
-		conflict, err := openChildrenOfAClose(ctx, q, key, callerProject)
-		if err != nil {
-			return nil, err
-		}
-		if conflict != nil {
-			return nil, conflict
-		}
 	}
 	if read.componentsProvided {
 		if err := componentsInputRefusal(ctx, q, before.Project, *read.components); err != nil {
@@ -280,13 +313,33 @@ func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bo
 		"a close or a reopen writes the state of the issue's asks into its documents, which only the write loads"), nil
 }
 
+// reopenAboveAskStatesAtCall is issueAskStatesAtCall for the reopen of each closed issue of above,
+// the issues above a reopened one, parent first, that the parent-status rule reopens with it
+// (reopenAbove): the first of them whose document work writes the state of an ask.
+func (s *server) reopenAboveAskStatesAtCall(ctx context.Context, q queryer, above []string) (*ruleAtCall, error) {
+	if len(above) == 0 {
+		return nil, nil
+	}
+	rows, err := readIssueWriteRows(ctx, q, above)
+	if err != nil {
+		return nil, err
+	}
+	for row := range s.deps.ParentStatusRule.ancestorsToReopen(above, rows) {
+		if documents, err := issueAskStatesAtCall(ctx, q, row.key, false); err != nil || documents != nil {
+			return documents, err
+		}
+	}
+	return nil, nil
+}
+
 // judgeIssueStatusChange judges the status change of the issue key input asks for as
 // changeIssueStatusFrom makes it: its writer, its body, then its plan, checked as the write checks
-// it (planStatusChangeOn), on q's one snapshot. With the parent-status rule on, the plan's conflict
-// refuses it, and each step but the first is at-call, since that step's own check of the rule
-// reads what the steps before it wrote (parentStatusConflictOf); the first step's is judged.
+// it (planStatusChangeOn), on q's one snapshot. The plan's conflict refuses it, and with the
+// parent-status rule on, each step but the first is at-call, since that step's own check of the
+// rule reads what the steps before it wrote (parentStatusConflictOf); the first step's is judged.
 // A step that closes or reopens an issue whose document work can refuse is at-call
-// (issueAskStatesAtCall). A dry run writes nothing, so once its plan is judged it is allowed.
+// (issueAskStatesAtCall), a reopen's with that of each closed issue the rule reopens above it
+// (reopenAboveAskStatesAtCall). A dry run writes nothing, so once its plan is judged it is allowed.
 func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller ruleCaller, key string, input statusChangeInput) (*ruleAtCall, error) {
 	writer, err := issueWriterOf(caller, input.Actor)
 	if err != nil {
@@ -304,8 +357,9 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	if err != nil {
 		return nil, err
 	}
-	ruled := s.deps.ParentStatusRule.On()
-	if plan.conflict != nil && (change.dryRun || ruled) {
+	rule := s.deps.ParentStatusRule
+	ruled := rule.On()
+	if plan.conflict != nil {
 		return nil, plan.conflict
 	}
 	if change.dryRun {
@@ -323,7 +377,7 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 				return ruleAtCallOf(apicode.ParentStatusConflict,
 					"each step of a status change checks the parent-status rule on what the steps before it wrote, which only the call itself writes"), nil
 			}
-			conflict, err := parentStatusConflictOf(ctx, q, issueWritePlan{steps: []issueWriteStep{step.issueWriteStep}}, writer.callerProject)
+			conflict, err := parentStatusConflictOf(ctx, q, issueWritePlan{steps: []issueWriteStep{step.issueWriteStep}}, rule.holds, writer.callerProject)
 			if err != nil {
 				return nil, err
 			}
@@ -339,13 +393,13 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 		if err != nil {
 			return nil, err
 		}
-		if closing && ruled && index == 0 {
-			conflict, err := openChildrenOfAClose(ctx, q, step.key, writer.callerProject)
+		if documents == nil && !closing && ruled {
+			above, err := refs.IssueAncestors(ctx, q, step.key)
 			if err != nil {
 				return nil, err
 			}
-			if conflict != nil {
-				return nil, conflict
+			if documents, err = s.reopenAboveAskStatesAtCall(ctx, q, above); err != nil {
+				return nil, err
 			}
 		}
 		if documents != nil {
@@ -389,11 +443,11 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 
 // judgeIssueCreateWrite judges the rules createIssueFrom runs in its transaction, in its order,
 // read on q with no lock: the lock step's check of the parent and the targets
-// (lockIssueDependencyWrite), the parent's read, the p0 checks and the depth cap. The spec's
-// document work is at-call where the body holds a spec, since only the write seeds it through
-// the document service. Then the parent-status rule, the blocked_by targets with the number the
-// new issue takes, the advanced priorities and the components. The wait-path check of a create
-// with blockers and a parent reads the parent link the write writes, so it is at-call.
+// (lockIssueDependencyWrite), the parent's read and the parent-status rule over it, the p0 checks
+// and the depth cap. The spec's document work is at-call where the body holds a spec, since only
+// the write seeds it through the document service. Then the blocked_by targets with the number
+// the new issue takes, the advanced priorities and the components. The wait-path check of a
+// create with blockers and a parent reads the parent link the write writes, so it is at-call.
 func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer issueWriter, input createIssueInput, create issueCreate) (*ruleAtCall, error) {
 	parentKey, waits, callerProject := create.parentKey, create.waits, writer.callerProject
 	if len(waits.targets) > 0 || parentKey != "" {
@@ -404,6 +458,11 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 	if parentKey != "" {
 		if _, _, err := readCreateParent(ctx, q, callerProject, parentKey); err != nil {
 			return nil, err
+		}
+		if rule := s.deps.ParentStatusRule; rule.On() {
+			if err := createParentStatusConflict(ctx, q, rule, parentKey); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var number int
@@ -426,11 +485,6 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		return ruleAtCallOf(apicode.InvalidMarkdown,
 			"the spec is seeded into the issue's document by the document service, which only the call itself writes"), nil
-	}
-	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		if err := createParentStatusConflict(ctx, q, createParentStatusSelect, parentKey); err != nil {
-			return nil, err
-		}
 	}
 	key := fmt.Sprintf("%s-%d", input.Project, number)
 	if err := refuseBlockedByTargets(ctx, q, key, input.Project, callerProject, waits); err != nil {
