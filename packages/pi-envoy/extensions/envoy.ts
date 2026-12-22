@@ -3732,6 +3732,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let hasRelayedSubagentTopics = false;
   const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
+  const childRemovalsOnWire = new Map<string, Promise<void>>();
   const childTopicHeld = (topic: string): boolean => {
     const interest = legacyTwin(topic) ?? topic;
     for (const target of subagentTargets) {
@@ -3958,29 +3959,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           : undefined,
       close: unfollow,
       // A removal names the parent, not the children using its relay.
-      unregister: (topics) =>
-        inTopicTurns(
-          topics,
+      unregister: (topics) => {
+        const expanded = expandSubscriptionTopics(topics);
+        return inTopicTurns(
+          expanded,
           async () => {
             if (shuttingDown || !sessionOpen(id)) return;
-            topics = topics.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic));
-            if (topics.length === 0) return;
+            const removed = expanded.filter(
+              (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
+            );
+            if (removed.length === 0) return;
             await active?.client
-              .unsubscribe({ sessionID: id, topics, exactTopics: hasRelayedSubagentTopics })
+              .unsubscribe({ sessionID: id, topics: removed, exactTopics: true })
               .then(
-                () => (sessionOpen(id) ? ledger?.released(topics) : undefined),
+                () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
                 (error: unknown) =>
                   logger.warn(
                     isBusUnanswered(error)
                       ? busUnansweredRemoval("the topics of a subscription removal")
                       : "envoy: a subscription removal was not taken out of the registry",
-                    { topics, error: messageFor(error) }
+                    { topics: removed, error: messageFor(error) }
                   )
               );
           },
           sharedInterestTurns
-        ),
-      followedChanged: ledgerFollowedChanged,
+        );
+      },
+      followedChanged: (topics) => ledgerFollowedChanged(expandSubscriptionTopics(topics)),
     });
     if (closed.length === 0) return;
     void Promise.resolve()
@@ -6072,7 +6077,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // sent again (`stopping`): a project refusal answered after that drops no topic, and the
   // session is not told of it. The pass that sent it ends once it settles, accepted or not, with
   // no role move (`reconcileNow`).
-  const sendRegistration = (
+  const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     relayMissing?: string,
     dropped?: string[]
@@ -6167,6 +6172,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => shuttingDown,
+    });
+  };
+
+  // A registration may open a topic during a child's outstanding removal, through the
+  // model, the role bridge, or a reconcile pass. Post the registration after the removal
+  // so the listener cannot apply the older removal after acknowledging the new interest.
+  const sendRegistration = (
+    send: (input: RegistrationInput) => Promise<SubscribeResult>,
+    relayMissing?: string,
+    dropped?: string[]
+  ): Promise<SubscribeResult> => {
+    const id = sessionID;
+    const removing = childRemovalsOnWire.get(id);
+    if (removing === undefined) return sendRegistrationNow(send, relayMissing, dropped);
+    return removing.then(() => {
+      if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
+      return sendRegistrationNow(send, relayMissing, dropped);
     });
   };
 
@@ -7554,7 +7576,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         pendingSubagentRemovals.has(topic) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
     if (release.length > 0) {
-      await active.client.unsubscribe({ sessionID: parentID, topics: release, exactTopics: true });
+      const previous = childRemovalsOnWire.get(parentID);
+      const removing = active.client.unsubscribe({
+        sessionID: parentID,
+        topics: release,
+        exactTopics: true,
+      });
+      recordLatest(
+        childRemovalsOnWire,
+        parentID,
+        previous === undefined ? removing : Promise.allSettled([previous, removing])
+      );
+      await removing;
     }
     if (shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
@@ -8653,12 +8686,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const kept = added.filter((topic) => !refused.includes(topic));
             return subscribedTopics(kept, already, refused, warnings, registrationError);
           };
-          return await inTopicTurns(requested, () =>
-            pendingSubagentRemovals.size > 0 &&
-            requested.some((topic) => parentTopicHeld(topic, pendingSubagentRemovals))
-              ? inTopicTurns(requested, subscribe, sharedInterestTurns)
-              : subscribe()
-          );
+          return await inTopicTurns(requested, subscribe);
         }
         case EnvoyToolOperation.unsubscribe: {
           // A stopping session drops no topic: the stop deletes

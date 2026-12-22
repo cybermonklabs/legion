@@ -24501,14 +24501,19 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  for (const removal of ["replayed parent removal", "parent role release"] as const) {
-    test(`a ${removal} finishes before a child registers the same topic`, async () => {
+  for (const removal of [
+    "replayed parent removal",
+    "replayed wildcard removal",
+    "parent role release",
+  ] as const) {
+    test(`a ${removal} finishes before a child registers a removed topic`, async () => {
       const fixture = transcriptFixture();
       const roleRelease = removal === "parent role release";
       const role = "legion-controller";
       const topic = roleRelease
         ? "notifications.slack.*.C0ALERTS.message"
         : legacyDispatchIssueSubject("LEGION-1", ">");
+      const childTopic = removal === "replayed wildcard removal" ? topic.slice(0, -2) : topic;
       const roleTopics = process.env.ENVOY_ROLE_TOPICS;
       if (roleRelease) process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [topic] });
       const entered = Promise.withResolvers<void>();
@@ -24530,13 +24535,13 @@ describe("envoy OMP extension", () => {
           await release.promise;
           order.push("parent removed");
         }
-        if (route === "/v1/interests/subscribe" && body.topics.includes(topic)) {
+        if (route === "/v1/interests/subscribe" && body.topics.includes(childTopic)) {
           order.push("registered");
         }
         return responseWithRegistration(input, init, {});
       });
       const host = await subagentProcess(
-        `subagent-shared-interest-${roleRelease ? "role" : "replay"}`,
+        `subagent-shared-interest-${removal.replaceAll(" ", "-")}`,
         "ses_parent",
         fixture.transcript
       );
@@ -24545,17 +24550,17 @@ describe("envoy OMP extension", () => {
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
       );
       try {
-        const subscribe = (target: typeof child) =>
+        const subscribe = (target: typeof child, one: string) =>
           target.tools
             .find(({ name }) => name === "envoy_subscribe")
-            ?.execute("", { topics: [topic] }, undefined, undefined, target.context);
+            ?.execute("", { topics: [one] }, undefined, undefined, target.context);
         const roleSet = host.parent.tools.find(({ name }) => name === "envoy_role_set");
         const moveRole = (role: string) =>
           roleSet?.execute("", { role }, undefined, undefined, host.parent.context);
         if (roleRelease) {
           expect((await moveRole(role))?.details.following).toContain(topic);
         } else {
-          await subscribe(host.parent);
+          await subscribe(host.parent, topic);
         }
         order.length = 0;
         const moved = roleRelease ? moveRole("legion-reviewer") : undefined;
@@ -24579,7 +24584,7 @@ describe("envoy OMP extension", () => {
           );
         }
         await entered.promise;
-        const subscribed = subscribe(child);
+        const subscribed = subscribe(child, childTopic);
         await settle();
         release.resolve();
         if (roleRelease) expect((await moved)?.isError).toBeFalsy();
@@ -24596,6 +24601,61 @@ describe("envoy OMP extension", () => {
       }
     });
   }
+
+  test("child exit finishes removing its topic before the Legion bridge subscribes", async () => {
+    const fixture = transcriptFixture();
+    const role = "legion-controller";
+    const topic = "notifications.slack.*.C0ALERTS.message";
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/roles/set") {
+        return response({
+          session_id: "ses_parent",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${body.role}`],
+        });
+      }
+      if (route === "/v1/interests/unsubscribe" && body.topics.includes(topic)) {
+        entered.resolve();
+        await release.promise;
+        order.push("removed");
+      }
+      if (route === "/v1/interests/subscribe" && body.topics.includes(topic)) {
+        order.push("registered");
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-removal-bridge", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      await claimEnvoyRole("ses_parent", role, host.parent.context);
+      const tool = child.tools.find(({ name }) => name === "envoy_subscribe");
+      expect(
+        (await tool?.execute("", { topics: [topic] }, undefined, undefined, child.context))?.isError
+      ).toBeFalsy();
+      order.length = 0;
+      const stopping = child.handlers.get("session_shutdown")?.({}, child.context);
+      await entered.promise;
+      const subscribed = subscribeLegionNotice("ses_parent", topic, host.parent.context, role);
+      await settle();
+      release.resolve();
+      await Promise.all([subscribed, stopping]);
+      expect(order).toEqual(["removed", "registered"]);
+    } finally {
+      release.resolve();
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
 
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
