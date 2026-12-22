@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The plan `acceptance:owner` alone is taken, and its owner's sign-off finishes the issue with no
@@ -70,11 +72,12 @@ var noWorkNeeded = tasksPlan{order: []string{"a", "b"}, needs: map[string][]stri
 	steps: map[string]string{"a": "acceptance:owner", "b": "implementer reviewer"}}
 
 // A task that needs a task with no work starts after that task's pass and joins nothing of it: b
-// waits while a stands at its owner's acceptance, its first step starts once the owner signed a
-// off, on a branch that holds main and no commit of a, and the walk merges b's pull request. No
-// pull request is opened from a's branch. The fault it catches on the release before is the
-// refusal of a at register_plan; past it, a join that waits for ever for a head of a, which has
-// none (record.StoredPlan.JoinInputs, the workflow core's joinInputs).
+// waits while a stands at its owner's acceptance, and its first step starts once the owner signed
+// a off and runs, on a branch whose join holds no input of a. No pull request is opened from a's
+// branch. The walk stops once b's first step ran: the merge of b's pull request is the example
+// plan's walk, which other tests hold. The fault it catches on the release before is the refusal
+// of a at register_plan; past it, a join that waits for ever for a head of a, which has none
+// (record.StoredPlan.JoinInputs and JoinOf, the workflow core's joinInputs).
 func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -86,16 +89,26 @@ func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T
 	if into := r.signOff(r.key); into != phase.Implementing {
 		t.Fatalf("the owner's sign-off of a moved %s into %s, want implementing, b's first step", r.key, into)
 	}
-	r.walkOn(nil)
+	r.walkOn(func() bool { _, ran := r.firstRunning["b"]; return ran })
 
 	r.startedAfter("b", "a")
 	if branch := claim.TaskBranch(r.key, "a"); r.openPullOf(branch) != 0 {
 		t.Errorf("a pull request is open on %s, a's branch, want none: a has no work", branch)
 	}
+	// The end of b's join writes its joined head (the base head where it merged nothing in): the
+	// join's inputs are read once it is written, so the check is not of a join not yet made.
+	var joinedHead string
 	var joined []string
-	if err := r.st.Pool().QueryRow(context.Background(), `select array(select jsonb_object_keys(joined_inputs)) from plan_tasks
-		where issue = $1 and task = 'b' and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key).Scan(&joined); err != nil {
-		t.Fatal(err)
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(joined_head, ''),
+			coalesce(array(select jsonb_object_keys(joined_inputs)), '{}') from plan_tasks
+			where issue = $1 and task = 'b' and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key).
+			Scan(&joinedHead, &joined); err != nil {
+			t.Fatal(err)
+		}
+		return joinedHead != ""
+	}) {
+		t.Fatalf("b's join wrote no joined head within %s", stepRecordsWait)
 	}
 	if slices.Contains(joined, "a") {
 		t.Errorf("b's join holds the inputs %v, want no input of a", joined)
