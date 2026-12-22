@@ -82,6 +82,9 @@ func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, 
 	if err != nil {
 		return At{}, err
 	}
+	if body.WindowHead == nil {
+		return At{}, fmt.Errorf("reqctx: checkpoint seq %d of session %s records no window head", cp.Seq, sid)
+	}
 	var tail []event.Event
 	if body.CoversToSeq < at {
 		tail, err = log.Range(ctx, sid, body.CoversToSeq+1, at)
@@ -95,10 +98,7 @@ func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, 
 	if err != nil {
 		return At{}, err
 	}
-	out := At{WindowItems: body.WindowItems, AfterItems: after}
-	if body.WindowHead != nil {
-		out.Head = *body.WindowHead
-	}
+	out := At{Head: *body.WindowHead, WindowItems: body.WindowItems, AfterItems: after}
 	if body.RemoteItem() {
 		out.Raw, out.Provider, out.OpensWith = cp.Raw, body.Provider, event.MethodRemote
 	}

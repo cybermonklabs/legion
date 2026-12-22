@@ -141,6 +141,7 @@ func assertItemText(t *testing.T, items []event.Item, want ...string) {
 }
 
 func TestWindowAtHead(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	first := d.quiet("before open")
 	if _, err := WindowAt(d.ctx, d.log, d.sid, first, AtOptions{}); !errors.Is(err, ErrNoWindow) {
@@ -177,6 +178,10 @@ func TestWindowAtHead(t *testing.T) {
 		t.Fatalf("head or items differ from resume: %+v, %v; want %v", a.Head, got, want)
 	}
 	assertItemText(t, got, "summary", "tail")
+	missingHead := d.write(event.KindCheckpoint, event.Checkpoint{Method: event.MethodSoft, CoversToSeq: point})
+	if _, err := WindowAt(d.ctx, d.log, d.sid, missingHead, AtOptions{}); err == nil {
+		t.Fatal("WindowAt accepted a checkpoint without a window head")
+	}
 }
 
 type atRangeLog struct {
@@ -190,6 +195,7 @@ func (l *atRangeLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) (
 }
 
 func TestWindowAtInsideCompaction(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, []event.Item{event.Text(event.RoleUser, "opening")}, nil, nil, nil)
 	d.fill(39)
@@ -211,6 +217,7 @@ func TestWindowAtInsideCompaction(t *testing.T) {
 }
 
 func TestWindowAtMidTurn(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, nil, nil, nil, nil)
 	input := d.input("begin")
@@ -245,6 +252,7 @@ func TestWindowAtMidTurn(t *testing.T) {
 }
 
 func TestWindowAtFork(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, []event.Item{event.Text(event.RoleUser, "root")}, nil, nil, nil)
 	d.fill(5)
@@ -266,6 +274,7 @@ func TestWindowAtFork(t *testing.T) {
 }
 
 func TestWindowAtRewound(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, []event.Item{event.Text(event.RoleUser, "opening")}, nil, nil, nil)
 	d.fill(87)
@@ -301,6 +310,7 @@ func TestWindowAtRewound(t *testing.T) {
 }
 
 func TestWindowAtRemote(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, nil, nil, nil, nil)
 	d.fill(39)
@@ -334,6 +344,7 @@ func TestWindowAtRemote(t *testing.T) {
 }
 
 func TestOpaqueByReply(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, nil, nil, nil, nil)
 	for i, name := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
@@ -456,6 +467,7 @@ func TestRewindCheckpointMarker(t *testing.T) {
 }
 
 func TestFrameRefs(t *testing.T) {
+	t.Parallel()
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, nil, nil, nil, nil)
 	d.fill(39)

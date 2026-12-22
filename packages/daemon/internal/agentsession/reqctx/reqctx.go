@@ -284,8 +284,8 @@ func items(w Window, target Target, copyAt *copyPoint) ([]event.Item, error) {
 			replay := event.ReplayTarget{Provider: reply.Provider, API: reply.API, Model: reply.Model}
 			var copied *event.ReplayTarget
 			for _, item := range reply.Items {
-				switch item.Type {
-				case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
+				switch {
+				case opaque(item.Type):
 					if copyAt != nil {
 						if copied == nil {
 							saved := replay
@@ -295,9 +295,9 @@ func items(w Window, target Target, copyAt *copyPoint) ([]event.Item, error) {
 					} else if !target.matches(replay) {
 						continue
 					}
-				case event.ItemFunctionCall:
+				case item.Type == event.ItemFunctionCall:
 					pending = append(pending, item.CallID)
-				case event.ItemFunctionCallOutput:
+				case item.Type == event.ItemFunctionCallOutput:
 					answer(item.CallID)
 				}
 				out = append(out, item)
