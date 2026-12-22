@@ -164,6 +164,19 @@ def standing (t : Task) : Phase :=
   else if t.state == TaskVerifying then Verifying
   else Done
 
+/-- Go's `Merges` (`attest.go`): a task merges if its line contains a merge step. -/
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- Go's `rerunStanding` (`approval.go:10-13`): a task can rerun in place at its merge or after
+its final step on a line with no merge. -/
+def rerunStanding (t : Task) : Bool :=
+  t.wait == "" && (t.state == TaskRunning && standing t == Merging || t.state == TaskPassed && !merges t)
+
+/-- Go's `rerunWaits` (`approval.go:15-17`): the first stale place is the one allowed to run. -/
+def rerunWaits (t : Task) (place : Int64) : Bool :=
+  rerunStanding t && t.reruns.head? == some place
+
 def stoodAt (t : Task) : Phase :=
   let (step, ok) := stepAt t t.«at»
   if ok && t.state == TaskHeldForChildren then step.phase else standing t
@@ -272,12 +285,10 @@ def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
   | none => return (default, false)
   | some run => return (run, true)
 
-/-- Go's `ActivePlace`: the place `place` of task `task`'s line is one of `t`'s active places, where `t`'s current runs
-stand: today `t`'s own place on `t`'s own line, the one place a task stands at, and never a place off its line (0). It
-is rule 9a's one reading of where `t` stands (`reportPlaced` reads every place through it, and `runsStep` the place it
-admitted), so a task that stands at several places at once widens this definition alone. -/
+/-- Go's `ActivePlace` (`step.go`): the task's own place or its first eligible stale rerun.
+Rule 9a reads both through `reportPlaced`. -/
 def activePlace (t : Task) (task : String) (place : Int64) : Bool :=
-  task == t.id && decide (1 ≤ place) && place == t.«at»
+  task == t.id && decide (1 ≤ place) && (place == t.«at» || rerunWaits t place)
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r

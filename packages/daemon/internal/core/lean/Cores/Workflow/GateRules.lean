@@ -43,9 +43,9 @@ def AttestationComplete (s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
   unfold AttestationComplete; infer_instance
 
-/-- `T` made done where it passed and its attestation is complete in `s`. -/
+/-- A passed task with complete attestation is made done only after its reruns (`attest.go:1595`). -/
 def finished (s : State) (T : Task) : Task :=
-  if T.state = TaskPassed ∧ AttestationComplete s T then { T with state := TaskDone, wait := "" } else T
+  if T.state = TaskPassed ∧ T.reruns = [] ∧ AttestationComplete s T then { T with state := TaskDone, wait := "" } else T
 
 /-! ## The rounds that make tasks done -/
 
@@ -139,7 +139,8 @@ def roundTells (X : Stepping) : Stepping :=
 /-- doc.go:322-324 and 573-574, the reads of one round on the round's state `s`: for each passed task of `s`, in task
 order, the ancestry read its attestation waits for, once in a step (`queueAttestationRead`). -/
 def roundReads (s : State) (X : Stepping) : Stepping :=
-  s.tasks.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t) X
+  s.tasks.foldl (fun st t =>
+    if (t.state != TaskPassed || !t.reruns.isEmpty) = true then st else queueAttestationRead st s t) X
 
 /-- doc.go:662-663, one round from `X`: its tells, its reads, and each task whose attestation is complete made done
 (`roundOf`). -/

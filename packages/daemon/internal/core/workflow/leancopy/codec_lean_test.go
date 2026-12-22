@@ -252,7 +252,7 @@ func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
 		AgentGeneration: g.num(), SignOffTask: g.text(), Backward: g.backward(), Retry: g.retry(),
-		WorkerLost: g.workerLost()}
+		WorkerLost: g.workerLost(), CheckTask: g.text(), CheckID: g.text()}
 }
 
 func (g *codecGen) backward() workflow.Backward {

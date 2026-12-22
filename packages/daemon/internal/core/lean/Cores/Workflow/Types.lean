@@ -563,6 +563,7 @@ def EventSignOff : EventKind := "sign_off"
 def EventBackward : EventKind := "backward"
 def EventRetry : EventKind := "retry"
 def EventWorkerLost : EventKind := "worker_lost"
+def EventStaleCheck : EventKind := "stale_check"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile),
@@ -703,7 +704,13 @@ structure Event where
   backward : Backward := default
   retry : Retry := default
   workerLost : WorkerLost := default
+  checkTask : String := ""
+  checkID : String := ""
   deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.NewStaleCheck`. -/
+def NewStaleCheck (at_ : Core.Time) (task check : String) : Event :=
+  { (default : Event) with kind := EventStaleCheck, «at» := at_, checkTask := task, checkID := check }
 
 /-- `workflow.NewReport`. -/
 def NewReport (at_ : Core.Time) (r : Report) : Event :=

@@ -4053,7 +4053,74 @@ func stepCases() []stepCase {
 	}
 	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 
+	// A recorded tester pass at the old head is stale even without a surviving evidence row.
+	stalePassed := workflow.State{Issue: "LEG-12", Generation: 1, Attests: true,
+		Tasks: []workflow.Task{{ID: "a", At: 3, State: workflow.TaskPassed, PassedHead: "new", JoinedHead: "new",
+			PullHead: "new", PullState: workflow.PullRequestOpen,
+			Line: []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "first", Implements: true},
+				{Phase: workflow.Testing, Role: workflow.Tester, Claim: "tester", Type: workflow.TypeTesting, Attests: true},
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "last", Implements: true},
+			}}},
+		Runs: []workflow.Run{
+			{Task: "a", Place: 2, Role: workflow.Tester, Claim: "tester", Entry: 1, Given: true},
+			{Task: "a", Place: 3, Role: workflow.Implementer, Claim: "last", Entry: 1, Given: true},
+		},
+		Rows: []workflow.Row{{Task: "a", Place: 2, Role: workflow.Tester, Claim: "tester", Completed: 1,
+			Commit: "old", Verdict: workflow.VerdictPass}},
+	}
+	staleRunning := stalePassed
+	staleRunning.Tasks = slices.Clone(stalePassed.Tasks)
+	staleRunning.Tasks[0].State = workflow.TaskRunning
+	checkAtMerge := staleRunning
+	checkAtMerge.Tasks = slices.Clone(staleRunning.Tasks)
+	checkAtMerge.Tasks[0].At = 4
+	checkAtMerge.Tasks[0].Line = append(slices.Clone(staleRunning.Tasks[0].Line),
+		workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"})
+	staleCheck := workflow.NewStaleCheck(2, "a", "check-one")
+
 	cases := []stepCase{
+		{
+			name: "new_approved_check_reruns_the_tester_at_the_merge", start: checkAtMerge,
+			events: []workflow.Event{staleCheck},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				a := states[0].Tasks[0]
+				if a.At != 4 || !slices.Equal(a.Reruns, []int64{2}) {
+					t.Fatalf("task at %d owes reruns %v; want it at its merge with only its tester owed", a.At, a.Reruns)
+				}
+				if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Place == 2 && strings.Contains(e.Owe.Reason, "check-one")
+				}) {
+					t.Fatalf("effects %+v do not owe the tester a result for check-one", effects[0])
+				}
+			},
+		},
+		{
+			name: "stale_tester_reruns_after_nonmerging_task_passes", start: stalePassed,
+			events: []workflow.Event{workflow.NewSettle(2)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				a := states[0].Tasks[0]
+				if a.State != workflow.TaskPassed || a.At != 3 || a.Pass != 0 || !slices.Equal(a.Reruns, []int64{2}) {
+					t.Fatalf("task state=%s place=%d returns=%d reruns=%v; want passed at 3 with rerun 2 and no return",
+						a.State, a.At, a.Pass, a.Reruns)
+				}
+				if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Claim == "tester" && e.Owe.Place == 2 && e.Owe.Entry > 1
+				}) {
+					t.Fatalf("effects %v do not owe the tester a new entry at its stale place", kinds(effects[0]))
+				}
+			},
+		},
+		{
+			name: "stale_tester_does_not_rerun_before_nonmerging_task_passes", start: staleRunning,
+			events: []workflow.Event{workflow.NewSettle(2)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.State != workflow.TaskRunning || a.At != 3 || len(a.Reruns) != 0 ||
+					slices.Contains(kinds(effects[0]), workflow.EffectOweTask) {
+					t.Fatalf("task %+v, effects %v; want its last step still running, with no rerun", a, kinds(effects[0]))
+				}
+			},
+		},
 		{
 			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {

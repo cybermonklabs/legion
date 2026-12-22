@@ -104,8 +104,16 @@ theorem same_mark_control :
     · have hk0 : k = 0 := by simp [tTesting] at hk; omega
       subst hk0
       exact ⟨tPassA, by simp [passState], rfl, rfl, by decide, rfl, rfl, by decide⟩
+  have hsubset : DoneOnly.ReadsSubset (passState "") (passState WaitAttestation) "a" := by
+    intro X hX k hk _ hin
+    simp [passState] at hX
+    rcases hX with rfl | rfl
+    · exact ⟨aTask false, by simp [passState], rfl, hin⟩
+    · have hk0 : k = 0 := by simp [tTesting] at hk; omega
+      subst hk0
+      exact ⟨{ tTesting with wait := "" }, by simp [passState], rfl, by decide +kernel⟩
   exact ⟨h1, DoneOnly.attested_congr (s := passState "") (s' := passState WaitAttestation) rfl (by decide +kernel) rfl
-    (by decide +kernel) h1⟩
+    (by decide +kernel) hsubset h1⟩
 
 /-- The stepping of `markState m`. -/
 def markStepping (m : Bool) : Stepping := { s := markState m, effects := [], «at» := 100 }

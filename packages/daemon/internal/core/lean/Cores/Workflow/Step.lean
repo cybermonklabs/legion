@@ -92,9 +92,9 @@ def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run d
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok then return Core.TaskWithdrawn
   let t := s.tasks.getD ti default
-  if t.wait != WaitAgent || t.«at» != w.place then return Core.EntrySuperseded
+  if !(t.wait == WaitAgent && t.«at» == w.place || rerunWaits t w.place) then return Core.EntrySuperseded
   if t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
-      t.state != TaskHeld then return Core.EntrySuperseded
+      t.state != TaskHeld && !rerunWaits t w.place then return Core.EntrySuperseded
   let (step, ok) := stepAt t w.place
   if !ok || step.role != w.role || claimOf s t w.place != w.claim then return Core.NoLongerWanted
   if w.episode != 0 then

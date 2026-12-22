@@ -233,27 +233,24 @@ theorem attestedMarked_mark {s : State} {id head : String} (hA : AttestedMarked 
     AttestedMarked s id head true :=
   fun X hX k hk hp hin => hA X hX k hk hp (attestedAs_mark s X _ hin)
 
-/-- What every attester reads of a task, and the passes it holds for it at a head, carry from one state to another of
-the same attests, shapes and evidence where that task, marked in the first, is marked in the second: a mark set only in
-the second drops reads. -/
+/-- Every destination read of `id` at a step comes from a read at the matching source task and place. -/
+def ReadsSubset (s s' : State) (id : String) : Prop :=
+  ∀ X' ∈ s'.tasks, ∀ k < X'.line.length, isStepPlace X' (Int64.ofNat (k + 1)) = true →
+    id ∈ attestedInputs s' X' (Int64.ofNat (k + 1)) →
+    ∃ X ∈ s.tasks, shape X = shape X' ∧ id ∈ attestedInputs s X (Int64.ofNat (k + 1))
+
+/-- Attestation evidence transports to a state of the same plan and evidence if it adds no read
+of this task. A rerun can add a read even when the tasks' shapes and the carried marks agree. -/
 theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
     (he : s.evidence = s'.evidence) {id head : String}
     (hm : (taskOf s.tasks id).1.endedUnmerged = true → (taskOf s'.tasks id).1.endedUnmerged = true)
-    (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
-  rw [attestedMarked_iff] at hA ⊢
-  have h2 := attestedMarked_congr ha h he hA
-  cases hb : (taskOf s'.tasks id).1.endedUnmerged
-  · have hc : (taskOf s.tasks id).1.endedUnmerged = false := by
-      cases hc : (taskOf s.tasks id).1.endedUnmerged
-      · rfl
-      · exact absurd (hm hc) (by rw [hb]; decide)
-    rw [hc] at h2
-    exact h2
-  · cases hc : (taskOf s.tasks id).1.endedUnmerged
-    · rw [hc] at h2
-      exact attestedMarked_mark h2
-    · rw [hc] at h2
-      exact h2
+    (hread : ReadsSubset s s' id) (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
+  intro X' hX' k hk hp hin
+  obtain ⟨X, hX, hshape, hread⟩ := hread X' hX' k hk hp hin
+  obtain ⟨e, hm, ht, ha, hpos, hv, hsource, hhead⟩ := hA X hX k
+    (by rw [(shape_eq hshape).2.2]; exact hk)
+    (by rw [isStepPlace_shape hshape]; exact hp) hread
+  exact ⟨e, he ▸ hm, ht, ha.trans (shape_eq hshape).1, hpos, hv, hsource, hhead⟩
 
 /-! ## The gate gives a pass from every attester -/
 

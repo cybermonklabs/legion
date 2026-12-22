@@ -132,24 +132,51 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+/-- Go's `namedAttestationTargets` (`attest.go:394-402`), via `attesttarget.Direct`.
+`none` is default resolution, not an explicitly empty target list. -/
+def namedAttestationTargets (tasks : List Task) (t : Task) (implementing : Bool) : Option (List String) :=
+  if implementing then some [t.id]
+  else t.attestationTargets.map (fun explicit => explicit.filter (fun id => t.needs.contains id && (taskOf tasks id).2))
+
 def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
-  match t.attestationTargets with
+  match namedAttestationTargets tasks t false with
   | none => implementationInputs tasks t
-  | some explicit => explicit.filter (fun id => t.needs.contains id && (taskOf tasks id).2)
+  | some targets => targets
+
+/-- Go's `hasNamedAttestation` (`approval.go:59-67`): a rerun covers the task's work or a
+named dependency that was not carried unmerged. -/
+def hasNamedAttestation (s : State) (t : Task) : Bool :=
+  implements t || ((namedAttestationTargets s.tasks t false).getD []).any fun id =>
+    let (input, found) := taskOf s.tasks id
+    found && !input.endedUnmerged
+
+theorem hasNamedAttestation_targets (s : State) (t : Task) (h : hasNamedAttestation s t = true) :
+    implements t = true ∨ t.attestationTargets.isSome = true := by
+  cases ht : t.attestationTargets
+  · exact Or.inl (by simpa [hasNamedAttestation, namedAttestationTargets, ht] using h)
+  · exact Or.inr (by simp [ht])
+
+/-- Only a step that reads work matters to rerun provenance. An owner acceptance that does not attest,
+or any rerun on a non-attesting plan, does not acquire new attestation targets. -/
+def QueuedRerunsNameWork (s : State) : Prop :=
+  s.attests = true → ∀ t ∈ s.tasks, ∀ place ∈ t.reruns, (stepAt t place).1.attests = true →
+    implements t = true ∨ t.attestationTargets.isSome = true
 
 def attestationTargets (tasks : List Task) (t : Task) : List String :=
   if implements t then [t.id] else integrationAttestationTargets tasks t
 
-/-- An attesting step reads its own work from the last implementation on, or the integration targets that were not
-carried unmerged from an ended change (`endedUnmerged`). -/
+/-- An attesting step reads its own work from the last implementation on, including an earlier
+step rerunning against the current work, or the integration targets not carried unmerged. -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
     let (step, ok) := stepAt t place
     if !ok || !step.attests then []
     else if implements t then
-      if place < lastImplementation t then [] else [t.id]
-    else (integrationAttestationTargets s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
+      if decide (place < lastImplementation t) && !rerunWaits t place then [] else [t.id]
+    else
+      (if rerunWaits t place then (namedAttestationTargets s.tasks t false).getD []
+       else integrationAttestationTargets s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -366,6 +393,26 @@ def TypePlanning : String := "planning"
 def TypeImplementation : String := "implementation"
 def TypeTesting : String := "testing"
 def TypeReview : String := "review"
+
+/-- Go's `typedStaleStep` (`approval.go:54-57`): owner steps do not rerun as test or review work. -/
+def typedStaleStep (step : LineStep) (testing : Bool) : Bool :=
+  !step.owner && step.phase != Accepting &&
+    (step.phase == Reviewing || step.type == TypeReview || testing && (step.phase == Testing || step.type == TypeTesting))
+
+/-- The checker selection in Go's `staleCheck` (`approval.go:146-164`). Prefer testing places;
+when none qualify, use reviewing places. -/
+def staleCheckPlaces (s : State) (t : Task) : List Int64 := Id.run do
+  let mut testers := []
+  let mut reviewers := []
+  for i in [0:min (t.«at».toNatClampNeg - 1) t.line.length] do
+    let place := Int64.ofNat (i + 1)
+    let step := (stepAt t place).1
+    if typedStaleStep step true && (!s.attests || step.attests) then
+      if step.phase == Testing || step.type == TypeTesting then
+        testers := testers ++ [place]
+      else
+        reviewers := reviewers ++ [place]
+  return if testers.isEmpty then reviewers else testers
 
 /-- Go's `mergedForward`. `review` is whether the reporting step, the step the task stands at, is of the
 type review. -/
@@ -849,6 +896,52 @@ owner's acceptance included, carries across a merge of main). The merge's gate r
 def carriedTo (t : Task) (head : String) : Bool :=
   head == t.pullHead || head != "" && t.forward == ({ «from» := head, to := t.pullHead, carries := true } : Forward)
 
+/-- Go's `stalePassPlaces` (`approval.go:116-133`): scan recorded passes through `t`'s current
+place. A pass at this head, including one carried by a forward merge, does not rerun. -/
+def stalePassPlaces (s : State) (t : Task) (head : String) : List Int64 := Id.run do
+  if !hasNamedAttestation s t then
+    return []
+  let mut stale : List Int64 := []
+  for i in [0:min t.«at».toNatClampNeg t.line.length] do
+    let place := Int64.ofNat (i + 1)
+    let (step, ok) := stepAt t place
+    if ok && step.attests then
+      let pass := rowAt s.rows t.id place step.role
+      if pass.verdict == VerdictPass && pass.completed != 0 && pass.commit != "" &&
+          pass.commit != head && !(head == t.pullHead && carriedTo t pass.commit) then
+        stale := stale ++ [place]
+  return stale
+
+theorem stalePassPlaces_targets {s : State} {t : Task} {head : String} {p : Int64}
+    (h : p ∈ stalePassPlaces s t head) : implements t = true ∨ t.attestationTargets.isSome = true := by
+  apply hasNamedAttestation_targets s t
+  cases hn : hasNamedAttestation s t
+  · simp [stalePassPlaces, hn] at h
+  · rfl
+
+/-- Go's settle eligibility (`approval.go:105-112`), after the attestation pass's initial
+attesting/non-lingering check. The task still supplies its existing head. -/
+def canOwePassedReruns (t : Task) : Bool :=
+  t.state == TaskPassed && rerunStanding t && !onMain t && t.reruns.isEmpty && t.joinedHead != ""
+
+/-- Go's owned replacement eligibility (`approval.go:662-665`), after the round event selected `t`. -/
+def canRerunAtObservedHead (s : State) (t : Task) (pr : PullRequest) (newWork : Bool) : Bool :=
+  t.state == TaskPassed && s.attests && newWork && rerunStanding t && !onMain t && !s.lingers &&
+    !s.outOfWorkflow && pr.task == t.id && pr.state == PullRequestOpen && s.ownsPullRequest pr &&
+    s.pullRequest.head != "" && s.pullRequest.head != pr.head
+
+example :
+    let tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, attests := true }
+    let implementer : LineStep := { (default : LineStep) with phase := Implementing, implements := true }
+    let t : Task := { (default : Task) with
+      id := "a", «at» := 3, line := [implementer, tester, implementer], pullHead := "new" }
+    let row : Row := { (default : Row) with
+      task := "a", place := 2, role := Tester, completed := 1, commit := "old", verdict := VerdictPass }
+    let s : State := { (default : State) with rows := [row] }
+    stalePassPlaces s t "new" = [2] ∧
+      stalePassPlaces s { t with forward := { «from» := "old", to := "new", carries := true } } "new" = [] := by
+  decide +kernel
+
 /-- Go's `movedFrom`: a pass at `head` went stale: `t`'s own pull request is open at another head, and Dispatch answered
 the read of the pair that a commit other than a merge of main leads there (such a commit makes the pass stale, so its
 step runs again). -/
@@ -947,7 +1040,7 @@ def finishPass (st : Stepping) : Stepping := Id.run do
         st := tellInputHead st t.id t.passedHead "passed" a.readHead
   let mut i := 0
   for t in round.tasks do
-    if t.state != TaskPassed then
+    if t.state != TaskPassed || !t.reruns.isEmpty then
       i := i + 1
       continue
     st := queueAttestationRead st round t
@@ -969,9 +1062,6 @@ def finishRounds : Nat → Stepping → Stepping
 
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
-
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
 
 /-- Go's `WaitsAtMergeGate`: `t` waits for attestation at its merge's gate: its line merges, its place is its last step
 with a place of its line after it, and its step waits for attestation. -/

@@ -956,6 +956,8 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutBackward(w, e.Backward)
 	PutRetry(w, e.Retry)
 	PutWorkerLost(w, e.WorkerLost)
+	w.String(e.CheckTask)
+	w.String(e.CheckID)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
@@ -963,7 +965,8 @@ func GetEvent(r *leancodec.Reader) workflow.Event {
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
 		Starting:    workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()},
-		SignOffTask: r.String(), Backward: GetBackward(r), Retry: GetRetry(r), WorkerLost: GetWorkerLost(r)}
+		SignOffTask: r.String(), Backward: GetBackward(r), Retry: GetRetry(r), WorkerLost: GetWorkerLost(r),
+		CheckTask: r.String(), CheckID: r.String()}
 	return e
 }
 
@@ -977,7 +980,8 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 			Place: leancodec.MarkInt64(at+11, e.Starting.Place), Entry: leancodec.MarkInt64(at+12, e.Starting.Entry),
 			Role: leancodec.MarkString(at+13, e.Starting.Role)},
 		SignOffTask: leancodec.MarkString(at+10, e.SignOffTask), Backward: MarkBackward(at+11, e.Backward),
-		Retry: MarkRetry(at+12, e.Retry), WorkerLost: MarkWorkerLost(at+13, e.WorkerLost)}
+		Retry: MarkRetry(at+12, e.Retry), WorkerLost: MarkWorkerLost(at+13, e.WorkerLost),
+		CheckTask: leancodec.MarkString(at+14, e.CheckTask), CheckID: leancodec.MarkString(at+15, e.CheckID)}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

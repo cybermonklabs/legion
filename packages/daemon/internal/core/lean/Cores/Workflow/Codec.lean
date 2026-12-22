@@ -740,7 +740,7 @@ instance : Wire Event where
   put x rest := Wire.put x.kind <| Wire.put x.at <| Wire.put x.report <| Wire.put x.effect <|
     Wire.put x.point <| Wire.put x.pullRequest <| Wire.put x.agentGeneration <| Wire.put x.agentStart <|
     Wire.put x.starting <| Wire.put x.signOffTask <| Wire.put x.backward <| Wire.put x.retry <|
-    Wire.put x.workerLost rest
+    Wire.put x.workerLost <| Wire.put x.checkTask <| Wire.put x.checkID rest
   get bs := do
     let (kind, bs) ← Wire.get (α := EventKind) bs
     let (at_, bs) ← Wire.get (α := Core.Time) bs
@@ -755,8 +755,10 @@ instance : Wire Event where
     let (backward, bs) ← Wire.get (α := Backward) bs
     let (retry, bs) ← Wire.get (α := Retry) bs
     let (workerLost, bs) ← Wire.get (α := WorkerLost) bs
+    let (checkTask, bs) ← Wire.get (α := String) bs
+    let (checkID, bs) ← Wire.get (α := String) bs
     pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentStart, starting, signOffTask, backward,
-      retry, workerLost⟩, bs)
+      retry, workerLost, checkTask, checkID⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire StepRecord where
@@ -1290,7 +1292,7 @@ instance : Mark Event where
     Mark.mark (p + 4) x.effect, Mark.mark (p + 5) x.point, Mark.mark (p + 6) x.pullRequest,
     Mark.mark (p + 7) x.agentGeneration, Mark.mark (p + 8) x.agentStart, Mark.mark (p + 9) x.starting,
     Mark.mark (p + 10) x.signOffTask, Mark.mark (p + 11) x.backward, Mark.mark (p + 12) x.retry,
-    Mark.mark (p + 13) x.workerLost⟩
+    Mark.mark (p + 13) x.workerLost, Mark.mark (p + 14) x.checkTask, Mark.mark (p + 15) x.checkID⟩
 
 instance : Mark StepRecord where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,

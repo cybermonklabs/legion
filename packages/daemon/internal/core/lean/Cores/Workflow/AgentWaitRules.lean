@@ -16,20 +16,37 @@ set_option linter.unusedSimpArgs false
 /-- The task with id `id`: the first one in `s.tasks`. -/
 def taskWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id == id)
 
-/-- S3 (LEGION, 2026-12-17 23:31Z, point 3: "Its held start is keyed to its own place"): `t` stands at its merge,
-waits for nothing itself, and the first of its stale steps is at `place`. -/
+/-- `approval.go:10-17`: `t` waits for nothing itself, and the first stale step is at `place`.
+The task can run at its merge, or have passed its last step on a line with no merge. -/
 def RerunWaitsAt (t : Task) (place : Int64) : Prop :=
-  t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).1.phase = Merging ∧ t.reruns.head? = some place
+  (t.state = TaskRunning ∧ (stepAt t t.«at»).1.phase = Merging ∨
+    t.state = TaskPassed ∧ merges t = false) ∧ t.wait = "" ∧ t.reruns.head? = some place
 
 instance (t : Task) (place : Int64) : Decidable (RerunWaitsAt t place) := by unfold RerunWaitsAt; infer_instance
 
-/-- `t` still waits for an agent at `place`, or since S3 holds the start of its stale step there (`RerunWaitsAt`), in
-a state that keeps a held start. -/
+private def staleAfterLastStep : Task :=
+  { (default : Task) with
+    id := "a", «at» := 3, state := TaskPassed, reruns := [2]
+    line := [{ (default : LineStep) with phase := Implementing },
+      { (default : LineStep) with phase := Testing, attests := true },
+      { (default : LineStep) with phase := Implementing }] }
+
+example : RerunWaitsAt staleAfterLastStep 2 ∧
+    ¬ RerunWaitsAt { staleAfterLastStep with state := TaskRunning } 2 := by
+  decide +kernel
+
+/-- Go's `invalidAgentWait` (`agent_wait.go:167-170`): a held rerun can remain queued even when
+the task itself has passed and is not in an ordinary agent wait. -/
 def KeepsWaitAt (t : Task) (place : Int64) : Prop :=
   (t.wait = WaitAgent ∧ t.«at» = place ∨ RerunWaitsAt t place) ∧
-    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
+    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld ∨
+      RerunWaitsAt t place)
 
 instance (t : Task) (place : Int64) : Decidable (KeepsWaitAt t place) := by unfold KeepsWaitAt; infer_instance
+
+example : KeepsWaitAt staleAfterLastStep 2 ∧
+    ¬ KeepsWaitAt { staleAfterLastStep with state := TaskRunning } 2 := by
+  decide +kernel
 
 /-- `t`'s step at `w`'s place still wants `w`: its role and claim, and for a held start the agents and the start
 `w` records. -/
@@ -225,8 +242,14 @@ theorem sameAgent_iff (a b : AgentIdentity) : SameAgent a b ↔ agentsMatch a b 
   simp [bne_iff_ne]
 
 theorem rerunWaits_iff (t : Task) (place : Int64) : rerunWaits t place = true ↔ RerunWaitsAt t place := by
-  unfold rerunWaits RerunWaitsAt
-  simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
+  have hm (h : t.state = TaskRunning) : standing t = Merging ↔ (stepAt t t.«at»).1.phase = Merging := by
+    simp only [standing, h, beq_self_eq_true, Bool.true_or, ↓reduceIte, stepAt]
+    split <;> simp [Admitted, Merging]
+  unfold rerunWaits rerunStanding RerunWaitsAt
+  by_cases hr : t.state = TaskRunning
+  · simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hr, hm hr, TaskRunning, TaskPassed, and_comm,
+      and_left_comm, and_assoc]
+  · simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hr, and_comm, and_left_comm, and_assoc]
 
 /-- The stale rule is the copy's `invalidAgentWait`. -/
 theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgentWait s w := by
@@ -247,9 +270,14 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
           rcases hw0 with ⟨h1, h2⟩ | h
           · simp [h1, h2]
           · simp [(rerunWaits_iff t w.place).mpr h]
-        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-            ¬t.state = TaskHeld) := by
-          rcases hk3 with h | h | h | h <;> simp [h]
+        have hs : ¬ ((((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧
+            ¬t.state = TaskHeldForChildren) ∧ ¬t.state = TaskHeld) ∧ rerunWaits t w.place = false) := by
+          rcases hk3 with h | h | h | h | h
+          · simp [h]
+          · simp [h]
+          · simp [h]
+          · simp [h]
+          · simp [(rerunWaits_iff t w.place).mpr h]
         by_cases hw : WantsWait s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
           simp only [hg, hkk, hX, hk3, hs, hw1, hw2, hw3, WantsWait, ne_eq, not_true_eq_false,
@@ -286,9 +314,10 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
             rw [← rerunWaits_iff]
             simpa [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hX
           have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-              t.state = TaskHeld) := fun h => hk ⟨hw0, h⟩
+              t.state = TaskHeld ∨ RerunWaitsAt t w.place) := fun h => hk ⟨hw0, h⟩
+          rw [← rerunWaits_iff] at hs
           simp only [not_or] at hs
-          simp [hX, hs]
+          simp [hX, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, Bool.eq_false_iff.mpr hs.2.2.2.2]
         · have hX' : (t.wait == WaitAgent && t.«at» == w.place || rerunWaits t w.place) = false := by
             simpa using hX
           simp [hX']
