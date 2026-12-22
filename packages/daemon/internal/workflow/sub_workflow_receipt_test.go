@@ -50,6 +50,11 @@ func TestBindingCannotLeaveLiveMembersWithoutTheirTreeRoot(t *testing.T) {
 				if err := seed(root, root, ""); err != nil {
 					return err
 				}
+				if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ($1, 'LEGION', $2, $2, 'architect', 1, 'session-architect', '', 'ready', 0, 0, 0, 0)`, owner, root); err != nil {
+					return err
+				}
 				if err := seed(child, child, ""); err != nil {
 					return err
 				}
@@ -58,9 +63,8 @@ func TestBindingCannotLeaveLiveMembersWithoutTheirTreeRoot(t *testing.T) {
 						return err
 					}
 				}
-				got, err := engine.Apply(ctx, tx, intake.PlanGiven{Issue: root, Generation: 1, GivenBy: owner, Plan: plan.Plan{
-					ArtifactID: "plan-208", Version: 1, Tasks: []plan.Task{{ID: "f", BlockID: "f-block", IssueRef: "dispatch://" + child}},
-				}})
+				got, err := engine.Apply(ctx, tx, intake.PlanGiven{Issue: root, Generation: 1, GivenBy: owner, StagingSupported: true,
+					Plan: plan.Plan{ArtifactID: "plan-208", Version: 1, Tasks: []plan.Task{{ID: "f", BlockID: "f-block", IssueRef: "dispatch://" + child}}}})
 				if err != nil {
 					return err
 				}
@@ -70,7 +74,7 @@ func TestBindingCannotLeaveLiveMembersWithoutTheirTreeRoot(t *testing.T) {
 				}
 				if len(tc.members) != 0 {
 					if got.Refusal == nil || got.Refusal.Code != "PLAN_REFUSED" || staged != nil {
-						t.Fatalf("binding tree %s with live members %v answered %+v and staged %+v; want a refusal without a reservation", child, tc.members, got, staged)
+						t.Fatalf("binding tree %s with live members %v refused as %+v and staged %+v; want a refusal without a reservation", child, tc.members, got.Refusal, staged)
 					}
 					for _, text := range []string{child, tc.members[0], tc.members[1], "takeover"} {
 						if !strings.Contains(got.Refusal.Message, text) {
@@ -80,7 +84,7 @@ func TestBindingCannotLeaveLiveMembersWithoutTheirTreeRoot(t *testing.T) {
 					return nil
 				}
 				if got.Refusal != nil || staged == nil {
-					t.Fatalf("binding the singleton answered %+v and staged %+v; want a reservation", got, staged)
+					t.Fatalf("binding the singleton refused as %+v and staged %+v; want a reservation", got.Refusal, staged)
 				}
 				take, err := records.TakeIn(ctx, tx, staged.Operation)
 				if err != nil {
