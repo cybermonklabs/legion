@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -1176,7 +1177,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.publicationReads++
 		filter := r.URL.Query().Get("filter")
 		checkName := r.URL.Query().Get("check_name")
-		if (checkName != mergewindow.CheckRunName && checkName != "Dispatch verification") || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
+		if (checkName != checknames.MergeWindowCheck && checkName != checknames.DispatchVerificationCheck) || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
 			g.t.Errorf("unbounded or unfiltered check observation: %s", r.URL)
 		}
 		if g.publicationReadFailures > 0 {
@@ -1249,7 +1250,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": checknames.MergeWindowCheck, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
@@ -1347,7 +1348,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || (run.Name != mergewindow.CheckRunName && run.Name != "Dispatch verification") || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || (run.Name != checknames.MergeWindowCheck && run.Name != checknames.DispatchVerificationCheck) || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault

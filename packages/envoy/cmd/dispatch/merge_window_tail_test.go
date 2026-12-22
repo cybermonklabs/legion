@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,7 +39,7 @@ func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', $2, $1);
-		`, read, []string{mergewindow.CheckRunName}); err != nil {
+		`, read, []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -274,9 +274,9 @@ func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
 	}{
 		{name: "no required checks", required: []string{}},
 		{name: "an unrelated required check", required: []string{"ci-ok"}},
-		{name: "the exact check among other requirements", required: []string{"ci-ok", mergewindow.CheckRunName, "pr-title"}, cap: 3, remove: []int{9, 0, 8}},
+		{name: "the exact check among other requirements", required: []string{"ci-ok", checknames.MergeWindowCheck, "pr-title"}, cap: 3, remove: []int{9, 0, 8}},
 		{name: "removing the requirement clears the cap", required: []string{"ci-ok"}},
-		{name: "requiring it again restores the removal plan", required: []string{mergewindow.CheckRunName}, cap: 3, remove: []int{9, 0, 8}},
+		{name: "requiring it again restores the removal plan", required: []string{checknames.MergeWindowCheck}, cap: 3, remove: []int{9, 0, 8}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `update merge_window_repositories set required_checks = $1 where repo = 'acme/widgets'`, row.required); err != nil {
