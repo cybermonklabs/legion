@@ -26,11 +26,14 @@ type mockModel struct {
 	record string
 }
 
-func startMockModel(t *testing.T, dir string) *mockModel {
+func startMockModel(t *testing.T, dir, scenario string) *mockModel {
 	t.Helper()
-	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	if scenario == "" {
+		path, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		scenario = path
 	}
 	m := &mockModel{record: filepath.Join(dir, "model-requests.jsonl")}
 	logFile, err := os.Create(filepath.Join(dir, "mockmodel.log"))
@@ -72,15 +75,17 @@ func startMockModel(t *testing.T, dir string) *mockModel {
 
 // modelRequest is one request the mock model recorded.
 type modelRequest struct {
-	N        int             `json:"n"`
-	Received time.Time       `json:"received"`
-	Answered time.Time       `json:"answered"`
-	Model    string          `json:"model"`
-	Prompt   string          `json:"prompt"`
-	Step     int             `json:"step"`
-	Rule     string          `json:"rule"`
-	Calls    []string        `json:"calls"`
-	Request  json.RawMessage `json:"request"`
+	N            int             `json:"n"`
+	Received     time.Time       `json:"received"`
+	Answered     time.Time       `json:"answered"`
+	Model        string          `json:"model"`
+	Prompt       string          `json:"prompt"`
+	Step         int             `json:"step"`
+	Rule         string          `json:"rule"`
+	Calls        []string        `json:"calls"`
+	Request      json.RawMessage `json:"request"`
+	RequestBytes []byte          `json:"request_bytes"`
+	Canceled     bool            `json:"canceled"`
 }
 
 // requests is every request the mock model answered so far, in the order it answered them.

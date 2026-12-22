@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "gateway",
     srcs = [
+        "compact.go",
         "conn.go",
         "convert.go",
         "errors.go",
@@ -15,6 +16,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/envoy/legionacp",

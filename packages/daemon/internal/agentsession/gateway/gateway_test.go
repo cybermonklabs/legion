@@ -819,7 +819,7 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	if again := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"}); !again.Dup || again.Seq != ws.Seq {
 		t.Fatalf("a repeated workspace request answered %+v, want dup at seq %d", again, ws.Seq)
 	}
-	compact := call(legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: string(event.MethodSoft)})
+	compact, _ := commitTestCompactionFailure(r, c, sid, legionacp.CompactParams{SessionID: sid.String(), Method: string(event.MethodSoft)})
 	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
 		t.Fatal(err)
 	}
@@ -851,5 +851,109 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	second, _ := event.Decode[event.CloseRequested](closes[1].Body)
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
+	}
+}
+
+func TestCompactAnswersWithItsCommittedOutcome(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialTCP()
+	c.initialize()
+	sid := c.newSession()
+	p := legionacp.CompactParams{SessionID: sid.String(), Method: "soft", DeliveryID: "compact-once"}
+	_, seq := commitTestCompactionFailure(r, c, sid, p)
+	repeat := actorExtension[legionacp.CompactResult](c, legionacp.MethodCompact, p)
+	if repeat.Seq != seq || repeat.Kind != string(event.KindCompactionFailed) {
+		t.Fatalf("duplicate compaction answered %+v; want the committed failure at seq %d", repeat, seq)
+	}
+}
+
+func commitTestCompactionFailure(r *rig, c *client, sid uuid.UUID, p legionacp.CompactParams) (event.Event, int64) {
+	r.t.Helper()
+	type answer struct {
+		raw json.RawMessage
+		err error
+	}
+	replies := make(chan answer, 1)
+	go func() {
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodCompact, p)
+		replies <- answer{raw, err}
+	}()
+	in := r.waitEvent(sid, event.KindCompactRequested, nil)
+	open := mustEvent(r.t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, WindowItems: []event.Item{},
+	})
+	failed := mustEvent(r.t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{
+		Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{}, Reason: "the test driver refused compaction",
+	})
+	seq := r.write(sid, open, failed)[1]
+	select {
+	case a := <-replies:
+		var got legionacp.CompactResult
+		if a.err != nil {
+			r.t.Fatal(a.err)
+		}
+		if err := json.Unmarshal(a.raw, &got); err != nil || got.Seq != seq || got.Kind != string(event.KindCompactionFailed) {
+			r.t.Fatalf("compact answered %s (%v); want the outcome compaction_failed at seq %d, not the request at %d", a.raw, err, seq, in.Seq)
+		}
+	case <-r.ctx.Done():
+		r.t.Fatal("compact did not answer after its outcome committed")
+	}
+	return in, seq
+}
+
+func TestClientCannotSubmitAnInternalFrameURI(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialTCP()
+	c.initialize()
+	sid := c.newSession()
+	wireID := acp.SessionId(sid.String())
+	uri := "legion-frame:" + uuid.NewString() + ":7:0"
+	image := acp.ImageBlock("", "image/png")
+	image.Image.Uri = &uri
+	withData := acp.ImageBlock("AA==", "image/png")
+	withData.Image.Uri = &uri
+	for _, row := range []struct {
+		name  string
+		block acp.ContentBlock
+	}{
+		{"image_uri", image},
+		{"image_with_inline_data", withData},
+		{"resource_link", acp.ResourceLinkBlock("frame", "LEGION-FRAME:"+uuid.NewString()+":7:0")},
+	} {
+		for _, surface := range []string{"prompt", "submit"} {
+			t.Run(surface+"/"+row.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
+				defer cancel()
+				blocks := []acp.ContentBlock{row.block}
+				var err error
+				if surface == "prompt" {
+					_, err = c.conn.Prompt(ctx, acp.PromptRequest{SessionId: wireID, Prompt: blocks})
+				} else {
+					_, err = c.conn.CallExtension(ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), Prompt: blocks})
+				}
+				requireRefusal(t, err, -32602, "internal_frame_uri", "")
+			})
+		}
+	}
+	got, err := r.log.Range(r.ctx, sid, 1, 100)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("refused frame URIs committed %d events (range error %v); want none", len(got), err)
+	}
+	quiet := false
+	validURI := "https://example.org/assets/legion-frame:thumbnail.png"
+	valid := acp.ImageBlock("", "image/png")
+	valid.Image.Uri = &validURI
+	actorExtension[legionacp.SubmitResult](c, legionacp.MethodSubmit, legionacp.SubmitParams{
+		SessionID: sid.String(), Prompt: []acp.ContentBlock{valid}, Wake: &quiet,
+	})
+	got, err = r.log.Range(r.ctx, sid, 1, 100)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ordinary image URI committed %d events (%v); want one", len(got), err)
+	}
+	in, err := event.Decode[event.Input](got[0].Body)
+	if err != nil || in.Items[0].Content[0].ImageURL != validURI {
+		t.Fatalf("ordinary image URI changed in the log: %+v (%v)", in, err)
 	}
 }

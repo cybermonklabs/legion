@@ -142,6 +142,8 @@ const (
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
 	ErrInvalidParams = "invalid_params"
+	// ErrInternalFrameURI refuses a checkpoint frame URI supplied as client input.
+	ErrInternalFrameURI = "internal_frame_uri"
 	// ErrForbidden means the request's actor may not take the action on the session.
 	ErrForbidden = "forbidden"
 	// ErrDeliveryTaken means another actor or relay already used the delivery id.
@@ -295,6 +297,12 @@ type CompactParams struct {
 	Meta       acp.Meta `json:"_meta,omitempty"`
 }
 
+// CompactResult is the checkpoint or compaction_failed event that ended MethodCompact.
+type CompactResult struct {
+	Seq  int64  `json:"seq"`
+	Kind string `json:"kind"`
+}
+
 // HistoryParams is MethodHistory's request: the events with From <= seq <= To, at most HistoryPage
 // of them.
 type HistoryParams struct {
@@ -393,7 +401,7 @@ const (
 	WorkspacePause   = "pause"
 )
 
-// Committed answers MethodCompact, MethodClose and MethodWorkspace once the request is committed:
+// Committed answers MethodClose and MethodWorkspace once the request is committed:
 // its seq, and whether its delivery id was already in the log. The session's driver acts on the
 // request when it reads it.
 type Committed struct {

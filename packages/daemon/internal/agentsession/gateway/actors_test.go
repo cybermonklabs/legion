@@ -175,7 +175,7 @@ func TestCallerActors(t *testing.T) {
 	if _, err := carol.conn.LoadSession(carol.ctx, load); err != nil {
 		t.Fatal(err)
 	}
-	actorExtension[legionacp.Committed](carol, legionacp.MethodCompact, compact)
+	commitTestCompactionFailure(r, carol, sid, compact)
 	if err := carol.conn.Cancel(carol.ctx, cancel); err != nil {
 		t.Fatal(err)
 	}

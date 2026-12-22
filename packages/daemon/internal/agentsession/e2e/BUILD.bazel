@@ -11,11 +11,16 @@ MEMORY_TESTS = ["TestDriverMemory"]
 # keep
 TOOLUSER_TESTS = ["TestToolUserCannotReadRunCredentials"]
 
+# keep
+COMPACTION_TESTS = ["TestCompactionMethods"]
+
 go_test(
     name = "e2e_test",
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "compaction_live_test.go",
+        "compaction_test.go",
         "footprint_test.go",
         "model_test.go",
         "recovery_test.go",
@@ -26,7 +31,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + COMPACTION_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = glob(["testdata/**"]) + [
@@ -34,6 +39,8 @@ go_test(
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/internal/agentsession/e2e/historyfixture",
         "//packages/daemon/internal/agentsession/e2e/mockmodel",
+        "//packages/envoy/agentloop:testdata/compaction-anthropic.sse",
+        "//packages/envoy/agentloop:testdata/compaction-openai.sse",
     ],  # keep
     deadline = 900,  # keep
     env = {
@@ -46,16 +53,20 @@ go_test(
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -98,6 +109,18 @@ go_test_part(
         anchored(MEMORY_TESTS),
     ],
     deadline = 2400,
+)
+
+# Both process modes took 341 seconds in the review pod; keep that work out of the main test's deadline.
+# keep
+go_test_part(
+    name = "e2e_compaction_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(COMPACTION_TESTS),
+    ],
+    deadline = 900,
 )
 
 # keep
