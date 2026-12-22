@@ -150,7 +150,11 @@ func TestALeaveAndItsStackedBasesMergeOnTwoTreesKeepTheCheck(t *testing.T) {
 		default:
 		}
 		var waiting int
-		_ = pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208004 and not granted`).Scan(&waiting)
+		if err := pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory'
+			and database = (select oid from pg_database where datname = current_database())
+			and classid = 1208004 and objsubid = 2 and not granted`).Scan(&waiting); err != nil {
+			t.Fatalf("read the barrier wait in the fixture database: %v", err)
+		}
 		return waiting > 0
 	})
 	close(hold.release)
