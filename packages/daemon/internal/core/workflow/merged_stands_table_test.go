@@ -436,8 +436,9 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site2_control_nothing_merged", start: msNoFailed(PullRequestOpen, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
-				"effect owe_task task=t place=1", "effect open", "effect notice", "effect end_step task=t result=failed returnedTo=1"}},
+				"task t: at=1 state=running wait=join pass=2 pull=open joinAttempt=2", "evidence a<-t pass", "evidence c<-t pass",
+				"effect owe_task task=t place=1", "effect open", "effect notice", "effect end_step task=t result=failed returnedTo=1",
+				"effect moot", "effect join task=t attempt=2"}},
 		// Site 3: a plan that does not attest.
 		{name: "site3_attests_false_merged",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),

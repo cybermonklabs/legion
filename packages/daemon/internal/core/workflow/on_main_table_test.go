@@ -52,10 +52,10 @@ func TestOnMainTable(t *testing.T) {
 				"effect refuse 409 FAILED_INPUTS_ON_MAIN"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
-				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=1",
+				"task t: at=1 state=running wait=join pass=2 pull=open joinAttempt=2",
 				"evidence a<-t pass", "evidence c<-t pass",
 				"effect owe_task task=t place=1", "effect open", "effect notice",
-				"effect end_step task=t result=failed returnedTo=1"}},
+				"effect end_step task=t result=failed returnedTo=1", "effect moot", "effect join task=t attempt=2"}},
 		// Sites 2a and 3: a task's own tester fails it where its work is on main.
 		{name: "an_own_testers_failure_of_work_on_main_is_refused",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},

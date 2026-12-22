@@ -35,7 +35,7 @@ func afterEarlyMerge(t *testing.T, rig *waitRig) record.Issue {
 	branch := claim.IssueBranch(root.Key)
 	seedTasks(t, rig.pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"implementer", "reviewer", "architect"}, state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}},
-		planTask{id: "b", steps: []string{"implementer", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", "reviewer-2", "architect"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		planTask{id: "b", steps: []string{"implementer", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", "reviewer-2", "architect"}, needs: []string{"a"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 	seedTaskBranch(t, rig.pool, root.Key, "a", branch)
 	seedTaskBranch(t, rig.pool, root.Key, "b", branch+".b")
 	seedPR(t, rig.pool, record.PullRequest{Issue: root.Key, Repo: waitRepo, Number: waitRootNumber,

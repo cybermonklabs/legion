@@ -45,10 +45,12 @@ func TestConflictCarryGraphLive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newConflictCarryGraph(t)
 			r.giveTasksPlan(tasksPlan{order: []string{"b", "a"}, needs: map[string][]string{"a": {"b"}},
-				steps: map[string]string{"b": "implementer", "a": "implementer tester reviewer acceptance:owner"}})
+				steps: map[string]string{"b": "implementer tester", "a": "implementer tester reviewer acceptance:owner"}})
 			r.openGate(phase.Implementing)
 			workerB, b := r.takeStep("b", phase.Implementing)
 			r.implement(workerB, b)
+			testerB, testB := r.takeStep("b", phase.Testing)
+			r.test(testerB, testB)
 			workerA, a := r.takeStep("a", phase.Implementing)
 			r.writeFile(r.local(r.key, a.dir), "a.go", "task A\n")
 			r.implement(workerA, a)
