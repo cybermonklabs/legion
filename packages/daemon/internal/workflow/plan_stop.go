@@ -16,10 +16,9 @@ import (
 // stopTask stops s's task where it stands, in the caller's transaction, or answers why the task
 // cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
 // no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
-// the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
-// is settled (planFirstStep): its current-generation plan, or, without one, the project's default
-// steps for a next change and the newest plan its owner gave or the default steps for other runs.
-// The task stops there, standing stopped before its first step (waitForFirstStep brings it back).
+// the one place taskStopped stops such a run: once the stop is judged, it settles the same first
+// plan the gate would take. An adopted issue without its new owner's plan has no task to stop.
+// The task stands stopped before its first step (waitForFirstStep brings it back).
 //
 // The stop itself: the end of the step the task stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
@@ -257,13 +256,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // nothing. An issue that stands before its first step has no plan rows yet, and its task is one
 // that is not done: its task is one of the plan that step would walk.
 // A taken-in issue that still awaits its owner's plan has no task to stop.
-// A next change takes no earlier generation's plan (planFirstStep), so without a plan of its own
-// it stops only the default task. For other runs, stopTask settles the owner's newest plan or the
-// project's default steps as it stops the task. A task the plan does not hold is refused first,
-// naming the plan's tasks, and nothing is written. A
-// stop of a task already stopped changes nothing and is no refusal, so a retry of a stop already
-// applied finds it stopped. A task that is done, or left the workflow with its issue before it was
-// done, has nothing left to stop (FinishedTask): each is refused here, before the store's
+// A next change takes no earlier generation's plan, so without a plan of its own it stops only
+// the default task. A task outside the first plan choice is refused, naming that plan's tasks and
+// writing nothing. A stop of an already stopped task succeeds without a write. A task that is
+// done, or left the workflow with its issue before it was done, has nothing left to stop
+// (FinishedTask): each is refused here, before the store's
 // stop, which refuses both states itself and would fail the whole fact, and before the linger a
 // root's leave begins, since the task's own state is the truer answer. A stop in a lingering tree
 // changes nothing and says so, and so does a stop where its hold cannot stand: a root that waits on
@@ -285,10 +282,8 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // task: no wait stands for either. A stop the request's rules refuse (requestRefusal), and a stop
 // the daemon makes itself (stopRefusal), end no wait.
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
-// its tasks from its owner: the experiment decides how the issue is done. The stop is
-// answered PLAN_NOT_TAKEN before anything else is read, and the task goes on as it stood, so a
-// parent of such a group in awaiting_children is answered PLAN_NOT_TAKEN, not WAITING_ON_CHILDREN.
+// An issue whose experiment runs the default steps takes no stop from its owner unless it
+// was taken into a new tree. The refusal is PLAN_NOT_TAKEN, before judging the task or its wait.
 func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskStopped) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -297,18 +292,30 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if issue == nil {
 		return intake.Result{Refusal: intake.TaskNotFound(fact.Issue, fact.Task, nil)}, nil
 	}
-	group, err := e.groupOf(ctx, tx, issue.Key)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if takesNoPlan(group) {
-		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
-	}
 	// The stopped task is read on its own scope (scopeOrNoPlan), whatever the plan's count of tasks;
 	// a run with no plan rows is its issue (noPlanScope).
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	beforeStart := stored == nil && beforeItsWork(*issue)
+	var first firstPlanChoice
+	var arm planArm
+	if beforeStart {
+		var work issueWork
+		first, err = e.selectFirstPlan(ctx, tx, issue, firstPlanStop, &work)
+		arm = first.arm
+	} else {
+		arm, err = e.planArmOf(ctx, tx, *issue, false)
+	}
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if arm.takesNoPlan() {
+		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, arm.drawn)}, nil
+	}
+	if first.awaitingPlan {
+		return intake.Result{Unspent: true, TaskStopUnselected: true}, nil
 	}
 	target, onPlan := scopeOrNoPlan(*issue, stored, fact.Task)
 	if !onPlan {
@@ -318,35 +325,19 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		}
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 	}
-	var first *firstPlanChoice
 	switch {
-	case !target.walk.Stored && beforeItsWork(*issue):
-		var work issueWork
-		choice, err := e.selectFirstPlan(ctx, tx, issue, false, &work)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		waiting := choice.plan
-		if waiting == nil {
-			taken, err := e.store.TakenIn(ctx, tx, *issue)
-			if err != nil {
-				return intake.Result{}, err
+	case beforeStart:
+		if waiting := first.plan; waiting == nil {
+			if fact.Task != defaultTask {
+				return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, []string{defaultTask})}, nil
 			}
-			if taken {
-				return intake.Result{Unspent: true, TaskStopUnselected: true}, nil
-			}
-		}
-		tasks := []string{defaultTask}
-		if waiting != nil {
-			tasks = tasks[:0]
+		} else if _, ok := waiting.TaskOf(fact.Task); !ok {
+			tasks := make([]string, 0, len(waiting.Tasks))
 			for _, task := range waiting.Tasks {
 				tasks = append(tasks, task.Task)
 			}
-		}
-		if !slices.Contains(tasks, fact.Task) {
 			return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 		}
-		first = &choice
 		target.walk.Task = fact.Task
 	case !target.walk.Stored:
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, nil)}, nil
@@ -379,11 +370,11 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if disposes {
 		why += fmt.Sprintf(", which ends the wait of its start of %s on the open Dispatch children of %s and starts no other task in its place", from, issue.Key)
 	}
-	if first != nil {
+	if beforeStart {
 		if refusal := stopRefusal(target); refusal != nil {
 			return intake.Result{Refusal: refusal}, nil
 		}
-		if err := e.applyFirstPlan(ctx, tx, target.issue, *first); err != nil {
+		if err := e.applyFirstPlan(ctx, tx, target.issue, first); err != nil {
 			return intake.Result{}, err
 		}
 		if target, err = e.scopeOf(ctx, tx, target.issue, w.Task); err != nil {

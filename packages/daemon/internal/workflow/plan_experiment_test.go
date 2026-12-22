@@ -592,3 +592,56 @@ func TestTheGroupDefaultStopsNoTask(t *testing.T) {
 		}
 	})
 }
+
+func TestATakenInIssueUsesTheSameOwnerPlanForItsFirstStartAndStop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want record.TaskState
+	}{
+		{"start", record.TaskRunning},
+		{"stop", record.TaskStopped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), returnEngine()
+			stepRoot(t, pool, phase.Implementing)
+			child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
+			// An earlier admission drew the child into the default group. The
+			// take-in makes its new owner's choice override that draw.
+			drawnInto(t, pool, child.Key, "planning", "b", "default")
+			seedSettledTakeIn(t, pool, child)
+			apply := applyFacts(t, pool, engine)
+			given := ownersPlan(t, child.Key, 0, 1, keyed(t, "selected", "Build the widget.", []string{"implementer", "tester"}))
+			mustTake(t, "the new owner's plan", apply(planID(child.Key, 0, 1), given))
+			if got := planStandingOf(t, pool, engine, child.Key, child.Generation).plan; got != nil {
+				t.Fatalf("the run already has a plan before its first start or stop: %+v", got)
+			}
+			if tc.want == record.TaskStopped {
+				mustTake(t, "stop of selected before the first start", apply("stop-selected", ownersStop(t, child, "selected")))
+				mustTake(t, "stop of selected again", apply("stop-selected-again", ownersStop(t, child, "selected")))
+			} else {
+				firstStep(t, pool, engine, child.Key)
+			}
+			got := planStandingOf(t, pool, engine, child.Key, child.Generation).plan
+			if got == nil || got.Version.Source != record.PlanSourceOwner || len(got.Tasks) != 1 ||
+				got.Tasks[0].Task != "selected" || got.Tasks[0].State != tc.want {
+				t.Fatalf("after %s: %+v, want the owner plan with only selected %s", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func seedSettledTakeIn(t *testing.T, pool *pgxpool.Pool, child record.Issue) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		take := record.TakeIn{Operation: "684f84b1-ffb6-4cc0-8046-783aa7b02d9a",
+			Issue: child.Key, Tree: child.Tree, Parent: *child.Parent, Task: plan.DefaultTask, Issues: []string{child.Key}}
+		if err := records.PutTakeIn(t.Context(), tx, take); err != nil {
+			return err
+		}
+		take.State = record.TakeInTaken
+		return records.SettleTakeIn(t.Context(), tx, take, map[string]uint64{child.Key: child.Generation})
+	})
+}

@@ -74,7 +74,8 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 	rows, err := tx.Query(ctx, `select i.key, t.tree, t.state from take_ins t
 		cross join unnest(t.issues) k(key) join issues i using (key)
 		where t.issues && $1::text[] and i.key = any($1::text[]) and t.state in ('pending','taken')
-		and (t.state = 'pending' or (i.tree = t.tree and (t.moved->>i.key)::bigint <= i.generation and i.phase = 'admitted'))`, keys)
+		and (t.state = 'pending' or (i.tree = t.tree and (t.moved->>i.key)::bigint <= i.generation
+			and i.phase = 'admitted' and coalesce(i.next_change, 0) <> i.generation))`, keys)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -101,6 +102,9 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 }
 
 func (s *Postgres) TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error) {
+	if OnNextChange(issue) {
+		return false, nil
+	}
 	var taken bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from take_ins
 		where state = 'taken' and issues @> array[$1::text] and tree = $2 and (moved->>$1)::bigint <= $3)`,

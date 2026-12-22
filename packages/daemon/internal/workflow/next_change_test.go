@@ -702,6 +702,51 @@ func TestANextChangeRunsTheDefaultStepsAndNotTheLastPlan(t *testing.T) {
 	}
 }
 
+func TestATakenInIssuesNextChangeStartsOrStopsTheDefaultPlan(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []bool{false, true} {
+		name := "start"
+		if stop {
+			name = "stop"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			mergedChild(t, rig)
+			approvedGate(t, rig, waitChild)
+			seedSettledTakeIn(t, rig.pool, rig.issue(waitChild))
+			ownersPlanRows(t, rig, waitChild, 0, "implementer", "reviewer")
+			rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
+			change := rig.started(waitChild, changeGeneration, 1)
+
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				_, taken, err := record.NewStore().TakeInHolds(t.Context(), tx, []record.Issue{change})
+				if _, held := taken[change.Key]; held {
+					t.Error("the next change still owes selection of the taken-in plan")
+				}
+				return err
+			})
+
+			if stop {
+				mustTake(t, "stop of the next change's default task", rig.fact(ownersStop(t, change, plan.DefaultTask)))
+			} else {
+				firstStep(t, rig.pool, rig.engine, change.Key)
+			}
+			selected := storedPlanOf(t, rig, change.Key, change.Generation)
+			task, ok := selected.TaskOf(plan.DefaultTask)
+			if !ok || selected.Version.Source != record.PlanSourceDefault || len(selected.Tasks) != 1 {
+				t.Fatalf("the next change's plan = %+v, want only default, not the merged owner's tasks", selected)
+			}
+			if stop && task.State != record.TaskStopped {
+				t.Fatalf("the stopped next change holds default %s, want stopped", task.State)
+			}
+			if !stop && rig.issue(waitChild).Phase != phase.Planning {
+				t.Fatalf("the next change starts at %s, want planning", rig.issue(waitChild).Phase)
+			}
+		})
+	}
+}
+
 // A plan the owner gives the change before its first step is the plan that step runs.
 func TestANextChangeRunsThePlanGivenForIt(t *testing.T) {
 	t.Parallel()

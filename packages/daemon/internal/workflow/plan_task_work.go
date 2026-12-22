@@ -12,26 +12,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+type firstPlanUse uint8
+
+const (
+	firstPlanCurrent firstPlanUse = iota
+	firstPlanPending
+	firstPlanStop // The stop already read that the current generation has no plan.
+)
+
 type firstPlanChoice struct {
-	current *record.StoredPlan
-	plan    *record.StoredPlan
-	group   record.Assignment
-	passed  []record.PlanVersion
-	kept    []plan.Refusal
+	current      *record.StoredPlan
+	plan         *record.StoredPlan
+	arm          planArm
+	passed       []record.PlanVersion
+	kept         []plan.Refusal
+	awaitingPlan bool // A taken-in issue has no plan yet, not the default plan.
 }
 
-// selectFirstPlan makes the same choice for a first start and for a plan offered in its place.
-// A plan waiting for release or re-entry has no rows in the generation that will run it yet.
-func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
-	var choice firstPlanChoice
-	var err error
-	if choice.group, err = e.groupOf(ctx, tx, issue.Key); err != nil {
+// selectFirstPlan chooses the plan for a start, a stop before the start, or comparison with a new
+// plan. A stop has already found no plan rows for its generation; a pending offer has no run yet.
+func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, use firstPlanUse, work *issueWork) (firstPlanChoice, error) {
+	arm, err := e.planArmOf(ctx, tx, *issue, true)
+	if err != nil {
 		return firstPlanChoice{}, err
+	}
+	choice := firstPlanChoice{arm: arm}
+	if arm.takenIn {
+		choice.plan, err = record.OwnersNewestPlan(ctx, e.store, tx, *issue)
+		choice.awaitingPlan = choice.plan == nil
+		return choice, err
+	}
+	defaultGroup := arm.takesNoPlan()
+	if use == firstPlanStop && defaultGroup {
+		return choice, nil
 	}
 	if choice.passed, err = record.PlansOfEarlierOwners(ctx, e.store, tx, *issue); err != nil {
 		return firstPlanChoice{}, err
 	}
-	if !pending {
+	if use == firstPlanCurrent {
 		if choice.current, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return firstPlanChoice{}, err
 		}
@@ -40,7 +58,6 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
 		choice.plan = nil
 	}
-	defaultGroup := takesNoPlan(choice.group)
 	if defaultGroup {
 		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
 		if err != nil {
@@ -60,7 +77,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	}
 	if work.generation == 0 {
 		generation := issue.Generation
-		if pending {
+		if use == firstPlanPending {
 			generation = 0
 		}
 		if *work, err = e.issueWorkOf(ctx, tx, issue, generation); err != nil {
@@ -141,13 +158,20 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.P
 	if record.OnNextChange(*issue) {
 		return nil, nil
 	}
-	choice, err := e.selectFirstPlan(ctx, tx, issue, fact.Generation == 0, work)
+	use := firstPlanCurrent
+	if fact.Generation == 0 {
+		use = firstPlanPending
+	}
+	choice, err := e.selectFirstPlan(ctx, tx, issue, use, work)
 	if err != nil {
 		return nil, err
 	}
-	tasks := []record.PlanTask{{Issue: issue.Key, Task: plan.DefaultTask}}
-	if choice.plan != nil {
+	var tasks []record.PlanTask
+	switch {
+	case choice.plan != nil:
 		tasks = choice.plan.Tasks
+	case !choice.awaitingPlan:
+		tasks = []record.PlanTask{{Issue: issue.Key, Task: plan.DefaultTask}}
 	}
 	if work.generation == 0 && (fact.Generation == 0 || fact.Generation > 1) {
 		*work, err = e.issueWorkOf(ctx, tx, issue, fact.Generation)
