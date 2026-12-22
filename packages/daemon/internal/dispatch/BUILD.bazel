@@ -25,6 +25,11 @@ go_library(
     ],
 )
 
+exports_files(
+    ["composed_previous_reader_test.go"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 go_test(
     name = "dispatch_test",
     srcs = [
