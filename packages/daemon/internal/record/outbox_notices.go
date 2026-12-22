@@ -168,6 +168,10 @@ type Notice struct {
 	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
+	// StalledMerges is the tick's list of merge tasks whose recorded pull request is overdue and open.
+	// The prior release decodes strictly, so its rollback strips this field from unsent ticks first
+	// (docs/rollbacks/sections/rolling-back-the-release-that-lists-overdue-merges.md).
+	StalledMerges []StalledMerge `json:"stalledMerges,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
 	// spent on, the started work that waits without a slot and the holders that rank below the
 	// first issue that waits for one, with the sentence `legion state` prints for it. Only a tick
@@ -637,6 +641,14 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 		out.BlockedBy = []string{}
 	}
 	return json.Marshal(out)
+}
+
+// StalledMerge identifies a merge the controller should ask its merger to check.
+type StalledMerge struct {
+	Issue  string `json:"issue"`
+	Task   string `json:"task"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
 }
 
 // SilentIssue is one issue whose phase worker nothing will prompt, as the tick notice above

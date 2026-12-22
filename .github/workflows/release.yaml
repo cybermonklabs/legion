@@ -1,4 +1,5 @@
 name: Release Packages
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Each package is built by a build job of its own and published by the one publish job. A build
 # job runs the dependencies' code and every module it links, so it holds no write scope and no
@@ -20,13 +21,8 @@ name: Release Packages
 # whose outputs it reads: an `if:` with no status function is false once any job upstream was
 # skipped, and always() alone would read a skipped job's empty outputs.
 #
-# One run at a time per ref, never cancelled: each build releases every commit in its package's
-# paths since that package's last tag, so a pending run a newer one replaces loses nothing; a run
-# whose tree the tree_tested job finds untested skips without releasing, and the group's last
-# member carries the tested tree. Each
-# version step reads the tags before setup-go or setup-bun, so no dependency code has run, and
-# releases again a tag an earlier attempt pushed for this commit; each publish step is safe to
-# repeat.
+# Keep this file as the top-level run: npm authenticates the caller and names it in provenance.
+# The production group covers all publishers, including the two called workflows.
 #
 # Each *_VERSION_ARGS is the argument list its build's version step passes to release-push.sh
 # version, expanded unquoted on purpose; release-bump.sh reads a --patch-path only when it is also
@@ -43,12 +39,35 @@ name: Release Packages
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch; leave empty for a manual run
+        type: string
+        default: ""
+      ci_run_id:
+        description: Actions run id of the full CI run relaying completion; leave empty otherwise
+        type: string
+        default: ""
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: >-
+    ${{ github.ref == 'refs/heads/main' &&
+        (github.event_name != 'workflow_run' ||
+         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.conclusion == 'success' &&
+          ((github.event.workflow_run.event == 'push' &&
+            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+           (github.event.workflow_run.event == 'merge_group' &&
+            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
+        'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -104,7 +123,6 @@ env:
     packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
-    packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/
@@ -136,13 +154,50 @@ jobs:
   # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
+    with:
+      relevant: >-
+        ${{ github.event_name != 'workflow_run' ||
+            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+             github.event.workflow_run.head_repository.full_name == github.repository &&
+             github.event.workflow_run.conclusion == 'success' &&
+             ((github.event.workflow_run.event == 'push' &&
+               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+              (github.event.workflow_run.event == 'merge_group' &&
+               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
+      ci_run_id: ${{ inputs.ci_run_id }}
     permissions:
       actions: read
       checks: read
+      contents: read
+
+  listener:
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
+    uses: ./.github/workflows/release-envoy-listener.yaml
+    permissions:
+      actions: write
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    with:
+      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+
+  infra:
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
+    uses: ./.github/workflows/release-envoy-infra.yaml
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    with:
+      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
 
 
   legion_build:
-    # Only main releases; a workflow_dispatch on main runs it as a push does.
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -161,6 +216,7 @@ jobs:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -245,7 +301,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   legion_names:
-    needs: legion_build
+    needs: [legion_build, tree_tested]
     if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -258,6 +314,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.legion_build.outputs.notes == 'true'
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
@@ -268,8 +325,8 @@ jobs:
 
   # The Envoy Oh My Pi plugin, @sjawhar/pi-envoy.
   pi_envoy_build:
-    needs: [tree_tested]
-    if: needs.tree_tested.outputs.tested == 'true'
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -284,6 +341,7 @@ jobs:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -356,8 +414,8 @@ jobs:
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
-    needs: [tree_tested]
-    if: needs.tree_tested.outputs.tested == 'true'
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -372,6 +430,7 @@ jobs:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -447,7 +506,7 @@ jobs:
   # The private-name check of the tarball pi_legion_build packed and of the changelog entries it
   # rendered, as legion_names says; publish's pi-legion steps run only when it succeeded.
   pi_legion_names:
-    needs: pi_legion_build
+    needs: [pi_legion_build, tree_tested]
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -459,6 +518,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
@@ -475,8 +535,8 @@ jobs:
   # The Claude Code plugin, @sjawhar/claude-envoy, and the Codex CLI plugin, @sjawhar/codex-envoy,
   # packed from the same checked build at the same version.
   claude_envoy_build:
-    needs: [tree_tested]
-    if: needs.tree_tested.outputs.tested == 'true'
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -491,6 +551,7 @@ jobs:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -592,7 +653,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   claude_envoy_names:
-    needs: claude_envoy_build
+    needs: [claude_envoy_build, tree_tested]
     if: always() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -607,6 +668,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tree_tested.outputs.release_sha }}
           sparse-checkout: .github
           persist-credentials: false
 
@@ -632,7 +694,7 @@ jobs:
 
   publish:
     needs: [tree_tested, pi_envoy_build, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
-    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.tested == 'true'
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
@@ -646,6 +708,7 @@ jobs:
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+      RELEASE_SHA: ${{ needs.tree_tested.outputs.release_sha }}
     outputs:
       # Whether pi-envoy and pi-legion each published or had nothing to release in this run.
       pair_ok: ${{ steps.pair.outputs.ok }}
@@ -662,6 +725,7 @@ jobs:
       # No credential is left in the checkout: the deploy key reaches the push steps alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -1065,42 +1129,45 @@ jobs:
 
   worker_image:
     needs: [legion_build, tree_tested]
-    if: always() && needs.legion_build.result == 'success'
+    if: >-
+      always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != '' &&
+      needs.legion_build.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       skip_attest: true
-      publish: ${{ needs.tree_tested.outputs.tested == 'true' }}
+      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
       legion_version: ${{ needs.legion_build.outputs.version }}
       pi_legion_version: ${{ needs.legion_build.outputs.pi_legion_version }}
       pi_envoy_version: ${{ needs.legion_build.outputs.pi_envoy_version }}
 
   worker_image_attest:
-    needs: [worker_image, publish]
-    if: always() && needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != ''
+    needs: [tree_tested, worker_image, publish]
+    if: >-
+      always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != '' &&
+      needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != '' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'failure')
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
+      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
       attest_digest: ${{ needs.worker_image.outputs.digest }}
       image: ${{ needs.worker_image.outputs.image }}
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 
   worker_image_release:
-    needs: [worker_image, worker_image_attest, publish, legion_build]
+    needs: [tree_tested, worker_image, worker_image_attest, publish, legion_build]
     if: >-
       always() &&
+      needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != '' &&
       needs.worker_image.result == 'success' &&
       (needs.worker_image_attest.result == 'success' || (needs.worker_image_attest.result == 'skipped' && needs.worker_image.outputs.kept == 'true')) &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
@@ -1114,6 +1181,7 @@ jobs:
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+      RELEASE_SHA: ${{ needs.tree_tested.outputs.release_sha }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       IMAGE: ${{ needs.worker_image.outputs.image }}
       DIGEST: ${{ needs.worker_image.outputs.digest }}
@@ -1123,7 +1191,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -1134,7 +1202,7 @@ jobs:
 
       - name: Verify the image's attestation
         run: |
-          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$RELEASE_SHA" \
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
 
@@ -1181,3 +1249,20 @@ jobs:
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
             "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "${after[@]}" "$RELEASE_TAG" '## Worker image' -
+
+  finished:
+    name: Release graph finished
+    needs: [listener, infra, publish, worker_image, worker_image_attest, worker_image_release]
+    if: >-
+      always() && !cancelled() && needs.listener.result == 'success' && needs.infra.result == 'success' &&
+      needs.publish.result == 'success' && needs.publish.outputs.pair_ok == 'true' &&
+      needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != '' &&
+      (needs.worker_image_attest.result == 'success' ||
+       (needs.worker_image_attest.result == 'skipped' && needs.worker_image.outputs.kept == 'true')) &&
+      (needs.worker_image_release.result == 'success' ||
+       (needs.worker_image_release.result == 'skipped' && needs.publish.outputs.tag == ''))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo 'Every production publisher finished.'

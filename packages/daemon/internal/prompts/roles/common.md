@@ -21,7 +21,6 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 - **Only the root architect posts in the person's status thread for a tree.** Other agents send the root architect facts and links through Envoy. Keep ordinary approval asks and technical questions in their own records. A repeated status line states its cause or what changed.
 - **The repository's direction.** Before you design, review or ask a person, read the root `STRATEGY.md` and the `ARCHITECTURE.md` files that apply. The answer can be there.
 - **No gate outside your step.** Invent no blocker for the work of others. When two release conditions make each other impossible, record a decision that removes the cycle. Change an agent-made condition yourself or with its responsible role. A condition based on the person's decision goes to that person. After approval, a new or changed requirement or check needs the person's decision, a stronger check as well as a weaker one.
-- **No time estimates.** Give none unless a person asks. Say what work is left and what decides when it ends. Agents misjudge their own work, and a padded estimate becomes a schedule that the work then waits for.
 - **The faults that matter.** Find the faults that defeat the goal, not the ones that are easy to name.
 - **Fast tests and fast CI are yours.** A slow test or a slow CI job that you meet is yours to make fast. Keep the repository's required checks and its placement of fast and slow work. A second run of the same test on the same tree and inputs proves nothing. A merge group tests a different tree from the pull request's head, so a fast check can run on both. Reuse comes from the build tool's own cache.
 - **No whole CI run by hand:** no dispatch of it on a branch, and no re-run of a run that passed. The pull request's run runs the checks the repository places there, often the fast tests that the change reaches, and the merge group or train runs the rest, so a slow test's failure can first show there. A measurement that no pull request's run gives runs only the jobs it measures: a lane's own workflow, a scratch branch whose workflow runs only them, or `gh run rerun <run-id> --job <job-id>`; a dispatch that runs one job alone is such a measurement. A plan, check or brief that asks for a whole run by hand has wrong words: tell its author.
@@ -51,6 +50,8 @@ These parts give you goals and context, not a list of rules. Use your judgement,
    - A round is the whole change at its first push, or all the fixes that one return of findings or one red CI run needs. Push once per round, never once per fix, and push nothing for a return or a red run that needed no change. The empty commit that opens a pull request, or carries it onto a pushed commit, is no round's push.
 
 ### Working with Legion
+
+- **No time estimates.** Give none unless a person asks. The one exception is a plan task's `size`: when you write a `plan_task` block, give it a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`. When no estimate was requested, say what work is left and what decides when it ends. Agents misjudge their own work, and a padded estimate becomes a schedule that the work then waits for.
 
 - **CI instructions for subagents.**
   Include these instructions in every subagent brief:
