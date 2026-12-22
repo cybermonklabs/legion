@@ -81,9 +81,6 @@ run_comparison() {
   done
 }
 
-# The shell test sources the slot runner without preparing a stack or contacting storage.
-[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
-
 set -euo pipefail
 
 calibrate=false

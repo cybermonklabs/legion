@@ -107,8 +107,9 @@ func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T)
 // itself is stood in by an account whose uid is not this process's: with the uid moved, the
 // directory this test makes is a directory of an owner that is not the daemon, which is what a
 // pane's own directory is to the boot.
+//
+//nolint:paralleltest // it sets daemonUID, a variable of the whole test binary.
 func TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn(t *testing.T) {
-	// Not parallel: it sets daemonUID, a variable of the whole test binary.
 	for _, below := range paneWritableRows {
 		t.Run(below, func(t *testing.T) {
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
