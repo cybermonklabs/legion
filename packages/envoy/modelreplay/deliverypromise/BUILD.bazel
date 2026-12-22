@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
 # Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
@@ -696,3 +697,66 @@ step_test(
         "requires-network",
     ],
 )
+
+# The delivery-promise legs that `models select --depth deep` gives, each one leg id, as
+# //tests/models:formal_models_listed_deep checks: tests/models/matrix-leg.sh runs one leg per call.
+# keep
+DEEP_LEGS = [
+    "delivery-promise",
+    "delivery-promise-notifications-restore-direct",
+    "delivery-promise-notifications-restore-topic",
+    "delivery-promise-restart-fanout-restore-direct",
+    "delivery-promise-restart-fanout-restore-topic",
+    "delivery-promise-restart-restore-direct-kept",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+    "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+    "delivery-promise-restart-restore-direct-older-unregistered",
+    "delivery-promise-restart-restore-topic-kept",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+    "delivery-promise-restart-restore-topic-older-copy-lost",
+    "delivery-promise-restore-fanout",
+    "delivery-promise-restore-streams-direct-registered",
+    "delivery-promise-restore-streams-direct-unregistered",
+    "delivery-promise-restore-streams-topic",
+]
+
+# The nightly deep search of each delivery-promise leg, sealed as the fixture and stall-notice
+# models' deep targets are: the declared model tools and Go, the declared reads of the models
+# command (//tests/models:model_reads, which holds this package and listenerwire/native), no
+# network, and size enormous, so it runs on main at night and in no run that gates a merge.
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + leg.replace("-", "_") + "_deep",
+        size = "enormous",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            leg,
+            "deep",
+        ],
+        data = [
+            "//tests/models:model_reads",
+            "//tools/models/cmd/models",
+        ],
+        tags = [
+            "block-network",
+            "cpu:16",
+            "merge-group-excluded",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for leg in DEEP_LEGS
+]
