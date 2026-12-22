@@ -35,8 +35,9 @@ const (
 // An edit past the decode cap rebuilds only after every process can say no room is held. The
 // rebuild keeps the edit, the retained paragraph's identity, the open comment's anchor and margin
 // record, and every saved version. The replaced history's client is retired.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	appendEditHistory(t, service, artifactID)
@@ -111,8 +112,9 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 
 // A rebuild is refused wherever a room may be open and while another rebuild holds the document.
 // Each refusal leaves the history unchanged. Once the last room is evicted, the same edit rebuilds.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
@@ -164,8 +166,9 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 }
 
 // The other process answers that a room still loading counts as held.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	pair := newSeededProcessPair(t, "Seed paragraph.\n")
 	appendEditHistory(t, pair.taskA, pair.artifactID)
 	pair.runRoomSync(t)
@@ -182,8 +185,9 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 // A process that hears other members waits for every answer. Silence past the wait refuses the
 // edit because another process may hold its room.
+//
+//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
-	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	appendEditHistory(t, service, artifactID)

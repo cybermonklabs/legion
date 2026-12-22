@@ -581,8 +581,9 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 // A dial of a fresh name's connection is bounded by the caller's context, even when the dialer
 // ignores it, as natsauth's connect does: the boot stops when its context ends, names op connect,
 // and the connection that arrives late is closed, never kept.
+//
+//nolint:paralleltest // its boot must reach the dial inside a 200 ms context and return before `waited > time.Second`, wall-clock bounds the load of tests beside it can cross.
 func TestADialEndsWithItsContext(t *testing.T) {
-	// Not parallel: its boot must reach the dial inside a 200 ms context and return before `waited > time.Second`, wall-clock bounds the load of tests beside it can cross.
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
@@ -714,8 +715,9 @@ func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
 // with every fixed name gone from the stream: the boot's reconcile reads DispatchPosition, the state
 // route reads Lag, a mapping refresh updates the GitHub consumer's filters, and Run consumes. Lag
 // keeps the logical names for display.
+//
+//nolint:paralleltest // it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
-	// Not parallel: it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream, _ := freshJetStream(t)
@@ -831,8 +833,9 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 // holds is adopted with no create; a candidate that lands while the boot waits out the settle age
 // is adopted too; one that never lands is retired once its reservation is two seconds old on this
 // boot's clock, and a fresh one is created at the saved start.
+//
+//nolint:paralleltest // its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
-	// Not parallel: its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 	for _, tc := range []struct {
 		name string
 		// lands is when the candidate reaches the server: before the boot, during it, or never.
