@@ -149,7 +149,7 @@ func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 			subscribe(t, reg, sessionID, contracts.RoleTopicPrefix+role)
 			claimRoleAs(t, reg, sessionID, machine, role, roleClaimInstance)
 			assertInterestTopicsForSession(t, reg, sessionID, contracts.RoleTopicPrefix+role)
-			if _, err := reg.SetRole("ses_successor", machine, role, false); err != nil {
+			if _, _, err := reg.SetRole("ses_successor", machine, role, false); err != nil {
 				t.Fatalf("ses_successor claims %s from %s: %v", role, sessionID, err)
 			}
 			assertRoleHolder(t, reg, role, "ses_successor")
@@ -193,7 +193,7 @@ func TestARemovalFromASessionWithNoRowStoresNone(t *testing.T) {
 					}
 				}
 				removed, err := reg.Remove(t.Context(), sessionID, topics, RoleReleaseAuthority{Force: true}, nil)
-				if err != nil || removed != nil {
+				if err != nil || removed.Removed != nil || removed.Superseded != nil {
 					t.Fatalf("%s of %s, whose key is %s, answered %v, %v; want nothing removed and no error", removal, sessionID, key, removed, err)
 				}
 				if entry, err := kv.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -246,7 +246,7 @@ func TestARoleClaimMergesItsTopicOnlyIntoARowTheClaimantRegistered(t *testing.T)
 			if tc.seed != nil {
 				tc.seed(t, reg, kv)
 			}
-			answered, err := reg.SetRoleWithPrevious(t.Context(), RoleClaimRequest{SessionID: claimantID, MachineID: "m1", Role: role, ClientInstanceID: roleClaimInstance})
+			answered, _, err := reg.SetRoleWithPrevious(t.Context(), RoleClaimRequest{SessionID: claimantID, MachineID: "m1", Role: role, ClientInstanceID: roleClaimInstance})
 			if err != nil {
 				t.Fatalf("%s claims %s: %v", claimantID, role, err)
 			}

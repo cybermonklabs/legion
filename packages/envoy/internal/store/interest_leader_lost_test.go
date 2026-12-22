@@ -53,7 +53,7 @@ func TestAnInterestDeregistrationLostWithItsConnectionFailsAtTheDropNotAtItsBoun
 	)
 	relay, conn, registry := relayedRegistry(t, "$KV."+bus.InterestBucket+"."+holder)
 	registerBeforeClaim(t, registry, holder, "test-machine")
-	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 	deregister := func(ctx context.Context) error {
@@ -131,7 +131,7 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *tes
 		t.Fatalf("%s names no controller notice lane", role)
 	}
 	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket)
-	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 
