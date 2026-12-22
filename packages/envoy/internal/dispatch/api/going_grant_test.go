@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -31,5 +33,49 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	unmarked.Act = nil
 	if !actor.SameCredential(unmarked) {
 		t.Fatal("the acting mark changed the credential")
+	}
+}
+
+func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
+	t.Parallel()
+	handler, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	token := mintPersonalToken(t, handler, "alice", "command runner", []string{model.ScopePerson})
+	res := agentRequest(t, handler, http.MethodPost, commandBarRuns, map[string]string{"words": "What changed?"}, token.Token)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("token starts run: HTTP %d %s", res.Code, res.Body)
+	}
+	run := decodeBody[struct{ ID string }](t, res).ID
+	budgetEnds := time.Now().Add(time.Hour)
+	caller, err := served.goingGrantCaller(t.Context(), run, budgetEnds)
+	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {
+		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
+	}
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := served.goingGrantCallerOn(ctx, tx, run, budgetEnds, true); err != nil {
+		t.Fatalf("live token did not resolve under the grant lock: %v", err)
+	}
+	var expiredAfterBegin bool
+	err = tx.QueryRow(ctx, `update agent_tokens set expires_at = statement_timestamp()
+		where id = $1 returning expires_at > transaction_timestamp()`, token.ID).Scan(&expiredAfterBegin)
+	if err != nil || !expiredAfterBegin {
+		t.Fatalf("expire the token after the transaction began: after=%t (%v)", expiredAfterBegin, err)
+	}
+	_, err = served.goingGrantCallerOn(ctx, tx, run, budgetEnds, true)
+	var heldEnded goingGrantEnded
+	if !errors.As(err, &heldEnded) || heldEnded.Reason != "TOKEN_EXPIRED" {
+		t.Fatalf("held token grant: got %v, want TOKEN_EXPIRED", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = served.goingGrantCaller(t.Context(), run, budgetEnds)
+	var ended goingGrantEnded
+	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
+		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)
 	}
 }
