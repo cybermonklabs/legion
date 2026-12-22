@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -73,7 +74,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		r := newReadBack(t)
 		// The server's own transport, so no other test's server closes its connections
 		// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on http.DefaultTransport beside other tests' servers").
-		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
+		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		requireRequests(read)
