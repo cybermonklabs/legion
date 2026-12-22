@@ -567,7 +567,10 @@ func unclosedCommentCutShapes() []countedShape {
 				if !reader.read(text) {
 					t.Fatalf("%s of %d pairs of %q read a tag or took a byte out", reader.name, size, pair)
 				}
-				return countedResult{text: "no tag, every byte kept"}
+				// The answer is a fresh string of fixed length: headlineTags of a text with no tag
+				// allocates nothing of its own, and measureCountedOperation reads no window that
+				// allocated nothing. The same few bytes at both sizes add nothing per added pair.
+				return countedResult{text: strings.Clone("no tag, every byte kept")}
 			}
 		}
 		shapes = append(shapes, leaf)
