@@ -453,10 +453,10 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 	}
 }
 
-// A fallback's tasks live beside the path the role was told, not beside its checkout.
-// The checkout-path control misses an unsnapshotted task edit; both release scopes through the
-// virtual path must count it, stage private revsets in the read home and refuse a foreign clone.
-func TestAFallbackReadPreservesTaskEditsAndPrivateRevsets(t *testing.T) {
+// Both release scopes must count a fallback checkout's edit through its virtual link and
+// stage private revsets in the read home. The unadapted guard refuses that legitimate link;
+// a link to any other checkout must still be refused for that exact reason.
+func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
 	// Not parallel: the virtual paths are package variables.
 	requireAllHeadsGit(t)
 	for _, allHeads := range []bool{false, true} {
@@ -480,13 +480,11 @@ func TestAFallbackReadPreservesTaskEditsAndPrivateRevsets(t *testing.T) {
 			if err := os.Symlink(f.clone, derived); err != nil {
 				t.Fatal(err)
 			}
-			task := filepath.Join(filepath.Dir(link), "legion-208.d")
-			f.run.Run(f.clone, "jj", "workspace", "add", task, "--name", "legion-208.d", "--revision", "main", "-R", f.clone)
-			if err := os.WriteFile(filepath.Join(task, "task-edit.txt"), []byte("unrecorded task work\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(f.ws, "edit.txt"), []byte("unrecorded fallback work\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, changed, work, err := readWith(t.Context(), procgroup.NoReaper, f.ws, "LEGION-208", t.TempDir(), time.Minute, allHeads, nil); err != nil || changed || len(work) != 0 {
-				t.Fatalf("checkout-path control: changed=%t work=%v err=%v, want the unrecorded edit missed", changed, work, err)
+			if err := guardRead(link); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("unadapted guard control: %v, want the virtual link refused as a symlink", err)
 			}
 			readHome := t.TempDir()
 			var files []string
@@ -508,9 +506,9 @@ func TestAFallbackReadPreservesTaskEditsAndPrivateRevsets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			head := f.run.Run(task, "jj", "log", "-R", task, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
-			if changed || len(work) != 1 || work[0] != head {
-				t.Fatalf("fallback release: changed=%t work=%v, want only task edit %s", changed, work, head)
+			head := f.run.Run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+			if !changed || len(work) != 1 || work[0] != head {
+				t.Fatalf("fallback release: changed=%t work=%v, want the fallback edit %s", changed, work, head)
 			}
 			if len(files) == 0 {
 				t.Fatal("no private revsets exercised")
@@ -520,12 +518,12 @@ func TestAFallbackReadPreservesTaskEditsAndPrivateRevsets(t *testing.T) {
 					t.Errorf("revset file remains: %s (%v)", path, err)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(task, ".jj", "repo"), []byte(filepath.Join(root, "foreign")), 0o600); err != nil {
-				t.Fatal(err)
+			other := filepath.Join(filepath.Dir(f.ws), "legion-209")
+			linkFallback(t, f.ws, other)
+			if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("foreign fallback target: %v, want the link refused as a symlink", err)
 			}
-			if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil); err == nil || !strings.Contains(err.Error(), "refusing to run jj") {
-				t.Fatalf("foreign task clone: %v, want workspace guard refusal", err)
-			}
+
 		})
 	}
 }
