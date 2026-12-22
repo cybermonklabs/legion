@@ -747,11 +747,8 @@ func (e *Engine) writeIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // line, where each phase stands at one place, so its rows are today's by their phases alone. A
 // stored walk's table holds a return from each step to each step before it (StoredTableOf), so a
 // failed step returns its work to the step its plan reads (returnTarget, or the step a completion
-// names), which is an earlier step of the task's line but not always implementing. An issue in
-// verifying runs no step, so placeIn names no place of it; it waits on the merge of its task that
-// merges, the place the table keys verifying's one row by (TableOf), and is read there, whatever
-// place that task stays at, done: the end of a next change with no pull request leaves it where it
-// stood (endChange).
+// names). A verifying issue reads its row at the merge place on a merging line or the zero place
+// on a nonmerging line (TableOf), regardless of where its task remains done.
 func (w Walk) row(from phase.Phase, trigger TriggerKind, target record.TaskPlace, snapshot Snapshot) (Row, bool) {
 	named := target != (record.TaskPlace{})
 	at, _ := w.placeIn(from)

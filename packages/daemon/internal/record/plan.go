@@ -649,7 +649,7 @@ func sinksOf(tasks []PlanTask) []string {
 // does. It needs neither a task branch nor a join. Missing steps do not establish that a task
 // has no work.
 func NoWork(needs []string, steps []PlanStep) bool {
-	return len(needs) == 0 && OwnersRetro(steps)
+	return len(needs) == 0 && len(steps) != 0 && !implements(steps)
 }
 
 // VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader

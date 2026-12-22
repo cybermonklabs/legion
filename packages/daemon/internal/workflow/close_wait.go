@@ -1645,13 +1645,13 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	// A merge-backed wait can outlast a change of plan that took the merge out of its task's
-	// line. The stored task then has no row out of verifying and keeps its own place on close.
+	// On a nonmerging line the task can be done at its own step while the issue verifies a
+	// retained merge. Lookup uses the issue's verifying phase; arrival keeps the task's place.
 	at := s.at()
-	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
-	if s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying {
-		row, ok = checksPassedRow(s.walk.Place), true
+	if at == phase.Done && s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying {
+		at = phase.Verifying
 	}
+	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
 	if !ok {
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}

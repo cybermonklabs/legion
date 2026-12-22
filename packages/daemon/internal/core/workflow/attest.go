@@ -1243,21 +1243,16 @@ func (st *stepping) settleAttestations() {
 	}
 }
 
-// verifyUnmerged moves the issue into verifying where its work ended with no merge (R22): every task
-// of its plan is done, no task's line holds a merge, and each task no task needs has no work
-// (noWork), as the record leaves such a task out of the merge (record.StoredPlan.MergingTask), so
-// no pull request of its plan merges and its close waits for the checks of its goal alone. Its own
-// state becomes verifying, where it stands over the done of its tasks (issueStanding), and the
-// runner enters that wait (EffectVerifyUnmerged), opening no production check, since none is of a
-// merge. An issue whose own state is verifying or done, a run with no plan rows, whose one task
-// merges, and a tree that lingers are left as they stand.
+// verifyUnmerged enters verifying after every task in a no-work plan finishes (R22). No task
+// has a merge, so the issue waits only for the checks of its goal. The runner opens no
+// production check. An issue already verifying or done, a run with no plan rows, and a
+// lingering tree are left as they stand.
 func (st *stepping) verifyUnmerged() {
 	if st.s.OwnState != "" || st.s.Lingers || len(st.s.Tasks) == 0 {
 		return
 	}
 	for _, t := range st.s.Tasks {
-		needed := slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
-		if t.ID == "" || t.State != TaskDone || Merges(t) || !needed && !noWork(t) {
+		if t.ID == "" || t.State != TaskDone || Merges(t) || !noWork(t) {
 			return
 		}
 	}

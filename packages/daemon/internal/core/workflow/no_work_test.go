@@ -63,6 +63,23 @@ func TestATaskWithNoWorkEndsAtItsSignOffAndItsIssueVerifies(t *testing.T) {
 	}
 }
 
+// A completed plan with a dependency is not a no-work plan, even if neither task has a merge
+// on its line.
+func TestACompletedPlanWithANeedDoesNotVerifyAsNoWork(t *testing.T) {
+	t.Parallel()
+	s := noWorkIssue(false)
+	s.Runs = nil
+	s.Tasks[0].State = TaskDone
+	b := s.Tasks[0]
+	b.ID, b.Needs = "b", []string{"a"}
+	s.Tasks = append(s.Tasks, b)
+	next, effects := Step(s, NewSettle(300))
+	if next.OwnState != "" || countKind(effects, EffectVerifyUnmerged) != 0 {
+		t.Fatalf("a completed plan with a need left the issue's own state %q and answered %s, want no verifying",
+			next.OwnState, encoded(effects))
+	}
+}
+
 // A join reads nothing of a need with no work once that need passed: b, which implements and
 // needs a, the owner's acceptance alone, joins no head of a, so its join is ready with no input of a.
 // Before a's sign-off the join waits for a, as for any need. The fault it catches is a join that
