@@ -4,20 +4,24 @@
 //
 // On a run that checks a merged range, which the test leg marks with
 // REGISTRY_MODE=merged-range (a merge group, a dispatch of main, the merge bot's
-// group route: .github/scripts/ci-leg.sh), HEAD holds one commit for each pull
-// request the range lands, each on the entry ahead of it. There each
-// first-parent entry of base..HEAD is a change of its own, judged against the
-// entry below it: a README edit is refused only beside an identity that its own
-// entry adds, not one that an entry ahead of it adds, and an entry that changes
-// only the README is judged without a build, since it can add no identity. An
-// entry that edits the README is judged though a later entry puts the README
-// back, since each entry is a merged change of its own. The
-// last entry also holds the working tree's edits. Every other run (a pull
-// request's merge commit, a train's dispatch, a branch tip that a dispatch or a
-// person checks) is one change, the working tree against base, since its
-// first-parent commits need not be changes of their own: a branch can add a
-// route in one commit and edit the README in the next, or merge a main that did
-// both.
+// group route: .github/scripts/ci-leg.sh), each first-parent entry of
+// base..HEAD is a change of its own, judged against the entry below it: a README
+// edit is refused only beside an identity that its own entry adds, not one that
+// an entry ahead of it adds, and an entry that changes only the README is judged
+// without a build, since it can add no identity. An entry that edits the README
+// is judged though a later entry puts the README back. The last entry also holds
+// the working tree's edits. A merge group's range and the merge bot's hold one
+// entry for each pull request they land, each on the entry ahead of it. The
+// dispatch of main that checks a direct push (main-bypass-check.yaml) judges each
+// first-parent commit of the push as an entry, though no pull request's run
+// judged the push as one change, so a push that adds a route in one commit and
+// edits the README in another passes.
+//
+// Every other run (a pull request's merge commit, a train's dispatch, a branch
+// tip that a dispatch or a person checks) is one change, the working tree
+// against base, since its first-parent commits need not be changes of their
+// own: a branch can add a route in one commit and edit the README in the next,
+// or merge a main that did both.
 package main
 
 import (
@@ -33,6 +37,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
@@ -72,7 +77,11 @@ func run(args []string, stdout, stderr io.Writer, command commandRunner, open re
 		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit> --head <envoy-dispatch> --builds <manifest.json>")
 		return 2
 	}
-	resolve, err := open(*head, *builds)
+	_, err := repositoryVariables()
+	var resolve binaryResolver
+	if err == nil {
+		resolve, err = open(*head, *builds)
+	}
 	if err == nil {
 		var refused []refusal
 		if refused, err = check(*base, stdout, command, resolve); err == nil {
@@ -146,7 +155,7 @@ type refusal struct {
 
 // A step is one change: the revision below it and its own, "" for the working
 // tree, its commit where it is an entry of a merged range, whether it edits the
-// README, and whether the README is all it changes.
+// README, and, for an entry, whether the README is all it changes.
 type step struct {
 	entry, before, after string
 	editsREADME          bool
@@ -164,15 +173,7 @@ func check(base string, stdout io.Writer, command commandRunner, binary binaryRe
 		return nil, commandError(fmt.Sprintf("read base commit %q", base), detail, code)
 	}
 	commit := strings.TrimSpace(string(out))
-	split := os.Getenv("REGISTRY_MODE") == "merged-range"
-	if !split {
-		edited, err := readmeDiffers(root, command, commit)
-		if err != nil || !edited {
-			// Only a README edit needs server builds.
-			return nil, err
-		}
-	}
-	steps, err := changeSteps(root, commit, command, split)
+	steps, err := changeSteps(root, commit, command, os.Getenv("REGISTRY_MODE") == "merged-range")
 	if err != nil {
 		return nil, err
 	}
@@ -189,10 +190,11 @@ func check(base string, stdout io.Writer, command commandRunner, binary binaryRe
 
 	var refused []refusal
 	for _, s := range steps {
+		// A change that leaves the README needs no server build, nor does an entry that changes
+		// only the README, which can add no identity.
 		if !s.editsREADME || s.onlyREADME {
 			continue
 		}
-		// Only a README edit needs the migration list and the two server builds.
 		migrations, err := addedMigrations(root, command, s.before, s.after)
 		if err != nil {
 			return nil, err
@@ -275,30 +277,28 @@ func addedMigrations(root string, command commandRunner, before, after string) (
 	return added, nil
 }
 
-// changeSteps lists the changes to judge. Unless the run splits a merged range
-// (split), that is one change, unnamed: the working tree against commit, which
-// the caller has found edits the README. A run that splits lists the entries of
-// commit..HEAD along the first parent, one entry or many, each against the one
-// below it, with whether each edits the README and whether that is all it
-// changes, whatever the README reads at HEAD. A merged range with no entry,
-// where HEAD is commit and any edit is the working tree's alone, is the one
-// change too, where that edit touches the README.
+// changeSteps lists the changes to judge. A run that splits a merged range
+// (split) lists the entries of commit..HEAD along the first parent, one entry or
+// many, each against the one below it, with whether each edits the README and
+// whether that is all it changes, whatever the README reads at HEAD. Any other
+// run, and a merged range with no entry, where HEAD is commit and any edit is the
+// working tree's alone, is one change, unnamed: the working tree against commit,
+// with whether it edits the README.
 func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
-	whole := []step{{before: commit, after: "", editsREADME: true}}
-	if !split {
-		return whole, nil
+	var entries []string
+	if split {
+		out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", commit+"..HEAD")
+		if code != 0 {
+			return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
+		}
+		entries = strings.Fields(string(out))
 	}
-	out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", commit+"..HEAD")
-	if code != 0 {
-		return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
-	}
-	entries := strings.Fields(string(out))
 	if len(entries) == 0 {
-		edited, err := readmeDiffers(root, command, commit)
-		if err != nil || !edited {
+		edits, err := readmeDiffers(root, command, commit)
+		if err != nil {
 			return nil, err
 		}
-		return whole, nil
+		return []step{{before: commit, editsREADME: edits}}, nil
 	}
 	steps := make([]step, 0, len(entries))
 	before := commit
@@ -430,24 +430,47 @@ func decodeTable(dst any, label string, out []byte, detail string, code int) err
 // repository, less GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which carry settings that git itself
 // passes on to a command it runs in another repository. A git hook's commands can inherit GIT_DIR,
 // GIT_WORK_TREE and GIT_INDEX_FILE, which would point the guard's git at the hook's repository.
-var repositoryVariables = []string{
-	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",
-	"GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_PREFIX", "GIT_CONFIG",
+var repositoryVariables = sync.OnceValues(readRepositoryVariables)
+
+// readRepositoryVariables asks git for repositoryVariables. git prints the list without reading a
+// repository, so the variables it names do not change its answer.
+func readRepositoryVariables() ([]string, error) {
+	var stderr bytes.Buffer
+	cmd := exec.Command("git", "rev-parse", "--local-env-vars")
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = err.Error()
+		}
+		return nil, commandError("list the variables local to a repository (git rev-parse --local-env-vars)", detail, cmd.ProcessState.ExitCode())
+	}
+	return slices.DeleteFunc(strings.Fields(string(out)), func(name string) bool {
+		return name == "GIT_CONFIG_PARAMETERS" || name == "GIT_CONFIG_COUNT"
+	}), nil
 }
 
-func withoutRepositoryVariables(environ []string) []string {
+func withoutRepositoryVariables(environ []string) ([]string, error) {
+	names, err := repositoryVariables()
+	if err != nil {
+		return nil, err
+	}
 	return slices.DeleteFunc(environ, func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		return slices.Contains(repositoryVariables, name)
-	})
+		return slices.Contains(names, name)
+	}), nil
 }
 
 func execute(dir, name string, args ...string) ([]byte, string, int) {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	cmd.Env = withoutRepositoryVariables(cmd.Environ())
+	env, err := withoutRepositoryVariables(cmd.Environ())
+	if err != nil {
+		return nil, err.Error(), -1
+	}
+	cmd.Env = env
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	code := cmd.ProcessState.ExitCode()

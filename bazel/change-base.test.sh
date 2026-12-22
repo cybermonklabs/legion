@@ -6,8 +6,11 @@
 # refused by name, and a directory's path it holds as a file or with a symbolic link or a
 # submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
 # shallow list or object of the clone's written and no scratch left, also where the origin is a
-# path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
-# that is no checkout, and bad arguments refused.
+# path relative to the clone; each variable git names as local to a repository, but
+# GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which change-base.sh keeps, pointed at another
+# repository, leaving the reads and the fetch on the checkout and that repository as it was; and a
+# commit no one holds, a checkout with no origin, a directory that is no checkout, and bad
+# arguments refused.
 #
 # Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
@@ -151,6 +154,40 @@ run "$out" "$relative" "$first" "$out" web/scripts/baseline.json
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the file as the origin the relative path names holds it" \
   "$(cmp -s "$out/files/web/scripts/baseline.json" <(git -C "$origin" cat-file blob "$first:web/scripts/baseline.json") && echo true || echo false)"
+
+echo "case: each variable git names as local to a repository, but GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, pointed at another repository"
+# The other repository is a clone one commit deep: it holds no first commit, and its shallow file
+# lists the second.
+other=$work/other
+git clone -q --depth=1 "file://$origin" "$other"
+other_files() { (cd "$other/.git" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+before_other=$(other_files)
+variables=$(git rev-parse --local-env-vars)
+for variable in $variables; do
+  case $variable in
+    GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) continue ;;
+    GIT_WORK_TREE) value=$other ;;
+    GIT_INDEX_FILE) value=$other/.git/index ;;
+    GIT_OBJECT_DIRECTORY | GIT_ALTERNATE_OBJECT_DIRECTORIES) value=$other/.git/objects ;;
+    GIT_SHALLOW_FILE) value=$other/.git/shallow ;;
+    GIT_GRAFT_FILE) value=$other/.git/info/grafts ;;
+    GIT_CONFIG) value=$other/.git/config ;;
+    *) value=$other/.git ;;
+  esac
+  for checkout in origin clone; do
+    out=$work/under-$variable-$checkout
+    export "$variable=$value"
+    run "$out" "$work/$checkout" "$first" "$out" web/scripts/baseline.json dir/
+    unset "$variable"
+    check "under $variable, from the $checkout: it exits 0" "$(is "$status" 0)"
+    written=true
+    for path in web/scripts/baseline.json dir/inside.txt dir/nested/deep.txt; do
+      cmp -s "$out/files/$path" <(git -C "$origin" cat-file blob "$first:$path") || written=false
+    done
+    check "under $variable, from the $checkout: it writes the first commit's files" "$written"
+  done
+done
+check "the other repository is as it was" "$(is "$(other_files)" "$before_other")"
 
 echo "case: a commit neither the clone nor its origin holds"
 absent=0123456789abcdef0123456789abcdef01234567

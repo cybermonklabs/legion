@@ -56,8 +56,8 @@ var rewriteDefineModelSpec = modelGroupSpec{"DISPATCH_REWRITE_DEFINE_MODEL_", "R
 	reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine)}
 
 // commandBarModelSpec is the command bar's model group, which the card's short answers call. Its
-// calls have no reply bound: each reserves what every call of a card's run sends, the rules and
-// the seed's frame (going.LeastCallChars), and settles to its reported usage after the call.
+// calls have no reply bound: each reserves at least the card's rules, the system prompt every call
+// of a card's run sends (going.LeastCallChars), and settles to its reported usage after the call.
 var commandBarModelSpec = modelGroupSpec{"DISPATCH_COMMAND_BAR_MODEL_", "the command bar's", "short answers", 0,
 	func([]reviewer.RuleSet) (int, error) { return going.LeastCallChars(), nil }}
 
@@ -303,7 +303,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool) (writingSe
 // least is its reply bound and the estimated tokens of the shortest system prompt of its calls
 // (modelGroupSpec.leastCharge, modelpace.Charge, the charge the pacer takes): Rewrite and Define's
 // rewrites and definitions under DISPATCH_REVIEWER_RULES, and the command bar's short answers,
-// whose least is what every call of a card's run sends, the rules and the seed's frame
+// whose least is the card's rules, the system prompt every call of a card's run sends
 // (going.LeastCallChars), each call's reservation settled to its reported usage later. The pacer
 // charges a call its prompt and its whole reply bound before the call is sent, and refuses for
 // good a call that costs more than a minute's whole quota; every call's user message holds some

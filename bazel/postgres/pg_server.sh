@@ -6,19 +6,21 @@
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
 # synchronous commit, 1255 connections, 10 prepared transactions, pg_textsearch preloaded and
-# pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
-# verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
-# every connection still authenticates by SCRAM, and a wrong password is still refused, but a
-# client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
-# package's connections about 40 s of CPU. Bun 1.4.4's SQL
-# client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
-# at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
-# the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
-# setting above is production's Cloud SQL flag too:
-# pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
-# and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
-# 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
-# $TEST_TMPDIR is longer than that inside a sandbox.
+# pg_textsearch.compress_segments=off. These differ: the server listens on 127.0.0.1 alone and on
+# no Unix socket (below), and keeps its dynamic shared memory in files of its own directory
+# (below); and initdb stores the password's SCRAM verifier at SCRAM_ITERATIONS iterations, 1
+# unless the service sets it (PostgreSQL's default is 4096), so every connection still
+# authenticates by SCRAM, and a wrong password is still refused, but a client's key derivation is
+# one HMAC rather than 4096: under the race detector those cost a test package's connections
+# about 40 s of CPU. Bun 1.4.4's SQL client refuses a verifier of fewer than 4,096 iterations
+# (src/sql_jsc/postgres/PostgresSQLConnection.rs at bun-v1.4.4), so the service of a target whose
+# tests hand its URL to Bun's SQL client, such as the pinned Oh My Pi, //bazel/postgres:server_bun,
+# sets 4096. pg_textsearch.compress_segments=off is also the database flag of Dispatch's Cloud SQL
+# instances (production's, and each one the gcp:Dispatch component creates): pg_textsearch 1.5.1,
+# the archive's, cannot read a compressed posting block near a segment's end, and an index holding
+# one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in 1.6.0). The server
+# listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's $TEST_TMPDIR is
+# longer than that inside a sandbox.
 #
 # The cluster keeps its dynamic shared memory, the segments of parallel workers among them, in files
 # of its own directory (dynamic_shared_memory_type=mmap) rather than in /dev/shm (the default,

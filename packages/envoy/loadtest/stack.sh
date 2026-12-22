@@ -608,9 +608,10 @@ start_postgres() {
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
   # Set the preload here for every owned start, regardless of the installation's sample config, and
-  # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
-  # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
-  # 1.6.0), and an index holding one refuses every read until REINDEX.
+  # pg_textsearch's segment compression off, as the database flags of Dispatch's Cloud SQL instances
+  # set it (production's, and each one the gcp:Dispatch component creates): 1.5.1 cannot read a
+  # compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0),
+  # and an index holding one refuses every read until REINDEX.
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
     -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'

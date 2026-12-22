@@ -5,8 +5,10 @@
 # at each entry that edits the README beside other files, though a later entry puts the README back,
 # none for an entry that edits the README alone, and none for the working tree; each tree holds the
 # commit's packages/envoy and its module files, leaves out a symbolic link, and is the same bytes
-# for the same files at another commit and on another run; a blobless clone's trees are read in
-# full; and a base no one holds, a base that is no commit id and bad arguments are refused.
+# for the same files at another commit and on another run; each variable git names as local to a
+# repository, pointed at another repository, leaves the reads on the checkout; a blobless clone's
+# trees are read in full; and a base no one holds, a base that is no commit id and bad arguments are
+# refused.
 #
 # Run from anywhere: bash packages/envoy/cmd/dispatch-readme-guard/revisions.test.sh
 set -euo pipefail
@@ -235,6 +237,40 @@ check "the three revisions of the same go.mod and go.sum share one module key" \
   "$([ "$(mods_of "$out" "$base")" = "$(mods_of "$out" "$one")" ] && [ "$(mods_of "$out" "$one")" = "$(mods_of "$out" "$two")" ] && echo true || echo false)"
 check "a change to go.sum makes another module key, so two module trees" \
   "$([ "$(mods_of "$out" "$three")" != "$(mods_of "$out" "$two")" ] && [ "$(find "$out/mods" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 2 ] && echo true || echo false)"
+
+echo "case: each variable git names as local to a repository, pointed at another repository"
+# The other repository is a shallow clone of the checkout's HEAD: it holds no base, and its shallow
+# file cuts the checkout's history at HEAD, which would hide the entry below HEAD.
+git -C "$repo" checkout -q "$base"
+printf 'package main // own\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
+printf '# Dispatch\n\nOwn.\n' > "$repo/$readme"
+own=$(commit "entry 1: README and code")
+printf 'outside, own\n' > "$repo/other/x.txt"
+commit "entry 2: outside packages/envoy" > /dev/null
+other=$work/other-repository
+git clone -q --depth 1 "file://$repo" "$other"
+out=$work/own
+run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+check "with none set, it writes the base and the entry" "$(is "$revisions" "$base $own")"
+own_keys=$keys
+variables=$(git rev-parse --local-env-vars)
+for variable in $variables; do
+  case $variable in
+    GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) continue ;;
+    GIT_WORK_TREE) value=$other ;;
+    GIT_INDEX_FILE) value=$other/.git/index ;;
+    GIT_OBJECT_DIRECTORY | GIT_ALTERNATE_OBJECT_DIRECTORIES) value=$other/.git/objects ;;
+    GIT_SHALLOW_FILE) value=$other/.git/shallow ;;
+    GIT_GRAFT_FILE) value=$other/.git/info/grafts ;;
+    GIT_CONFIG) value=$other/.git/config ;;
+    *) value=$other/.git ;;
+  esac
+  out=$work/own-$variable
+  run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range "$variable=$value"
+  check "under $variable it exits 0" "$(is "$status" 0)"
+  check "under $variable it writes the same revisions and keys" \
+    "$(is "$revisions $keys" "$base $own $own_keys")"
+done
 
 echo "case: a blobless clone"
 git -C "$repo" config uploadpack.allowFilter true

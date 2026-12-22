@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // Fixture capture commands (run from packages/envoy with base and head set to
@@ -52,10 +55,20 @@ type guardFixture struct {
 }
 
 // newGuardFixture starts a fixture for a run of no merged range: REGISTRY_MODE,
-// which marks one, is cleared, whatever the test process inherited.
+// which marks one, is cleared, whatever the test process inherited. Every GIT_
+// variable is taken out of the test process and no configuration file of the
+// machine is named, so that neither the fixtures' git nor the command's reads
+// the repository or the settings of the machine the test runs on.
 func newGuardFixture(t *testing.T) *guardFixture {
 	t.Helper()
 	t.Setenv("REGISTRY_MODE", "")
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "GIT_") {
+			fixtureenv.Unset(t, name)
+		}
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	f := &guardFixture{
 		t: t, base: map[string][]byte{}, head: map[string][]byte{},
 		revisions: map[string]map[string][]byte{}, diffCode: 1,
@@ -334,11 +347,15 @@ func TestMergeGroupFirstEntryEditsREADMEBesideItsRoute(t *testing.T) {
 	}
 }
 
+// gitForTest runs git in dir, a directory the test made, with no GIT_ variable
+// of the test process and no configuration file of the machine, and answers its
+// output.
 func gitForTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(withoutRepositoryVariables(cmd.Environ()), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(slices.DeleteFunc(cmd.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") }),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -347,14 +364,14 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 }
 
 // scratchRepository is scratchHistory with the README edited in the working
-// tree. It returns the base.
-func scratchRepository(t *testing.T) string {
+// tree. It returns the root and the base.
+func scratchRepository(t *testing.T) (root, base string) {
 	t.Helper()
-	root, base := scratchHistory(t)
+	root, base = scratchHistory(t)
 	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return base
+	return root, base
 }
 
 // scratchHistory makes a repository whose one commit, the base, holds the
@@ -406,18 +423,20 @@ func gitWithFixtures(f *guardFixture) commandRunner {
 func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
-	base := scratchRepository(t)
+	root, base := scratchRepository(t)
 	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
-	gitForTest(t, "", "checkout", "--", "cmd/dispatch/README.md")
+	gitForTest(t, root, "checkout", "--", readme)
 	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 	t.Log("control: an added route and a README edit fail; reverting the edit passes")
 }
 
 // A git hook can name another repository through each of these variables, and the guard must read
-// the checkout it runs in whichever one the hook sets. The other repository holds the base alone
-// and none of the checkout's changes: under its directory git takes the current directory,
-// packages/envoy, as the work tree and reads the README as missing; under its work tree the
-// README edit is hidden; and under its index the staged migration is hidden.
+// the checkout it runs in whichever one the hook sets. The variable is set before the fixture's
+// first git call, so the fixture's own git (gitForTest) leaves it out too. The other repository is
+// a clone of the checkout's base and holds none of the checkout's changes: under its directory git
+// takes the current directory, packages/envoy, as the work tree and reads the README as missing;
+// under its work tree the README edit is hidden; and under its index the staged migration is
+// hidden.
 func TestReadsItsOwnCheckoutUnderEachRepositoryVariable(t *testing.T) {
 	const migration = "999997_readme_guard_staged.up.sql"
 	for _, c := range []struct {
@@ -436,9 +455,10 @@ func TestReadsItsOwnCheckoutUnderEachRepositoryVariable(t *testing.T) {
 			if c.route {
 				f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
 			}
-			other, base := scratchHistory(t)
-			root := filepath.Join(t.TempDir(), "checkout")
-			gitForTest(t, "", "clone", "--quiet", other, root)
+			other := filepath.Join(t.TempDir(), "other")
+			t.Setenv(c.variable, filepath.Join(other, c.value))
+			root, base := scratchHistory(t)
+			gitForTest(t, filepath.Dir(other), "clone", "--quiet", root, other)
 			if c.edit {
 				if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
 					t.Fatal(err)
@@ -454,10 +474,63 @@ func TestReadsItsOwnCheckoutUnderEachRepositoryVariable(t *testing.T) {
 				}
 				gitForTest(t, root, "add", "--", c.staged)
 			}
-			t.Setenv(c.variable, filepath.Join(other, c.value))
-			t.Chdir(filepath.Join(root, "packages/envoy"))
 			assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, c.wantCode, c.wantText...)
 		})
+	}
+}
+
+// The guard takes out of each command's environment every variable git names as local to a
+// repository, and keeps GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT with the settings they count,
+// which git itself passes on to a command it runs in another repository.
+func TestLeavesOutEveryVariableGitNamesAsLocalToARepository(t *testing.T) {
+	kept := []string{
+		"GIT_CONFIG_PARAMETERS='core.quotepath'='false'", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=core.quotepath", "GIT_CONFIG_VALUE_0=false",
+	}
+	var environ []string
+	for _, name := range strings.Fields(gitForTest(t, t.TempDir(), "rev-parse", "--local-env-vars")) {
+		if name != "GIT_CONFIG_PARAMETERS" && name != "GIT_CONFIG_COUNT" {
+			environ = append(environ, name+"=/another/repository")
+		}
+	}
+	got, err := withoutRepositoryVariables(append(environ, kept...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, kept) {
+		t.Errorf("withoutRepositoryVariables kept %q, want %q", got, kept)
+	}
+}
+
+// Where git does not list the variables local to a repository, the command cannot judge the run:
+// it exits 2, naming the read, and reads no build.
+func TestCannotJudgeWithoutGitsListOfRepositoryVariables(t *testing.T) {
+	f := newGuardFixture(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho 'fatal: no list' >&2\nexit 128\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	read := repositoryVariables
+	repositoryVariables = sync.OnceValues(readRepositoryVariables)
+	t.Cleanup(func() { repositoryVariables = read })
+	f.checkWithoutBuild(2, "git rev-parse --local-env-vars", "exit 128: fatal: no list")
+}
+
+// A merged range with no entry, where HEAD is the base, is the working tree's
+// change alone: it builds nothing where the README is unchanged, and compares
+// the base with the head where the working tree edits the README.
+func TestMergedRangeWithNoEntryJudgesTheWorkingTree(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	f.entries = nil
+	f.diffCode = 0
+	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
+	f.checkWithoutBuild(0, "ok")
+	f.diffCode = 1
+	f.check(1, "dispatch-readme-guard: leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/new-route\n")
+	if !slices.Equal(f.built, []string{"base", "head"}) {
+		t.Errorf("built %v, want [base head]", f.built)
 	}
 }
 
@@ -808,7 +881,7 @@ func TestDeclaredBuildsJudgeTheRun(t *testing.T) {
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
 	builds := t.TempDir()
 	head := fakeBuild(t, builds, "head", f.head)
-	base := scratchRepository(t)
+	_, base := scratchRepository(t)
 	fakeBuild(t, builds, base, f.base)
 	path := writeManifest(t, builds, manifest{State: "base", Base: base, Builds: map[string]string{base: base}})
 	args := []string{"--base", base, "--head", head, "--builds", path}
@@ -915,6 +988,7 @@ func assertScriptDeclaresWhatTheGuardReads(t *testing.T, f *guardFixture, script
 	t.Setenv("REGISTRY_MODE", mode)
 	out := t.TempDir()
 	cmd := exec.Command("bash", script, root, out)
+	cmd.Dir = out
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "LEGION_BASE_SHA=") && !strings.HasPrefix(entry, "CI_COMPARISON_KIND=") {
 			cmd.Env = append(cmd.Env, entry)

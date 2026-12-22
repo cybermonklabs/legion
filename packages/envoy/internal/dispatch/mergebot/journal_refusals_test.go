@@ -1,11 +1,33 @@
 package mergebot_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
+
+// RefusalKinds is the kinds of mergebot.Refusals in its order, each named once and none "", the
+// kind of a row no refusal stopped.
+func TestRefusalKindsAreTheKindsOfTheTableEachOnce(t *testing.T) {
+	t.Parallel()
+	kinds := make([]string, len(mergebot.Refusals))
+	for i, refusal := range mergebot.Refusals {
+		kinds[i] = refusal.Kind
+	}
+	if !slices.Equal(mergebot.RefusalKinds, kinds) {
+		t.Errorf("RefusalKinds is %q, want the kinds of Refusals, %q", mergebot.RefusalKinds, kinds)
+	}
+	for i, kind := range kinds {
+		switch {
+		case kind == "":
+			t.Error(`Refusals holds the kind "", which a row no refusal stopped holds`)
+		case slices.Contains(kinds[:i], kind):
+			t.Errorf("Refusals names the kind %s twice", kind)
+		}
+	}
+}
 
 // Each place the bot refuses a journal row records the refusal's kind, one of mergebot's refusal
 // kinds, beside the refusal's words, and when it refused the row; the row also records when its

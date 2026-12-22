@@ -30,8 +30,18 @@ fail() {
   exit 1
 }
 
-# A variable that points git at another store, work tree or index would read another repository.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+# A variable that points git at another store, work tree, index or history would read another
+# repository. git names each variable local to a repository; GIT_CONFIG_PARAMETERS and
+# GIT_CONFIG_COUNT, which carry settings that git passes on to a command it runs in another
+# repository, stay.
+local_variables=$(git rev-parse --local-env-vars) ||
+  fail "could not list the variables local to a repository (git rev-parse --local-env-vars)"
+for variable in $local_variables; do
+  case $variable in
+    GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) ;;
+    *) unset "$variable" ;;
+  esac
+done
 # A fetch that needs a credential fails by name rather than waiting on a prompt no one answers.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 

@@ -66,16 +66,17 @@ const holdEditNotice = `
 //
 // The notice's last editor is latest, the sender of the document's latest edit as that version's
 // own capture read it (authorCapture.latest, latestEditSource), never a name chosen out of the
-// set of people the version credits. That set is what a browser edit leaves when several peers
-// were connected: ygo does not say which of them sent the update, so the room credits them all
-// and records no sender. A version whose latest edit has no known person sender, or whose sender
-// is not a person this version credits, names nobody, and no later notice leaves it out
-// (holdEditNotice): in an open window it moves the window on and keeps the window's last editor,
-// the last person the window knows edited; with no window open it starts one that names nobody
-// and is not due until a later version names a person, whose notice then covers it. While no
-// later version names a person, no notice goes for it. A two-peer edit is what reaches this
-// branch: an agent's edit after a person's leaves the document's latest person sender as it was
-// (latestPersonOf), so a later version still names that person.
+// set of people the version credits. That set is what a browser edit leaves when several writable
+// peers were connected: ygo does not say which of them sent the update, so the room credits them
+// all and records no sender. A read-only peer sends nothing and is never credited, so it never
+// makes a writer's edit ambiguous (soleWriter). A version whose latest edit has no known person
+// sender, or whose sender is not a person this version credits, names nobody, and no later notice
+// leaves it out (holdEditNotice): in an open window it moves the window on and keeps the window's
+// last editor, the last person the window knows edited; with no window open it starts one that
+// names nobody and is not due until a later version names a person, whose notice then covers it.
+// While no later version names a person, no notice goes for it. A two-writer edit is what reaches
+// this branch: an agent's edit after a person's leaves the document's latest person sender as it
+// was (latestPersonOf), so a later version still names that person.
 func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID string, version int, authors []model.Actor, latest *model.Actor) error {
 	var editors []string
 	for index := range authors {
@@ -179,12 +180,10 @@ const nextEditNoticeDue = `
 // artifact.human_edited event, which reaches the sessions the document credits and its issue's
 // route (outbox.addAuthorRoutes). The document_edit_notices trigger wakes the sweep on
 // EditNoticesChannel when a person's settled version opens or moves a quiet window, whichever
-// build wrote it. A held window names no editor, has no due time and neither wakes the loop nor
-// keeps its timer armed. The sweep takes editNoticeLease and sends up to editNoticeBatch due
-// notices before reading the earliest due time left (nextEditNoticeDue, using the
-// document_edit_notices_due index). A notice left due, whether beyond the batch or after a
-// failed send, is retried as soon as editNoticeSweepSchedule.minGap allows. The gap is not a
-// delivery deadline. A nil wake leaves the startup sweep and its own due times.
+// build wrote it. A held window names no last editor, has no due time and neither wakes the loop
+// nor keeps its timer armed. Each sweep, under editNoticeLease, sends up to editNoticeBatch due
+// notices and answers when the loop next needs to run with no wake (editNoticePass,
+// nextEditNoticeDue). A nil wake leaves the startup sweep and its own due times.
 //
 // The window is a row, not a timer, so a notice pending when a process stops can be sent by
 // another process: each startup sweep also reads the earliest due time.

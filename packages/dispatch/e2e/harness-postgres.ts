@@ -138,7 +138,8 @@ const settings = [
   // browser targets, packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS) it is the preload its
   // sample lacks.
   "shared_preload_libraries=pg_textsearch",
-  // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it. The
+  // pg_textsearch's segment compression, off as the database flags of Dispatch's Cloud SQL
+  // instances set it (production's, and each one the gcp:Dispatch component creates). The
   // harness sets it for every stack even when an image's sample leaves it on: 1.5.1 cannot read
   // a compressed posting block near a segment's end, and an index holding one refuses every
   // search that reads it until REINDEX (timescale/pg_textsearch#584).

@@ -54,7 +54,7 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 	}
 	empty, err := git(repository, nil, "hash-object", "-t", "tree", os.DevNull)
 	if err != nil {
-		return nil, fmt.Errorf("name the empty tree: %w", err)
+		return nil, fmt.Errorf("fetch %s at %s: name the empty tree: %w", dir, commit, err)
 	}
 	if _, err := git(repository, nil, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
 		strings.TrimSpace(string(empty)), tree); err != nil {
@@ -71,7 +71,7 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 	return files, nil
 }
 
-// readBlobs reads each object of ids with one git cat-file --batch, in the order of ids.
+// readBlobs reads each object of ids, in the order of ids.
 func readBlobs(repository string, ids []string) ([][]byte, error) {
 	if len(ids) == 0 {
 		return nil, nil

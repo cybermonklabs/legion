@@ -1262,6 +1262,15 @@ var (
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
+	// DocSocketCredentialRefused refuses a request of the document socket, GET /ws/doc/{room},
+	// that presents no broker-issued token and whose sign-in does not resolve, with an
+	// Authorization header that is not blank beside it: the shared bearer, a personal token, a
+	// service-account token or any other scheme, none of which the socket reads
+	// (refuseDocumentSocketCredential). The socket is a mount beside the route table that no
+	// /api/v2 path serves, so the version its refusals answer for is /api/v1's
+	// (requestAPIVersion), and /api/v2 never answers the code.
+	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
+
 	// The refusals of the reasoning and node-state /api/v1 routes, which await their
 	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt). Only /api/v1 answers a code declared
 	// with v1Only here until those routes land; POST /api/v2/issues/{key}/lenses answers each
