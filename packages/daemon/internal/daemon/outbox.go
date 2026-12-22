@@ -4695,8 +4695,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// A close of the issue's own tree runs through its cleanup reservation. A suspend, tree linger
 	// suspension, or tree close of a tree the issue has left runs through stopInLeftTree.
+	var cleanupWait error
 	if payload.Op == "tree_close" && payload.Tree == issue.Tree && payload.LifecycleTree == "" {
-		if handled, err := r.reservedTreeClose(ctx, row, payload, token); handled || err != nil {
+		handled, err := r.reservedTreeClose(ctx, row, payload, token)
+		if errors.Is(err, store.ErrTakenOverEnvironment) {
+			cleanupWait = err
+		} else if handled || err != nil {
 			return err
 		}
 	}
@@ -5695,7 +5699,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		return nil
 	case "tree_close":
 		if !found {
-			return nil
+			return cleanupWait
 		}
 		// The close belongs to the linger it expired, the root generation it names
 		// (workflow.StopActs). Once re-admission ends that linger, a close still backing off (a
@@ -5710,14 +5714,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
 		}
-		// A close that reserved, or found reserved, its tree's cleanup ran through reservedTreeClose
-		// already; one reaching here closes its claim alone.
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+		// Retire the claim even if the tree cannot release its environment yet. Keep the row
+		// until the reservation can proceed, unless the linger it belongs to is superseded.
+		if cleanupWait == nil || machine.View().Claim.State != supervise.StateRetired {
+			if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+				return fmt.Errorf("close the tree of claim %s: %w", token, err)
+			}
 		}
 		// The tree is closing, so no idle release of this member's pod is coming.
 		r.forgetIdleRelease(ctx, row.Issue)
-		return nil
+		return cleanupWait
 	default:
 		return fmt.Errorf("outbox row %d has unknown supervise operation %q", row.ID, payload.Op)
 	}

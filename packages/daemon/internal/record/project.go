@@ -469,7 +469,8 @@ func HeldForChildren(issue Issue) bool {
 // (Issue.Ancestry). A pass reads records of ancestors left out by its live read
 // (LineFacts.Parents) so a done parent does not hide a dependency cycle.
 func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	tree := issue.LifecycleTree()
+	if claim.IsTreeRoot(issue.Key, tree) {
 		return nil
 	}
 	above := make([]Issue, 0, 4)
@@ -481,12 +482,12 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 			break
 		}
 		above = append(above, parent)
-		if parent.Key == issue.Tree {
+		if parent.Key == tree {
 			return above
 		}
 		key = parent.Parent
 	}
-	if root, recorded := byKey[issue.Tree]; recorded && !seen[issue.Tree] {
+	if root, recorded := byKey[tree]; recorded && !seen[tree] {
 		above = append(above, root)
 	}
 	return above

@@ -126,6 +126,13 @@ func TestOnlyAParentChangingTakeoverMovesLifecycleMembership(t *testing.T) {
 		check(old, old, nil, nil)
 		check(next, parent, []string{child}, nil)
 		check(next, next, []string{child, parent}, []string{parent})
+		members, err := records.LifecycleIssues(ctx, tx, next)
+		must(t, err)
+		formerRoot := Issue{Key: "LEGION-730", Tree: "LEGION-730", Managing: next, ManagedAway: true, Parent: ParentOf(parent)}
+		above := Above(formerRoot, members)
+		if len(above) != 2 || above[0].Key != parent || above[1].Key != next {
+			t.Fatalf("the unjoined former root is beneath %+v, want its new parent %s and lifecycle root %s", above, parent, next)
+		}
 	})
 }
 

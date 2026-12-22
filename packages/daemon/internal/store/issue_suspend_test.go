@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,6 +25,7 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		change         string
 		lifecycleTree  string
 		treeGeneration uint64
+		turnFence      bool
 		// seeds are the issues the case records before change runs, each standing at its Phase as
 		// its walk leaves it there (putRunIssue).
 		seeds    []record.Issue
@@ -97,6 +99,11 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 				Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1}, managingRoot},
 			change: `insert into issue_managers(issue, tree, operation, managed_away) values
 				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',true)`, wantAct: true},
+		{name: "an idle left pod is fenced on the old environment", issue: childIssue, turnFence: true,
+			state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+				Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1}, managingRoot},
+			change: `insert into issue_managers(issue, tree, operation, managed_away) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',true)`, wantAct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -130,8 +137,12 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 			if generation == 0 {
 				generation = 1
 			}
+			var turnStart *time.Time
+			if tc.turnFence {
+				turnStart = new(time.Time{})
+			}
 			act, err := st.IssueSuspension(ctx, "legion", IssueClose{Issue: issue, Tree: rootIssue, LifecycleTree: tc.lifecycleTree,
-				IssueGeneration: 1, TreeGeneration: generation, Row: 10}, record.OutOfWorkflow)
+				IssueGeneration: 1, TreeGeneration: generation, Row: 10, TurnStart: turnStart}, record.OutOfWorkflow)
 			if tc.wantWait != "" {
 				if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), tc.wantWait) || act {
 					t.Fatalf("suspension = %t, %v; want the wait %q", act, err, tc.wantWait)

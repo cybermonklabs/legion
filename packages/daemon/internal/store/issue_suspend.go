@@ -67,18 +67,22 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 	var act bool
 	err := TransactScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
-		var issuePhase, status string
+		var issuePhase, status, lifecycleTree string
 		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, lifecycle.tree_generation, lifecycle.linger_until is not null
-			`+podEnvironmentFrom+` where i.key = $1 and i.tree = $2 and lifecycle.key = $3`,
-			close.Issue, close.Tree, cmp.Or(close.LifecycleTree, close.Tree)).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
+		// A left-pod workspace check names the physical generation and fences on its last turn.
+		// A workflow suspension instead names the lifecycle that ordered it.
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, lifecycle.key, lifecycle.linger_until is not null,
+			case when $4 then root.tree_generation else lifecycle.tree_generation end
+			`+podEnvironmentFrom+` where i.key = $1 and i.tree = $2 and ($4 or lifecycle.key = $3)`,
+			close.Issue, close.Tree, cmp.Or(close.LifecycleTree, close.Tree), close.TurnStart != nil).
+			Scan(&issueGeneration, &issuePhase, &status, &lifecycleTree, &lingering, &rootGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		leftDone := close.Issue != cmp.Or(close.LifecycleTree, close.Tree) && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
+		leftDone := close.Issue != lifecycleTree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
 			return nil
 		}

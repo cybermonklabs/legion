@@ -357,6 +357,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			break
 		}
 	}
+	// A member not selected by a takeover can still use the original root's environment even
+	// when that root's own lifecycle moved and it is no longer in this membership read.
+	if root == nil {
+		root, err = e.store.Issue(ctx, tx, issue.LifecycleTree())
+		if err != nil {
+			return err
+		}
+	}
 	if root == nil {
 		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.LifecycleTree())
 	}

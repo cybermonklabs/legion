@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+// ErrTakenOverEnvironment lets a tree close retire its claims while cleanup waits for a moved
+// issue to leave the environment.
+var ErrTakenOverEnvironment = wait.Errorf("taken-over work has not left the environment")
+
 // OpenTreeLifecycle opens a tree in a transaction of its own and runs nothing beside the open; a
 // test and a seed open a tree through it. Workflow admission opens a tree inside its fact
 // transaction through record.Store.OpenTreeLifecycle instead, and the operator route through
@@ -251,7 +255,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		if joining {
-			return wait.Errorf("cleanup of tree %s waits for taken-over work to leave its environment", tree)
+			return fmt.Errorf("cleanup of tree %s waits for taken-over work to leave its environment: %w", tree, ErrTakenOverEnvironment)
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
 		reserved = err == nil

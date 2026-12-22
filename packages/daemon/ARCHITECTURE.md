@@ -84,6 +84,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A changed parent puts the issue under the receiving tree's stop, linger and close immediately.
   A takeover that keeps the parent keeps its existing lifecycle until the environment joins.
   The environment joins a running receiving tree once the transferred work has no open worker run.
+  The former tree retires its own claims when it closes but retains its environment until the transferred work leaves it.
   A live manager must acknowledge the exact takeover terms before the transfer.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
