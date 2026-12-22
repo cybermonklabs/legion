@@ -35,15 +35,14 @@ type search struct {
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if s.apalache == "" {
-		out := s.Capture(ctx, checker.Command{Args: []string{"bash", "-c", `source "$1"; ci_tools_field apalache version`, "ci-tools", filepath.Join(s.Root, ".github/scripts/ci-tools.sh")}, Dir: s.Root, Env: s.env})
-		if out.Problem != "" {
-			return "", fmt.Errorf("%s", out.Problem)
+		s.apalache = s.env["APALACHE_VERSION"]
+		if s.apalache == "" {
+			return "", fmt.Errorf("Apalache version is unset: run the Bazel formal-model target with the declared tools")
 		}
-		if out.Incomplete() || out.Code != 0 || strings.TrimSpace(out.Text) == "" {
-			return "", fmt.Errorf("cannot read apalache.version from %s", manifest.ToolRows)
-		}
-		s.apalache = strings.TrimSpace(out.Text)
 	}
 	return s.apalache, nil
 }

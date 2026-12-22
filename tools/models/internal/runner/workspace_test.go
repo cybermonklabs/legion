@@ -36,7 +36,7 @@ func TestLib(t *testing.T) { if lib.Value()!=1 { t.Fatal("replacement changed") 
 
 func TestTreeCopiesEachLocalReplacementAndOwnWorkspace(t *testing.T) {
 	s, m := replacementFixture(t)
-	for _, p := range []string{manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh"} {
+	for _, p := range []string{manifest.Path, "MODULE.bazel", ".bazelversion"} {
 		file(t, s.Root, p, "input\n")
 	}
 	file(t, s.Root, manifest.Path, `{"schema":1,"models":[]}`)
@@ -44,7 +44,7 @@ func TestTreeCopiesEachLocalReplacementAndOwnWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"lib/go.mod", "lib/lib.go", "go.work", "go.work.sum", manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh"} {
+	for _, p := range []string{"lib/go.mod", "lib/lib.go", "go.work", "go.work.sum", manifest.Path, "MODULE.bazel", ".bazelversion"} {
 		if !manifest.RegularFile(filepath.Join(baseline, p)) {
 			t.Errorf("scratch tree missing %s", p)
 		}
@@ -140,9 +140,9 @@ func TestGoImportIgnoresColdDownloadChatter(t *testing.T) {
 func TestGoTreeCarriesModelControlInputs(t *testing.T) {
 	s, m, _ := fixture(t)
 	inputs := map[string]string{
-		manifest.Path: `{"schema":1,"models":[]}`,
-		".github/actions/install-model-tools/install.sh": "control input",
-		".github/scripts/ci-tools.sh":                    "control input",
+		manifest.Path:   `{"schema":1,"models":[]}`,
+		"MODULE.bazel":  "control input",
+		".bazelversion": "control input",
 	}
 	for p, content := range inputs {
 		file(t, s.Root, p, content)

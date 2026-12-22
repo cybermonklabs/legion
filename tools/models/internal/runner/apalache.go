@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -176,6 +178,10 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	if err != nil {
 		return err
 	}
+	// The server's JVM holds TLC's statistics collector, which would ask DNS whether the site opted
+	// in (statisticsOptInDomain): the launcher passes JVM_ARGS to java.
+	env := maps.Clone(q.env)
+	env["JVM_ARGS"] = strings.TrimSpace(env["JVM_ARGS"] + " " + statisticsOptInDomain)
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")
 	start := q.StartServer
 	if start == nil {
@@ -184,7 +190,7 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	began := time.Now()
-	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: q.env}, 0)
+	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: env}, 0)
 	if err != nil {
 		const name = "the Apalache server started with --port=0"
 		logf(a.log, "models: %s did not serve: %s\n", name, err)

@@ -251,6 +251,21 @@ case $tool in
     prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
     prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
     ;;
+  model_tools)
+    [ "$#" -eq 5 ] || fail "want the Quint, evaluator, Apalache and Temurin rows"
+    for variable in QUINT QUINT_HOME JAVA_HOME QUINT_ROW QUINT_EVALUATOR_ROW APALACHE_ROW; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    names QUINT quint
+    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row $3"
+    read -r _ apalache _ <"$runfiles/$4" || fail "cannot read the Apalache row $4"
+    read -r _ java _ <"$runfiles/$5" || fail "cannot read the Temurin row $5"
+    prints "$release" quint --version
+    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "missing the declared evaluator"
+    [ -f "$QUINT_HOME/apalache-dist-$apalache/apalache/lib/apalache.jar" ] || fail "missing the declared Apalache jar"
+    [ -x "$QUINT_HOME/apalache-dist-$apalache/apalache/bin/apalache-mc" ] || fail "missing the declared Apalache launcher"
+    prints "$java" "$JAVA_HOME/bin/java" -version
+    ;;
   go)
     go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)

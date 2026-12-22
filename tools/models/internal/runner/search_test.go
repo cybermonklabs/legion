@@ -503,10 +503,10 @@ func TestTLCHoldRerunsShareWhatTheCombinedRunLeftOfTheHoldBound(t *testing.T) {
 func TestApalacheVersionReadOnce(t *testing.T) {
 	s, m := searchFixture(t)
 	s.apalache, s.java = "", false
-	calls := 0
+	s.env["APALACHE_VERSION"] = "0.62.4"
 	s.Capture = func(context.Context, checker.Command) checker.Output {
-		calls++
-		return checker.Output{Text: "0.62.4\n"}
+		t.Fatal("reading the declared Apalache version must not launch a command")
+		return checker.Output{}
 	}
 	for _, name := range []string{"first", "second"} {
 		m.ID = name
@@ -515,8 +515,9 @@ func TestApalacheVersionReadOnce(t *testing.T) {
 			t.Fatalf("search: %v %v", q, err)
 		}
 	}
-	if calls != 1 {
-		t.Fatal(calls)
+	delete(s.env, "APALACHE_VERSION")
+	if _, err := s.newSearch(t.Context(), *m, "exhaustive", *m.Depths["ci"].Exhaustive); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -1,6 +1,10 @@
 package manifest
 
-import "testing"
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func familyInput() fields {
 	return fields{"family": "approved", "path": "shards/approved_{shard}.qnt", "shards": 16, "depth": "deep", "use": "tlc-main", "timeout": "75m"}
@@ -30,11 +34,12 @@ func TestFamilyRefusals(t *testing.T) {
 		{"placeholder in program and argument", "generate[0]", "not allowed in the generator program", []any{"gen_{shard}.sh", "{shard}"}},
 		{"generator has two placeholders", "generate", "expected exactly one {shard}", []any{"bun", "{shard}", "{shard}"}},
 		{"missing program", "generate[0]", "expected a regular repository file or a pinned tool", []any{"not-pinned", "{shard}"}},
-		{"unmatched pin", "generate[0]", "expected a regular repository file or a pinned tool", []any{"quint", "{shard}"}},
+		{"unmatched pin", "generate[0]", "QUINT_ROW does not name a declared Quint pin", []any{"quint", "{shard}"}},
 		{"directory program", "generate[0]", "expected a regular repository file or a pinned tool", []any{fixtureDir, "{shard}"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
+			t.Setenv("QUINT_ROW", "")
 			f.write("gen_{shard}.sh", "fake generator")
 			in := familyInput()
 			field := tc.field
@@ -66,7 +71,8 @@ func TestFamilyAcceptsMissingShardAndOnlyChecksGeneratorProgram(t *testing.T) {
 	f.write("generators/fake", "fake generator")
 	f.write(".bun-version", "1.4.4\n")
 	f.write("tools/go.mod", "module example.com/tools\n\ngo 1.27.3\n")
-	f.write(ToolRows, "tools:\n  - name: quint\n    version: 0.35.0\n")
+	f.write("quint-row.txt", "quint 0.35.0 "+strings.Repeat("a", 64)+"\n")
+	t.Setenv("QUINT_ROW", filepath.Join(f.root, "quint-row.txt"))
 	for _, p := range []string{"generators/fake", "bun", "go", "quint"} {
 		in["generate"] = []string{p, "script-does-not-exist", "{shard}"}
 		m := f.load().Models()[0].Inputs[0]
