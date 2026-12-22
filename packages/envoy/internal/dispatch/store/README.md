@@ -118,7 +118,7 @@ With it, a failure rolls the whole file back.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
-The other exception is a file that holds its own `begin` and `commit`, as the rollback scripts of `20261217042200`, `20261217042201`, `20261217042202`, `20261217042206`, `20261217042207` and `20261217042208` do: it is one transaction already, so run it with `psql -v ON_ERROR_STOP=1 -f <file>`; psql's documentation says `--single-transaction` does not have the desired effect on a file that holds its own `BEGIN` and `COMMIT`.
+The other exception is a file that holds its own `begin` and `commit`, as the rollback scripts of `20261222022400`, `20261222022401`, `20261222022402`, `20261222022406`, `20261222022407` and `20261222022408` do: it is one transaction already, so run it with `psql -v ON_ERROR_STOP=1 -f <file>`; psql's documentation says `--single-transaction` does not have the desired effect on a file that holds its own `BEGIN` and `COMMIT`.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 
 **A cold migration of the whole set stays under 20 s.**
@@ -158,6 +158,10 @@ The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, 
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
+
+[`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
+Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
+Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-indexes) in a later release.
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
@@ -253,7 +257,10 @@ Under a cut the pool refuses each connection that it hands out and each copy, be
 `Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut: a statement sent through one of them is sent as the caller wrote it, under a cut too.
 Under a context with no cut, the pool sends each statement as the caller wrote it.
-A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
+A table read without a shadow is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`.
+The machinery tables are read as they stand now.
+For a `CutReadTables` entry, content must be restricted to the cut.
+Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
 
 **Thirteen indexes on `events` serve the reads at a cut.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
@@ -437,7 +444,7 @@ Both put their words through `SearchNameWords`, which writes them in lower case 
 A row holds no issue status, no issue `updated_at` and no visibility, so a status change, and a change of who may see an item, write nothing to it.
 A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
-A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261217042201_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
+A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222022401_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.
@@ -496,7 +503,7 @@ The search index build's lock watch, which reads what a build waits for from 12 
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
 Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
-Only a migration that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on the boot's context, as the version record after it does, so a slow restore delays the start instead of failing a migration that applied.
+Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: in a server, the boot's for a migration, as the version record after it does, so a slow restore delays the start instead of failing a migration that applied, and the index retirement task's for a drop (`api.RunIndexRetirement`).
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 
@@ -514,7 +521,6 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
-A recurring rebuild of the database's indexes rebuilds no listed index (`store.IndexRetired`, which takes the index's schema and name as the catalog spells them, unquoted, joined by a dot).
 
 The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
 It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
@@ -574,6 +580,23 @@ create index concurrently embeddings_cosine on public.embeddings
 ```
 
 Run each statement on its own, such as one `psql -c` each: psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
+
+### Retire the narrow Inbox indexes
+
+1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
+   Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
+   No controller template or rollback target may name one of those builds.
+2. In the retiring release, add `public.user_threads_unread` and `public.user_threads_dismissed` to `retiredIndexes` in [`retired_indexes.go`](retired_indexes.go).
+   Use each narrow index's catalog definition with `%I` in place of the index name, and its build clause from the migration that created it.
+   Leave those migrations unchanged.
+   Remove the narrow-index allowances from the Mark all read and filtered restore plan tests, and remove the narrow dismissed index from the restore test's index-drop control.
+   Update the covering indexes' [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback scripts so they no longer say the narrow indexes are available.
+3. Let the retiring release drop the narrow indexes in the background, not in a drop migration.
+   Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
+
+Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
+Rebuild the narrow indexes with `CREATE INDEX CONCURRENTLY` outside a transaction, using the definitions in [the unread migration](migrations/0095_user_threads.up.sql) and [the dismissed migration](migrations/20261105093503_user_threads_dismissed.up.sql).
+Start the earlier build, or drop a covering index, only after the catalog shows both narrow indexes valid, ready and live.
 
 ## Repacking search_items after a bm25 index build
 

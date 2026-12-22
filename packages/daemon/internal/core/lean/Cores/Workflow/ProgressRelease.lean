@@ -450,18 +450,17 @@ theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry
   dsimp only [Id.run]
   split <;> rfl
 
-/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the
-implementer reported (`EngineWrite.gitHub`), and the core's own pull-request event, which carries the pull request the
-write left (`EventOK`), moves the implementing task on: an open pull request at the reported head ends no hold
-(`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation (`appliesImplementation`), so the
-core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the task) unless the merge's gate holds
-it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
+/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the task's
+implementing step reported in its own row (`stepRow`, `EngineWrite.gitHub`), and the core's own pull-request event,
+which carries the pull request the write left (`EventOK`), moves the implementing task on: an open pull request at the
+reported head ends no hold (`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation
+(`appliesImplementation`), so the core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the
+task) unless the merge's gate holds it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
 theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time) (pr : PullRequest) (hI : Inv s)
     (hi : i < s.tasks.length) (hidle : Idle (s.tasks.getD i default))
     (himp : phaseAt (s.tasks.getD i default) = Implementing)
     (hstep : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true)
-    (hhead : (rowAt s.rows (s.tasks.getD i default).id (rolePlace (s.tasks.getD i default) Implementer)
-      Implementer).commit = pr.head)
+    (hhead : (stepRow s (s.tasks.getD i default)).commit = pr.head)
     (hcommit : pr.head ≠ "") (hopen : pr.state = PullRequestOpen) (hmib : pr.mergedIntoIssueBase = false)
     (hnm : s.pullRequest.state ≠ PullRequestMerged) :
     let t := s.tasks.getD i default
@@ -479,7 +478,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hidleT : Idle t := hidle
   have himpT : phaseAt t = Implementing := himp
   have hstepT : (stepAt t t.«at»).2 = true := hstep
-  have hheadT : (rowAt s.rows t.id (rolePlace t Implementer) Implementer).commit = pr.head := hhead
+  have hhead' : (rowAt s.rows (s.tasks.getD i default).id (s.tasks.getD i default).«at»
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role).commit = pr.head := hhead
   obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
@@ -487,7 +487,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     have := Release.index_eq_of_id hN hlt hi hid
     exact Prod.ext this hf
   have hG : GitHubWrite s pr s.rows s.tasks :=
-    ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl,
+    ⟨⟨fun h => absurd h hnm, fun _ h => absurd (hopen.symm.trans h) (by decide)⟩, rfl, fun _ _ => rfl, rfl,
       fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩, fun h => h.elim Or.inl fun h' => Or.inr (Or.inl h')⟩⟩
   refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ?_⟩
   · unfold EventOK
@@ -511,8 +511,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
-        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
-        Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
+        hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>
@@ -598,7 +598,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   intro t t' s'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -649,7 +649,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   obtain ⟨hidle, hph, hopen⟩ := hq'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -832,6 +832,54 @@ theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = 
 info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms heldByVerifying_releases
+
+/-! ## The conflict a merge leaves -/
+
+/-- The engine's GitHub write that makes the issue's own pull request merged (`markMerged`, `workflow/pullrequest.go`)
+leaves it in no confirmed conflict and no first conflicting read: no round reads the merged pull request as held in a
+conflict (`conflictRound`), and no approval of its head waits for a second read (`mergeOutcomeOf`). -/
+theorem gitHubMerge_keepsNoConflict {s : State} {pr : PullRequest} {rows : List Row} {tasks : List Task}
+    (h : GitHubWrite s pr rows tasks) (hwas : s.pullRequest.state ≠ PullRequestMerged)
+    (hnow : pr.state = PullRequestMerged) :
+    conflictRound pr = false ∧ pr.conflictRead = "" := by
+  obtain ⟨⟨-, hc⟩, -⟩ := h
+  obtain ⟨hh, hr⟩ := hc hwas hnow
+  exact ⟨by simp [conflictRound, hh], hr⟩
+
+/--
+info: 'Workflow.Progress.gitHubMerge_keepsNoConflict' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms gitHubMerge_keepsNoConflict
+
+/-- An issue whose own pull request is open and held in a confirmed conflict at its head, as two conflicting reads
+leave it. -/
+def mergeWitnessOpen : State :=
+  { (default : State) with
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1", conflictingHead := "h1" } }
+
+/-- GitHub's merge of that pull request at its head as `markMerged` writes it. -/
+def mergeWitnessCleared : PullRequest :=
+  { mergeWitnessOpen.pullRequest with state := PullRequestMerged, conflictingHead := "" }
+
+/-- The same merge written with the conflict kept, which `GitHubWrite` refuses. -/
+def mergeWitnessKept : PullRequest :=
+  { mergeWitnessOpen.pullRequest with state := PullRequestMerged }
+
+/-- `GitHubWrite`'s clause on a merge is not vacuous: the write of the merge that drops the conflict is a GitHub write,
+and by `gitHubMerge_keepsNoConflict` it leaves no conflict round, while the same merge that keeps the conflict, which
+is in a conflict round, is no GitHub write. -/
+theorem gitHubMerge_keepsNoConflict_witness :
+    GitHubWrite mergeWitnessOpen mergeWitnessCleared [] [] ∧ conflictRound mergeWitnessCleared = false ∧
+      ¬ GitHubWrite mergeWitnessOpen mergeWitnessKept [] [] ∧ conflictRound mergeWitnessKept = true := by
+  have hw : GitHubWrite mergeWitnessOpen mergeWitnessCleared [] [] := by unfold GitHubWrite; decide +kernel
+  refine ⟨hw, (gitHubMerge_keepsNoConflict hw (by decide +kernel) rfl).1, ?_, by decide +kernel⟩
+  unfold GitHubWrite
+  decide +kernel
+
+/--
+info: 'Workflow.Progress.gitHubMerge_keepsNoConflict_witness' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms gitHubMerge_keepsNoConflict_witness
 
 end Progress
 end Workflow

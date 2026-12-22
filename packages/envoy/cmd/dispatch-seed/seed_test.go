@@ -762,8 +762,8 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 // nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
 // migration made from a database migrated to the head, since a test process has no checkout of
 // that release to migrate from: the one table, and what the later migrations made that reads it,
-// task_progress_owed (20261217042204), its owing function (20261217042206) and that function's two
-// triggers (20261217042207, 20261217042208), which a schema of that release has none of.
+// task_progress_owed (20261222022404), its owing function (20261222022406) and that function's two
+// triggers (20261222022407, 20261222022408), which a schema of that release has none of.
 //
 // Negative control: with writeDocument recording through docs.RecordTaskProgressMarkdown whatever
 // the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
