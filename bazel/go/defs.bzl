@@ -830,12 +830,13 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs)
 
-def go_tagged_inner(name, of, tag, data = None):
+def go_tagged_inner(name, of, tag, data = None, gotags = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
-    gotags = [tag], tagged ci-inner and manual. The public test holds it in its data and carries
-    every attribute of the run (bazel/test-inventory.sh names one left on the inner alone).
+    gotags = [tag], or `gotags`, tagged ci-inner and manual. The public test holds it in its data
+    and carries every attribute of the run (bazel/test-inventory.sh names one left on the inner
+    alone).
 
     Args:
       name: the inner go_test's name.
@@ -844,7 +845,13 @@ def go_tagged_inner(name, of, tag, data = None):
       data: the files the tag's tests read, in place of `of`'s data, with the package's all_files
         and //:bazel_pins added, as go_tagged_test adds them: `of`'s data serves every tag's tests
         and makes a test that reads less rerun on a change to what only the others read.
+      gotags: the whole tag set it compiles with, `tag` among them: the set of the binaries its
+        tests start, so that they share its configuration and its compiles.
     """
+    if gotags == None:
+        gotags = [tag]
+    elif tag not in gotags:
+        fail("%s: gotags %r leaves out its tag %r" % (name, gotags, tag))
     _, build = _of(name, of)
     if data == None:
         data = build["data"]
@@ -860,7 +867,7 @@ def go_tagged_inner(name, of, tag, data = None):
         data = data,
         x_defs = build.get("x_defs", {}),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = [tag],
+        gotags = gotags,
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner", "manual"],
     )
