@@ -371,6 +371,7 @@ go_test(
         "plan_agent_numbering_test.go",
         "plan_give_test.go",
         "plan_models_source_test.go",
+        "plan_owner_change_test.go",
         "plan_parked_at_done_test.go",
         "plan_route_codes_test.go",
         "plan_test.go",

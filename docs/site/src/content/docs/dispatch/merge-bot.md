@@ -165,6 +165,9 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+If a standalone `Dispatch: KEY` line names an issue Dispatch confirms does not exist, the bot leaves only that pull request out.
+The verdict is `dispatch_claim_unknown_issue`. Fix the issue key in the pull request body.
+A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
@@ -209,10 +212,11 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`, unless the ordinary read below decides the check.
 
-Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
-pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
-not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+The gate uses the bot's issue assignment for both reads in the judged repository, even when no check names branches.
+Where a check names branches, the bot also reads without naming a commit and reads check runs from GitHub.
+If that read places the pull request on a check that CI proves, its GitHub answer decides the check, not the snapshot.
+An unread claim does not remove a possible open part from check placement, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
+A fork's claim decides the fork's own issue, rank and readiness. A fork's branch never matches a branch of the repository it targets, and an unlinked fork is no pull request of another pull request's checks.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `repo`, `reads`, `failed`, `ci_reads`, `ci_heads` and
