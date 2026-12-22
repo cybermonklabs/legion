@@ -14,6 +14,7 @@ go_library(
         "github_actions.go",
         "githubactions.go",
         "lifetimebound.go",
+        "policy_retry.go",
         "pool.go",
         "remedy.go",
         "signinauthority.go",
