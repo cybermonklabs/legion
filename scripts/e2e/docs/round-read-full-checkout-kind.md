@@ -14,7 +14,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 1. `origin`: the driver imports the checkout into its origin with `git fast-import`, reads the counts back with `git ls-tree -r -l`, and points the issue's branch at that commit.
 
 2. `boot-large-budget`: the daemon boots with `slow_command_timeout_seconds` at 3600 s, so that where the task send adopts the working copy, the adoption's two snapshots of the checkout pass; `pod_update_grace_minutes` is 1, the idle release off, and the sweep every 10 s.
-   The store holds the issue in implementing, the owner's plan at version 1 (task a: the implementer; task b, waiting on a: the reviewer), and the implementer's start.
+   The store holds the issue in implementing, the owner's plan at version 1 (task a: the implementer, then the tester; task b, waiting on a: the reviewer), and the implementer's start.
 
 3. `the-pod-holds-the-full-checkout`: the run waits up to 30 minutes each, one after the other, for the implementer's process in its pod and for the model stand-in to hold its first turn, which a commit whose task send adopts the working copy sends only once the adoption passed; the adoption's line and its time go into `report.json` where the daemon logs one, and `report.json` says where it logs none.
    Read as the implementer's worker-shim runs its commands, the pod's watchman serves nothing.
@@ -27,7 +27,9 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 5. `restart-small-budget`: the driver stops the daemon and boots it again with the small setting, on the same held API and worker-stream sockets.
    The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged (at a commit with no adoption, the first two hold trivially); the snapshot is timed again.
 
-6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which names `implementer-2`, and the daemon opens a round over the pod whose reasons are one reason alone: the slot `implementer-2` that the pod was built without.
+6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which gives task b the implementer's role under a key of its own, named `implementer-2`, then the reviewer, and the daemon opens a round over the pod whose reasons are one reason alone: the slot `implementer-2` that the pod was built without.
+   Task a carries a tester step after its implementer in both versions, and b's `implementer-2` a reviewer after it, because `main` refuses a version in which no step attests an implementation task's work (a tester or a reviewer after its implementer); `fbb92462` and `00f58e2a` take both versions all the same.
+   That does not change the slot the round opens over: the tester and the reviewer keep their roles' own names, which the pod was built with.
 
 7. `the-round-reads-the-full-checkout`: the run waits up to the round's bound and 35 minutes for the round's outcome for the pod.
    Until the outcome is logged, every read of the stand-in finds the implementer's turn held, but where the replacement is already deleting the pod.
