@@ -24,10 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// attestationBlockIdentityStamp is the stamp of 20261221211005_attestation_block_identity, which
+// attestationBlockIdentityStamp is the stamp of 20261222161400_attestation_block_identity, which
 // adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
 // so a fixture that seeds through record below that stamp applies it first, out of order.
-const attestationBlockIdentityStamp = 20261221211005
+const attestationBlockIdentityStamp = 20261222161400
 
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
