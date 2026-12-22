@@ -16,6 +16,14 @@ exports_files(
     ],
 )
 
+# The front-door Tailscale image's Dockerfile, a file of CI's reach (check-ci-images.sh), whose
+# FROMs the package mode reads.
+# keep
+exports_files(
+    ["frontdoor-tailscale/frontdoor-tailscale.Dockerfile"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(

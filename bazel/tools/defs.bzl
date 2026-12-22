@@ -53,6 +53,7 @@ TOOLS = {
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
+    "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
@@ -120,6 +121,7 @@ TOOLS = {
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
+    "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     # shfmt, the parser of scripts/e2e/lib/source-scan.ts, in LEGION_TEST_SHFMT, the variable the
     # scan reads it from in place of fetching the release with .github/scripts/fetch-ci-tool.sh.
@@ -134,6 +136,7 @@ TOOLS = {
     # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
+    "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
@@ -153,14 +156,15 @@ TOOLS = {
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
 _LINUX_ARM64 = "@rules_go//go/platform:linux_arm64"
 
-def linux_tool(name, repository, target, arm64 = True, row = True):
-    """`name`, the target `target` of the repository `repository`_linux_amd64 or _linux_arm64, for
-    the target platform's CPU. A host other than Linux resolves it only for analysis: a test that
-    runs it is not built there. Without an arm64 build (arm64 = False) it is compatible with
-    x86_64 alone, so a test that holds it is skipped on an arm64 platform rather than run on a
-    binary the machine cannot execute; such a test also carries the x86_64 tag, which is what sends
-    it to an x86_64 leg of CI (.github/scripts/ci-targets). With row, `name`_row is that
-    repository's ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
+def linux_tool(name, repository, target, arm64 = True, row = True, macos = False):
+    """Select the binary and, by default, its ci_tools_row.txt for the target OS and CPU.
+
+    macos adds the _darwin_amd64 and _darwin_arm64 repositories. Other non-Linux hosts
+    still resolve the Linux x86_64 repository for analysis only. Without an arm64 build,
+    the target is compatible with x86_64 only and its tests carry the x86_64 CI tag.
+    """
+    if macos and not arm64:
+        fail("macos requires both CPU builds for %s" % name)
     for suffix, wanted in [("", target)] + ([("_row", "ci_tools_row.txt")] if row else []):
         amd64 = "@%s_linux_amd64//:%s" % (repository, wanted)
         if not arm64:
@@ -171,13 +175,19 @@ def linux_tool(name, repository, target, arm64 = True, row = True):
                 visibility = ["//visibility:public"],
             )
             continue
+        choices = {
+            _LINUX_AMD64: amd64,
+            _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
+            "//conditions:default": amd64,
+        }
+        if macos:
+            choices.update({
+                "@rules_go//go/platform:darwin_amd64": "@%s_darwin_amd64//:%s" % (repository, wanted),
+                "@rules_go//go/platform:darwin_arm64": "@%s_darwin_arm64//:%s" % (repository, wanted),
+            })
         native.alias(
             name = name + suffix,
-            actual = select({
-                _LINUX_AMD64: amd64,
-                _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
-                "//conditions:default": amd64,
-            }),
+            actual = select(choices),
             visibility = ["//visibility:public"],
         )
 
