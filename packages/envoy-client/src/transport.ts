@@ -22,7 +22,10 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
+import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
+
+export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
  *  configuration refuses such a URL before a client is made (`envoy-config.ts`). */
@@ -462,7 +465,10 @@ export type DeliveryAnswer = z.infer<typeof DeliveryAnswerWireSchema>;
  * answers without one when it could give none and pushes to the port instead, is made by no
  * caller of this client any more — the OpenCode plugin that made them is gone (sjawhar/legion#2607).
  */
-export type SubscribeResult = Interest & { readonly delivery: DeliveryAnswer };
+export type SubscribeResult = Interest & {
+  readonly delivery: DeliveryAnswer;
+  readonly subagentDirect?: true;
+};
 
 /** Where a session's stream sequence was up to: what a new consumer may be seeded from. */
 export interface ResumePoint {
@@ -514,7 +520,18 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
       `the listener gave ${interest.session_id} no consumer: it ${said}, and a session receives only what its own consumer holds`
     );
   }
-  return { ...interest, delivery: delivery.data };
+  const capability =
+    typeof body === "object" && body !== null && "subagent_direct" in body
+      ? body.subagent_direct
+      : undefined;
+  if (capability !== undefined && typeof capability !== "boolean") {
+    throw new Error("the listener answered an invalid subagent_direct capability");
+  }
+  return {
+    ...interest,
+    delivery: delivery.data,
+    ...(capability === true ? { subagentDirect: true } : {}),
+  };
 }
 
 /**
@@ -1450,6 +1467,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // the credential's own words (a pending registration names its session).
       if (unminted !== undefined && deadline.aborted) return { notSent: unminted };
       if (refusedByStop()) return { stopping: true };
+      if (unminted !== undefined && credential?.allowAnonymousFallback === false) {
+        return { notSent: unminted };
+      }
       // A trade still under way when the credential's share ended is a credential on its way,
       // not one this machine lacks or the broker refused: a process's first trade, or the first
       // after its token lapsed, can take a little over a share (a person's trade renews their
@@ -1738,6 +1758,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       ),
     send: async (input) => {
       const idempotencyKey = input.idempotencyKey ?? crypto.randomUUID();
+      const sourceSessionID = input.sourceSessionID;
+      const actingSession = sourceSessionID
+        ? (taskSubagentOwner(sourceSessionID) ?? sourceSessionID)
+        : undefined;
       // An attempt the listener may have acted on keeps the send unconfirmed, whatever a later
       // attempt got: a first attempt can store the message and lose its answer, and the retry
       // then find the target gone. A last attempt that reached no route of the listener (its
@@ -1774,9 +1798,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             onNotSent: () => {
               notSent = true;
             },
-            ...(input.sourceSessionID === undefined || input.sourceSessionID === ""
-              ? {}
-              : { actingSession: input.sourceSessionID, readsKeyTaken: true }),
+            ...(actingSession === undefined ? {} : { actingSession, readsKeyTaken: true }),
           }
         );
         // A 2xx whose body does not parse is the listener's word that cannot be read. An answer

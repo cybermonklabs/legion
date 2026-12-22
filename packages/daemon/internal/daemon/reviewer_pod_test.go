@@ -427,7 +427,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		row := claimedRow(t, runner, id)
 		err := runner.execute(ctx, row)
 		runner.settle(ctx, row, err)
-		machine.Wait()
+		testwait.Returns(t, "critic-2's machine's decisions in flight to end", machine.Wait)
 		return err
 	}
 
@@ -464,7 +464,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "critic-2's machine's decisions in flight to end", machine.Wait)
 	if err := attempt(); err != nil {
 		t.Fatalf("the notice to %s once it is ready at sha-2 = %v, want it published", numbered, err)
 	}
