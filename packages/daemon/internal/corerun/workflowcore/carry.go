@@ -974,11 +974,12 @@ type startsKey struct{}
 // end of the run it left for, and each message told after it; each move of a task into a running
 // step Save left to the owe_task carrier that enters it, by task; each move of a task past its
 // last step, whose ready tasks start at the apply's settle (runReady); the report the apply's step
-// applied, with where the core read it (keepReport); and, by task, the row of the step an owner's
-// sign-off accepted as the record held it before Save wrote anything (accepted), which the start
-// after that sign-off is told. owns says the apply opened the engine's fact it settles. Its entries
-// are data the adapter runs by its own methods, not functions, so each write they reach is a call a
-// reader of the code can follow.
+// applied, with where the core read it (keepReport); the phases rows the apply's load read
+// (phaseRows), which the end of a step and the accepted rows read; and, by task, the row of the
+// step an owner's sign-off accepted, from those rows, before Save wrote anything (accepted), which
+// the start after that sign-off is told. owns says the apply opened the engine's fact it settles.
+// Its entries are data the adapter runs by its own methods, not functions, so each write they reach
+// is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
