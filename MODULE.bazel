@@ -1023,8 +1023,8 @@ dispatch_build_pins(
 http_file(
     name = "owner_client_archive",
     downloaded_file_path = "owner-client.tar.gz",
-    sha256 = "9f91dfb017a53249b3aa7d713e66622d1d6d1d917c1aac090244cca5306f801f",
-    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/1ce4023779d7c834ab06514a97b948d4ed34a27b"],
+    sha256 = "d3b8ad91d3b0379d82c775abe797aff8edfa1d554a483cdfec396baac911f8c3",
+    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/329f79015d8303252463b2a4d4a4b836636ab0c2"],
 )
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
