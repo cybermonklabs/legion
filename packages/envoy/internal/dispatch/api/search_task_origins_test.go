@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -179,22 +180,23 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 					t.Fatal(err)
 				}
 			}
+			question, truncated := text.HeadUnits16(initial.Question, maxAskInputUnits)
 			opened := asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-				"question": initial.Question, "options": initial.Options,
+				"question": question, "options": initial.Options,
 			}, "alice")
 			ask := decodeBody[model.Ask](t, opened)
 			id = ask.ID
-			if fixture.Name == "ask-question-crlf" {
-				// Builds before writes stopped storing new carriage returns wrote questions with
-				// these bytes. Seed that stored shape; a current write cannot create it.
-				seedExec(t, database, "an earlier build's CRLF ask question",
+			if truncated || fixture.Name == "ask-question-crlf" {
+				// Reproduce question bytes an earlier release could store: long wording and
+				// carriage returns. Keep the captured source intact for the search comparison.
+				seedExec(t, database, "an earlier build's ask question",
 					`update asks set question = $2 where id = $1::uuid`, id, initial.Question)
 				var stored string
 				if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, id).Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
-				if stored != initial.Question || strings.Count(stored, "\r") != 5 {
-					t.Fatalf("%s: seeded question = %q, want authored bytes with five carriage returns", fixture.Name, stored)
+				if stored != initial.Question || fixture.Name == "ask-question-crlf" && strings.Count(stored, "\r") != 5 {
+					t.Fatalf("%s: seeded question differs from the captured bytes", fixture.Name)
 				}
 			}
 			if initial.Answer != nil {

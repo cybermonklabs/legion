@@ -73,6 +73,9 @@ func TestAskCreationWordingLimit(t *testing.T) {
 						}
 						if test.status == http.StatusBadRequest {
 							body := response.Body.String()
+							if !strings.Contains(body, `"code":"CAP_EXCEEDED"`) {
+								t.Fatalf("missing CAP_EXCEEDED in refusal: %s", body)
+							}
 							if !strings.Contains(body, "Shorten the "+route.field+" to 1,000 characters or fewer") ||
 								!strings.Contains(body, "Put supporting facts in the issue or in a document it links to.") {
 								t.Fatalf("missing instructions in refusal: %s", body)

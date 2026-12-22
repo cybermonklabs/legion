@@ -753,7 +753,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	var summary string
 	if input.Summary != nil {
-		if err := validateAskInputLength(*input.Summary, "summary", apicode.SummaryInput); err != nil {
+		if err := validateAskInputLength(*input.Summary, "summary"); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

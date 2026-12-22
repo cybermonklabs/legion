@@ -74,9 +74,14 @@ func validateAskQuestion(question string) error {
 	return nil
 }
 
-func validateAskInputLength(value, field string, code apicode.Code) error {
-	if len(value) > maxAskInputUnits && text.Units16(value) > maxAskInputUnits {
-		return errorf(code, "Shorten the %s to 1,000 characters or fewer (UTF-16 code units). Put supporting facts in the issue or in a document it links to.", field)
+func validateAskInputLength(value, field string) error {
+	if len(value) <= maxAskInputUnits {
+		return nil
+	}
+	if units := text.Units16(value); units > maxAskInputUnits {
+		err := capExceededError(field, units, maxAskInputUnits)
+		err.message += fmt.Sprintf(". Shorten the %s to 1,000 characters or fewer (UTF-16 code units). Put supporting facts in the issue or in a document it links to.", field)
+		return err
 	}
 	return nil
 }
@@ -230,7 +235,7 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	if err := validateAskInputLength(input.Question, "question", apicode.InvalidAsk); err != nil {
+	if err := validateAskInputLength(input.Question, "question"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}

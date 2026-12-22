@@ -265,7 +265,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 	padded := "  " + atCap + "\n"
 	over := padded + " "
 	const overCap = "Shorten the summary to 1,000 characters or fewer"
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"SUMMARY_INPUT"`) || !strings.Contains(refused.Body.String(), overCap) {
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 	if got := readApproval(t, handler, issue.PrimaryArtifactID); got.Approval.State != "draft" {
