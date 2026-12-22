@@ -385,6 +385,17 @@ async function seed() {
       need(approved.response.status === 200, "real-consent-approve-person-p0-only");
     }
   );
+  if (login.exit !== 0) {
+    const classes = ["Cannot find module", "Module not found", "SyntaxError", "ReferenceError", "TypeError",
+      "ENOENT", "EACCES", "EPERM", "ENAMETOOLONG", "failed to connect", "was not called", "login:",
+      "device", "must", "permissions", "group", "mode", "access", "identity", "configuration",
+      "client", "not found", "timeout", "no such", "credential", "not allowed", "unauthorized",
+      "private", "status", "owner", "0700", "lock", "refused", "URL", "failed", "Unix", "socket",
+      "404", "400", "401", "403", "409", "500", "503", "package.json", "envoy-client", "cipher-client",
+      "contracts", "dispatch-api", "create", "Bun v", "missing", "host"];
+    record("diagnose-login", false, { exit: login.exit, length: login.text.length,
+      words: classes.filter(word => login.text.includes(word)) });
+  }
   need(login.exit === 0, "real-dispatch-login-completes");
   const loginFile = z
     .object({ key: z.string(), refresh_token: z.string(), access_token: z.string().optional() })
