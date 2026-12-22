@@ -11,10 +11,13 @@ load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
 exports_files(
     [
+        "alpine-tools.lock.json",
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "prepush-strace/source.json",
         "race_memory.py",
         "with-tools.sh",
+        "zig-cc.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -100,10 +103,11 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
-# The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
-# platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
+# The declared tools of defs.bzl's TOOLS, each fetched by MODULE.bazel for the target OS
+# and CPU, with a <name>_row that names the release the repository holds.
 linux_tool(
     name = "actionlint",
+    macos = True,
     repository = "actionlint",
     target = "actionlint",
 )
@@ -127,9 +131,52 @@ linux_tool(
 )
 
 linux_tool(
+    name = "conftest",
+    macos = True,
+    repository = "conftest",
+    target = "conftest",
+)
+
+linux_tool(
     name = "helm",
     repository = "helm",
     target = "helm",
+)
+
+linux_tool(
+    name = "git",
+    repository = "alpine_tools",
+    row = False,
+    target = "git",
+)
+
+linux_tool(
+    name = "zig",
+    repository = "zig",
+    row = False,
+    target = "zig",
+)
+
+linux_tool(
+    name = "zig_lib",
+    repository = "zig",
+    row = False,
+    target = "lib",
+)
+
+# The push tests need the stop-handling fix carried by this recorder, not any strace 6.8.
+genrule(
+    name = "prepush_strace",
+    srcs = [
+        "prepush-strace/next-event.patch",
+        "prepush-strace/sched-attr.patch",
+        "prepush-strace/source.json",
+        "@prepush_strace_source//:strace.tar.xz",
+    ],
+    outs = ["prepush-strace/bin/strace"],
+    cmd = "bash $(execpath prepush-strace/build.sh) $(execpath @prepush_strace_source//:strace.tar.xz) $@",
+    tools = ["prepush-strace/build.sh"],
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -251,9 +298,28 @@ linux_tool(
 )
 
 linux_tool(
+    name = "ryl",
+    repository = "ryl",
+    target = "ryl",
+)
+
+linux_tool(
     name = "shellcheck",
+    macos = True,
     repository = "shellcheck",
     target = "shellcheck",
+)
+
+linux_tool(
+    name = "shfmt",
+    repository = "shfmt",
+    target = "shfmt",
+)
+
+linux_tool(
+    name = "sqruff",
+    repository = "sqruff",
+    target = "sqruff",
 )
 
 linux_tool(
@@ -300,12 +366,14 @@ linux_tool(
     for tool, rows in {
         "actionlint": ["actionlint"],
         "bazel": ["bazel"],
+        "cc": [],
         "changie": ["changie"],
         "claude": ["claude"],
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "gh": ["gh"],
+        "git": [],
         "go": [],
         "gofmt": [],
         "helm": ["helm"],
@@ -314,6 +382,7 @@ linux_tool(
         "lean": ["lean"],
         "nats_servers": [],
         "omp": ["omp"],
+        "prepush_strace": [],
         "pulumi": ["pulumi"],
         "pyyaml": ["pyyaml"],
         "quint": [
@@ -321,6 +390,7 @@ linux_tool(
             "quint_evaluator",
         ],
         "shellcheck": ["shellcheck"],
+        "shfmt": ["shfmt"],
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],

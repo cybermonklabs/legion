@@ -351,6 +351,17 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"no users and no tailnet", func(a *A) { withoutTailnet(a).Users = nil }, "users", []string{"at least one user is required"}},
 		{"a user with no nkey", func(a *A) { a.Users[1].NKey = "" }, "users", []string{"users[1]: nkey is required"}},
 		{"a user naming no grant", func(a *A) { a.Users[1].Permissions = nil }, "users", []string{"users[1]: name machineId"}},
+		{"a user naming both a machine id and clickHouse", func(a *A) { a.Users[0].ClickHouse = true }, "users",
+			[]string{"users[0]: machineId and clickHouse are both set; name one"}},
+		{"a user naming both a listener machine id and clickHouse", func(a *A) { a.Users[3].ClickHouse = true }, "users",
+			[]string{"users[3]: listenerMachineId and clickHouse are both set; name one"}},
+		{"a user naming both Dispatch and clickHouse", func(a *A) { a.Users[2].ClickHouse = true }, "users",
+			[]string{"users[2]: dispatchMachineId and clickHouse are both set; name one"}},
+		{"a user naming both daemon and clickHouse", func(a *A) {
+			a.Users[0].MachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
+		}, "users", []string{"users[0]: daemon and clickHouse are both set; name one"}},
+		{"a user naming both clickHouse and permissions", func(a *A) { a.Users[1].ClickHouse = true }, "users",
+			[]string{"users[1]: clickHouse and permissions are both set; name one"}},
 		{"a user's machine id holding the escape character", func(a *A) { a.Users[0].MachineID = str("a%2Fb") }, "users[0].machineId", []string{"users[0].machineId holds '%'"}},
 		{"githubWebhook beside a machine id", func(a *A) { a.Users[0].GitHubWebhook = true }, "users[0].githubWebhook",
 			[]string{"users[0].githubWebhook is set beside machineId"}},

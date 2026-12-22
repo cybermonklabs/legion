@@ -879,11 +879,48 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 			t.Fatalf("CommitOnBranch(%s) = %v, want %v", sha, got, want)
 		}
 	}
-	if branch, err := client.DefaultBranch(ctx, token, "acme", "widgets"); err != nil || branch != "main" {
-		t.Fatalf("DefaultBranch = %q, %v; want main", branch, err)
+	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil ||
+		repository != (githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets"}) {
+		t.Fatalf("Repository = %+v, %v; want main, acme/widgets and no fork", repository, err)
 	}
 	if _, err := client.CommitOnBranch(ctx, token, "acme", "hidden", "main", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("CommitOnBranch on an unreadable repository = %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
+// A pull request GitHub names for a commit is of another repository than the one read where its
+// base repository's name differs from it, compared without case as GitHub compares names, or
+// where GitHub names no base repository: Dispatch hears no event of that pull request under the
+// repository read, so a results read keeps the short spans for such an answer.
+func TestReadCommitPullsTellsAPullRequestOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const sha = "6666666666666666666666666666666666666666"
+	pull := func(base string) string {
+		return fmt.Sprintf(`{"number":3,"title":"the work","body":"","html_url":"https://github.com/acme/widgets/pull/3",
+			"state":"open","merged":false,"updated_at":"2026-12-18T07:15:08Z",
+			"head":{"ref":"topic","sha":"7777777777777777777777777777777777777777","repo":null},"base":%s}`, base)
+	}
+	for _, row := range []struct {
+		name, answer string
+		other        bool
+	}{
+		{"a base named in another case", "[" + pull(`{"ref":"main","repo":{"full_name":"Acme/Widgets"}}`) + "]", false},
+		{"a base of another repository", "[" + pull(`{"ref":"main","repo":{"full_name":"upstream/widgets"}}`) + "]", true},
+		{"no base repository", "[" + pull(`{"ref":"main"}`) + "]", true},
+		{"no pull request", "[]", false},
+	} {
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, row.answer)
+		})
+		pulls, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), nil, "acme/widgets", sha, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if pulls.OtherBase != row.other {
+			t.Fatalf("OtherBase of an answer with %s = %v, want %v", row.name, pulls.OtherBase, row.other)
+		}
 	}
 }
 
@@ -1077,6 +1114,54 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 	own := readHead(t, ctx, pool, "acme/widgets", 24)
 	if own.IssueKey == nil || *own.IssueKey != "HEAD-5" || own.AttributionSource != "branch" {
 		t.Fatalf("#24 = %+v, want HEAD-5 from its head branch: its head is a branch of this repository", own)
+	}
+}
+
+// An envelope's read of a merge bot claim records whether the head branch is the repository's
+// own: a fork's claim (#22) is stored as a fork's, and a branch of the repository's (#24) as its
+// own. An envelope that names no head repository (#23) cannot say which, so it stores no claim
+// and leaves the claim to the window's read of the pull request.
+func TestTheIntakeStoresWhereAClaimsHeadBranchIs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedHeadIssue(t, ctx, pool, 5)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor().WithMergeBotClaims([]string{"acme/widgets"}))
+	for number, headRepo := range map[int]string{22: "stranger/widgets", 23: "", 24: "Acme/Widgets"} {
+		payload := map[string]string{
+			"kind": "pr", "action": "opened", "state": "open", "repo": "acme/widgets", "number": strconv.Itoa(number),
+			"title": "the work", "body": "Make the change.\n\nDispatch: HEAD-5", "head_ref": "legion/work",
+			"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "base_ref": "main",
+			"merged": "false", "url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+			"updated_at": "2026-02-04T00:00:00Z",
+		}
+		if headRepo != "" {
+			payload["head_repo"] = headRepo
+		}
+		if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+			t.Fatalf("record #%d: %v", number, err)
+		}
+	}
+	var unsaid int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_bot_pull_request_claims where repo = 'acme/widgets' and number = 23`).Scan(&unsaid); err != nil {
+		t.Fatal(err)
+	}
+	if unsaid != 0 {
+		t.Fatalf("#23 holds %d claims, want none: its envelope names no head repository", unsaid)
+	}
+	for number, wantInRepo := range map[int]bool{22: false, 24: true} {
+		var key string
+		var inRepo bool
+		if err := pool.QueryRow(ctx, `select body_issue_key, head_in_repo from merge_bot_pull_request_claims
+			where repo = 'acme/widgets' and number = $1`, number).Scan(&key, &inRepo); err != nil {
+			t.Fatalf("read #%d's claim: %v", number, err)
+		}
+		if key != "HEAD-5" || inRepo != wantInRepo {
+			t.Fatalf("#%d's claim = %q, head in the repository %t; want HEAD-5 and %t", number, key, inRepo, wantInRepo)
+		}
 	}
 }
 

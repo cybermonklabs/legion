@@ -34,7 +34,9 @@ type botWindow struct {
 	asked   int
 }
 
-func newBotWindow(t *testing.T, mode string) *botWindow {
+// newBotWindow is botWindow with the bot in mode. The head's first record holds no run of each
+// check lacks names: the window's view keeps a run it saw, so a later record cannot take it away.
+func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	t.Helper()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
@@ -43,11 +45,16 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	w.head = h.Commit(h.Origin.SHA("main"), "p edits p", map[string]string{"p.txt": "p\n"})
 	h.Issue("ACME-1", "ACME", 2, "M")
 	h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ('ACME-1', now(), true, true)`)
-	h.Open(1, "ACME-1", w.head, "b1", "main")
+	h.OpenLinked(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
 	h.CI.Failed(w.head, "pr-title", "private-names")
-	h.Settle(1, w.head)
+	if len(lacks) > 0 {
+		h.CI.Lacks(w.head, lacks...)
+		h.SettleAsRecorded(1, w.head)
+	} else {
+		h.Settle(1, w.head)
+	}
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {

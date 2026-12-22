@@ -355,7 +355,7 @@ test("a trade that never answers holds back every attempt but the call's last, w
   await settled("the call once its last share ended", call);
   expect(fetched).toEqual([null]);
   expect(asked).toHaveLength(1);
-  expect(asked[0]).toContain("the secrets broker has not yet answered the trade");
+  expect(asked[0]).toContain("this machine has received no response headers");
   expect(told).toEqual(asked);
 });
 

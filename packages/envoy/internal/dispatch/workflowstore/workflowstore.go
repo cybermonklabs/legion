@@ -40,6 +40,7 @@ package workflowstore
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -80,9 +81,11 @@ const (
 	StateLive         = "live"
 )
 
-// NoEvent is the source_event of every row this store writes: a step write appends no event, since
-// an event would feed the daemon's intake with facts it caused. `events.id` is a bigserial, so no
-// event ever carries 0.
+// NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
+// write here, since the Legion daemon makes each one through the steps and plans routes. The event
+// of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
+// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
 // The three kinds of a run. StepKindStep is a step a plan names, at its place from 1; the retro and
@@ -156,6 +159,13 @@ const (
 	AttributeVersion    = "version"
 	AttributeTasks      = "tasks"
 )
+
+// RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
+// record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
+// but AttributeProject, which only the node holds.
+func RecordFields(set []string) []string {
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+}
 
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
 // gave none, or whose experiment's group takes none from its owner.
@@ -251,8 +261,7 @@ type StepExperiment struct {
 // StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
 // it, and its number. They are one value, so a run never holds or is written a repository without
 // its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
-// that half, which the write refuses. The Legion daemon names the pull request given to the run
-// where one was, and else its task's own pull request on its branch when the run started.
+// that half, which the write refuses.
 type StepPullRequest struct {
 	Repo   string
 	Number int
@@ -302,9 +311,8 @@ type PlanTask struct {
 	Needs *[]string `json:"needs,omitempty"`
 	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
 	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of (its task attestations off), and nil where the write
-	// carried none (a daemon of the release before), which stores no member and reads as not
-	// recorded, so a reader that needs them refuses rather than read none required.
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
 
