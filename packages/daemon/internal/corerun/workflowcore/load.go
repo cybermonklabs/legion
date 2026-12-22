@@ -362,6 +362,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	// A task freshly given a ref used before (BranchAllocation) joins at its first start even on the
 	// issue's own branch (#11579), so the core reads it as on no issue branch of its own.
 	t.OnIssueBranch = l.task.BranchOf(issue.Key) == claim.IssueBranch(issue.Key) && l.task.BranchAllocation == 0
+	t.MergeMoved = !l.mergesByItself && l.after(phase.Merging) != 0
 	t.AttestationTargets = l.task.Attests
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)

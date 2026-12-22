@@ -17,13 +17,16 @@ import (
 // Walk.walkLine). The core numbers places along that line from 1, so a step keeps its plan place,
 // and the retro and the merge, both at plan place 0, take the places after the task's last step.
 // overNamed says that some task of the plan is the one the record names as the task the issue's
-// verifying stands over (record.PlanTask.VerifyingOver).
+// verifying stands over (record.PlanTask.VerifyingOver). mergesByItself says that the plan in force
+// has the task merge by itself (record.StoredPlan.MergesTask), whatever its standing keeps on its
+// line.
 type line struct {
-	task      record.PlanTask
-	planned   bool
-	steps     []record.PlanStep
-	phases    []phase.Phase
-	overNamed bool
+	task           record.PlanTask
+	planned        bool
+	steps          []record.PlanStep
+	phases         []phase.Phase
+	overNamed      bool
+	mergesByItself bool
 }
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
@@ -48,13 +51,14 @@ func linesOf(stored *record.StoredPlan) []line {
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := stored.MergesTask(task.Task) || task.VerifyingOver ||
+		byItself := stored.MergesTask(task.Task)
+		merges := byItself || task.VerifyingOver ||
 			task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)
 		}
-		lines[i] = line{task: task, planned: true, steps: steps, phases: phases, overNamed: named}
+		lines[i] = line{task: task, planned: true, steps: steps, phases: phases, overNamed: named, mergesByItself: byItself}
 	}
 	return lines
 }

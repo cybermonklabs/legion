@@ -243,11 +243,16 @@ type Task struct {
 	// (record.PlanTask.Branch is claim.IssueBranch of the issue), as its first start gave it, and that
 	// branch is no ref used before (record.PlanTask.BranchAllocation is 0): the first start of a task
 	// on a branch of its own or on a reused ref, or of one that needs a task, joins its needs before
-	// any worker (startJoins).
+	// any worker (startJoins). MergeMoved says the plan in force no longer has the task merge by
+	// itself (record.StoredPlan.MergesTask, several merges' fact), while its line keeps its retro and
+	// merge because it stands at one of them or the issue's verifying stands over it: a later version
+	// moved the merge away from it, by making another task need it. As a need it is a need that does
+	// not merge by itself (mergesByItself, needLets).
 	WaitingForNeeds       bool   `json:",omitzero"`
 	RecordLeft            bool   `json:",omitzero"`
 	FirstStepAvailability string `json:",omitzero"`
 	OnIssueBranch         bool   `json:",omitzero"`
+	MergeMoved            bool   `json:",omitzero"`
 }
 
 type LineStep struct {

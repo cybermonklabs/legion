@@ -101,9 +101,11 @@
 //     WaitingForNeeds, that the record holds the task waiting at no act for its needs
 //     (record.TaskWaiting), the one standing the ready selection starts: a place of 0 alone is not
 //     waiting; RecordLeft, that the record holds the task left (record.TaskLeft), read as done, a
-//     need that lets no task start; and FirstStepAvailability, read for a waiting task alone:
+//     need that lets no task start; FirstStepAvailability, read for a waiting task alone:
 //     FirstStepLost where the deployment lists no model for the plan role of its first step (the
-//     engine's Walk.lostAt at step 1), else "".
+//     engine's Walk.lostAt at step 1), else ""; and MergeMoved, that the plan in force no longer has
+//     the task merge by itself (record.StoredPlan.MergesTask) while its line keeps the merge it
+//     stands at or the issue's verifying stands over.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -980,8 +982,9 @@
 // # Ready tasks
 //
 // NeedsDone(s, T) is the one readiness decision of a first start: each need of T stands in the plan
-// and has not left it (RecordLeft), and lets T start. A need that does not merge by itself lets it
-// once done, or once passed where Attests. A need that merges by itself lets a task that attests it
+// and has not left it (RecordLeft), and lets T start. A need that does not merge by itself under
+// the plan in force (no merge on its line, or MergeMoved) lets it once done, or once passed where
+// Attests. A need that merges by itself lets a task that attests it
 // (attestedInputs at any place of T) start once it passed its last step, its wait at the merge's
 // gate included, and any other task only once its own work is on main (onMain): a merge into
 // another issue's branch is not. inputDone, which counts work on main as done whether or not it
