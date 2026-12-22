@@ -117,10 +117,13 @@ jobs:
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             patterns="--target_pattern_file=$RUNNER_TEMP/affected-targets.txt"
-            bazel build "${bazel_flags[@]}" "$patterns" --build_event_json_file="$BEP_DIR/build.json"
+            # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+            bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+              --build_event_json_file="$BEP_DIR/build.json"
             status=0
             bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
-              --test_size_filters=small --build_event_json_file="$BEP_DIR/bep.json" || status=$?
+              --test_tag_filters=-manual --test_size_filters=small \
+              --build_event_json_file="$BEP_DIR/bep.json" || status=$?
             # Bazel exits 4 if none of the affected targets is an eligible test.
             if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
