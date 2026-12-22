@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,10 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const heldReadTestKind record.OutboxKind = "pull_request_handoff_read"
@@ -123,7 +129,7 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 			run := func(w *workflowRuntime) {
 				t.Helper()
 				runner := w.newOutbox(nil, nil, nil, nil, false)
-				runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneRoleMessage }
+				runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneDocuments }
 				runner.now = func() time.Time { return now }
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatal(err)
@@ -152,6 +158,171 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 				t.Fatalf("after recovery: queued read=%d, recovery calls=%d, original live enqueue=%d; want 0, 1, 1", got, recovered.Load(), removed.RowsAffected())
 			}
 		})
+	}
+}
+
+func TestAHeldPullRequestReadCanStartTheTesterAfterIdleRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newIdleRig(t)
+	issue := rig.issue.Key
+	const head = "2222222222222222222222222222222222222222"
+	if _, err := rig.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue); err != nil {
+		t.Fatalf("seed the issue's admission slot: %v", err)
+	}
+
+	answer := currentAnswer
+	answer.head = head
+	body := answer.json(86, issue, captureHeadUpdated.Add(time.Second))
+	var available atomic.Bool
+	var failed, recovered atomic.Int32
+	github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls":
+			if r.Method != http.MethodGet || r.URL.Query().Get("head") != "acme:legion/"+issue || r.URL.Query().Get("state") != "open" {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			if !available.Load() {
+				failed.Add(1)
+				http.Error(w, `{"message":"Bad Gateway"}`, http.StatusBadGateway)
+				return
+			}
+			recovered.Add(1)
+			fmt.Fprint(w, "["+body+"]")
+		case "/repos/acme/widgets/pulls/86":
+			fmt.Fprint(w, body)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	w := rig.w
+	w.githubAPI, w.tokens, w.etags = github.URL, outboxTokens{}, githubrest.NewETags(etagBytes)
+	w.engine = workflow.New(w.records, workflow.Config{Project: w.projectID, Repositories: testRepositories}, w.log, w.workflowCore)
+	w.handlers = []intake.Handler{w.engine}
+	result, err := complete(t, ctx, rig.pool, "held-before-release", intake.HandoffComplete{
+		Issue: issue, Task: "default", Generation: rig.issue.Generation, Role: claim.RoleImplementer, Claim: rig.token,
+		Commit: head, Summary: "implemented", HandoffRecord: "implement-before-release", HandoffVersion: 1, GitHubUnread: true,
+		Received: time.Now().UTC(),
+	}, w.handlers...)
+	if err != nil || result.Refusal != nil || result.Duplicate {
+		t.Fatalf("complete before release = %+v, %v; want the report accepted and held", result, err)
+	}
+
+	runner := w.newOutbox(nil, rig.sup, rig.st, nil, false)
+	runner.engine = w.engine
+	now := time.Now().UTC()
+	runner.now = func() time.Time { return now }
+	rows, err := runner.listDue(ctx, issue, []record.OutboxKind{heldReadTestKind}, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("the held report queued %d due reads, %v; want one", len(rows), err)
+	}
+	read := rows[0]
+	// First establish a real backoff under either lane assignment. Recovery below runs Documents.
+	if err := runner.runRow(ctx, read); err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	var retryAt time.Time
+	if err := rig.pool.QueryRow(ctx, `select attempts, next_at from outbox where id = $1`, read.ID).Scan(&attempts, &retryAt); err != nil {
+		t.Fatalf("read the held report's retry: %v", err)
+	}
+	if attempts != 1 || !retryAt.After(now) || failed.Load() != 1 {
+		t.Fatalf("failed read left attempts=%d due=%s failed calls=%d; want one failure and a future retry", attempts, retryAt, failed.Load())
+	}
+
+	rig.rt.ScriptIssuePod(issue, releasedPodUID)
+	// The release runtime reports that it took the old pod; reflect that in its pod lookup.
+	rig.runner.podEnded = func(_ context.Context, issues []string) {
+		for _, key := range issues {
+			rig.rt.ScriptIssuePod(key, "")
+		}
+	}
+	rig.runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }
+	w.releaseIdlePod(ctx, issue)
+	rig.drain(t)
+	_, teardowns := rig.rt.reads()
+	releases, marked := len(rig.records(t).Releases), rig.marked(t)
+	if got := rig.machine.Claim(); !got.Released() || teardowns != 1 || releases != 1 || marked {
+		t.Fatalf("with the read backed off, claim=%s by %s, teardowns=%d, releases=%d, marked=%t; want a completed, recorded idle release",
+			got.State, got.SuspendedBy, teardowns, releases, marked)
+	}
+	if pod, known := rig.rt.IssuePod(issue); !known || pod != "" {
+		t.Fatalf("pod after release = %q (known=%t); want no pod", pod, known)
+	}
+
+	testerStart := func() (count int, id int64, task string) {
+		t.Helper()
+		if err := rig.pool.QueryRow(ctx, `select count(*), coalesce(max(id), 0), coalesce(max(payload->>'task'), '')
+			from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+				and payload->>'role' = 'tester' and payload->>'phase' = 'testing'`, issue).Scan(&count, &id, &task); err != nil {
+			t.Fatalf("read the queued tester start: %v", err)
+		}
+		return count, id, task
+	}
+	run := func(lane record.OutboxLane) {
+		t.Helper()
+		runner.runs = func(candidate record.OutboxLane) bool { return lane == candidate }
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count, _, _ := testerStart(); count != 0 {
+		t.Fatalf("before GitHub recovered, queued %d tester starts; want none", count)
+	}
+	available.Store(true)
+	now = retryAt
+	run(record.LaneDocuments)
+	count, startID, task := testerStart()
+	if count != 1 || !strings.Contains(task, "Handoff commit: "+head+".") || recovered.Load() != 1 {
+		t.Fatalf("Documents recovery queued %d tester starts with task %q and %d successful list reads; want one start at %s after one read",
+			count, task, recovered.Load(), head)
+	}
+	if got := outboxRowsOfKind(t, rig.pool, issue, heldReadTestKind); got != 0 {
+		t.Fatalf("after recovery, %d held reads remain; want none", got)
+	}
+
+	const nextPod = "pod-for-the-tester"
+	tester := mustClaimToken(t, issue, claim.RoleTester)
+	rig.rt.InPod = true
+	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(tester, issue, nextPod)})
+	now = time.Now().UTC().Add(time.Minute)
+	run(record.LaneLifecycle)
+	machine, found := rig.sup.Machine(tester)
+	if !found {
+		t.Fatal("the recovered start did not create the tester's claim")
+	}
+	got := machine.Claim()
+	if got.State != supervise.StateLaunching || got.LastStartRow != startID || got.Pending == nil ||
+		got.Pending.Phase != phase.Testing || got.Pending.Task != task ||
+		got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.PodUID != nextPod {
+		t.Fatalf("tester after start row %d = %+v; want it launching in %s with the queued testing task", startID, got, nextPod)
+	}
+	if count, _, _ := testerStart(); count != 0 {
+		t.Fatalf("after the tester launched, %d tester starts remain; want none", count)
+	}
+
+	// Replay the original payload through PostgreSQL and Documents after its first row settled.
+	payload, err := record.DecodeOutboxPayload(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enqueueOutbox(t, rig.pool, w.records, mustOutboxRow(t, issue, payload, now))
+	run(record.LaneDocuments)
+	if count, _, _ := testerStart(); count != 0 {
+		t.Fatalf("replaying the held read queued %d more tester starts; want none", count)
+	}
+	run(record.LaneLifecycle)
+	spawns := 0
+	for _, call := range rig.rt.CallsOf("Spawn") {
+		if call.Spec.Claim == tester {
+			spawns++
+		}
+	}
+	remaining := outboxRowsOfKind(t, rig.pool, issue, heldReadTestKind)
+	if got := machine.Claim(); spawns != 1 || got.LastStartRow != startID || remaining != 0 {
+		t.Fatalf("after replay, tester spawns=%d last start=%d held reads=%d; want one spawn from row %d and no held read",
+			spawns, got.LastStartRow, remaining, startID)
 	}
 }
 

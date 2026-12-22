@@ -403,7 +403,7 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 				recovered.Store(true)
 			}
 			runner := w.newOutbox(nil, nil, nil, nil, false)
-			runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneRoleMessage }
+			runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneDocuments }
 			now := time.Now().UTC()
 			if tc.afterInventory {
 				now = now.Add(3 * time.Hour)

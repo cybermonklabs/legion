@@ -26,7 +26,6 @@ internal/record Postgres.ArchitectServed 1 issue
 internal/record Postgres.ClaimKeptDecisions 1 token
 internal/record Postgres.ClaimKeptDecisions 2 token
 internal/record Postgres.ClaimSession 1 token
-internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1 token
 internal/record Postgres.HolderClaims 1 issues
 internal/record Postgres.HolderClaimsOfIssue 1 issues
 internal/record Postgres.Issue 1 token

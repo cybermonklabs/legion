@@ -852,10 +852,8 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 // taskRunPullRequests is, by issue and task, the pull request the latest run of the task's place
 // names (Run.PullRequest, the run PullRequestRowOfRun reads), of each task of the plan of each of
 // issues at the issue's generation, only that task where only is not "", whose place has a run of
-// that generation, in one statement whatever the number of issues or of tasks, as the read of the
-// handed-off runs finds each task's run (handedOffSQL). A task that has not started stands at no
-// place, and has no run there. A task whose place has no run has no entry, and an entry that is
-// nil is a run that names none.
+// that generation, in one statement whatever the number of issues or tasks. A task whose place
+// has no run has no entry. A nil entry is a run that names no pull request.
 func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
 	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
 		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation

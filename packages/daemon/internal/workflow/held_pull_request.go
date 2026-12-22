@@ -18,21 +18,22 @@ func (e *Engine) HeldPullRequestReadAt(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return record.HeldPullRequestRead{}, false, err
 	}
-	read, _, held, err := e.HeldPullRequestReadIn(ctx, tx, issue, stored, task)
+	read, _, held, err := e.HeldPullRequestReadIn(ctx, tx, issue, stored, task, nil)
 	return read, held, err
 }
 
 // HeldPullRequestReadIn also returns the pull request already bound to the task. The startup
 // inventory has read the plan already and must not read the same pull request inline.
-func (e *Engine) HeldPullRequestReadIn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
+// If phases is provided, it reads the issue's phase rows in tx; an empty result means no rows.
+func (e *Engine) HeldPullRequestReadIn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, phases func() ([]record.PhaseRow, error)) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
 	s, ok := scopeOrNoPlan(issue, stored, task)
 	if !ok || s.walk.storedTask() != task {
 		return record.HeldPullRequestRead{}, nil, false, nil
 	}
-	return e.heldPullRequestReadOn(ctx, tx, s)
+	return e.heldPullRequestReadOn(ctx, tx, s, phases)
 }
 
-func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskScope) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
+func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskScope, phases func() ([]record.PhaseRow, error)) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
 	issue := s.issue
 	if issue.Generation == 0 || record.OutOfWorkflow(issue.Status) || s.at() != phase.Implementing || s.walk.Wait != record.StepWaitNone {
 		return record.HeldPullRequestRead{}, nil, false, nil
@@ -40,9 +41,19 @@ func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskSco
 	if s.walk.Stored && s.walk.State != record.TaskRunning {
 		return record.HeldPullRequestRead{}, nil, false, nil
 	}
-	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
-	if err != nil || row.HandoffCommit == "" {
+	var rows []record.PhaseRow
+	var err error
+	if phases == nil {
+		rows, err = e.store.Phases(ctx, tx, issue.Key)
+	} else {
+		rows, err = phases()
+	}
+	if err != nil {
 		return record.HeldPullRequestRead{}, nil, false, err
+	}
+	row := phaseRowIn(rows, issue, s.walk, claim.RoleImplementer)
+	if row.HandoffCommit == "" {
+		return record.HeldPullRequestRead{}, nil, false, nil
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || pr != nil && pr.State == record.PullRequestMerged {
@@ -88,7 +99,7 @@ func (e *Engine) queueHeldHandoffRead(ctx context.Context, tx pgx.Tx, fact intak
 		if scopeErr != nil || !ok {
 			return intake.Result{}, scopeErr
 		}
-		read, _, held, err = e.heldPullRequestReadOn(ctx, tx, s)
+		read, _, held, err = e.heldPullRequestReadOn(ctx, tx, s, nil)
 	}
 	// The core handles this fact first. Intake still runs this handler after a refusal, so
 	// only queue work when the current row holds this exact report, not another at its head.

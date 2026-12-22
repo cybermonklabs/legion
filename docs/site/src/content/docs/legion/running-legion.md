@@ -319,8 +319,8 @@ Each read's facts have event ids of their own.
 Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
 read or by its webhook.
 These reads share the implement App's hourly limit with the `gh` of each
-implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
-next handoff reads it. The
+implementer's and merger's pane. A rate-limit answer ends the direct startup reads there.
+Held reports keep their queued reads and retry independently. The
 implementer's completion of implementing reads its branch's open pull request with the implement
 App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
 merged, or when the open pull request's head is not the completion's commit.
@@ -328,7 +328,7 @@ For a next change after a retained merge, with no own pull request and only an e
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
-The start's read of each open pull request the record holds logs what it recovered. When the
+The start logs what it recovers from the open pull requests it reads directly. When the
 record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
 requests in the repository it left stay in the record, and so do those of a record that came to
 carry another repository after they were written. Unless the issue links one of them, no GitHub
@@ -391,6 +391,11 @@ in none of them, nor does one of a pull request the record holds closed by the t
 a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
 stretch of starts shows that the start read recovers nothing only where both `recovered` and
 `failed` stay 0.
+
+The daemon queues missing pull request reads for held implementation reports in its outbox instead
+of reading them directly at startup. It keeps the retry deadlines for any reads already queued.
+Those queued reads do not count toward `boot_read_summary` and do not produce
+`recovered_by_boot_read` lines.
 
 The start reads nothing before the daemon's GitHub consumer has applied every event the stream
 held when the daemon started: a daemon that was down leaves the events GitHub sent meanwhile on

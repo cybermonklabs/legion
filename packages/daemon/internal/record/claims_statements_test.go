@@ -380,13 +380,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.PlansOf(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// The record's running steps are the first issue's tester and implementer. Its handed-off task
-		// needs only its ordered roles and keys, so it reads no agent claim of its own.
-		recordOne("internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1", agentTokens(2),
-			func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
-				return err
-			}),
 		// The fence locks LEGION's obligation table, then reads the claim by its token; the
 		// fixture's claim names no start obligation, so the call records no failure.
 		recordOne("internal/record Postgres.RecordLiveStartFailure 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {

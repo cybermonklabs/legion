@@ -115,16 +115,6 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 			now[want.issue] = row
 		}
 
-		handedOff, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "LEGION")
-		must(t, err)
-		listed := make([]string, len(handedOff))
-		for i, issue := range handedOff {
-			listed[i] = issue.Issue.Key + " at " + issue.Commit
-		}
-		if want := []string{"LEGION-403 at step-1-head"}; !slices.Equal(listed, want) {
-			t.Errorf("HandedOffWithoutOpenOrMergedPullRequest = %q, want %q: the task's current implementer step", listed, want)
-		}
-
 		completedBy := at.Add(time.Hour)
 		// claims is the claim of each of rows, which names the row among the fixture's.
 		claims := func(rows []PhaseRow) []claim.Token {

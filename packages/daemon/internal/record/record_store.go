@@ -179,16 +179,6 @@ type Store interface {
 	// note belongs to rather than FillIssueRepository or NameIssueRepository, whose records carry
 	// no repository to change.
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
-	// HandedOffWithoutOpenOrMergedPullRequest lists the running, unheld tasks of project's
-	// issues, named on their repository as GitHub spells it, whose implementer recorded a
-	// handoff with no pull request that LetsImplementationMove. Each task reads its latest stored
-	// run at its current generation and place, whether open or ended, that run's immutable role
-	// and branch, and the completion on that step's own phases row. A higher entry of the same
-	// role, another task's pull request and the copied issue phase or hold decide nothing.
-	// StandingOfTask supplies the task's standing, including the issue's wait on its children;
-	// a held, stopped, done, left or agent-waiting task is not listed. Results are ordered by
-	// issue and task, and retain the stored run's StepRef for the caller.
-	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
 	RepoNote(ctx context.Context, tx pgx.Tx, issue string) (*RepoNote, error)

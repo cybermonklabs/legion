@@ -634,8 +634,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
 		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
-	if got := LaneOf(OutboxKindHeldPullRequestRead); got != LaneRoleMessage {
-		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindHeldPullRequestRead, got, LaneRoleMessage)
+	if got := LaneOf(OutboxKindHeldPullRequestRead); got != LaneDocuments {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindHeldPullRequestRead, got, LaneDocuments)
 	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.

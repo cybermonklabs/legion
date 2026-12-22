@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
@@ -171,99 +168,6 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 		return nil, fmt.Errorf("list the issues of %s with no GitHub spelling of their repository: %w", project, err)
 	}
 	return issues, nil
-}
-
-// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
-// run stores. Either identity column missing means no pull request, as in scanRun.
-type handedOffRow struct {
-	HandedOff
-	prRepo   *string
-	prNumber *int
-}
-
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
-// Its batched queries retain the stored task, run and pull request identities; standing comes from
-// StandingOfTask, never the copy of the issue's phase or hold.
-func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
-	const what = "in implementing with a recorded handoff and no open or merged pull request"
-	rows, err := tx.Query(ctx, string(handedOffSQL), project, time.Time{})
-	if err != nil {
-		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-	}
-	defer rows.Close()
-	var listed []handedOffRow
-	var handedOff []HandedOff
-	for rows.Next() {
-		var taskScan planTaskScan
-		var roles, keys []string
-		var one handedOffRow
-		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
-			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
-		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
-		if err != nil {
-			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-		}
-		task, err := taskScan.task()
-		if err != nil {
-			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-		}
-		// Only step places reach this read, so the task's retro/merge policy cannot change its
-		// standing here. Use the same task-standing rule as the workflow and completion route.
-		steps := make([]plan.Step, len(roles))
-		for i, role := range roles {
-			steps[i] = plan.Step{Role: role, Key: keys[i]}
-		}
-		if at, _ := StandingOfTask(*issue, task, plan.Line(steps, false)); at != phase.Implementing {
-			continue
-		}
-		one.Issue, one.Run.task = *issue, task.ID
-		listed = append(listed, one)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-	}
-	if len(listed) == 0 {
-		return nil, nil
-	}
-	keys := make([]string, len(listed))
-	for at := range listed {
-		keys[at] = listed[at].Issue.Key
-	}
-	keys = slices.Compact(keys)
-	pulls, err := issueRows(ctx, tx, keys, issuesRead("read the pull request rows of", "read the pull request rows of", keys),
-		"HandedOffWithoutOpenOrMergedPullRequest")
-	if err != nil {
-		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-	}
-	for at := range listed {
-		one := &listed[at]
-		var pr *PullRequest
-		if one.prRepo != nil && one.prNumber != nil {
-			candidates := pulls[one.Issue.Key]
-			for i := range candidates {
-				row := &candidates[i]
-				if row.Number == *one.prNumber && strings.EqualFold(row.Repo, *one.prRepo) {
-					pr = &row.PullRequest
-					break
-				}
-			}
-		}
-		if !LetsImplementationMove(pr) {
-			handedOff = append(handedOff, one.HandedOff)
-		}
-	}
-	return handedOff, nil
-}
-
-// scanThen is row with after scanned from the columns that follow the ones a Scan names.
-type scanThen struct {
-	row   scanner
-	after []any
-}
-
-func (s scanThen) Scan(dest ...any) error {
-	return s.row.Scan(append(dest, s.after...)...)
 }
 
 // TreeMembersRun takes the workflow's statuses and the two phases from their one statement

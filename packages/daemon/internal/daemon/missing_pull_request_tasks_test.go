@@ -406,8 +406,8 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 
 // Startup selection and the missing-PR notice both read the stored task's standing. A stale
 // copied issue hold must suppress neither the branch lookup nor the architect's notice.
-// Negative control: restore the copied-phase filter in handedOffSQL, or make implementing read
-// Issue.RunningAt again. Respectively the branch-list or notice assertion below receives none.
+// Reading the copied issue phase instead of the task's stored standing would skip the
+// held report and its notice.
 func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -450,5 +450,33 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 				t.Fatalf("the start told missing pull request %q, want the stored task's branch %s and commit %s", reasons, tc.branch, tc.commit)
 			}
 		})
+	}
+}
+
+func TestTheStartupInventoryReadsSharedPhaseRowsOnce(t *testing.T) {
+	t.Parallel()
+	const issue = "CAPTURE-1"
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "")
+	w := readRuntime(pool, "", quietLogger())
+	reads := newReadsByIssue(w.records)
+	w.records = reads
+	w.engineOver(reads)
+
+	var tasks startTaskInventory
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		tasks, err = w.startTaskReads(ctx, tx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []startRead{{issue: issue, task: "a"}, {issue: issue, task: "b", held: true}}
+	if !slices.Equal(tasks.reads, want) {
+		t.Fatalf("startup reads = %+v; want one ordinary and one held read: %+v", tasks.reads, want)
+	}
+	if got := reads.phases[issue]; got != 1 {
+		t.Fatalf("startup read CAPTURE-1's phase rows %d times for two implementing tasks, want once", got)
 	}
 }

@@ -6,15 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// HandedOff is a task whose implementer recorded a handoff with no pull request that lets it move.
-// Run identifies the stored run at the task's current place, open or ended, and Commit is the
-// completion on that step's own phases row.
-type HandedOff struct {
-	Issue  Issue
-	Commit string
-	Run    StepRef
-}
-
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
 // Dispatch's time of it (At), each zero when unknown. Dispatch appends an issue's events under the
 // issue's row lock, so their sequence is the order they commit in. The time is the start of the

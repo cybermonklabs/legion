@@ -14,13 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The start read lists a running task whose implementer handed off with no pull request
-// (HandedOffWithoutOpenOrMergedPullRequest, handedOffSQL), taking a completion at the zero time, or
-// at or after its run's start. The boot opens a run already working at the implementer row's
-// entry_raised_at, to the microsecond (upgradedStart, OpenUncountedRuns). These tests seed exactly
-// that: a task running at its implementer's step, its run started at the row's raise, and the
-// implementer's row holding a commit at the zero time, and ask whether the read still lists the task
-// after the backfill, as on the zero time.
+// The boot opens a run already working at its implementer row's entry_raised_at, to the
+// microsecond (upgradedStart, OpenUncountedRuns). The backfill must not give that run a
+// completion earlier than its start or take that timestamp from another task.
 
 // handedOffTask is one task of the plan, its steps [implementer, reviewer].
 type handedOffTask struct {
@@ -30,10 +26,9 @@ type handedOffTask struct {
 	completed time.Time // the implementer row's completed_at; zero for a completion with no time
 }
 
-// handedOffAfter seeds tasks on one issue, runs the backfill's statements where backfill is true,
-// and answers the commits HandedOffWithoutOpenOrMergedPullRequest lists, with each implementer row's
-// completed_at by task.
-func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]string, map[string]time.Time) {
+// backfilledHandoffTimes seeds tasks on one issue, optionally applies the backfill, and
+// returns each implementer row's completed_at by task.
+func backfilledHandoffTimes(t *testing.T, tasks []handedOffTask, backfill bool) map[string]time.Time {
 	t.Helper()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -89,7 +84,6 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 		_, err = st.Pool().Exec(ctx, all[at].SQL)
 		must(t, err)
 	}
-	var listed []string
 	completed := map[string]time.Time{}
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := tx.Query(ctx, `select step_task, completed_at from phases where issue = $1 and role = 'implementer'`, issue.Key)
@@ -102,24 +96,18 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 		}
 		rows.Close()
 		must(t, rows.Err())
-		handedOff, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
-		must(t, err)
-		for _, one := range handedOff {
-			listed = append(listed, one.Commit)
-		}
 	})
-	return listed, completed
+	return completed
 }
 
 // raisedWithMicroseconds is an entry raise as the daemon writes one (e.now(), a microsecond in the
 // store), the raise and run start the plan's acceptance names.
 var raisedWithMicroseconds = time.Date(2026, 12, 2, 6, 0, 0, 123456000, time.UTC)
 
-// A row raised within a millisecond, its run started at that raise, takes its raise rounded up,
-// 06:00:00.124, at or after its run's start, and the read lists the task as on the zero time; a
-// time truncated to .123 would put it before the start. The controls: the zero time, and a raise on
-// a whole millisecond, which the backfill keeps.
-func TestABackfilledHandoffRaisedWithinAMillisecondStaysListed(t *testing.T) {
+// A row raised within a millisecond takes its raise rounded up, at or after the run's
+// start. Truncation would put its completion before the start. The zero time and a
+// raise on a whole millisecond are controls.
+func TestABackfilledHandoffRoundsUpItsOwnEntryRaise(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -134,23 +122,17 @@ func TestABackfilledHandoffRaisedWithinAMillisecondStaysListed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			listed, completed := handedOffAfter(t, []handedOffTask{{id: "a", running: true, raised: tc.raised}}, tc.backfill)
+			completed := backfilledHandoffTimes(t, []handedOffTask{{id: "a", running: true, raised: tc.raised}}, tc.backfill)
 			if !completed["a"].Equal(tc.want) {
 				t.Errorf("task a's implementer row is completed at %s, want %s", completed["a"].Format(time.RFC3339Nano), tc.want.Format(time.RFC3339Nano))
-			}
-			if !slices.Equal(listed, []string{"a-head"}) {
-				t.Errorf("the handed-off read lists %q, want [a-head] as on the zero time: its run started at %s",
-					listed, tc.raised.Format(time.RFC3339Nano))
 			}
 		})
 	}
 }
 
-// Another task's implementer completed for real an hour before task b's raise. No reader orders b's
-// row against another task's, so b's row keeps its raise, at its run's start, and the read lists b as
-// on the zero time; a bound by another task's completion would put b's row below its run's start. The
-// controls: the zero time, and the other task's completion an hour after b's raise.
-func TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion(t *testing.T) {
+// Another task's completion, before or after task b's entry raise, must not change
+// the backfill of task b's completion time.
+func TestABackfilledHandoffIgnoresAnotherTasksCompletion(t *testing.T) {
 	t.Parallel()
 	raised := raisedWithMicroseconds.Truncate(time.Millisecond)
 	for _, tc := range []struct {
@@ -164,12 +146,9 @@ func TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			listed, completed := handedOffAfter(t, []handedOffTask{{id: "c", completed: tc.other}, {id: "b", running: true, raised: raised}}, tc.backfill)
+			completed := backfilledHandoffTimes(t, []handedOffTask{{id: "c", completed: tc.other}, {id: "b", running: true, raised: raised}}, tc.backfill)
 			if want := map[bool]time.Time{false: {}, true: raised}[tc.backfill]; !completed["b"].Equal(want) {
 				t.Errorf("task b's implementer row is completed at %s, want %s", completed["b"].Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
-			}
-			if !slices.Equal(listed, []string{"b-head"}) {
-				t.Errorf("the handed-off read lists %q, want [b-head] as on the zero time", listed)
 			}
 		})
 	}

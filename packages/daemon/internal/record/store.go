@@ -427,35 +427,6 @@ var unfilledIssuesSQL builtSQL = "select " + issueColumns + " from issues where 
 
 var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and repo <> '' and github_repo = '' order by key"
 
-// handedOffSQL reads each running task's latest stored run at its current place and generation,
-// whether open or ended, and the completion on that step's own row. A later attempt with no
-// completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $2 is
-// Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
-// existing meaning; starts and generation clears empty old handoffs.
-// The run's stored role decides which worker the read concerns; its stored pull request repository
-// and number identify the row the method reads in one batch (issueRows, pullRequestOfRunSQL).
-// No later pull request on the same branch replaces an ended run's own. StandingOfTask applies
-// the issue's own waits after decoding; plan.Line needs only the ordered step roles and keys,
-// not their agents' claim roles.
-// Group the select, joins and conditions separately so the claims-inventory walk can read the
-// composed statement without an unnecessarily deep concatenation chain.
-var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
-	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
-	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
-	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
-		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
-		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
-		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
-		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
-		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
-	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
-		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
-		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
-	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
-		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
-		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
-		" order by issue.key, plan_tasks.task"))
-
 func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var issue Issue
 	var phaseValue string

@@ -348,6 +348,7 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 		row       int64
 		queued    int64
 		kind      string
+		backedOff bool
 		state     supervise.ClaimState
 		started   int64
 		lastStart int64
@@ -363,6 +364,10 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 		{name: "a merge-forward message queued below them", row: boundary, queued: first - 1, kind: "merge_forward",
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a board write queued below them", row: boundary, queued: first - 1, kind: "dispatch_status", want: ReleaseActs},
+		{name: "a held pull request read backing off", row: boundary, queued: first - 1,
+			kind: "pull_request_handoff_read", backedOff: true, want: ReleaseActs},
+		{name: "a notice backing off", row: boundary, queued: first - 1, kind: "notice",
+			backedOff: true, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		// The release's own rows are inside the range, so they are not work the pod was given.
 		{name: "a role stop of the release itself", row: boundary, queued: boundary + 1, kind: "supervise", want: ReleaseActs},
 		{name: "a start queued above the release's rows", row: boundary, queued: last + 1, kind: "supervise",
@@ -397,9 +402,16 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 				if tc.kind == "dispatch_status" {
 					payload = `{"status":"in_progress","observedStatus":"todo"}`
 				}
+				if tc.kind == "pull_request_handoff_read" {
+					payload = `{"generation":1,"commit":"corrected-head"}`
+				}
 				if _, err := st.Pool().Exec(ctx, `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error)
-					values ($1,$2,'LEGION-208',$3,0,now(),'')`, tc.queued, tc.kind, payload); err != nil {
+					values ($1,$2,'LEGION-208',$3,0,now() + case when $4 then interval '1 hour' else interval '0 seconds' end,'')`,
+					tc.queued, tc.kind, payload, tc.backedOff); err != nil {
 					t.Fatal(err)
+				}
+				if tc.kind == "pull_request_handoff_read" && idleViewOf(t, st, rootIssue).Waiting {
+					t.Error("the idle view says the backed-off pull request read waits for a role")
 				}
 			}
 			if tc.lastStart != 0 || tc.state != "" {

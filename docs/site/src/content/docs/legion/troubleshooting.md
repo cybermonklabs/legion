@@ -3015,6 +3015,8 @@ its record reaches that head.
 The daemon queues the held report's pull request read in its outbox, so a restart does not lose it.
 It doubles the wait between failed reads from one second up to an hour and stops retrying when
 the read succeeds or the completion no longer waits.
+The read does not need the issue's pod. If the daemon released an idle pod, the next start or notice
+can wake it once the read records the head.
 
 The notice comes when the daemon holds the completion and each time the pull request opens,
 reopens or moves to another head while the completion is held. A pull request the daemon records

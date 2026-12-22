@@ -42,7 +42,8 @@ type builtSQL string
 // (record.ConflictConfirm), the read of a pull request the issue links, whose refusal writes the
 // architect's notice (record.PullRequestLinkRead), the read of the branches of the issue's tasks,
 // whose end writes the architect's notice of the close of its last open pull request
-// (record.PullRequestBranchRead), and the read for a held handoff (record.HeldPullRequestRead).
+// (record.PullRequestBranchRead). A held handoff read (record.HeldPullRequestRead) needs no pod;
+// only a start or notice that the read queues waits for a role.
 // The issue's board writes — its Dispatch status, its messages on the Dispatch issue — reach no
 // session and hold no pod. The same set is what the release's
 // boundary is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its
@@ -55,8 +56,7 @@ type builtSQL string
 // keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
 // its claim is one this pod answers (idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read",
-	"pull_request_handoff_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary

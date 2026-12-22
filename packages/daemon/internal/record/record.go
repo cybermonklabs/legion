@@ -809,9 +809,7 @@ var TodaysSteps = func() []PlanStep {
 // question reads it from here, through LetsImplementationMove: the workflow's
 // TriggerImplementationReady snapshot (workflow's transition), the notice that tells an architect
 // no pull request is there (workflow's pullRequestMissing), the implementer's completion of
-// implementing (api's implementationPullRequest), and the store's list of the issues whose
-// completion waits for a pull request record (HandedOffWithoutOpenOrMergedPullRequest), which
-// reads the pull request each selected run names, so no query keeps a state list of its own.
+// implementing (api's implementationPullRequest), and the daemon's startup pull request reads.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
 // DesignSteps is every step, in the order a deployment that gates both takes them: the criteria
