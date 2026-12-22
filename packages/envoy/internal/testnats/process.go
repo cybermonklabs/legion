@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ProcessReady opens the line a helper process prints once it serves (StartProcess): what follows
-// it on that line is the helper's answer to the test that started it, a URL say.
+// ProcessReady opens the line a Process prints once it serves (startProcess): what follows it on
+// that line is the process's answer to the test that started it, a URL say.
 const ProcessReady = "testnats helper process ready: "
 
 var processReadyPrefix = []byte(ProcessReady)
@@ -36,7 +36,7 @@ var processReadyPrefix = []byte(ProcessReady)
 // The program runs it where it chooses, a container with a CPU limit of its own say, hands it the
 // program's stdin and hands back its output, forwards its real exit status, and owns cancellation
 // and teardown of any remote process or container it started: killing the local runner does not
-// by itself prove that a remote helper stopped.
+// by itself prove that a remote process stopped.
 const processRunnerEnv = "TESTNATS_PROCESS_RUNNER"
 
 // Process is a program in a process of its own: this test binary run again as one test of its own,
@@ -44,10 +44,10 @@ const processRunnerEnv = "TESTNATS_PROCESS_RUNNER"
 // when that part must not share this process's Go scheduler, such as a hub or an authorization
 // service beside a reconnect storm's clients.
 //
-// Stop closes the helper's stdin and waits for the owned command to exit and for its output to
+// Stop closes the process's stdin and waits for the owned command to exit and for its output to
 // drain; if this process ends without calling Stop, the kernel closes the parent's write end of
-// stdin as well. A helper that does not stop on stdin EOF, or a runner that does not tear down its
-// remote helper when its stdin closes or it is killed, can outlive this process.
+// stdin as well. A process that does not stop on stdin EOF, or a runner that does not tear down its
+// remote process when its stdin closes or it is killed, can outlive this process.
 type Process struct {
 	name    string
 	program string
@@ -70,10 +70,10 @@ type Process struct {
 	shutdownErr  error
 }
 
-// processOutput captures every byte a helper process writes, a last line with no trailing newline
-// included, in its logCapture, which String reads while the helper still writes, and signals the
+// processOutput captures every byte a Process writes, a last line with no trailing newline
+// included, in its logCapture, which String reads while the process still writes, and signals the
 // first ProcessReady line on ready.
-// Its one writer is StartProcess's output reader, so partial and readySent are that writer's
+// Its one writer is startProcess's output reader, so partial and readySent are that writer's
 // alone; the capture's own mutex guards the bytes, and nothing holds it while waiting for process
 // exit.
 type processOutput struct {
@@ -146,19 +146,20 @@ func cleanupBound(t testing.TB) waitEnd {
 	return waitEnd{end: time.Now().Add(share), bounded: true}
 }
 
-// StartProcess runs helper, a test of binary, alone in a process of its own, with env added to
-// this process's environment, and returns once the helper prints its ProcessReady line, with what
-// follows it on that line. binary is the test binary itself, os.Args[0] in its caller's test file,
-// so that a test that starts itself names it there. env must carry the variable the helper checks
-// first, so that the helper runs only as a Process. A helper that ends before that line, or that
-// has not printed it by the end of a wait on a server's own fact (boundOf), fails the test naming
-// the helper and all it printed.
+// StartProcess runs helper, a test of binary, as a Process (startProcess). binary is the test
+// binary itself, os.Args[0] in its caller's test file, so that a test that starts itself names it
+// there. env must carry the variable the helper checks first, so that the helper runs only as a
+// Process.
 func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process, string) {
 	t.Helper()
 	return startProcess(t, helper, binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v", helperTimeoutArg(t)}, env)
 }
 
-// startProcess runs binary with args as the Process named name, as StartProcess says.
+// startProcess runs binary with args, through the runner processRunnerEnv names where it is set,
+// alone in a process of its own, the Process named name, with env added to this process's
+// environment, and returns once that process prints its ProcessReady line, with what follows it on
+// that line. A process that ends before that line, or that has not printed it by the end of a wait
+// on a server's own fact (boundOf), fails the test naming it and all it printed.
 func startProcess(t testing.TB, name, binary string, args, env []string) (*Process, string) {
 	t.Helper()
 	program := binary
@@ -168,13 +169,13 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 
 	inR, inW, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("the helper process %s: create stdin pipe: %v", name, err)
+		t.Fatalf("the process %s: create stdin pipe: %v", name, err)
 	}
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		_ = inR.Close()
 		_ = inW.Close()
-		t.Fatalf("the helper process %s: create output pipe: %v", name, err)
+		t.Fatalf("the process %s: create output pipe: %v", name, err)
 	}
 
 	cmd := exec.Command(program, args...)
@@ -187,10 +188,10 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 		_ = inW.Close()
 		_ = outR.Close()
 		_ = outW.Close()
-		t.Fatalf("start the helper process %s: %v", name, err)
+		t.Fatalf("start the process %s: %v", name, err)
 	}
 	// Close the parent's copies of the child-owned ends immediately after Start so EOF is observed
-	// once the helper (and any descendant inheriting the pipe) closes them.
+	// once the process (and any descendant inheriting the pipe) closes them.
 	_ = inR.Close()
 	_ = outW.Close()
 
@@ -244,7 +245,7 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 	default:
 	}
 	_, shutdownErr := p.shutdown(t, bound)
-	t.Fatalf("the helper process %s (pid %d) %s (%v); it printed:\n%s", name, p.cmd.Process.Pid, reason, shutdownErr, p.output.String())
+	t.Fatalf("the process %s (pid %d) %s (%v); it printed:\n%s", name, p.cmd.Process.Pid, reason, shutdownErr, p.output.String())
 	return nil, ""
 }
 
@@ -336,8 +337,8 @@ func (p *Process) finish(t testing.TB, bound waitEnd) error {
 	return errors.New(strings.Join(problems, "; "))
 }
 
-// Stop closes the helper's stdin, which asks it to exit, and returns once it has been reaped and
-// its output has drained. A helper that fails, whose output must be forcibly closed, or that has
+// Stop closes the process's stdin, which asks it to exit, and returns once it has been reaped and
+// its output has drained. A process that fails, whose output must be forcibly closed, or that has
 // not exited by the end of a wait on a server's own fact (boundOf) fails the test naming it.
 // Overlapping or repeated Stop calls wait for the shared shutdown completion without reporting
 // twice.
@@ -347,10 +348,10 @@ func (p *Process) Stop(t testing.TB) {
 	if !owned || err == nil {
 		return
 	}
-	t.Errorf("the helper process %s (pid %d) failed to stop cleanly (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, err, p.output.String())
+	t.Errorf("the process %s (pid %d) failed to stop cleanly (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, err, p.output.String())
 }
 
-// AwaitStop returns once the test that started this helper (StartProcess) stops it, or ends.
+// AwaitStop returns once the test that started this process (startProcess) stops it, or ends.
 func AwaitStop() { _, _ = io.Copy(io.Discard, os.Stdin) }
 
 // hubProcessEnv names, in a hub process's environment, the directory of the hub it serves: the
@@ -377,9 +378,9 @@ type HubProcess struct {
 }
 
 // StartCalloutHubProcess is StartWithCalloutServer with the server in a process of its own, served
-// by binary, the hubprocess command built without the race detector (cmdtest.BuildCommand gives it
-// to a test, Bazel's hubprocess_test_plain or a host go build): it returns the hub and its client
-// URL once the hub admits the service's own user.
+// by binary, a build of the hubprocess command with no race detector (HubProcess says why), which
+// a test gets from cmdtest.BuildCommand: it returns the hub and its client URL once the hub admits
+// the service's own user.
 func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
 	t.Helper()
 	ip := testport.LoopbackIP()
@@ -429,17 +430,22 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 	if err := os.WriteFile(filepath.Join(h.dir, "nats.conf"), []byte(config), 0o600); err != nil {
 		t.Fatalf("write the hub process's configuration: %v", err)
 	}
-	process, monitor := startProcess(t, "hubprocess", h.binary, nil, []string{hubProcessEnv + "=" + h.dir})
+	process, monitor := startProcess(t, filepath.Base(h.binary), h.binary, nil, []string{hubProcessEnv + "=" + h.dir})
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.process, h.monitor = process, monitor
 }
 
+// hubReadyProbe is the span ServeHub gives each ask of the hub's own readiness
+// (ReadyForConnections): over 25 ms, so nats-server checks its listeners every 25 ms within it
+// rather than at once again, and ServeHub reads the hub's log for a fatal error between asks.
+const hubReadyProbe = 100 * time.Millisecond
+
 // ServeHub serves the hub of a HubProcess in the hubprocess command's process, from the directory
 // hubProcessEnv names: it prints ProcessReady and the hub's monitoring URL once the hub accepts
 // connections, serves until the test that started it stops it (AwaitStop), and then shuts the hub
 // down. A hub that logs a fatal error ends it, with that log. Its wait for the hub to accept
-// connections has no end of its own: the test's wait for the ready line (StartProcess) has one,
+// connections has no end of its own: the test's wait for the ready line (startProcess) has one,
 // and stops the process at it. Unlike start's servers, it listens on the hub's own client address
 // with no relay. It is never reloaded, so the race outliveResponseTimers keeps a reloaded server
 // from does not arise in it.
@@ -475,7 +481,7 @@ func ServeHub() error {
 	}()
 	go srv.Start()
 	for ready := false; !ready; {
-		ready = srv.ReadyForConnections(readyProbe)
+		ready = srv.ReadyForConnections(hubReadyProbe)
 		if log.fatalLogged() {
 			return fmt.Errorf("the hub did not accept connections: it logged a fatal error: %s", log.String())
 		}

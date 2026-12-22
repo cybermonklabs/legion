@@ -48,10 +48,11 @@ const (
 	stormServiceEnv = "NATSCALLOUT_STORM_SERVICE_DIR"
 )
 
-// stormHub is the storm's hub, testnats's hubprocess command, which cmdtest builds with no race
-// detector whatever the test binary's build (testnats.HubProcess says why): under Bazel the
-// hubprocess_test_plain binary ENVOY_TEST_BINARIES names, else a host go build.
-var stormHub = cmdtest.Command{Name: "hubprocess", Dir: "../../testnats/cmd/hubprocess"}
+// stormHub is the storm's hub, testnats's hubprocess command, with no race detector
+// (testnats.HubProcess says why): under Bazel the hubprocess_test_plain binary ENVOY_TEST_BINARIES
+// names, else a host go build. That build runs with this process's environment, so -race=false
+// overrides a GOFLAGS of -race.
+var stormHub = cmdtest.Command{Name: "hubprocess", Dir: "../../testnats/cmd/hubprocess", Flags: []string{"-race=false"}}
 
 // stormServiceFiles is what the storm's service process reads from its directory.
 type stormServiceFiles struct {

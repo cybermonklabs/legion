@@ -126,10 +126,8 @@ func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce
 // The hub and returning service each run in a process of their own (StartCalloutHubProcess,
 // startStormService), so the clients' Go scheduler cannot hold up the hub reading answers or the
 // service deciding requests. The hub is a build with no race detector, as a deployed hub is
-// (stormHub): under the race detector the hub reads each of back's answers several times slower,
-// and a storm's answers then wait in the hub past its authorization timeout. back stays a build of
-// this binary, so a race build checks the service. The clients and first service stay here: they
-// set the storm up.
+// (stormHub). back stays a build of this binary, so a race build checks the service. The clients
+// and first service stay here: they set the storm up.
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	// Not parallel: the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	connections := 500

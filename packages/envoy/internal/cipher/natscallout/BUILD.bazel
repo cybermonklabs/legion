@@ -121,12 +121,12 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":natscallout"],
-    # The restart storm's hub is the hubprocess Bazel built with no race detector (cmdtest's
-    # ENVOY_TEST_BINARIES, stormHub), whatever this test's own build.
+    # The restart storm's hub (stormHub, with its flags): the hubprocess Bazel built with no race
+    # detector, whatever this test's own build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "hubprocess",
         "binaries": [{
-            "flags": [],
+            "flags": ["-race=false"],
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/hubprocess:hubprocess_test_plain)",
         }],
     })},  # keep
