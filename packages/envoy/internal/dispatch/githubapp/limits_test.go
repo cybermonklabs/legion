@@ -314,11 +314,12 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 					want, recorded.Strikes, wantStrikes)
 			}
 			for _, other := range []string{GraphQLScope, installation, GraphQLInstallationScope(7)} {
-				if other == want {
+				// A secondary limit holds the App's scope too (TestASecondaryLimitHoldsEveryReadersQueries).
+				if other == want || (shape.secondary && other == GraphQLScope) {
 					continue
 				}
 				if _, found, err := limits.Get(ctx, other); err != nil || found {
-					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's, shared with its REST calls, and a primary one its GraphQL budget alone",
+					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's and the App's, shared with the installation's REST calls, and a primary one the installation's GraphQL budget alone",
 						other, found, err)
 				}
 			}
@@ -610,7 +611,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 // A limit GitHub answered a query with at 200 is noted with GitHub's wording of the limit alone,
 // whatever builds the note: the body of such an answer is the query's data, which GET /healthz
 // would serve with no credential. GraphQLRateLimit builds such a limit with that wording and no
-// Body (answeredLimit), and limitNoted, the client's note of a limit GitHub answered, which GraphQL
+// Body, and limitNoted, the client's note of a limit GitHub answered, which GraphQL
 // notes every limit it reads with (TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt), carries
 // the limit's text; here it is given each limit as GraphQLRateLimit reads it from the header and
 // the body the query was answered with. At any other status the body is GitHub's refusal, which
@@ -673,7 +674,7 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 	}
 }
 
-// RateLimitError is an exported struct any package can build, not only answeredLimit, and its
+// RateLimitError is an exported struct any package can build, and its
 // text reaches GET /healthz as a cause, served with no credential, however a loop wraps and notes
 // it. At a 2xx status a Body is the data the request asked for -- a private repository's, or an
 // installation token the mint answers 201 with -- so neither the error's text nor the client's
@@ -725,7 +726,7 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 // "<step>: %w"), and where that note is the first on its attempt, before any note the client
 // makes, the error's own text is the cause GET /healthz serves with no credential. A limit GitHub
 // answered a query with at 200 is such an error, and the body of that answer is the query's data.
-// The error holds GitHub's wording of the limit in place of that body (answeredLimit), so neither
+// The error holds GitHub's wording of the limit in place of that body, so neither
 // its text nor the cause carries the data whichever note comes first, and the loop still finds
 // the limit and its wait in the chain.
 func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *testing.T) {
@@ -1094,5 +1095,49 @@ func TestARepositorysInstallationIsLookedUpAgainAfterTheTTL(t *testing.T) {
 	}
 	if got := fake.count("GET /repos/acme/web/installation"); got != 2 {
 		t.Fatalf("installation lookups past the TTL = %d, want 2", got)
+	}
+}
+
+// As a precaution, Dispatch pauses every installation's GraphQL reads for GitHub's indicated
+// wait after an installation meets a secondary limit. This is not a claim about GitHub's scope.
+// Without the shared cooldown, B's request with installation 8's token would be sent.
+func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
+	wording := `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`
+	for _, row := range []struct {
+		name   string
+		answer graphQLAnswer
+		// wait is the hold the App's scope should carry.
+		wait time.Duration
+	}{
+		{"with a retry-after", graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": stagedRetryAfter}, body: wording}, time.Hour},
+		{"worded alone", graphQLAnswer{status: http.StatusForbidden, body: wording}, time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := startLimitGitHub(t)
+			database, a, b := twoProcesses(t, fake)
+			ctx := context.Background()
+			tokenA, err := a.Token(ctx, 7)
+			if err != nil {
+				t.Fatalf("A's token: %v", err)
+			}
+			tokenB, err := b.Token(ctx, 8)
+			if err != nil {
+				t.Fatalf("B's token: %v", err)
+			}
+			fake.answerGraphQL(row.answer)
+			if _, _, _, err := a.GraphQL(ctx, tokenA, "query { viewer { login } }", nil); err == nil {
+				t.Fatal("A's query met no limit; want GitHub's secondary limit")
+			}
+			if wait := ratelimittest.RecordedWait(t, database, GraphQLScope); wait < row.wait-time.Minute/2 || wait > row.wait+time.Minute/2 {
+				t.Fatalf("the App's scope %s holds %s, want about %s, GitHub's own wait", GraphQLScope, wait, row.wait)
+			}
+			fake.answerGraphQL(graphQLAnswer{status: http.StatusOK, body: `{"data":{"viewer":{"login":"dispatch"}}}`})
+			sent := fake.count("POST /graphql", tokenB)
+			_, _, _, err = b.GraphQL(ctx, tokenB, "query { viewer { login } }", nil)
+			requireHeld(t, err, "B's query with installation 8's token inside A's secondary limit")
+			if got := fake.count("POST /graphql", tokenB); got != sent {
+				t.Fatalf("GitHub got %d queries with installation 8's token inside the secondary limit, want none", got-sent)
+			}
+		})
 	}
 }

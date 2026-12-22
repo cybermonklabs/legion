@@ -2,16 +2,27 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testpg",
+    # Its TakeExclusive and Held mark a test's own transaction as the runner's (treelock.Held.MarkRunner),
+    # so only tests may depend on it; the writer walk refuses a production import of it too.
+    testonly = True,
     srcs = [
+        "barrier.go",
+        "claims.go",
         "template.go",
         "testpg.go",
+        "unserialized.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelock",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -21,9 +32,8 @@ go_test(
     srcs = [
         "jit_test.go",
         "main_test.go",
+        "plan_cache_test.go",
         "rows_test.go",
-        "signal_backend_test.go",
-        "template_test.go",
     ],
     deadline = 900,  # keep
     embed = [":testpg"],
@@ -33,6 +43,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

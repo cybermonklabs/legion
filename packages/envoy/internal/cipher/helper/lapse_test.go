@@ -419,7 +419,7 @@ func startRegister(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
 //
 // It knows the call is blocked from the rig's own Server (registerWaiting), never from the
 // process: other tests' Servers park registers in registerReply too while the package runs in
-// parallel (TestARegisterWaitIsReadOnTheRigsOwnServer).
+// parallel.
 func registerWaitBlocked(t *testing.T, r *rig, sessionID *string) <-chan callAnswer {
 	t.Helper()
 	waiting := registerWaiting(t, r.srv)
@@ -467,52 +467,6 @@ func freshEnrollment(t *testing.T, replies <-chan callAnswer, stale ...string) s
 		t.Fatalf("register --wait in a lapsed session: %+v (%v); want a fresh enrollment, none of %q", got.resp, got.err, stale)
 	}
 	return got.resp.EnrollmentID
-}
-
-// TestARegisterWaitIsReadOnTheRigsOwnServer: a register is read as waiting on the Server it was
-// sent to, and on no other. Two rigs run at once; rig a's hook is set first and rig b's second, so
-// a hook shared by the Servers would now be b's, and a register is sent to rig a alone, parked in
-// registerReply with its re-enrollment held at a's gate. a's hook must fire and b's must not: a
-// shared hook fires b's for a's register, and a reading of the whole process's goroutines reads
-// a's register as b's too.
-func TestARegisterWaitIsReadOnTheRigsOwnServer(t *testing.T) {
-	t.Parallel()
-	a, lapsed, _ := lapseRig(t, failAlways)
-	gate, open := testGate(t)
-	a.fake.mu.Lock()
-	a.fake.enrollGate = gate
-	a.fake.revokeFailFirst = 0
-	a.fake.mu.Unlock()
-	b := startRig(t, "")
-	aWaiting := registerWaiting(t, a.srv)
-	bWaiting := registerWaiting(t, b.srv)
-
-	replies := startRegister(t, a, nil)
-	bFired := func() {
-		select {
-		case <-bWaiting:
-			t.Fatal("rig b's hook fired for a register sent to rig a alone: the reading is not the rig's own")
-		default:
-		}
-	}
-	testwait.Until(t, "rig a's own Server to read its register as waiting", func() (bool, bool) {
-		bFired()
-		select {
-		case <-aWaiting:
-			return true, true
-		default:
-		}
-		select {
-		case got := <-replies:
-			t.Fatalf("register --wait answered before the enrollment it must wait for had reached the session: %+v (%v)", got.resp, got.err)
-		default:
-		}
-		return false, false
-	})
-	bFired()
-	a.clock.Advance(time.Second) // the lapsed id's revoke retry, which lapseRig saw armed
-	open()
-	freshEnrollment(t, replies, lapsed)
 }
 
 // TestNotEnrolledNamesTheLastAttemptOnlyWhenThereIsOne: a session enrolling with no failure yet

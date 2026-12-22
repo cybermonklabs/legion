@@ -34,7 +34,7 @@ func TestThePlanNodeNamesEachStepOfAJoinByItsOwnWord(t *testing.T) {
 	if got, want := plan.Written(record.NamedSteps(steps)), []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
 		t.Fatalf("the default steps' rows are written %q, want %q", got, want)
 	}
-	node := planNode(issue, []Walk{{Task: defaultTask, Steps: steps, Stored: true, Merges: true}})
+	node := planNode(issue, []Walk{{Task: defaultTask, Steps: steps, Stored: true, Merges: true}}, nil)
 	want := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 	if len(node.Tasks) != 1 || !slices.Equal(node.Tasks[0].Steps, want) {
 		t.Fatalf("the plan node of a run on joined steps = %+v, want the one task with the steps %q, each its own word", node, want)

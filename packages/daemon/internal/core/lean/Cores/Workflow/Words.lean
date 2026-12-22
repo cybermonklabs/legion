@@ -9,9 +9,6 @@ of an `Int64` print the same digits, `math.MinInt64` included; `%s` is the strin
 
 namespace Workflow
 
-def RatingLeast : Int64 := 1
-def RatingMost : Int64 := 5
-
 def StaleEntryInstruction : String := "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
 def staleGenerationWords (issue : String) (generation reported : Int64) : String :=
@@ -31,6 +28,17 @@ def notTheStepsWorkerWords (claim role issue worker : String) : String :=
 
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
+
+/-- Go's `NotCurrentStepInstruction`: what a `HANDOFF_NOT_CURRENT_STEP` refusal tells the worker. -/
+def notCurrentStepInstruction : String := "end this turn without completing; the daemon sends you any next task itself"
+
+/-- Go's `notCurrentStepWords`: the place the task stands at, `at`, of phase `stands`, is its retro or its merge by that
+name, as `returnRefusal` names them, and any other place its step. -/
+def notCurrentStepWords (role task issue : String) («at» : Int64) (stands : Phase) : String :=
+  let of := if task == "" then issue else s!"task {task} of {issue}"
+  let place := if stands == Retro then "the retro" else if stands == Merging then "the merge" else s!"step {«at»}"
+  s!"the {role}'s completion is not of the run of {place} of {of}, where the task stands; this completion changed nothing: " ++
+    notCurrentStepInstruction
 
 def unraisedEntryWords (issue role : String) (p : Phase) (current serving : Int64) : String :=
   s!"this completion is of entry {serving} of phase {p} of {issue}, and the {role}'s phases row is on entry {current}: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect"
@@ -80,15 +88,6 @@ def reportRequiredWords (role : String) (reported : Phase) (issue word : String)
 
 def reportUnexpectedWords (role : String) (reported : Phase) (issue : String) : String :=
   s!"the {role}'s completion of phase {reported} of {issue} carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"
-
-def completionOfWords (reported : Phase) (issue : String) : String :=
-  s!"this completion of phase {reported} of {issue}"
-
-def ratingRequiredWords (what : String) : String :=
-  s!"{what} carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from {RatingLeast} (the plan cost the work) to {RatingMost} (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded"
-
-def ratingUnexpectedWords (what : String) : String :=
-  s!"{what} names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded"
 
 def invalidReturnToWords (returnTo : Int64) : String :=
   s!"returnTo is {returnTo}, and it names a step of the task by its place, 1 for its first; nothing was recorded"

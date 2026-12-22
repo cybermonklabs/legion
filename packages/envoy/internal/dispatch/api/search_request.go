@@ -14,14 +14,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // searchParameters is one validated search: the words, the filters every leg of it is narrowed
@@ -100,6 +101,19 @@ type searchParameters struct {
 	who            model.Actor
 	viewer         model.Viewer
 	logKey         string
+	// clock is what the BM25 read and the capped count measure the search's one bound by (readBM25,
+	// countBM25): the server's (runSearch), and the real clock where a caller set none
+	// (searchParameters.boundClock).
+	clock clock.Clock
+}
+
+// boundClock is the clock readBM25 and countBM25 measure the search's one bound by: parameters.clock,
+// or the real clock where none is set, as for a test that calls readBM25 directly.
+func (p searchParameters) boundClock() clock.Clock {
+	if p.clock == nil {
+		return clock.Real()
+	}
+	return p.clock
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
@@ -421,7 +435,7 @@ func searchStatusRefusal() *apiError {
 // the search route take: one actor id, holding no whitespace, of at most searchAuthorMax
 // characters.
 func searchAuthorTaken(author string) bool {
-	return searchAuthorPattern.MatchString(author) && itemblocks.Units16(author) <= searchAuthorMax
+	return searchAuthorPattern.MatchString(author) && text.Units16(author) <= searchAuthorMax
 }
 
 // searchAuthorRefusal is the refusal of an author filter searchAuthorTaken does not take.

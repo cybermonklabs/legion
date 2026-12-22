@@ -207,8 +207,8 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 				t.Fatalf("%s answers %.0f rows, want %d from the route's trace", label, work.answered, statement.rows)
 			}
 			if arm.sql == myRepliesDismissedPageQuery {
-				if !planReadsIndex(t, explained, "user_threads_dismissed") || explaintest.SeqScansRelation(t, explained, "user_threads") {
-					t.Errorf("%s must read user_threads_dismissed and not scan user_threads:\n%s", label, explained)
+				if !planReadsIndex(t, explained, "user_threads_dismissed_covering") || explaintest.SeqScansRelation(t, explained, "user_threads") {
+					t.Errorf("%s must read the covering dismissal index and not scan user_threads:\n%s", label, explained)
 				}
 			}
 			nodes := explaintest.Nodes(t, explained)

@@ -105,3 +105,49 @@ func TestALaterGiveOfASlugIsANameNoFirstGiveHas(t *testing.T) {
 		}
 	}
 }
+
+// Every branch Legion makes for an issue names that issue (MadeBranchIssue): its own branch, each
+// task's branch and later give, and the join branch the task_branch row makes of any of them
+// (JoinBranchSuffix), which BranchIssue, the reading of a pull request's head, does not read as the
+// issue's. A branch of any other shape is no issue's: no Legion prefix, a doubled join suffix, and
+// the words no slug may be other than the join (`lock`, `removing`).
+func TestEveryBranchLegionMakesForAnIssueNamesIt(t *testing.T) {
+	for _, branch := range []string{
+		IssueBranch("ACME-1"),
+		TaskBranch("ACME-1", "d"),
+		TaskBranchOfGive("ACME-1", "d", 2),
+		IssueBranch("ACME-1") + JoinBranchSuffix,
+		TaskBranch("ACME-1", "d") + JoinBranchSuffix,
+		TaskBranchOfGive("ACME-1", "d", 2) + JoinBranchSuffix,
+	} {
+		if got, ok := MadeBranchIssue(branch); !ok || got != "ACME-1" {
+			t.Errorf("MadeBranchIssue(%q) = %q, %t; want ACME-1, true", branch, got, ok)
+		}
+	}
+	if _, ok := BranchIssue(IssueBranch("ACME-1") + JoinBranchSuffix); ok {
+		t.Errorf("BranchIssue reads the join branch %q as the issue's; it reads a pull request's head, where Legion records none", IssueBranch("ACME-1")+JoinBranchSuffix)
+	}
+	for _, branch := range []string{"main", "release/2026-12", "acme-1/task-base", "legion/ACME-1.join.join", "legion/ACME-1.lock", "legion/ACME-1.removing", "legion/acme-1"} {
+		if got, ok := MadeBranchIssue(branch); ok {
+			t.Errorf("MadeBranchIssue(%q) = %q, true; want no issue", branch, got)
+		}
+	}
+}
+
+// A join branch names the branch it was made of (JoinedBranch), which the task_branch row merges it
+// into; every other branch, a join suffix on no Legion branch among them, is itself.
+func TestAJoinBranchIsMergedIntoTheBranchItWasMadeOf(t *testing.T) {
+	for _, branch := range []string{IssueBranch("ACME-1"), TaskBranch("ACME-1", "d"), TaskBranchOfGive("ACME-1", "d", 2)} {
+		if got := JoinedBranch(branch + JoinBranchSuffix); got != branch {
+			t.Errorf("JoinedBranch(%q) = %q, want %q", branch+JoinBranchSuffix, got, branch)
+		}
+		if got := JoinedBranch(branch); got != branch {
+			t.Errorf("JoinedBranch(%q) = %q, want the branch itself", branch, got)
+		}
+	}
+	for _, branch := range []string{"main", "release.join", "legion/ACME-1.join.join", "legion/acme-1.join"} {
+		if got := JoinedBranch(branch); got != branch {
+			t.Errorf("JoinedBranch(%q) = %q, want the branch itself", branch, got)
+		}
+	}
+}

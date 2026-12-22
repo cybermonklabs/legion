@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func testAppKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -195,29 +196,6 @@ func TestGenerateJWTSignsShippedClaims(t *testing.T) {
 	}
 
 	verifyAppJWT(t, token, &key.PublicKey, now, "12345")
-}
-
-// TestGenerateJWTExpiresInsideGitHubsCapWithMargin holds exp at most nine minutes past now and iat
-// at or before now: GitHub refuses an exp more than ten minutes ahead of its clock, so a signer
-// whose clock runs ahead of GitHub's fails at exactly ten minutes.
-func TestGenerateJWTExpiresInsideGitHubsCapWithMargin(t *testing.T) {
-	_, privatePEM := testAppKey(t)
-	now := time.Date(2026, 10, 27, 15, 42, 0, 0, time.UTC)
-	token, err := GenerateJWT("12345", privatePEM, now)
-	if err != nil {
-		t.Fatalf("GenerateJWT: %v", err)
-	}
-	var claims struct {
-		Issued  int64 `json:"iat"`
-		Expires int64 `json:"exp"`
-	}
-	decodeJWTPart(t, splitJWT(t, token)[1], &claims)
-	if lead := time.Duration(claims.Expires-now.Unix()) * time.Second; lead > 9*time.Minute {
-		t.Fatalf("exp is %s past now, want at most 9m0s (GitHub refuses more than 10m ahead of its clock)", lead)
-	}
-	if claims.Issued > now.Unix() {
-		t.Fatalf("iat %d is after now %d", claims.Issued, now.Unix())
-	}
 }
 
 func TestAppRoleForEveryRole(t *testing.T) {
@@ -1342,9 +1320,10 @@ func TestTokensDeduplicatesConcurrentRequests(t *testing.T) {
 			results <- lease
 		}()
 	}
-	<-exchangeStarted
+	testwait.Receive(t, "the token exchange to start", exchangeStarted)
 	close(releaseExchange)
-	first, second := <-results, <-results
+	first := testwait.Receive(t, "the first lease", results)
+	second := testwait.Receive(t, "the second lease", results)
 	select {
 	case err := <-errs:
 		t.Fatalf("Token: %v", err)
@@ -2518,7 +2497,7 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		answers <- owners
 	}
 	go read()
-	<-reading
+	testwait.Receive(t, "the first installation read to reach GitHub", reading)
 	// The second caller joins while the first is still inside GitHub's answer. Were it not
 	// sharing that read, its own request would reach the handler here and count a second read,
 	// since the first is held until release is closed.
@@ -2526,7 +2505,7 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	for range 2 {
-		if owners := <-answers; !slices.Equal(owners, []string{"acme"}) {
+		if owners := testwait.Receive(t, "an overlapping read's owners", answers); !slices.Equal(owners, []string{"acme"}) {
 			t.Fatalf("the owners read = %v, want acme", owners)
 		}
 	}

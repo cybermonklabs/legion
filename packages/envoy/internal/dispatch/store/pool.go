@@ -20,6 +20,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -70,12 +72,23 @@ type Pool struct {
 	leases      *pgxpool.Pool
 	// leaseCallers is the registry Leases hands out, holding the reservations of the lease
 	// pool above: one registry per pool, so every caller's reservation is counted together.
-	leaseCallers *LeaseCallers
-	leaseExit    time.Time
-	outbox       *pgxpool.Pool
-	compaction   *pgxpool.Pool
-	textTrees    *pgxpool.Pool
-	horizon      *pgxpool.Pool
+	leaseCallers          *LeaseCallers
+	leaseExit             time.Time
+	outbox                *pgxpool.Pool
+	compaction            *pgxpool.Pool
+	textTrees             *pgxpool.Pool
+	horizon               *pgxpool.Pool
+	githubGraphQLBulk     *pgxpool.Pool
+	githubGraphQLTargeted *pgxpool.Pool
+	githubGraphQLSlots    map[graphQLSlotKey]chan struct{}
+	githubGraphQLHolders  [2][githubGraphQLLanePoolSize]int64
+	githubGraphQLWaits    *metrics.Counter
+	// ensuredTextTreeVersions is the display-tree versions this database is known to have a
+	// partition of text_trees for (InsertTextTrees), made on first use and guarded by mu
+	// (textTreeVersions), so every way of building a Pool - Open, NewPool, a literal - has one. The
+	// pool TextTrees wraps shares it, so it is one set per database a process opens, not one per
+	// wrapper.
+	ensuredTextTreeVersions *ensuredVersions
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -90,6 +103,16 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, sizes: productionPoolSizes}
 }
 
+// textTreeVersions is p's set of ensured display-tree versions, which it makes on first use.
+func (p *Pool) textTreeVersions() *ensuredVersions {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ensuredTextTreeVersions == nil {
+		p.ensuredTextTreeVersions = &ensuredVersions{versions: map[int]struct{}{}}
+	}
+	return p.ensuredTextTreeVersions
+}
+
 // Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
 // process's connection budget scaled them (WithPoolBudget). On a Pool NewPool wraps, Outbox's and
 // TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds, so it states no
@@ -102,7 +125,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
-// the DSN another repository's URL builder writes. It is 64, from 16, since 2026-10-27: a
+// the DSN another repository's URL builder writes. The budget grew from 16 to 64 because a
 // request takes a connection per statement one after another (an issue read once took six
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),
@@ -116,7 +139,12 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. A new pool, or a new permanent Listener caller, goes into
 // ConnectionsPerProcess with it.
-const sharedPoolSize = 64
+const sharedPoolSize = 64 - 2*githubGraphQLLanePoolSize
+
+// Dispatch's github_rate_reading logs show three active installations of its GitHub App.
+// Each lane reserves a connection for each of those installations, plus one spare, from the
+// existing shared budget. Local waiters for the same installation use no connection.
+const githubGraphQLLanePoolSize = 4
 
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
@@ -363,7 +391,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-seven names are leased. The fourteen timer loops also record each pass in duty_passes
+// Twenty-six names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -403,8 +431,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
-//   - parent-status-fix: the boot's one-time fix of parents' statuses
-//     (api.RunParentStatusFixAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
@@ -452,16 +478,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
-// the check states settler one more and the HNSW freeze one more. The HNSW freeze also opens one
-// direct work connection (HNSWFreezeConnections), so a serving process opens at most 128
-// connections (ConnectionsPerProcess). Three such processes need 384 connections against the
-// Dispatch deployment's configured 800. A tier with max_connections=500 and three reserved slots
-// admits three processes at that ceiling, not four: 4*128=512 exceeds 497. A tier with 800 admits
-// six (768 of 797), not seven. Count serving, surge and terminating pods and other clients
-// together, and read SHOW max_connections before changing a deployment's replica or roll limits.
+// hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
+// Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
+// more, the search items fill one more, the meaning vector fill one more, the check states settler
+// one more and the HNSW freeze one more. The startup parent status repair uses issue owner locks
+// instead of a lease. HNSW freeze also opens one direct work connection (HNSWFreezeConnections),
+// so a serving process opens at most 127 connections (ConnectionsPerProcess). With three reserved
+// slots, a tier with max_connections=500 admits three processes, not four (508 of 497);
+// a tier with 800 admits six (762 of 797), not seven. Count serving, surge and terminating pods
+// and other clients together, and read SHOW max_connections before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -475,7 +500,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 36
+const LeasePoolSize = 35
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -681,11 +706,11 @@ const HNSWFreezeConnections = 1
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
-// room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
-// pool (processes.Register) and the event horizon's (Horizon) - plus the direct HNSW freeze
+// room-appends, health, lease, outbox, compaction, display-tree-fill, and GitHub GraphQL pools,
+// the registry's own pool (processes.Register) and the event horizon's (Horizon) - plus the direct HNSW freeze
 // connection and one per listener it may hold at once. The listener pool dials and hands off
 // those connections rather than holding them. A budgeted test process opens at most its budget.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
@@ -694,14 +719,16 @@ const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSi
 // probe's and the registry's pools, the HNSW freeze's direct connection and the listener
 // connections are the same whatever the budget (unscaledConnections), so none of them is here.
 type PoolSizes struct {
-	Shared      int32
-	Rooms       int32
-	RoomAppends int32
-	Leases      int32
-	Outbox      int32
-	Compaction  int32
-	TextTrees   int32
-	Horizon     int32
+	Shared                int32
+	Rooms                 int32
+	RoomAppends           int32
+	Leases                int32
+	Outbox                int32
+	Compaction            int32
+	TextTrees             int32
+	Horizon               int32
+	GitHubGraphQLBulk     int32
+	GitHubGraphQLTargeted int32
 }
 
 // productionPoolSizes is every pool at its constant: what Open and NewPool give, and so what every
@@ -709,6 +736,7 @@ type PoolSizes struct {
 var productionPoolSizes = PoolSizes{
 	Shared: sharedPoolSize, Rooms: RoomsPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
 	Outbox: outboxPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize, Horizon: horizonPoolSize,
+	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
 // minimumPoolSizes is the smallest size at which each pool still serves every caller without a
@@ -735,7 +763,9 @@ var productionPoolSizes = PoolSizes{
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
 //   - TextTrees, 1: the fill never asks for a second connection while it holds one (Pool.TextTrees).
 //   - Horizon, 1: one connection serves every observation (horizonPoolSize).
-var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1}
+//   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
+//     uses the separate shared request pool to check or record a GitHub cooldown.
+var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
 // listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
@@ -801,7 +831,7 @@ func ScaledPoolSizes(budget int) (PoolSizes, error) {
 
 // fields is every size in s, in the order PoolSizes declares them.
 func (s *PoolSizes) fields() []*int32 {
-	return []*int32{&s.Shared, &s.Rooms, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Compaction, &s.TextTrees, &s.Horizon}
+	return []*int32{&s.Shared, &s.Rooms, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
 }
 
 // total is the connections the pools of s may hold together.
@@ -857,14 +887,16 @@ const textTreePoolSize = 2
 
 // TextTreeStatementTimeout is the statement_timeout of every connection of the display tree
 // fill's pool (Pool.TextTrees), which Postgres holds each of the fill's statements to and ends
-// with 57014 past it. The reads that take a batch's rows and texts by key, the inserts of the
-// trees and the retention's deletes are each sized to take seconds (texttreefill's fillBatch,
-// fillChunk and retainBatch), so one still running after a minute is one the database is too
-// loaded to answer, and the pass that sent it is better ended - its next tick starts again at its
-// cursor - than left holding a backend for as long as the load lasts. The count of the rows left
-// that a pass makes as it begins grows with the tables instead (texttreefill's rowsLeft): one
-// past the minute is logged as a warning and the pass goes on without it. The requests' reads and
-// stores of trees run on the shared pool, which this does not bound.
+// with 57014 past it. The reads that take a batch's rows and texts by key and the inserts of the
+// trees are each sized to take seconds (texttreefill's fillBatch and fillChunk), so one still
+// running after a minute is one the database is too loaded to answer, and the pass that sent it is
+// better ended - its next tick starts again at its cursor - than left holding a backend for as long
+// as the load lasts. The count of the rows left that a pass makes as it begins grows with the tables
+// instead (texttreefill's rowsLeft): one past the minute is logged as a warning and the pass goes on
+// without it. The retention sets its own bounds: on a detach, 14 s on each lock wait and 55 s on
+// the statement, set on its connection and reset to this one after it (withDetachTimeouts), and
+// 10 min on a DROP, local to its transaction (DropTextTreePartitionsBelow).
+// The requests' reads and stores of trees run on the shared pool, which this does not bound.
 const TextTreeStatementTimeout = time.Minute
 
 // textTreeSessionSettings are the settings each connection of the display tree fill's pool sends
@@ -876,7 +908,7 @@ var textTreeSessionSettings = map[string]string{
 
 // TextTrees is where the background display tree fill takes its connections: the reads that take
 // a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
-// inserts of the trees and the retention's deletes, each bounded at TextTreeStatementTimeout. The
+// inserts of the trees and the retention's detaches and drops of partitions. The
 // fill is housekeeping that runs for hours - its first pass of a version ends only once every
 // stored text has a tree - so on the shared pool it would hold a connection every request reads
 // through for that whole time, and on the compaction pool it would queue a document's fold behind
@@ -890,7 +922,11 @@ func (p *Pool) TextTrees() (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewPool(opened), nil
+	// The pool this wraps is the same database's, so it shares the set of versions known to have
+	// a partition of text_trees.
+	wrapped := NewPool(opened)
+	wrapped.ensuredTextTreeVersions = p.textTreeVersions()
+	return wrapped, nil
 }
 
 // horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through. The
@@ -913,6 +949,131 @@ const horizonPoolSize = 2
 // for a second connection while it holds one.
 func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 	return p.separate(&p.horizon, p.sizes.Horizon, "event horizon", "", nil)
+}
+
+// githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
+func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
+	if bulk {
+		return p.separate(&p.githubGraphQLBulk, p.sizes.GitHubGraphQLBulk, "GitHub bulk GraphQL", "dispatch-github-graphql-bulk", nil)
+	}
+	return p.separate(&p.githubGraphQLTargeted, p.sizes.GitHubGraphQLTargeted, "GitHub targeted GraphQL", "dispatch-github-graphql-targeted", nil)
+}
+
+const (
+	graphQLTargetedLane = iota
+	graphQLBulkLane
+)
+
+var graphQLLaneNames = [...]string{"targeted", "bulk"}
+
+// RegisterGitHubGraphQLMetrics exposes observations of a full lane at connection acquisition.
+func (p *Pool) RegisterGitHubGraphQLMetrics(registry *metrics.Registry) {
+	waits := registry.NewCounter("envoy_dispatch_github_graphql_pool_waits_total",
+		"GraphQL requests that found all connections in their lane checked out before acquisition.")
+	for _, name := range graphQLLaneNames {
+		waits.Add(0, [2]string{"lane", name})
+	}
+	p.mu.Lock()
+	p.githubGraphQLWaits = waits
+	p.mu.Unlock()
+}
+
+func (p *Pool) noteGraphQLPoolWait(ctx context.Context, lane int, installation int64) {
+	p.mu.Lock()
+	holders, waits := p.githubGraphQLHolders[lane], p.githubGraphQLWaits
+	p.mu.Unlock()
+	name := graphQLLaneNames[lane]
+	if waits != nil {
+		waits.Inc([2]string{"lane", name})
+	}
+	active := slices.DeleteFunc(holders[:], func(id int64) bool { return id == 0 })
+	slog.WarnContext(ctx, "dispatch: GitHub GraphQL lane is full", "lane", name, "installation", installation, "holding_installations", active)
+}
+
+func (p *Pool) trackGraphQLConnection(lane int, installation int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// This request already acquired a connection. Each other holder clears its entry before
+	// returning its connection, so at least one entry is free.
+	index := slices.Index(p.githubGraphQLHolders[lane][:], 0)
+	p.githubGraphQLHolders[lane][index] = installation
+	return index
+}
+
+func (p *Pool) forgetGraphQLConnection(lane, index int) {
+	p.mu.Lock()
+	p.githubGraphQLHolders[lane][index] = 0
+	p.mu.Unlock()
+}
+
+type graphQLSlotKey struct {
+	installation int64
+	bulk         bool
+}
+
+// graphQLLocalSlot returns a process-local gate. All clients on the same store pool use it,
+// even if they have separate rate-limit stores. Only a known GitHub installation gets a gate.
+func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot := p.githubGraphQLSlots[key]
+	if slot == nil {
+		if p.githubGraphQLSlots == nil {
+			p.githubGraphQLSlots = make(map[graphQLSlotKey]chan struct{})
+		}
+		slot = make(chan struct{}, 1)
+		p.githubGraphQLSlots[key] = slot
+	}
+	return slot
+}
+
+const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+
+// TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
+// advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
+// The caller defers release until it has processed its GitHub response.
+func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (release func(), err error) {
+	local := p.graphQLLocalSlot(graphQLSlotKey{installation, bulk})
+	select {
+	case local <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() {
+		if release == nil {
+			<-local
+		}
+	}()
+	pool, err := p.githubGraphQLPool(bulk)
+	if err != nil {
+		return nil, err
+	}
+	lane := graphQLTargetedLane
+	if bulk {
+		lane = graphQLBulkLane
+	}
+	if stats := pool.Stat(); stats.AcquiredConns() >= stats.MaxConns() {
+		p.noteGraphQLPoolWait(ctx, lane, installation)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := p.trackGraphQLConnection(lane, installation)
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+		// Cancellation can race the server granting the lock. Do not reuse that session.
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
+		p.forgetGraphQLConnection(lane, index)
+		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
+	}
+	return func() {
+		defer func() { <-local }()
+		p.forgetGraphQLConnection(lane, index)
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
+		}
+	}, nil
 }
 
 // separate opens the pool held at field on demand (openSeparateLocked) and closes it with the
@@ -995,7 +1156,7 @@ func (p *Pool) Close() {
 		return
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}
+	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.

@@ -4,7 +4,7 @@ import "regexp"
 
 // lockCommentOwner is the plant: an update of the route for the select of the owner.
 func lockCommentOwner(query func(string, ...any)) {
-	query(`update issues set route = route where key = $1 returning route`, "A-1") // want `^issueroute: a write of an issue's route: "update issues set route = route where key = \$1 returning route"\. Only the PATCH of an issue writes it, through its one set\("route", \.\.\.\) call\. Append an event of the issue in the same transaction`
+	query(`update issues set route = route where key = $1 returning route`, "A-1") // want `^issueroute: a write of an issue's route: "update issues set route = route where key = \$1 returning route"\. Only the PATCH of an issue writes it on a running server, through its one set\("route", \.\.\.\) call\. Append an event of the issue in the same transaction`
 }
 
 // move is the planted Go writer: an update over several lines, in any case,

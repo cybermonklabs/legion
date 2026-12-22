@@ -1,7 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -9,11 +7,9 @@ import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./clai
 import { createLegionDaemonClient } from "./daemon-client";
 import {
   bootLegionClaim,
-  CLAIM_RECORD_FILE,
   type ClaimStep,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
-  claimStepRecord,
   type LegionClaimHost,
   roleClaimWords,
 } from "./legion-claim-core";
@@ -28,7 +24,8 @@ afterEach(() => {
 /** A contract the test's client states on every request. */
 const CONTRACT = 60;
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
+/** A fixture one of the daemon's golden tests wrote: a response (`packages/daemon/internal/api`),
+ * or its copy of the claim-first-turn bound (`packages/daemon/internal/config`). */
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")
@@ -740,38 +737,6 @@ test("a boot that gets no first turn claims at the bound", async () => {
   }
 });
 
-// The record a test in another process is to read (`claimStepRecord`): one JSON line a step, in
-// the file `LEGION_CLAIM_RECORD_FILE` names, and no record at all where it names none. No host
-// builds it from its environment at this head: this row stands in for the pi-legion reader that
-// comes later, and builds the record from a literal environment.
-test("the claim record file holds the bound armed and the first turn that took the name", async () => {
-  expect(claimStepRecord({})).toBeUndefined();
-  expect(claimStepRecord({ [CLAIM_RECORD_FILE]: "" })).toBeUndefined();
-
-  const dir = await mkdtemp(path.join(tmpdir(), "legion-claim-record-"));
-  const file = path.join(dir, "claim-steps.jsonl");
-  // The steps are stamped on `Date.now()`, held here so each is read exactly.
-  jest.useFakeTimers();
-  try {
-    const start = Date.now();
-    const { host, firstTurn } = claimHost({
-      overrides: { recordClaimStep: claimStepRecord({ [CLAIM_RECORD_FILE]: file }) },
-    });
-    const booted = await bootLegionClaim(host);
-    firstTurn()?.();
-    await booted.claimed;
-
-    const lines = (await readFile(file, "utf8")).split("\n").filter(Boolean);
-    expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
-      { armed: start, boundMs: 600_000 },
-      { claimedBy: "first-turn", at: start },
-    ]);
-  } finally {
-    jest.useRealTimers();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("a first turn that started before the boot registered its signal is not lost, and the name is taken once ready has answered", async () => {
   // The host's first turn is already running when the boot registers its signal, so the host
   // reports it inside that very call rather than keeping one nobody will fire again. The claim
@@ -911,4 +876,15 @@ test("the bound is 30 seconds, moved by one variable, which honours 0 and warns 
       `legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using ${DEFAULT_CLAIM_FIRST_TURN_BOUND_MS}`,
     ]);
   }
+});
+
+// The daemon holds a copy of this bound (`packages/daemon/internal/config/claimbound.go`,
+// ClaimFirstTurnBound): it holds a delivery for a claim the project release stopped until the
+// claim has stood ready for that bound and a margin, by when its session holds its role.
+// `go test -run ClaimFirstTurnBound ./internal/config/ -update` writes this fixture from that
+// copy; this is where the two are held together, so neither can move alone.
+test("the daemon's fixture carries the same bound", () => {
+  expect(daemonFixture("claim-first-turn-bound.json")).toEqual({
+    claimFirstTurnBoundMs: DEFAULT_CLAIM_FIRST_TURN_BOUND_MS,
+  });
 });

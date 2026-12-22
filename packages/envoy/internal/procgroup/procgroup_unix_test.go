@@ -19,8 +19,9 @@ import (
 // own exit status; any other answer is returned as it came. signalGroup is replaced, so no signal
 // reaches any process: a real kill of a reaped child's pid could reach another process given that
 // pid since. The CLI's gcloud tests drive the real kill.
+//
+//nolint:paralleltest // it sets a package variable the package's other tests read (signalGroup).
 func TestCancelOfAGroupGoneAlreadyAnswersProcessDone(t *testing.T) {
-	// Not parallel: it sets a package variable the package's other tests read (signalGroup).
 	restore := signalGroup
 	t.Cleanup(func() { signalGroup = restore })
 	for _, row := range []struct{ answer, want error }{

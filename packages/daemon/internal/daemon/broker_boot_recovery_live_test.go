@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The fixture's sizes and rates (K9's fixture and timeline).
@@ -206,8 +207,8 @@ type bootRun struct {
 	diagnosticRootsStopped   bool
 }
 
+//nolint:paralleltest // its 32-minute timeline measures nginx sidecars a CPU quota holds, which any test beside it would load.
 func TestBrokerBootRecoveryLive(t *testing.T) {
-	// Not parallel: its 32-minute timeline measures nginx sidecars a CPU quota holds, which any test beside it would load.
 	if os.Getenv("BROKER_BOOT_RECOVERY_RUN") != "1" {
 		t.Skip("scripts/e2e/broker-boot-recovery.sh runs this proof")
 	}
@@ -274,7 +275,7 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	}
 	r.diagnostics.setPhase("cleanup")
 	r.endRoles()
-	r.roleRuns.Wait()
+	testwait.Returns(t, "every role's run to return after the roles' end", r.roleRuns.Wait)
 }
 
 // condition prints one machine-readable condition line, which the script reads: its name, PASS
@@ -792,8 +793,8 @@ func (r *bootRun) timeline() {
 	}
 	r.at(2 * time.Minute)
 	endA()
-	pendingA.Wait()
-	outagesA.Wait()
+	testwait.Returns(r.t, "registrar A's wave of Keep calls to return after A's end", pendingA.Wait)
+	testwait.Returns(r.t, "registrar A's outage wave to return after A's end", outagesA.Wait)
 	r.endProcess("A")
 	if upgrade {
 		// B is the first boot after the migration: no claim records a taken registration.
@@ -831,14 +832,14 @@ func (r *bootRun) timeline() {
 	}
 	r.at(14 * time.Minute)
 	r.at(32 * time.Minute)
-	pendingB.Wait()
-	r.keepRuns.Wait()
+	testwait.Returns(r.t, "registrar B's wave of Keep calls to return", pendingB.Wait)
+	testwait.Returns(r.t, "every Keep call, swaps and fresh roles included, to return", r.keepRuns.Wait)
 	end := time.Now()
 	r.cpu.stop()
 	r.diagnostics.setPhase("load-stop")
 	r.stopLoad()
 	r.endRoles()
-	r.roleRuns.Wait()
+	testwait.Returns(r.t, "every role's run to return after the roles' end", r.roleRuns.Wait)
 	r.diagnostics.setPhase("evaluation")
 	r.complete = true
 	r.condition("timeline-complete", len(r.late) == 0,
@@ -906,10 +907,12 @@ func (r *bootRun) startLoad() {
 }
 
 func (r *bootRun) stopLoad() {
-	if r.stopLoadNow != nil {
-		r.stopLoadNow()
-		r.load.Wait()
+	// stopLoadNow is taken before the wait, so the deferred call after a wait that failed does not
+	// wait a second span.
+	if stop := r.stopLoadNow; stop != nil {
 		r.stopLoadNow = nil
+		stop()
+		testwait.Returns(r.t, "the two load loops and their calls in flight to end", r.load.Wait)
 	}
 }
 

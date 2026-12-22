@@ -90,14 +90,8 @@ On a file it would serve it prints every field of each kind and each profile the
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
 source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
-rows, its GitHub accounts, repositories, permissions, value and operations selector, its Google scopes, and a `dpop`
+rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
-`github.operations` accepts only `webhook-deliveries`, only with `github.value: app` on a `github-app` source.
-It replaces default `GET`/`HEAD` under `/app` with only the exact delivery list and bodyless redelivery pair.
-The list accepts only `per_page`, `cursor` and `status` query keys.
-The redelivery POST accepts only an ASCII decimal id, with no query or body.
-An omitted or empty selector preserves the default scope.
-The report names selector changes under `--against`, and the profile fingerprint binds approvals and grants to that selection.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
 each (`namespace "<name>": added` or `removed`), after the kinds and the profiles; and a file that
 declares namespaces gets, after the line that says it is valid, one line naming them all on every
@@ -270,9 +264,10 @@ operation captured, and holds the lock through its writes; a grant end the polic
 under it or not at all.
 The sweep's denial on a broker with `BROKER_SIGNIN=off` is such a decision too, recording its
 revision on each request it denies.
-A process that finds the head moved loads once and runs the operation again; one still behind, or
-whose generation or configuration cannot reach the head, answers `503 POLICY_STALE` and commits
-nothing.
+A process that finds the head moved runs the operation again: with no load where the operation is
+neither an approval nor a release and the process already serves the head's revision, and otherwise
+after it loads once; one still behind after that load, or whose generation or configuration cannot
+reach the head, answers `503 POLICY_STALE` and commits nothing.
 The sweep's denial takes no load: a process behind the head, or one that cannot reach it, denies
 nothing in that sweep and logs `broker sweeper: denied no pending request, since this pod is behind
 the committed policy head; they are left to the pods at the head` at INFO.
@@ -426,6 +421,31 @@ local stack mints at stand-ins:
 identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token exchange; a production
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
+
+## User data grants
+
+A `userdata` secret gives a session a Google access token for the prefix `users/<email>/` of one
+Cloud Storage bucket, where `<email>` is the address of the person the session acts for, in lower
+case. Its stored value is a JSON object: `service_account`, the Google service account the broker
+mints as, `bucket`, a bucket name with no dot, and `domain`, the domain of the people it serves.
+`BROKER_SERVICE_ACCOUNT_SECRETS` binds each such secret to one account, as it binds a
+`google-service-account` secret. A release mints the bound account's access token at IAM's
+`generateAccessToken`, at the `cloud-platform` scope, and trades it at
+`POST https://sts.googleapis.com/v1/token` (the token-exchange grant, an access token in and out)
+for a token whose Credential Access Boundary makes `roles/storage.objectUser` available on the
+bucket under one condition: the object's name starts with the person's prefix, or a list names
+that prefix. The release hands over that token alone. Its expiry is the exchange's `expires_in`,
+counted from before the exchange, or an hour when the answer names none, and never later than
+the account's own token or an hour after the exchange began.
+
+A release for a session that acts for no person (a service's pod, a machine's own session) is
+refused `class=refused` before any call, and so is one for a person whose address is not of the
+value's domain, or whose part before the `@` holds anything but lowercase letters, digits, `.`,
+`_` and `-`: such an address could leave the condition's string or name another prefix. The secret
+names its `requesters`, people and groups alone (the broker refuses it otherwise as
+`requesters-not-owner`), at either tier, with no `max-grant` required and no `scopes`. It is
+behind no kind of its own; a deployment that wants it behind the airlock names a kind whose ways
+hold `mint`.
 
 ## Test
 

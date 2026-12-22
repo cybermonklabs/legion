@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -161,13 +162,13 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 		{Repository: ghrepo.MustParse("sjawhar/legion"), File: "release.yaml", Events: []string{"push"}},
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
 	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects,
-		[]string{"notifications.github.sjawhar.legion.>", nightly}; !slices.Equal(got, want) {
+		append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}), nightly); !slices.Equal(got, want) {
 		t.Fatalf("GitHub consumer filters = %v, want %v: the heard repository's, and the one watched subject of a repository it hears nothing else of", got, want)
 	}
 	stop := runConsumers(t, consumers, writeHandler("github", nil))
@@ -328,7 +329,7 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 		{Repository: ghrepo.MustParse("acme/x.y"), File: "a.yml", Events: []string{"schedule"}},
 		{Repository: ghrepo.MustParse("acme/x_y"), File: "a.yml", Events: []string{"schedule"}},
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -342,12 +343,12 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 		heard []ghrepo.Repository
 		want  []string
 	}{
-		{"the boot's repository", nil, []string{"notifications.github.sjawhar.legion.>", schedule, dispatched, dotted}},
+		{"the boot's repository", nil, append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}), schedule, dispatched, dotted)},
 		{"no repository", []ghrepo.Repository{}, []string{schedule, dispatched, dotted}},
 		{"the watched workflow's repository", []ghrepo.Repository{ghrepo.MustParse("acme/gadgets")},
-			[]string{"notifications.github.acme.gadgets.>", dotted}},
+			append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("acme/gadgets")}), dotted)},
 		{"the dotted repository", []ghrepo.Repository{ghrepo.MustParse("acme/x.y")},
-			[]string{"notifications.github.acme.x_y.>", schedule, dispatched}},
+			append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("acme/x.y")}), schedule, dispatched)},
 	} {
 		if row.heard != nil {
 			if err := consumers.SetRepositories(context.Background(), row.heard); err != nil {

@@ -82,7 +82,7 @@
 #                                  contract, and a report with its look id is taken, one with a stale
 #                                  id refused 409. Parts 9 and 10 run on a root whose look id the way
 #                                  back kept ("Rolling back the release whose look report gives its
-#                                  look id" in docs/kubernetes.md): with the root out of the workflow
+#                                  look id" in docs/rollbacks/20261127171352_production_check_look_id.md): with the root out of the workflow
 #                                  and its tester holding this change's task of the look in a
 #                                  delivery that holds no look id, the boot gives the look a new id
 #                                  and a new task, and a report with the kept id is refused 409 and
