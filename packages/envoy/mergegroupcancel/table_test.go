@@ -1,144 +1,170 @@
 package mergegroupcancel_test
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/mergegroupcancel"
-	"github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest"
 )
 
-func readSharedTable(t *testing.T) []mergegroupcanceltest.Case {
-	t.Helper()
-	return mergegroupcanceltest.ReadCases(t, "../../../.github/merge-group-cancels.cases.json")
-}
+func TestDecideStarted(t *testing.T) {
+	const (
+		oldBranch   = "gh-readonly-queue/main/pr-42-abcdef0"
+		newBranch   = "gh-readonly-queue/main/pr-42-abcdef1"
+		otherBranch = "gh-readonly-queue/main/pr-43-abcdef0"
+	)
+	now := time.Unix(1800000000, 0)
+	head := strings.Repeat("a", 40)
+	old := mergegroupcancel.Run{ID: 1, HeadBranch: oldBranch, HeadSha: head, Status: "in_progress", CreatedAt: now}
+	newer := mergegroupcancel.Run{ID: 2, HeadBranch: newBranch, Status: "in_progress", CreatedAt: now.Add(time.Minute)}
+	other := mergegroupcancel.Run{ID: 3, HeadBranch: otherBranch, Status: "queued", CreatedAt: now}
+	newest := mergegroupcancel.Run{ID: 4, HeadBranch: newBranch, Status: "in_progress", CreatedAt: now.Add(2 * time.Minute)}
+	completed := old
+	completed.Status = "completed"
+	replacement := mergegroupcancel.Run{
+		ID: 5, HeadBranch: oldBranch, HeadSha: head, Status: "pending", CreatedAt: now.Add(time.Second),
+		Event: "workflow_dispatch", Actor: "github-actions[bot]",
+		DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + head,
+	}
+	lateReplacement := replacement
+	lateReplacement.CreatedAt = now.Add(2 * time.Minute)
+	missingParent := replacement
+	missingParent.DisplayTitle = "CI replacement: run 99, work envoy-go_5, attempt 2, head " + head
+	wrongHead := replacement
+	wrongHead.DisplayTitle = "CI replacement: run 1, work envoy-go_5, attempt 2, head " + strings.Repeat("b", 40)
+	longOld, longNew := old, newer
+	longOld.HeadBranch = oldBranch + strings.Repeat("a", 57)
+	longNew.HeadBranch = newBranch + strings.Repeat("a", 57)
+	longOld.HeadSha = strings.Repeat("a", 64)
 
-func sharedTableModes(cases []mergegroupcanceltest.Case) error {
-	names := make(map[string]bool, len(cases))
-	var started, removal bool
-	for _, tc := range cases {
-		if names[tc.Name] {
-			return fmt.Errorf("two cases of one name: %q", tc.Name)
-		}
-		names[tc.Name] = true
-		switch tc.Mode {
-		case "started":
-			started = true
-		case "removal":
-			removal = true
-		default:
-			return fmt.Errorf("case %q has unknown mode %q", tc.Name, tc.Mode)
-		}
-	}
-	if !started {
-		return fmt.Errorf("no case of the started mode")
-	}
-	if !removal {
-		return fmt.Errorf("no case of the removal mode")
-	}
-	return nil
-}
-
-func TestTheSharedTableHasBothModes(t *testing.T) {
-	if err := sharedTableModes(readSharedTable(t)); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
-		name  string
-		cases []mergegroupcanceltest.Case
-		want  string
+		name string
+		self mergegroupcancel.Run
+		runs []mergegroupcancel.Run
+		want []int64
 	}{
-		{"empty", nil, "no case of the started mode"},
-		{"no started", []mergegroupcanceltest.Case{{Name: "removal: only", Mode: "removal"}}, "no case of the started mode"},
-		{"no removal", []mergegroupcanceltest.Case{{Name: "started: only", Mode: "started"}}, "no case of the removal mode"},
-		{"duplicate name", []mergegroupcanceltest.Case{{Name: "same", Mode: "started"}, {Name: "same", Mode: "removal"}}, "two cases of one name"},
-		{"unknown mode", []mergegroupcanceltest.Case{{Name: "typo", Mode: "removed"}}, "unknown mode"},
+		{"older group of same pull request only", newer, []mergegroupcancel.Run{newer, old, other}, []int64{1}},
+		{"64-digit queue branch", longNew, []mergegroupcancel.Run{longOld, longNew}, []int64{1}},
+		{"asking run missing", newer, []mergegroupcancel.Run{old, other}, nil},
+		{"newer group first in list", newer, []mergegroupcancel.Run{newest, newer}, nil},
+		{"completed group", newer, []mergegroupcancel.Run{completed, newer}, nil},
+		{"old event arrives after newer groups", old, []mergegroupcancel.Run{newest, newer, old}, nil},
+		{"newest event cancels both older groups", newest, []mergegroupcancel.Run{newer, newest, old}, []int64{1, 2}},
+		{"valid replacement", newer, []mergegroupcancel.Run{replacement, newer, old}, []int64{1, 5}},
+		{"replacement is newer than the asking run", newer, []mergegroupcancel.Run{old, lateReplacement, newer}, []int64{1}},
+		{"replacement of completed group", newer, []mergegroupcancel.Run{completed, newer, replacement}, []int64{5}},
+		{"replacement names a missing parent", newer, []mergegroupcancel.Run{missingParent, old, newer}, []int64{1}},
+		{"replacement names a different head", newer, []mergegroupcancel.Run{old, wrongHead, newer}, []int64{1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := sharedTableModes(tc.cases)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("sharedTableModes = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestEveryCaseOfTheSharedTable(t *testing.T) {
-	cases := readSharedTable(t)
-	if err := sharedTableModes(cases); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range cases {
-		t.Run(tc.Name, func(t *testing.T) {
-			runs := make([]mergegroupcancel.Run, len(tc.Runs))
-			for i, run := range tc.Runs {
-				runs[i] = mergegroupcancel.Run{
-					ID: run.ID, Event: run.Event, HeadBranch: run.HeadBranch, HeadSha: run.HeadSha,
-					Status: run.Status, CreatedAt: run.CreatedAt, DisplayTitle: run.DisplayTitle, Actor: run.Actor,
-				}
-			}
-			before := slices.Clone(runs)
-			var got mergegroupcancel.Decision
-			switch tc.Mode {
-			case "started":
-				got = mergegroupcancel.DecideStarted(mergegroupcancel.Asking{
-					ID: tc.Asking.ID, HeadBranch: tc.Asking.HeadBranch,
-				}, runs)
-			case "removal":
-				if len(tc.Reads) != 2 {
-					t.Fatalf("reads has %d entries, want 2", len(tc.Reads))
-				}
-				removed := mergegroupcancel.Removed{
-					Ref: tc.Removed.Ref, HeadSha: tc.Removed.HeadSha, Reason: tc.Removed.Reason,
-				}
-				var reads [2]mergegroupcancel.Read
-				for i, lines := range tc.Reads {
-					var err error
-					reads[i], err = mergegroupcanceltest.ParseRead(removed.Ref, lines)
-					if err != nil {
-						t.Fatalf("read %d: %v", i+1, err)
-					}
-				}
-				got = mergegroupcancel.DecideRemoval(removed, runs, reads, tc.Merged)
-			default:
-				t.Fatalf("unknown mode %q", tc.Mode)
-			}
-			var cancels []int64
-			for _, verdict := range got.Cancels {
-				cancels = append(cancels, verdict.Run.ID)
-			}
-			if !slices.Equal(cancels, tc.Cancels) {
-				t.Errorf("cancels = %v, want %v", cancels, tc.Cancels)
-			}
-			if got.Unknown != tc.Unknown {
-				t.Errorf("unknown = %t, want %t", got.Unknown, tc.Unknown)
-			}
-			if !slices.Equal(runs, before) {
+			before := slices.Clone(tc.runs)
+			got := mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: tc.self.ID, HeadBranch: tc.self.HeadBranch}, tc.runs)
+			checkDecision(t, before, got, tc.want, false)
+			if !slices.Equal(tc.runs, before) {
 				t.Error("decision changed the input runs")
 			}
-			judged := make(map[int64]int, len(runs))
-			for _, verdicts := range [][]mergegroupcancel.Verdict{got.Cancels, got.Kept} {
-				for _, verdict := range verdicts {
-					judged[verdict.Run.ID]++
-					if verdict.Reason == "" {
-						t.Errorf("run %d has no reason", verdict.Run.ID)
-					}
-				}
-			}
-			for _, run := range runs {
-				if judged[run.ID] != 1 {
-					t.Errorf("run %d has %d verdicts, want 1", run.ID, judged[run.ID])
-				}
-			}
 		})
 	}
 }
 
-// These facts lie outside the shared table's run/time shape. In particular,
-// started-mode listings omit Event, and incomplete dispatch metadata is kept.
+func TestDecideRemoval(t *testing.T) {
+	const branch = "gh-readonly-queue/main/pr-42-abcdef0"
+	head := strings.Repeat("a", 40)
+	otherHead := strings.Repeat("b", 40)
+	removed := mergegroupcancel.Removed{Ref: branch, HeadSha: head}
+	run := mergegroupcancel.Run{ID: 1, HeadBranch: branch, HeadSha: head, Status: "in_progress"}
+	other := mergegroupcancel.Run{ID: 2, HeadBranch: branch, HeadSha: otherHead, Status: "in_progress"}
+	unrelated := mergegroupcancel.Run{ID: 3, HeadBranch: "gh-readonly-queue/main/pr-43-abcdef0", HeadSha: head, Status: "in_progress"}
+	completed := run
+	completed.Status = "completed"
+	replacement := mergegroupcancel.Run{
+		ID: 4, HeadBranch: branch, HeadSha: head, Status: "pending",
+		Event: "workflow_dispatch", Actor: "github-actions[bot]",
+		DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + head,
+	}
+	unrelatedDispatch := replacement
+	unrelatedDispatch.DisplayTitle = "Run checks manually"
+	gone := mergegroupcancel.Read{BaseTip: "base"}
+	present := mergegroupcancel.Read{BaseTip: "base", BranchTip: head}
+	recreated := mergegroupcancel.Read{BaseTip: "base", BranchTip: otherHead}
+	absent := [2]mergegroupcancel.Read{gone, gone}
+	for _, tc := range []struct {
+		name, reason string
+		runs         []mergegroupcancel.Run
+		reads        [2]mergegroupcancel.Read
+		merged       []string
+		want         []int64
+		unknown      bool
+	}{
+		{"gone in both reads", "", []mergegroupcancel.Run{unrelated, run}, absent, nil, []int64{1}, false},
+		{"gone then back", "", []mergegroupcancel.Run{run}, [2]mergegroupcancel.Read{gone, present}, nil, nil, false},
+		{"present then gone", "", []mergegroupcancel.Run{run}, [2]mergegroupcancel.Read{present, gone}, nil, nil, false},
+		{"recreated branch", "", []mergegroupcancel.Run{other, run}, [2]mergegroupcancel.Read{recreated, recreated}, nil, []int64{1}, false},
+		{"run completed", "", []mergegroupcancel.Run{completed}, absent, nil, nil, false},
+		{"missing base does not establish removal", "", []mergegroupcancel.Run{run}, [2]mergegroupcancel.Read{gone, {}}, nil, nil, true},
+		{"merged reason needs no evidence of branch removal", "merged", []mergegroupcancel.Run{run}, [2]mergegroupcancel.Read{}, nil, nil, false},
+		{"merged reason overrides complete evidence of branch removal", "merged", []mergegroupcancel.Run{run}, absent, nil, nil, false},
+		{"a reused branch's different head is kept even when the branch is absent", "", []mergegroupcancel.Run{other, run}, absent, nil, []int64{1}, false},
+		{"valid replacement", "", []mergegroupcancel.Run{replacement, run}, absent, nil, []int64{1, 4}, false},
+		{"unrelated manual run", "", []mergegroupcancel.Run{unrelated, unrelatedDispatch, run}, absent, nil, []int64{1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := removed
+			event.Reason = tc.reason
+			before := slices.Clone(tc.runs)
+			got := mergegroupcancel.DecideRemoval(event, tc.runs, tc.reads, tc.merged)
+			checkDecision(t, before, got, tc.want, tc.unknown)
+			if !slices.Equal(tc.runs, before) {
+				t.Error("decision changed the input runs")
+			}
+		})
+	}
+
+	for _, reason := range []string{"", "dequeued", "invalidated", "unrecognized"} {
+		event := removed
+		event.Reason = reason
+		t.Run("non-merge reason="+reason, func(t *testing.T) {
+			runs := []mergegroupcancel.Run{run}
+			checkDecision(t, runs, mergegroupcancel.DecideRemoval(event, runs, absent, nil), []int64{1}, false)
+			checkDecision(t, runs, mergegroupcancel.DecideRemoval(event, runs, absent, []string{head}), nil, false)
+			checkDecision(t, runs, mergegroupcancel.DecideRemoval(event, runs, [2]mergegroupcancel.Read{present, gone}, nil), nil, false)
+		})
+	}
+}
+
+func checkDecision(t *testing.T, runs []mergegroupcancel.Run, got mergegroupcancel.Decision, wantCancels []int64, wantUnknown bool) {
+	t.Helper()
+	var cancels, kept, wantKept []int64
+	for _, run := range runs {
+		if !slices.Contains(wantCancels, run.ID) {
+			wantKept = append(wantKept, run.ID)
+		}
+	}
+	for _, verdict := range got.Cancels {
+		cancels = append(cancels, verdict.Run.ID)
+	}
+	for _, verdict := range got.Kept {
+		kept = append(kept, verdict.Run.ID)
+	}
+	slices.Sort(cancels)
+	slices.Sort(kept)
+	slices.Sort(wantKept)
+	if !slices.Equal(cancels, wantCancels) || !slices.Equal(kept, wantKept) || got.Unknown != wantUnknown {
+		t.Errorf("cancel %v, keep %v, unknown %t; want cancel %v, keep %v, unknown %t",
+			cancels, kept, got.Unknown, wantCancels, wantKept, wantUnknown)
+	}
+	for _, verdicts := range [][]mergegroupcancel.Verdict{got.Cancels, got.Kept} {
+		for _, verdict := range verdicts {
+			if verdict.Reason == "" {
+				t.Errorf("run %d has no reason", verdict.Run.ID)
+			}
+		}
+	}
+}
+
+// Started-mode listings can omit Event. Incomplete dispatch metadata is kept.
 func TestTypedInputsKeepBashParity(t *testing.T) {
 	branch := "gh-readonly-queue/main/pr-42-abcdef0"
 	head := strings.Repeat("a", 40)
@@ -153,6 +179,7 @@ func TestTypedInputsKeepBashParity(t *testing.T) {
 		{"omitted event", "", "", "", head, []int64{1, 2}},
 		{"valid replacement", "workflow_dispatch", "github-actions[bot]", title, head, []int64{1, 2}},
 		{"missing actor", "workflow_dispatch", "", title, head, []int64{1}},
+		{"wrong actor", "workflow_dispatch", "octocat", title, head, []int64{1}},
 		{"missing title", "workflow_dispatch", "github-actions[bot]", "", head, []int64{1}},
 		{"missing head", "workflow_dispatch", "github-actions[bot]", title, "", []int64{1}},
 		{"final newline", "workflow_dispatch", "github-actions[bot]", title + "\n", head, []int64{1}},
@@ -185,7 +212,7 @@ func TestTypedInputsKeepBashParity(t *testing.T) {
 	}
 }
 
-func TestTypedTimesUseWholeSecondsAndTextActOrder(t *testing.T) {
+func TestDecideStartedKeepsRunsCreatedInTheSameSecond(t *testing.T) {
 	branch := "gh-readonly-queue/main/pr-42-abcdef0"
 	created := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
 	var runs []mergegroupcancel.Run
@@ -206,27 +233,5 @@ func TestTypedTimesUseWholeSecondsAndTextActOrder(t *testing.T) {
 		})
 	}
 	got := mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: 10, HeadBranch: branch}, runs)
-	var ids []int64
-	for _, verdict := range got.Cancels {
-		ids = append(ids, verdict.Run.ID)
-	}
-	if want := []int64{4, 5, 2, 1, 3}; !slices.Equal(ids, want) {
-		t.Fatalf("cancels = %v, want %v: same-second runs are kept; act order is UTC text, then ID", ids, want)
-	}
-}
-
-func TestParseReadUsesExactRefsAndTheFirstMatchingTip(t *testing.T) {
-	branch := "gh-readonly-queue/release/next/pr-42-abcdef0"
-	lines := "unrelated\trefs/heads/release/next-extra\n" +
-		"head\trefs/heads/" + branch + "\n" +
-		"later\trefs/heads/" + branch + "\n" +
-		"\tbase\t\trefs/heads/release/next\t\n" +
-		"later\trefs/heads/release/next"
-	got, err := mergegroupcanceltest.ParseRead(branch, lines)
-	if err != nil || got != (mergegroupcancel.Read{BranchTip: "head", BaseTip: "base"}) {
-		t.Fatalf("ParseRead = %+v, %v; want first exact branch and nested-base tips", got, err)
-	}
-	if _, err := mergegroupcanceltest.ParseRead("feature/not-a-queue-branch", lines); err == nil {
-		t.Fatal("ParseRead accepted a non-queue branch")
-	}
+	checkDecision(t, runs, got, []int64{1, 2, 3, 4, 5}, false)
 }

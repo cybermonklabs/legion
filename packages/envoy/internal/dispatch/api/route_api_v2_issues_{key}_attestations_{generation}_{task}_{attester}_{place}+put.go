@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Auth: authAny,
+		Sight: sightPath,
 		Description: "Write one attestation of the issue {actor, step, entry, attempt, source_head, read_head, verdict, " +
 			"report?}, one declaration that /api/v1 and /api/v2 serve and answer alike: the verdict the step at {place} " +
 			"(from 1) of task {attester} gave in the plan's generation {generation} (from 1) on the work of task {task}. " +
