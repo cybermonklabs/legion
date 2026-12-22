@@ -228,7 +228,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	}
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
-		record.SuperviseRequest{Op: "suspend", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
+		record.SuperviseRequest{Op: "end_session", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
 		record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},
 		record.IssueRelease{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},

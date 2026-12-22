@@ -123,9 +123,10 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
-// globally serialized transaction. A retry reads its issue's current tree under the serializer
-// that orders workflow moves. An operator-held lifetime only keeps claims bound to its epoch.
-// The project controller belongs to no tree: its claim is written at epoch zero.
+// globally serialized transaction. A retry — a failed claim, or a queued one whose session ended —
+// reads its issue's current tree under the serializer that orders workflow moves. An operator-held
+// lifetime only keeps claims bound to its epoch. The project controller belongs to no tree: its
+// claim is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
 	if !controller {
@@ -139,7 +140,8 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		if supervise.RunsNothingState(c.State) {
+		// A new or never-launched claim keeps the tree it was given (supervise.Claim.Launched).
+		if c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched()) {
 			var tree string
 			err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
 			switch {

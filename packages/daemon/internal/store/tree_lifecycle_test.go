@@ -291,6 +291,53 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	}
 }
 
+// Only a retry moves a claim to its issue's current tree: a failed claim, or a queued one that has
+// launched before, whose session ended. A new claim admitted with a tree other than its issue's
+// keeps the tree it was given, as the operator's spawn admits one, and so does a second admission
+// of the same row before its launch, as the spawn's revive makes.
+func TestAdmissionMovesOnlyARetryToItsIssuesCurrentTree(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	for _, tree := range []string{rootIssue, childIssue} {
+		if _, err := store.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open lifecycle of %s: %v", tree, err)
+		}
+	}
+	putRunIssue(t, store, record.Issue{Key: childIssue, Tree: childIssue, Project: "LEGION", Title: "child", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+	stored := func(token claim.Token) string {
+		t.Helper()
+		c, held, err := store.ReadClaim(ctx, token)
+		if err != nil || !held {
+			t.Fatalf("read claim %s = held %t, err %v", token, held, err)
+		}
+		return c.Tree
+	}
+	c := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+	fresh, err := store.AdmitClaim(ctx, c)
+	if err != nil || fresh.Tree != rootIssue || stored(c.Token) != rootIssue {
+		t.Fatalf("a new claim admitted in %s = %+v, err %v; want it kept in the tree it was given", rootIssue, fresh, err)
+	}
+	revived, err := store.AdmitClaim(ctx, fresh)
+	if err != nil || revived.Tree != rootIssue || stored(c.Token) != rootIssue {
+		t.Fatalf("the same never-launched claim admitted again = %+v, err %v; want it kept in %s", revived, err, rootIssue)
+	}
+	retry := revived
+	retry.Generation = 1
+	moved, err := store.AdmitClaim(ctx, retry)
+	if err != nil || moved.Tree != childIssue || moved.TreeEpoch != 1 || stored(c.Token) != childIssue {
+		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s at epoch 1", moved, err, childIssue)
+	}
+	failed := supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleTester, State: supervise.StateFailed}
+	retried, err := store.AdmitClaim(ctx, failed)
+	if err != nil || retried.Tree != childIssue || stored(failed.Token) != childIssue {
+		t.Fatalf("a failed claim re-admitted after its issue moved = %+v, err %v; want it in %s", retried, err, childIssue)
+	}
+}
+
 // A fact that binds work holds the serializer before it needs the lifecycle row.
 // If cleanup took those locks in the opposite order, PostgreSQL could abort one transaction.
 func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {

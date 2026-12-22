@@ -80,6 +80,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -849,10 +850,14 @@ func (r *rhrRun) count(statement string, args ...any) int {
 	return n
 }
 
+// rhrRefusedPublication is the error the store raises on a role_holders_publish insert while
+// refuseRolePublications holds.
+const rhrRefusedPublication = "acceptance: the store refuses this role_holders_publish row"
+
 // refuseRolePublications makes the daemon's own store refuse every role_holders_publish row.
 func (r *rhrRun) refuseRolePublications() {
 	r.exec(`create or replace function acc_refuse_role_holders() returns trigger language plpgsql as $$
-		begin raise exception 'acceptance: the store refuses this role_holders_publish row'; end $$`)
+		begin raise exception '` + rhrRefusedPublication + `'; end $$`)
 	r.exec(`create trigger acc_refuse_role_holders before insert on outbox for each row
 		when (new.kind = 'role_holders_publish') execute function acc_refuse_role_holders()`)
 	r.note("the daemon's store now refuses every role_holders_publish insert (trigger acc_refuse_role_holders)")
@@ -1062,20 +1067,38 @@ func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duratio
 // window in which a publication of a set without the session would have landed.
 func (r *rhrRun) kept(issue, session string, dwell time.Duration, after string) {
 	r.t.Helper()
-	deadline := time.Now().Add(dwell)
-	for {
-		status, got, body := r.holders(issue)
-		if status != http.StatusOK || !rhrNames(got, session) {
-			r.check(false, "%s: %s, Dispatch lists %v (%d %s), want the kept session %s still listed: a queued claim holds its role",
-				issue, after, got, status, body, session)
-			return
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
+	var status int
+	var got []rhrPair
+	var body string
+	dropped := testwait.Holds(dwell, 250*time.Millisecond, func() bool {
+		status, got, body = r.holders(issue)
+		return status != http.StatusOK || !rhrNames(got, session)
+	})
+	if dropped {
+		r.check(false, "%s: %s, Dispatch lists %v (%d %s), want the kept session %s still listed: a queued claim holds its role",
+			issue, after, got, status, body, session)
+		return
 	}
 	r.note("%s: %s, Dispatch named the kept session %s at every read for %s", issue, after, session, dwell)
+}
+
+// refusedDone waits up to within for the daemon's intake to log, from the record mark on, an
+// attempt to apply d that failed on the store's refusal (refuseRolePublications). Until that
+// attempt the done is unapplied because the intake has not tried it, so a read of the store
+// before it proves nothing of the refusal.
+func (r *rhrRun) refusedDone(d rhrDone, mark int, within time.Duration) {
+	r.t.Helper()
+	var refused *loggedRecord
+	seen := testwait.Holds(within, 100*time.Millisecond, func() bool {
+		refused = r.daemon.firstAfter(mark, func(l loggedRecord) bool {
+			return l.Attrs["event_id"] == d.id && strings.Contains(fmt.Sprint(l.Attrs["error"]), rhrRefusedPublication)
+		})
+		return refused != nil
+	})
+	r.check(seen, "%s: within %s of its delivery no attempt to apply the done %s failed on the store's refusal", d.issue, within, d.id)
+	if seen {
+		r.note("%s: the intake's attempt to apply %s failed on the refusal: %s (error %v)", d.issue, d.id, refused.Message, refused.Attrs["error"])
+	}
 }
 
 // rhrDone is a person's done of an issue as Dispatch stores it: the event Dispatch appended for
@@ -1677,8 +1700,9 @@ func (r *rhrRun) refusedQueue(issue string) {
 	d := r.personDone(issue, c.Session)
 	before := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue)
 	r.refuseRolePublications()
+	mark := r.daemon.count()
 	r.deliver(d)
-	time.Sleep(5 * time.Second)
+	r.refusedDone(d, mark, 60*time.Second)
 	applied, over := r.applied(d), r.over(c.Token)
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue)
 	var status string
@@ -1686,7 +1710,7 @@ func (r *rhrRun) refusedQueue(issue string) {
 		r.t.Fatalf("read the stored status of %s: %v", issue, err)
 	}
 	listed := r.listed(issue)
-	r.note("5 s after the done was delivered with the store refusing the outbox insert: applied %t; the store holds the issue %s and the claim over %t; role_holders_publish rows of the issue %d (before %d); Dispatch lists %v",
+	r.note("once the store refused the done's outbox insert: applied %t; the store holds the issue %s and the claim over %t; role_holders_publish rows of the issue %d (before %d); Dispatch lists %v",
 		applied, status, over, rows, before, listed)
 	for line := range strings.Lines(r.daemonLog()) {
 		if strings.Contains(line, d.id) && strings.Contains(line, "level=WARN") {
@@ -1887,10 +1911,11 @@ func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	r.stopKept(issue, c)
 	d := r.personDone(issue, c.Session)
 	r.refuseRolePublications()
+	mark := r.daemon.count()
 	r.deliver(d)
-	time.Sleep(3 * time.Second)
+	r.refusedDone(d, mark, 60*time.Second)
 	applied, over := r.applied(d), r.over(c.Token)
-	r.note("3 s after the done was delivered with the store refusing the outbox insert: applied %t; the claim over %t; Dispatch lists %v", applied, over, r.listed(issue))
+	r.note("once the store refused the done's outbox insert: applied %t; the claim over %t; Dispatch lists %v", applied, over, r.listed(issue))
 	r.check(!applied && !over, "%s: the store took the done (applied %t, claim over %t) though it refused its outbox row", issue, applied, over)
 	r.allowRolePublications()
 	r.doneApplied(d, c.Token, 90*time.Second)

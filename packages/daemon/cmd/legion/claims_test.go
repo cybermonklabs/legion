@@ -1051,6 +1051,41 @@ func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
 	}
 }
 
+// A daemon at the claim-words entry sends `inTurn` beside each claim's word, and the open-calls
+// line reads it alone: a running claim in a turn is an agent in its call, and a running claim
+// between turns is not, whatever step its record keeps. The two tests above pin the other reading,
+// an older daemon's, which sends no `inTurn` and whose stored `working` is the turn.
+func TestOpenCallsReadTheTurnAtTheClaimWordsEntry(t *testing.T) {
+	t.Parallel()
+	const token = "legion-legion-legion-209-implementer"
+	for _, tc := range []struct {
+		name, claim, want string
+	}{
+		{
+			name:  "a running claim in a turn",
+			claim: `"state":"running","inTurn":true`,
+			want:  `agents in a tool call: 1 — LEGION-209 implementer ` + token + ` "bash one since 2026-12-01T00:00:00Z"`,
+		},
+		{
+			name:  "a running claim between turns",
+			claim: `"state":"running","inTurn":false`,
+			want:  "agents in a tool call: none",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var issue api.Issue
+			if err := json.Unmarshal([]byte(`{"key":"LEGION-209","claims":{"`+token+`":{"role":"implementer","claim":{`+tc.claim+
+				`,"step":{"tool":"bash","callId":"one","startedAt":"2026-12-01T00:00:00Z"}}}}}`), &issue); err != nil {
+				t.Fatal(err)
+			}
+			if got := openCallsSummary(map[string]api.Issue{"LEGION-209": issue}); got != tc.want {
+				t.Errorf("call summary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
 // decided is a fact of the project rather than of any claim, and an operator served no line at all
 // could not tell a daemon that holds no issue back from a binary too old to know the limits.

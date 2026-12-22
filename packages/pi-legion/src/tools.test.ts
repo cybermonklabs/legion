@@ -3528,12 +3528,14 @@ test("read_state's summary names every claim of the same role", async () => {
   }
 });
 
-// A claim whose session ended is `queued` in the claim words, and `retired` from a daemon below the
-// claim-words entry (LEGION-204's): neither gives a done or unrecorded issue its detail.
-test("read_state omits claims whose session ended under done and unrecorded issues", async () => {
+// A claim queued on a done issue is over, and so is `retired` from a daemon below the claim-words
+// entry (LEGION-204's): neither gives a done or unrecorded issue its detail. A claim queued on an
+// unrecorded issue is not over, since no claim is over without its issue's record (LEGION-205's).
+test("read_state omits over claims under done and unrecorded issues", async () => {
   const ended = "legion-legion-legion-201-implementer";
   const live = "legion-legion-legion-202-implementer-2";
   const waiting = "legion-legion-legion-203-implementer";
+  const queued = "legion-legion-legion-205-implementer";
   const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
   const state = legionState({
     issues: {
@@ -3574,6 +3576,14 @@ test("read_state omits claims whose session ended under done and unrecorded issu
         workers: {},
         claims: { "legion-legion-legion-204-implementer": claim("retired") },
       },
+      "LEGION-205": {
+        key: "LEGION-205",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [queued]: claim("queued") },
+      },
     },
   });
   const { daemon } = recordingDaemon({ state });
@@ -3586,9 +3596,16 @@ test("read_state omits claims whose session ended under done and unrecorded issu
     "  gate 2 approved 2",
     `  implementer ${live} working - -`,
   ]);
+  const retired = lines.indexOf("LEGION-204 unrecorded unrecorded");
+  expect(retired).toBeGreaterThan(-1);
+  expect(lines.slice(retired + 1, retired + 3)).toEqual([
+    "LEGION-205 unrecorded unrecorded",
+    `  implementer ${queued} queued - -`,
+  ]);
   expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
     `  implementer ${live} working - -`,
     `  implementer ${waiting} ready - -`,
+    `  implementer ${queued} queued - -`,
   ]);
 });
 

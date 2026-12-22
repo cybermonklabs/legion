@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -1438,14 +1439,20 @@ type claimCall struct {
 // non-empty. openCallsSummary names each of these rows with that word. That is the shape a stalled
 // turn leaves behind: the daemon reads the same record to decide a turn has stopped moving, and
 // this is where an operator reads it. Only a claim in a turn has a turn in flight (the claim
-// view's `inTurn`, which `legion state` reads at the daemon's own contract): a queued claim keeps
+// view's `inTurn`, which `legion state` reads at the daemon's own contract; a daemon below that
+// contract sends no `inTurn`, and its stored `working` is read as the turn): a queued claim keeps
 // the step it was last in on its record, on purpose, so a call open there is no agent in a call. A
 // controller's claim is in none of these — internal/projection puts it on no issue — and is read
 // with `legion claims list` instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
 	open := func(issue, label string, view api.ClaimView) {
-		if view.InTurn == nil || !*view.InTurn || openCallWord(view.Step) == "" {
+		// A daemon below the claim-words entry sends no inTurn: its stored `working` is the turn.
+		inTurn := view.State == string(supervise.StateWorking)
+		if view.InTurn != nil {
+			inTurn = *view.InTurn
+		}
+		if !inTurn || openCallWord(view.Step) == "" {
 			return
 		}
 		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})

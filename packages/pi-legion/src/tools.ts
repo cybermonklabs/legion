@@ -220,11 +220,12 @@ const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 /** One claim as the summary shows it, the architect's or a phase worker's. */
 type SummaryClaim = NonNullable<LegionIssue["architect"]>;
 
-/** Whether a claim's session ended: `queued` in the claim words, and `retired`, the state a daemon
- * below the claim-words entry serves for the same claim. A `done` or `unrecorded` issue's summary
- * lists only its claims whose session has not ended. */
-const sessionEnded = (state: SummaryClaim["state"]): boolean =>
-  state === "queued" || state === "retired";
+/** Whether a `done` or `unrecorded` issue's summary leaves a claim out as over: `retired`, the
+ * state a daemon below the claim-words entry serves for a claim whose session ended, and, on a
+ * `done` issue, `queued`, since a claim queued on an issue that left the workflow is over. On an
+ * `unrecorded` issue a `queued` claim is listed: no claim is over without its issue's record. */
+const claimOver = (state: SummaryClaim["state"], phase: string): boolean =>
+  state === "retired" || (state === "queued" && phase === "done");
 
 /** Who acted on a pause, in the summary's words: the controller with `session`, the session it
  * acted from, or the operator where the entry names none. */
@@ -397,7 +398,7 @@ const SUMMARY_LEGEND =
   "repository the live records name that GitHub's last read did not name or a role App is not " +
   "installed on; issues <count>; then " +
   "<KEY> <phase> <status> for every issue the daemon records, with its slot, hold and gate " +
-  "when present; done and unrecorded issues have detail only while a claim's session has not ended. " +
+  "when present; done and unrecorded issues have detail only while a claim is not over. " +
   "The gate line is gate <current> <spec step status>, approved version <version|none> (the " +
   "step's status word as the daemon last told it: approved with an approved version below the " +
   "current one is an approval Dispatch reports current for the current version; " +
@@ -420,7 +421,7 @@ const SUMMARY_LEGEND =
  * (dispatch://INFRA-329), so the controller acted on a read whose middle it never saw. Every
  * recorded key is named, whatever the size: a summary that drops issues to fit is the bug this
  * replaces. A `done` or `unrecorded` issue has detail only when its claim map names a claim
- * whose session has not ended (sessionEnded), and only those claims are listed.
+ * that is not over (claimOver), and only those claims are listed.
  */
 function stateSummary(state: LegionState): string {
   const { admission, daemon } = state;
@@ -515,7 +516,7 @@ function stateSummary(state: LegionState): string {
         (candidate) =>
           candidate?.role !== undefined &&
           candidate.claim !== undefined &&
-          !sessionEnded(candidate.claim.state)
+          !claimOver(candidate.claim.state, issue.phase)
       )
     )
       continue;
@@ -553,7 +554,7 @@ function stateSummary(state: LegionState): string {
         if (
           entry?.role !== undefined &&
           entry.claim !== undefined &&
-          (!inactive || !sessionEnded(entry.claim.state))
+          (!inactive || !claimOver(entry.claim.state, issue.phase))
         ) {
           claims.push([`${entry.role} ${token}`, entry.claim]);
         }
