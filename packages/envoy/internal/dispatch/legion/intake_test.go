@@ -1683,6 +1683,23 @@ func TestAMovedFieldTakesItsMessagesAtWhereItsRowIsLater(t *testing.T) {
 	if !changedAt.Equal(at) {
 		t.Errorf("the phase's changed_at is %s, want the message's at %s", changedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
+	// The move is appended to the history its last readers read (appendHistory), at the row's
+	// moment and with the message's at.
+	var history []string
+	rows, err := rig.database.Pool.Query(t.Context(), `
+		select value::text || '@' || to_char(observed_at at time zone 'UTC', 'HH24:MI:SS.US') || ' changed '
+			|| coalesce(to_char(changed_at at time zone 'UTC', 'HH24:MI:SS.US'), 'null')
+		from legion_observations where project = 'INFRA' and issue_key = 'INFRA-1' and field = 'phase' order by id
+	`)
+	if err != nil {
+		t.Fatalf("read the phase's history: %v", err)
+	}
+	if history, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatalf("read the phase's history: %v", err)
+	}
+	if want := []string{`"testing"@03:00:00.000001 changed 02:00:00.000000`}; !slices.Equal(history, want) {
+		t.Errorf("the phase's history is %v, want %v", history, want)
+	}
 }
 
 // TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on

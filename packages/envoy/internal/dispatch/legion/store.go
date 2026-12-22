@@ -324,9 +324,10 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 // (ReadCurrent) read a field the read no longer carries as absent, and an issue that left the
 // daemon's state keeps its `phase` row, so it stays reported (ReadCurrent).
 //
-// legion_current is all Dispatch keeps of a daemon's state, one row per field and no history: the
-// comparison reads that row, and a field whose row is `null` compares as `null`, as a field with no
-// row does. Each row it writes takes the moment and the change rule of upsertCurrent.
+// legion_current holds a daemon's state, one row per field: the comparison reads that row, and a
+// field whose row is `null` compares as `null`, as a field with no row does. Each row it writes
+// takes the moment and the change rule of upsertCurrent, and is appended to the history
+// (appendHistory).
 //
 // Every row is observed at one moment: the read's time, or 1 µs after the project's newest row
 // where that is later, the `null` rows included. So a read's rows are always their fields' newest,
@@ -353,7 +354,7 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 			select greatest($5::timestamptz, max(observed_at) + interval '1 microsecond') as at
 			from legion_current
 			where project = $1
-		)
+		), written as (
 		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
 			coalesce(found.value, 'null'::jsonb), moment.at,
@@ -362,7 +363,7 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
 		cross join moment
 		where coalesce(newest.value, 'null'::jsonb) is distinct from coalesce(found.value, 'null'::jsonb)
-	`+upsertCurrent, project, issueKeys, fields, values, at)
+	`+upsertCurrent+appendHistory(`null`), project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s: %w", project, err)
 	}
@@ -387,6 +388,24 @@ const upsertCurrent = `
 				then coalesce(excluded.changed_at, excluded.observed_at) else kept.changed_at end
 		where excluded.observed_at > kept.observed_at
 `
+
+// appendHistory ends a write of legion_current that names its rows `written` (a CTE over the
+// insert with upsertCurrent's conflict rule): it returns the rows the write moved and appends each
+// to legion_observations, with changedAt, the SQL of the moment the daemon says the value changed
+// (a batch's `at`; null for a whole read, which names none). The history is no longer what
+// legion_current is made from, but two readers still read it: GET
+// /api/v{1,2}/projects/{key}/legion/observations, which pi-legion's catch-up capture reads past
+// states from, and ChildStartHistory, which asks whether a child ever reached a started phase. A
+// row it appends moves nothing on legion_current: the table's trigger from the release before
+// (legion_observations_current) updates a row only for a moment past the one it holds, which this
+// write has just stored.
+func appendHistory(changedAt string) string {
+	return `
+		returning kept.project, kept.issue_key, kept.field, kept.value, kept.observed_at
+		)
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		select project, issue_key, field, value, observed_at, ` + changedAt + ` from written`
+}
 
 // observationColumns is observations as the three arrays recordObservations and recordEvents
 // unnest, in the observations' order: the issue keys, the fields and the values' JSON text.

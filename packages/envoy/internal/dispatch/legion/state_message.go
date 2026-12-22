@@ -95,7 +95,7 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 		with moved as (
 			select moved.issue_key, moved.field, moved.value::jsonb as value
 			from unnest($2::text[], $3::text[], $4::text[]) as moved(issue_key, field, value)
-		)
+		), written as (
 		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, moved.issue_key, moved.field, moved.value,
 			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'),
@@ -104,7 +104,7 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 		left join legion_current newest
 			on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
 		where coalesce(newest.value, 'null'::jsonb) is distinct from moved.value
-	`+upsertCurrent, project, issueKeys, fields, values, at)
+	`+upsertCurrent+appendHistory(`$5::timestamptz`), project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s's state events: %w", project, err)
 	}

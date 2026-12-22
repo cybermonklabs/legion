@@ -5,7 +5,8 @@
 // change of what Dispatch observes as a state event on notifications.legion.<token>.state. The
 // intake (intake.go, apply.go) takes those events from the held durable
 // bus.DispatchLegionStateDurable and writes every value that moved into legion_current, one row per
-// field and no history, with one legion_reads row for each transaction whose events it applies,
+// field, appending each to legion_observations' history for that history's last readers
+// (appendHistory), with one legion_reads row for each transaction whose events it applies,
 // which the transaction's last message writes (applyBatch). It reads the daemon's
 // `GET /legion/v1/state` whole (Intake.readWhole, through this file's Client) only for the reasons
 // the ReadReason constants name (whole_read.go), a gap among them, and a project's reads start at
