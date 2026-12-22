@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -185,7 +186,18 @@ func checkOpenStepRegistry(t *testing.T, logs *syncBuffer, missing string) {
 		if other := r.d.claim(firstB.token); other.State != wordRunning || incarnationOf(other) != original[firstB.token] {
 			t.Fatalf("%s: repairing a.2 replaced the other task's process: %s", point, recordText(other))
 		}
-		w.watch(func() {
+		// Only a worker-died controller notice the outbox still holds for the project could reach
+		// the controller as a second notice, so the watch lasts until the outbox holds none.
+		queued := func() bool {
+			var rows int
+			if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox
+				where kind = 'controller_notice' and split_part(issue, '-', 1) = split_part($1, '-', 1)
+				and payload->>'kind' = 'worker-died'`, r.key).Scan(&rows); err != nil {
+				t.Fatalf("%s: read the queued worker-died notices of %s's project: %v", point, r.key, err)
+			}
+			return rows == 0
+		}
+		w.watch(point, "the publish of every queued worker-died controller notice of "+r.key+"'s project", queued, func() {
 			if got := failures(); len(got) != 1 {
 				t.Fatalf("%s: the controller got %d notices of one failed start, want one", point, len(got))
 			}
