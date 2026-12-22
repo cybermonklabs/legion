@@ -231,8 +231,10 @@ test("resolved-ask: a resolved ask's question and reason draw every form of a st
 
   await page.goto("/");
   await selectRow(page, replyRowId(ask.id));
-  const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+  const card = inboxPane(page).locator(`[data-ask-card="${ask.id}"]`);
+  const state = card.locator('[data-ask-card-head] [data-ask-state="resolved"]');
+  await expect(state).toHaveText("Resolved");
+  const record = card.getByTestId(`ask-${ask.id}`);
   // The record draws the question and then, on its last line, the reason, and an ask with no
   // options and no earlier wording draws no other body.
   const bodies = record.locator(RENDERED_BODY);
