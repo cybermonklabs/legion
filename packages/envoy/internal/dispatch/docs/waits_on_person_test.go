@@ -71,7 +71,7 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+	if err := schemanodes.InstallFromStore(ctx, database.Pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the store's block schema: %v", err)
 	}
 }

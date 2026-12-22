@@ -2175,7 +2175,7 @@ func TestOnlyAnIssuesConversationPageNamesFramingSites(t *testing.T) {
 	})
 }
 
-func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
+func TestStaticHandlerRuntimeConfigOnlyInTheIndexAndInItsValidator(t *testing.T) {
 	t.Parallel()
 	const index = `<!doctype html><html><head></head><body><script type="module" src="/assets/index-abc.js"></script></body></html>`
 	const other = `<!doctype html><html><head></head><body>Other page</body></html>`
@@ -2187,10 +2187,11 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	makeRouter := func(config *RUMConfig) http.Handler {
+	makeRouter := func(config *RUMConfig, createTaskPullRequest string) http.Handler {
 		handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 			options.WebDistDir = webDist
 			options.RUM = config
+			options.CreateTaskPullRequest = createTaskPullRequest
 			options.AssetStore = &fakeAssetStore{assets: map[string]string{"assets/old.html": other}}
 		})
 		return handler
@@ -2206,7 +2207,7 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 	}
 
 	build := DashboardBuild(webDist)
-	off := makeRouter(nil)
+	off := makeRouter(nil, "")
 	plain := get(off, "/", "")
 	if plain.Code != http.StatusOK || plain.Body.String() != index || plain.Header().Get("ETag") != `"`+build+`"` {
 		t.Fatal("without runtime configuration the index and its validator must be unchanged")
@@ -2218,7 +2219,7 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 		Env:           unsafe,
 		IntakeOrigin:  url.URL{Scheme: "http", Host: "127.0.0.1:4200"},
 	}
-	on := makeRouter(&config)
+	on := makeRouter(&config, "")
 	full := get(on, "/", plain.Header().Get("ETag"))
 	etag := full.Header().Get("ETag")
 	before, data, opened := strings.Cut(full.Body.String(), opening)
@@ -2249,10 +2250,42 @@ func TestStaticHandlerRUMOnlyInTheIndexAndInItsValidator(t *testing.T) {
 		}
 	}
 	config.Env = "changed"
-	changed := get(makeRouter(&config), "/", etag)
+	changed := get(makeRouter(&config, ""), "/", etag)
 	if changed.Code != http.StatusOK || changed.Header().Get("ETag") == etag ||
 		get(off, "/", etag).Code != http.StatusOK || DashboardBuild(webDist) != build {
 		t.Fatal("changing or removing RUM must replace the cached index without changing the build identity")
+	}
+
+	// Changing only the creation mode changes the bytes the browser revalidates, not the build.
+	taskOff := makeRouter(nil, "off")
+	offPage := get(taskOff, "/", plain.Header().Get("ETag"))
+	const offMeta = "<meta name=\"dispatch-create-task-pull-request\" content=\"off\">\n"
+	if offPage.Code != http.StatusOK || offPage.Body.String() != strings.Replace(index, "</head>", offMeta+"</head>", 1) {
+		t.Fatalf("explicit off shell = %d %s", offPage.Code, offPage.Body.String())
+	}
+	taskOn := makeRouter(nil, "on")
+	onPage := get(taskOn, "/issues/CORE-1", offPage.Header().Get("ETag"))
+	const onMeta = "<meta name=\"dispatch-create-task-pull-request\" content=\"on\">\n"
+	if onPage.Code != http.StatusOK || onPage.Body.String() != strings.Replace(index, "</head>", onMeta+"</head>", 1) {
+		t.Fatalf("explicit on shell = %d %s", onPage.Code, onPage.Body.String())
+	}
+	if shell := get(taskOn, "/index.html", onPage.Header().Get("ETag")); shell.Code != http.StatusNotModified {
+		t.Errorf("direct index revalidation = %d, want 304", shell.Code)
+	}
+	for _, path := range []string{"/other.html", "/assets/old.html"} {
+		response := get(taskOn, path, "")
+		if response.Code != http.StatusOK || response.Body.String() != other {
+			t.Errorf("%s must not hold the creation mode", path)
+		}
+	}
+	both := get(makeRouter(&config, "on"), "/", "")
+	if both.Code != http.StatusOK || !strings.Contains(both.Body.String(), onMeta) ||
+		!strings.Contains(both.Body.String(), opening) || DashboardBuild(webDist) != build {
+		t.Fatal("the index must hold both configurations without changing the build identity")
+	}
+	unrecognized := get(makeRouter(nil, unsafe), "/", "")
+	if unrecognized.Code != http.StatusOK || unrecognized.Body.String() != index {
+		t.Fatal("an unrecognized mode must not be injected into the page")
 	}
 }
 

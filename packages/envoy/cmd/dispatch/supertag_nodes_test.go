@@ -1054,7 +1054,7 @@ func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, po
 	`, schemanodes.KindAttribute); err != nil {
 		t.Fatalf("add a choice to the callout kind attribute node: %v", err)
 	}
-	if err := schemanodes.InstallFromStore(ctx, pool); err != nil {
+	if err := schemanodes.InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the schema the changed node builds: %v", err)
 	}
 	served := decodeSchema(t, pmdoc.SchemaJSON())
@@ -1084,7 +1084,7 @@ func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, po
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("change the content rule of the supertag node callout: %d row(s), %v", changed.RowsAffected(), err)
 	}
-	if err := schemanodes.InstallFromStore(ctx, pool); err != nil {
+	if err := schemanodes.InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the schema the changed supertag node builds: %v", err)
 	}
 	if content := typeContent(t, decodeSchema(t, pmdoc.SchemaJSON()), "callout"); content != pmdoc.BlockContentParagraphs {
@@ -1386,7 +1386,7 @@ func requireAnUnknownKindIsSkipped(t *testing.T, ctx context.Context, pool *stor
 	`, writer); err != nil {
 		t.Fatalf("tie the new type's attribute to it: %v", err)
 	}
-	if err := schemanodes.InstallFromStore(ctx, pool); err != nil {
+	if err := schemanodes.InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the schema the new block type builds: %v", err)
 	}
 	if !pmdoc.IsTypedBlock("claim") {

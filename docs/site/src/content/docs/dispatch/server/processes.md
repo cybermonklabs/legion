@@ -548,7 +548,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - A task's pull request and attestation targets.
     Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`, and version 23 creates it only when `DISPATCH_CREATE_TASK_PULL_REQUEST=on`.
-    With the setting off or unset, Dispatch still serves schema 23, but the editor does not offer the attribute and a write cannot introduce it into a plan that holds none.
+    With the setting off or unset, a command or API edit cannot introduce the attribute into a plan that holds none, and the editor does not offer it.
+    The page uses its build's schema with the creation mode from the HTML, so it requests write admission at creation version 18 with the setting off or at 20 with it on.
     Version 20 also reads `attests`, references to `plan_task` blocks in the same plan; its creation is staged at version 24.
     Before enabling this setting in production, run `legion/checks/daemon-release-read.sh` in `theorem-labs/agent-infra` with a commit that no released daemon holds.
     The control must end with `K of N members failed`, with `K` greater than zero.
@@ -598,6 +599,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
     [Migration `20261222065058`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222065058_graph_supertags_plan_task_pull_request_creatable.up.sql) moves every block type from 22 to 23.
     Schema 23 registers 23/18 with `DISPATCH_CREATE_TASK_PULL_REQUEST` off and 23/20 with it on; schema 22 registers 22/18.
+    With the setting off, a schema-23 page and a schema-19 page both request creation version 18, which the fleet can admit while both builds serve.
     The setting changes what Dispatch can create, not what it reads or what the migration records.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.

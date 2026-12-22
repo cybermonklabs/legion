@@ -80,7 +80,7 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 		}
 	}
 	flip(built-1, "gone")
-	if err := InstallFromStore(ctx, pool); err != nil {
+	if err := InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the store's schema: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 	// The store as the cases after this one start from: this build's version, every element of
 	// it live, and the claim type retired.
 	flip(built, "gone")
-	if err := InstallFromStore(ctx, pool); err != nil {
+	if err := InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the store's schema at this build's version: %v", err)
 	}
 }

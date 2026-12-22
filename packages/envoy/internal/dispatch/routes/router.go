@@ -112,8 +112,8 @@ type AppContext struct {
 	// frame-ancestors and each of AppContextOptions.ConversationFrameOrigins, or "" where it names
 	// none, which leaves that page with no frame protection (conversationFramePolicy).
 	conversationFrame string
-	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
-	rumScript []byte
+	// dashboardHead holds the inert runtime configuration for the index shell alone.
+	dashboardHead []byte
 	// rumIntakeURL is fixed at boot; a zero URL means RUM is off.
 	rumIntakeURL url.URL
 }
@@ -130,6 +130,9 @@ type AppContextOptions struct {
 	// Go test rigs, such a miss and every source map are answered 404.
 	AssetStore AssetStore
 	RUM        *RUMConfig
+	// CreateTaskPullRequest is the boot creation mode ("on" or "off") sent to the dashboard.
+	// An empty value omits the mode for callers that do not supply boot settings.
+	CreateTaskPullRequest string
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -443,7 +446,14 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
 	}
 	cspReports, cspReportsRefused := registerCSPReports(opts.Metrics)
-	var rumScript []byte
+	var creationMeta string
+	switch opts.CreateTaskPullRequest {
+	case "off":
+		creationMeta = "<meta name=\"dispatch-create-task-pull-request\" content=\"off\">\n"
+	case "on":
+		creationMeta = "<meta name=\"dispatch-create-task-pull-request\" content=\"on\">\n"
+	}
+	var dashboardHead []byte
 	var rumIntakeURL url.URL
 	if opts.RUM != nil {
 		// Marshal escapes HTML-sensitive characters even in this inert script's raw text.
@@ -454,9 +464,16 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		if err != nil {
 			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
 		}
-		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
-		rumScript = append(rumScript, "</script>\n"...)
+		const open = `<script id="dispatch-rum-config" type="application/json">`
+		const close = "</script>\n"
+		dashboardHead = make([]byte, 0, len(creationMeta)+len(open)+len(data)+len(close))
+		dashboardHead = append(dashboardHead, creationMeta...)
+		dashboardHead = append(dashboardHead, open...)
+		dashboardHead = append(dashboardHead, data...)
+		dashboardHead = append(dashboardHead, close...)
 		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
+	} else if creationMeta != "" {
+		dashboardHead = []byte(creationMeta)
 	}
 	return &AppContext{
 		SigningKey:        opts.SigningKey,
@@ -482,7 +499,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		cspReports:        cspReports,
 		cspReportsRefused: cspReportsRefused,
 		conversationFrame: conversationFrame,
-		rumScript:         rumScript,
+		dashboardHead:     dashboardHead,
 		rumIntakeURL:      rumIntakeURL,
 	}, nil
 }
@@ -994,7 +1011,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
 		if normalized == "/index.html" {
-			r.servePage(w, req, candidate, r.ctx.rumScript)
+			r.servePage(w, req, candidate, r.ctx.dashboardHead)
 			return
 		}
 		if filepath.Ext(candidate) == ".html" {
@@ -1026,7 +1043,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
+	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.dashboardHead)
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -1232,11 +1249,11 @@ func isReservedPath(normalized string, roots []string) bool {
 // so a revalidation answered by If-Modified-Since could keep one build's page in front of another
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
 // another build's page, or one cached before this, gets the page this server has. head, where
-// it is not empty, goes in before the page's last </head> (the RUM configuration of the index
-// shell). The page carries the page headers (setPageHeaders), set before http.ServeContent so a
+// it is not empty, goes in before the page's last </head> (the index shell's runtime
+// configuration). The page carries its headers (setPageHeaders) before http.ServeContent so a
 // 304 keeps them too: the report-only policy of the bytes it serves, head included
 // (pagePolicies), and the frame protection of the request path as the browser sent it
-// (pageFramePolicy): the web app routes on that path, so the cleaned path the file lookup reads
+// (pageFramePolicy). The web app routes on that path, so the cleaned path the file lookup reads
 // never chooses a page's frame protection.
 func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
@@ -1251,7 +1268,7 @@ func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string
 	if len(head) != 0 {
 		at := bytes.LastIndex(page, []byte("</head>"))
 		if at < 0 {
-			at = len(page) // The browser also accepts an inert script in a minimal index.
+			at = len(page) // The browser also accepts inert configuration in a minimal index.
 		}
 		page = slices.Insert(page, at, head...)
 	}

@@ -122,7 +122,7 @@ func (startup *startupState) openDatabase() {
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
 	// Boot pass.
-	if err := schemanodes.Install(poolguard.WithTransactionTracking(ctx), database.Pool, boot.blockSchemaOptions()); err != nil {
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool, boot.blockSchemaOptions()); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}

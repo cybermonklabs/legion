@@ -100,7 +100,7 @@ func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSocke
 	built := pmdoc.BuiltSchemaVersion()
 
 	// The boot's read, as the server makes it beside its migrations.
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+	if err := schemanodes.InstallFromStore(ctx, database.Pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the store's schema at boot: %v", err)
 	}
 	if pmdoc.SchemaVersion() != built {

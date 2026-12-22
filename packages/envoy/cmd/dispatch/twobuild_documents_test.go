@@ -84,7 +84,7 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   b.build.path("pmdoc", "testdata", "corpus"),
 			fixtures: b.build.path("text", "testdata"),
 			manifest: previousManifest,
-			page:     previousManifest.page(pageSendsCreatable(t, b.build.path("web"))),
+			page:     previousManifest.deploymentPage(t, b.previous(), pageSendsCreatable(t, b.build.path("web"))),
 		},
 		{
 			name:     b.buildName(b.current()),
@@ -93,7 +93,7 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			fixtures: filepath.Join(tree, "text", "testdata"),
 			manifest: currentManifest,
 			// The current page sends schema_creatable (packages/proof-editor/src/transport.ts, createDocumentConnection).
-			page: currentManifest.page(true),
+			page: currentManifest.deploymentPage(t, b.current(), true),
 		},
 	}
 }
@@ -231,6 +231,29 @@ func (m blockManifest) page(sendsCreatable bool) pageParameters {
 		query.Set("schema_creatable", strconv.Itoa(creatable))
 	}
 	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
+}
+
+// deploymentPage models the build-owned browser schema plus the creation mode in its HTML.
+// A build whose HTML has no mode predates the switch and uses the compiled manifest alone.
+func (m blockManifest) deploymentPage(t *testing.T, process *dispatchProcess, sendsCreatable bool) pageParameters {
+	t.Helper()
+	if taskPullRequestPageOff(t, process) {
+		for i, typ := range m.Types {
+			if typ.Name != "plan_task" {
+				continue
+			}
+			attr, ok := typ.Attributes["pull_request"]
+			if ok && m.creates(attr.elementVersions) {
+				later := m.Version + 1
+				attr.CreatableSince = &later
+				m.Types = slices.Clone(m.Types)
+				m.Types[i].Attributes = maps.Clone(typ.Attributes)
+				m.Types[i].Attributes["pull_request"] = attr
+			}
+			break
+		}
+	}
+	return m.page(sendsCreatable)
 }
 
 // pageSendsCreatable reports whether a built web app's scripts name schema_creatable, the
