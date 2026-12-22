@@ -316,8 +316,11 @@ type relatedInput struct {
 	// carries comes with its tree (relatedSearch). answerRelated sets it from the request
 	// (wantsDisplayTrees), and a write's own check leaves it false and computes no tree.
 	trees bool
-	// viewer resolves what the check's caller may read under the check's allowance. Every
-	// statement holds its rows to those projects; a failed or timed-out read makes no check.
+	// viewer resolves what the check's caller may read under the check's allowance; a failed or
+	// timed-out read makes no check. The searches that find the items the check offers bind it
+	// (relatedSearch, relatedOtherProjectsArguments), so the check offers no item of a project the
+	// caller may not read. The term pick and its probe (pickRelatedTerms, probeRelatedCandidates)
+	// bind none, since they only weigh the text's words against the asking project's items.
 	viewer func(context.Context) (model.Viewer, error)
 }
 

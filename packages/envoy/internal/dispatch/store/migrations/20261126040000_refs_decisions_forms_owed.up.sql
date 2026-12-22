@@ -7,15 +7,17 @@
 -- document. Re-indexing either address can delete the issue's edge and add the document's.
 --
 -- Two queues, with the same columns and the same ordered index, the order the drain reads in:
---   - refs_decisions_forms_owed, the live queue, which the release before writes through the
---     triggers of 20261126040100-20261126040500 and no one else writes;
+--   - refs_decisions_forms_owed, the live queue, which only the triggers of
+--     20261126040100-20261126040500 insert into, whichever build's write fires them, the release
+--     before's among them;
 --   - refs_decisions_forms_seed_owed, the bootstrap queue, which only 20261126040600's seed
---     writes, for the text stored before this release.
--- They are two tables so that no key is written by both: the seed inserts thousands of rows in one
--- transaction, and a writer of the release before that relays a row meets any key the seed has
--- inserted and not yet committed, waits for the seed's commit, and can deadlock with it. The seed
--- writes a table no writer of either build inserts into, so it waits for no one and no one waits
--- for it. The drain reads both and a complete index of a source clears its row in each.
+--     inserts into, for the text stored before this release.
+-- They are two tables so that the seed and the triggers insert into no table in common: the seed
+-- inserts thousands of rows in one transaction, and a writer of the release before that relays a
+-- row meets any key the seed has inserted and not yet committed, waits for the seed's commit, and
+-- can deadlock with it. The seed writes a table no writer of either build inserts into, so it
+-- waits for no one and no one waits for it. The drain reads both and a complete index of a source
+-- clears its row in each.
 --
 -- A queue of its own rather than a row of 20261117025900's refs_forms_owed, which that release
 -- drains too: it settles a row of refs_forms_owed as soon as it has indexed the text itself, with
@@ -32,12 +34,15 @@
 -- No `scope` kind, as refs_forms_owed has none: the reading changes no `#id`.
 --
 -- Its own migration: it creates tables and indexes and takes no existing table's lock, and each
--- migration after it holds one table's own (20261117025900's precedent).
+-- trigger migration after it, 20261126040100-20261126040500, holds one table's lock alone
+-- (20261117025900's precedent). The seed, 20261126040600, holds only ACCESS SHARE on the tables
+-- it reads and ROW EXCLUSIVE on the one it writes.
 -- kept for one release: decisions-ref-repair
 --
 -- It touches no row. The release before neither reads nor writes the new tables directly;
 -- the triggers relay its work.
 -- replaces: 20261126040000_refs_decisions_forms_owed.up.sql sha256:08969810f30da0c7e7d407406237cd02c37230f4fb6a1e73dfb101a74d78b476
+-- replaces: 20261126040000_refs_decisions_forms_owed.up.sql sha256:c7739224f1192c666f836610c1a8fc63f84e77fe61625a92cf165216049a09a1
 
 create table refs_decisions_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),

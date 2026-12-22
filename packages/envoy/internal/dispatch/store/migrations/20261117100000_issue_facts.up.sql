@@ -3,7 +3,8 @@
 --
 -- The per-issue Legion facts as stored rows, one row per project and issue
 -- (dispatch://INFRA-2915, dispatch://INFRA-2916): what the Legion board reads, so a read of them
--- reads rows and computes nothing (legionfacts.ReadOpen, ReadShownClosed). The Legion
+-- reads rows and computes nothing but the close, at its own clock, of each part still running
+-- (legionfacts.ReadOpen, ReadShownClosed; legionfacts.Row.At, below). The Legion
 -- facts consumer (legionfacts.Run) recomputes an issue and upserts its row when that issue's
 -- inputs move. An open issue's facts grow with the clock while no input moves, so a row holds its
 -- facts closed at the newest input they read and how fast each grows after it (as_of and growth,
@@ -32,17 +33,18 @@
 --   work_last_at    serves. Both are null until the issue has measured work.
 --   updated_at      when the consumer last wrote the row, which is how fresh the served facts
 --                   are.
--- The columns after updated_at are the per-issue values the six Legion evals fold (R17): each is
--- the part the metrics' window aggregation takes from one issue, computed once by
--- legion/metrics.ProjectFactsClosed and stored, so a fold of them recomputes no rule. This release
--- stored no day rows of the evals.
+-- The columns from backlog_or_icebox_hours to children are the per-issue values the six Legion
+-- evals fold (R17): each is the part the metrics' window aggregation takes from one issue,
+-- computed once by legion/metrics.ProjectFactsClosed and stored, so a fold of them recomputes no
+-- rule. This release stored no day rows of the evals.
 --   backlog_or_icebox_hours, queued_hours
 --                    the hours the work time took out of the issue's life for backlog or
 --                    icebox, and for standing admitted with no slot after its first worker
 --                    event: the rest of metric 1's row beside work_hours.
---   started_at       the issue's first worker event, where its work time starts, null for an
---                    issue with none; merged_at its pull request's merge, null where Dispatch
---                    holds none.
+--   started_at       the issue's first worker event, where its work time starts, and merged_at
+--                    the earliest merge of the pull requests Dispatch holds for it. Both are
+--                    null for an issue with no work time, and merged_at is null too where
+--                    Dispatch holds no merge.
 --   bars             the issue's part of each of its bars of metric 2, keyed by role: the
 --                    seven (architect, planner, implementer, tester, reviewer, merger, no_role)
 --                    and one for each role the deployment or the issue's plan defines whose
@@ -55,9 +57,11 @@
 --                    newest claim state was not `working` (D3), every role present.
 --   slot_wait_hours  the hours of the issue's observed life in which its phase was `admitted`
 --                    and it held no slot, backlog_or_icebox_hours left out (D3).
---   sent_back        whether it moved back to implementing from testing, reviewing, accepting
---                    or the merger's phases. With the two below, the rest of metric 3's row
---                    beside review_rounds.
+--   sent_back        whether it moved back to implementing from testing, reviewing, accepting,
+--                    retro, merging or awaiting_merge (sentBackPhases in legion/metrics), or a
+--                    step run of a role the deployment defines failed and returned its task
+--                    (StepRun.Returned). With the two below, the rest of metric 3's row beside
+--                    review_rounds.
 --   implementing_after_first_review, testing_after_first_review
 --                    the implementing and the testing hours of its bar spans after its first
 --                    review.
@@ -121,22 +125,28 @@
 --     merged_at = any($1) and merged_at is not null`, each merge a probe of this index answering
 --     the rows stored with that merge. Without it the read is a scan of the whole table, every
 --     project's every row, on each page of changes that holds a pull request's. The rows with no
---     merge (every open issue's, and every issue's no pull request names) are left out, as
---     delivery_pull_requests_merged_at (0080) leaves them out of the pull requests.
+--     merge (those of the issues with no work time, and of the issues no merged pull request
+--     names, open or closed alike) are left out, as delivery_pull_requests_merged_at (0080) leaves
+--     them out of the pull requests.
 -- Each index is a cost on every row the consumer upserts, and each serves a statement of this
 -- release.
 --
 -- issue_facts_cursor holds one row per named cursor: where the consumer of several feeds stopped
 -- in each, so a restart takes up where the last pass left off rather than reading a feed again
--- from its start. updated_at is, on the `events` and `legion_observations` rows, the moment the
--- pass that last wrote the row ran at, which every pass stamps whether or not its feed held
--- anything new, and on the `delivery_changes` row when a page last read the change log to its end
--- (delivery.ChangeCursor's ReadAt), which a full page leaves where it stood. at is, on the
--- `delivery_changes` row, when the change at that position was recorded (its
--- delivery_changes.at), and null on the other rows and for a position no change holds: a pass that
--- finds the change at its cursor gone from the log, or another change at its seq, reads the two to
--- tell a change pruned after its retention (delivery.ChangeRetention, delivery.PruneChanges),
--- which loses nothing, from a log that lost changes the cursor never read (delivery.CursorLost).
+-- from its start. updated_at is, on the `events` row, the moment the pass that last wrote the row
+-- ran at, which every pass that reads a page stamps whether or not its feed held anything new; an
+-- idle pass (idlePass) writes nothing. On the
+-- `legion_observations` row it is the moment the last page of the last pass that ended holding no
+-- observation back read the observations at, so it stands still while a pass holds one. On the
+-- `legion_observations_ahead` row it is the moment the last page read the observations at, which
+-- that row's at holds too. On the `delivery_changes` row it is when a page last read the change
+-- log to its end (delivery.ChangeCursor's ReadAt), which a full page leaves where it stood. at is,
+-- on the `delivery_changes` row, when the change at that position was recorded (its
+-- delivery_changes.at), and null on the `events` and `legion_observations` rows and for a position
+-- no change holds: a pass that finds the change at its cursor gone from the log, or another change
+-- at its seq, reads the two to tell a change pruned after its retention (delivery.ChangeRetention,
+-- delivery.PruneChanges), which loses nothing, from a log that lost changes the cursor never read
+-- (delivery.CursorLost).
 --
 -- Two new tables and their indexes, all built over no row: nothing existing is read, locked or
 -- rewritten, and the release before this one neither reads nor writes either table, so the two
@@ -146,6 +156,7 @@
 -- replaces: 20261117100000_issue_facts.up.sql sha256:498fb6373c3a4aa861d6ff488e9b1366d3bfb66d955da8de87d04f68c6087aab
 -- replaces: 20261117100000_issue_facts.up.sql sha256:cb41e3ff648f2e5c0f9db3dbe9f9927151ea97d92747c56c044b35f85f9837cc
 -- replaces: 20261117100000_issue_facts.up.sql sha256:f503d80ce1534f0c81215b99597bc85a4cc71a552341d541b2444913cfafbf89
+-- replaces: 20261117100000_issue_facts.up.sql sha256:787b7b8467fe4efb401c0a0e28e59a535d16b130184f2beeb56a5e497a424659
 --
 -- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
 -- `at` is the last moment a pass found at least two stamped builds serving at once.

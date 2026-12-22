@@ -18,9 +18,11 @@
 -- unanchored comments of documents. Its own migration, so the transaction holds comments' lock
 -- alone; 0134 fills asks.
 --
--- The backfill fills a column only the release that shipped the migration reads and changes
--- no value any reader had before `0130`.
+-- The backfill fills a column that no release before `0130` reads; every release since this
+-- migration reads it as the version of the document a comment without an anchor was written on
+-- (`refs/graph.go`). It changes no value any reader had before `0130`.
 -- replaces: 0133_comments_written_version_backfill.up.sql sha256:eb3665289947b9d515a30e9b6b8d64c2204506b840b7e39f4f8c1886fb08c73b
+-- replaces: 0133_comments_written_version_backfill.up.sql sha256:904da64e6fb55cb173227109c0c1e455677a910413a74749fbb0c1e2790aa5dc
 lock table comments in exclusive mode;
 
 update comments c

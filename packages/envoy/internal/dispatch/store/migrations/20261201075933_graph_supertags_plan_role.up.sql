@@ -3,6 +3,7 @@
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:0f2a971b7207506d42078f7ddf5f633fd3c7495bd5bb046dea57f7ad8d1cee0c
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:021303c354bdbc00931b34df4341a67f70b489676b10f23037179bcf66f1dccb
 -- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:994e293c2f81ed259c92bdae569b632578ab76ffc41cb261aa643797bfcd3611
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:d395625903596822b65fc94d5a40898d0b7b120022dbaa989b6364228d0e7754
 --
 -- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gave the schema an
 -- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
@@ -11,8 +12,8 @@
 -- `plan_role` block is a role an owner's plan defines: the block's id is the role's name, `type`
 -- the type of its step, `model` its model and its text its prompt. A build of this release reads a
 -- document that holds one and refuses to put one into a document that holds none (pmdoc's
--- refuseUncreatable); later raises moved its creation to version 17 (20261210181500) and then to
--- 18 (20261211210457).
+-- refuseUncreatable). Later type migrations raised the version a build creates it from;
+-- `plan_role`'s `creatable_since` in `pmdoc/schema/blocks.json` is the current one.
 --
 -- The raise keeps uncreatable the elements 20261129151022_graph_supertags_decision_reading
 -- stages: the block types `decision` and `reading`, `decision`'s eight attributes (`uncertainty`,
@@ -34,28 +35,32 @@
 -- It is written after the store's backfill, as 20261123080000 is, and writes each node and its
 -- tuples as literal rows, with no `on conflict`, and each changed type or attribute node by an
 -- update of its primary key to a literal. The rows are stated here rather than read from the file,
--- since a migration states what
--- the database held at one version and must not change when the file does;
--- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
+-- since a migration states what the database held at one version and must not change when the
+-- file does. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that the whole
+-- migration set leaves, this migration included, to the file as it stands.
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file after a
 -- backfill. TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
--- backfilled store of the release before (releaseBeforePlanRole in cmd/dispatch/supertag_nodes_test.go),
--- where this file, 20261201081635 and 20261201193844 are the three pending type migrations, and
--- holds the resulting schema to the file. The runner
--- applies each file once, in one transaction, and the triggers of 20261109051232 announce the
--- change at its commit; its inserts are not repeatable, so it joins no second run (typeMigrations
--- in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
--- graph_nodes' primary key (kind, id), and writes nothing. Every row carries the transaction's
--- time, the `source_event` sentinel 0, since the migration records no event, and a writer of its
--- own, so a reader of the store can tell its rows from the seed's and from the earlier type
--- migrations'.
+-- backfilled store of the release before (releaseBeforePlanRole in
+-- cmd/dispatch/supertag_nodes_test.go), where this file, 20261201081635 and 20261201193844 are the
+-- first three pending type migrations. It checks every block type's version after this file and
+-- after 20261201193844, then applies every later migration and holds the resulting schema to the
+-- file. The runner applies each file once, in one transaction, and the triggers of 20261109051232
+-- announce the change at its commit; its inserts are not repeatable, so it joins no second run
+-- (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A run by hand under
+-- `psql -v ON_ERROR_STOP=1` stops at its first insert, on graph_nodes' primary key (kind, id), and
+-- writes nothing; without ON_ERROR_STOP psql runs each later statement too, so its updates and its
+-- graph_tuples inserts, which no unique key refuses at `source_event` 0, still write. Every row it
+-- inserts carries the transaction's time, the `source_event` sentinel 0, since the migration
+-- records no event, and a writer of its own, so a reader of the store can tell those rows from the
+-- seed's and from the earlier type migrations'. A node it updates keeps the `made_at` and
+-- `made_by` it had.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),
 -- and installs a store schema above its own version at its own version (pmdoc.Install's
 -- asOfVersion), so it serves its own version, 12, which leaves `plan_role` out, and keeps serving.
 -- No build of this release puts `plan_role` into a document that holds none, so a document holds
--- one only where a build that creates it, at version 18 or later, wrote it. The release before
+-- one only where a build of a later release that creates it wrote it. The release before
 -- reads such a document as holding an element it does not know (pmdoc.ErrUnknownElement), which
 -- the document routes answer 409 DOC_NEWER_CONTENT. It reads `decision`, `reading`, their
 -- attributes and `ask`'s `shaped` from version 12 and creates none of them at 12, whether their
@@ -64,8 +69,20 @@
 --
 -- The `plan_role/type` and `plan_role/model` nodes have no separate element-version fields;
 -- the 13/14 gates belong to the `plan_role` type. Each update sets the whole `attributes` of a
--- type node to what `20261129151022` left, with the version raised and `creatable_since` raised
--- for `decision` and `reading` as described above.
+-- node to what `20261129151022` left on it: on each of the nine staged attribute nodes with
+-- `creatable_since` moved from 13 to 14, and on each of the seven block types other than
+-- `plan_role` with the version moved from 12 to 13 and, on `decision` and `reading`,
+-- `creatable_since` moved from 13 to 14.
+--
+-- The body's comment above the insert of the attribute nodes cites
+-- "pmdoc/schemanodes/schemanodestest.StoreName"; the function is pmdoc/schemanodes.StoreName, and
+-- there is no schemanodestest package. The body's two comments "(the census says why)", above the
+-- updates of the staged attribute nodes and above the updates of the type nodes, name the
+-- pre-deploy migration census, which held a migration to bounded writes when this file was
+-- written. Dispatch has no such census now, and no check holds this file to bounded writes. The
+-- runner's lock timeouts bound this migration's lock waits (internal/pgmigrate/doc.go, "Lock waits
+-- and retries"), and before merge pgmigrate.CheckEdits, which CI's edited_migrations test runs,
+-- refuses a change of its statements.
 --
 
 -- The type node. Its attributes are what the seed builds for a type of the file, with what

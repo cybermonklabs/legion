@@ -1,4 +1,5 @@
 -- replaces: 20261206095642_priority_members_order.up.sql sha256:bca043814f79f85f13e2735728f7397fde5fc74ce5d7a4c88762247334590f33
+-- replaces: 20261206095642_priority_members_order.up.sql sha256:f838e92919710b84010b24fa7c73f0eeb5fc1490f2fe294a8c51dca66dfc0b9d
 -- 20261206095642_priority_members_order.up.sql — the two issue fields a priority's issue list is
 -- ordered by beyond the status 20261206010100 stores, stored on each row of `priority_members`
 -- (20261203101732), the recompute that writes them with the row, and the function of the trigger
@@ -28,15 +29,16 @@
 -- needs no immediate twin (20261206010101_priority_members_fields_trigger.up.sql, the common
 -- priority_members lock commentary).
 --
--- The release before names its own columns of `priority_members` in every statement it sends, and
--- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
--- writes still fire the triggers, which keep them.
+-- The release before names its own columns of `priority_members` in every statement it sends,
+-- and inserts no row of it: its fields fill updates only the seven values 20261206010100 stores,
+-- in place, and deletes the rows of issues that are gone. So it serves beside these columns. A
+-- rollback to it leaves them, and its writes still fire the triggers, which keep them.
 --
 -- Locks: the `alter table` adds nullable columns with no default, which writes the catalog alone
--- and reads and rewrites no row; the rest are `create function`. It holds `priority_members`
--- ACCESS EXCLUSIVE for the catalog write alone, under this migration's `lock_timeout`, shorter than
--- `deadlock_timeout`, and locks no other existing table, for the reason 20261206010100 gives: the
--- trigger is therefore 20261206095643's, a migration of its own.
+-- and reads and rewrites no row; the rest are a `set` and `create or replace function`. It holds
+-- `priority_members` ACCESS EXCLUSIVE for the catalog write alone, under this migration's
+-- `lock_timeout`, shorter than `deadlock_timeout`, and locks no other existing table, for the
+-- reason 20261206010100 gives: the trigger is therefore 20261206095643's, a migration of its own.
 set local lock_timeout = '500ms';
 
 alter table priority_members

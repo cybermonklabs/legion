@@ -30,6 +30,7 @@
 -- that release serves beside it unchanged. This unmarked migration runs in one transaction,
 -- so the build is a plain create index, not concurrently.
 -- replaces: 0148_asks_anchor_artifact_id.up.sql sha256:8f3984acfdb27d5417087c38aa5d14df009261eafc0f8b71adec1ec030891a2c
+-- replaces: 0148_asks_anchor_artifact_id.up.sql sha256:1515596d9efb8bd1f05ab8f685b125884bfc882d604b515c790ebd95e3436c99
 --
 -- `asks_anchor_artifact_id` uses the cast from `comments_anchor_artifact` (`0032`) guarded as `case
 -- when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -39,7 +40,8 @@
 -- On boot `store.AsksOutsideAnchorArtifactIndex` counts rows whose anchor has a noncanonical
 -- artifact id and Dispatch warns when the count is nonzero.
 --
--- The preceding release's sweep still drops the mark of an ask that holds both columns, although
--- the release that shipped this migration did not write such a row. Rollback to the preceding image
--- needs no schema restore; the index is left for the next release that reads it.
+-- The preceding release's sweep still drops the mark of an ask that holds both columns. Only an
+-- earlier release could store such a row: the release that shipped this migration wrote none.
+-- Rollback to the preceding image needs no schema restore; the index is left for the next release
+-- that reads it.
 create index asks_anchor_artifact_id on asks ((case when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (anchor->>'artifact_id')::uuid end)) where anchor is not null;

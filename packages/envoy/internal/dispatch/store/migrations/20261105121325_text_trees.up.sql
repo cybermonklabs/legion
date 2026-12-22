@@ -4,10 +4,11 @@
 -- 20261105121325_text_trees.up.sql — the display tree of every stored text, so a read serves
 -- stored bytes instead of reading the markdown again.
 --
--- sjawhar/legion#2712 (INFRA-635): a response carries the display tree of every stored text it
--- answers with (api's display_trees.go), and until now every one of those trees was read from the
--- markdown on the request, kept only in the 64 MiB byte-LRU one process holds
--- (pmdoc.DisplayCacheBytes), which a restart loses. A tree stored here outlives the process.
+-- sjawhar/legion#2712 (INFRA-635): a response to a caller that sends `Dispatch-Trees: 1` carries
+-- the display tree of every stored text it answers with (api's displayTreesHeader), and until
+-- this migration every one of those trees was read from the markdown on the request, kept only
+-- in a byte-bounded LRU in one process's memory (pmdoc.DisplayCacheBytes, displayCacheBound),
+-- which a restart loses. A tree stored here outlives the process.
 -- API writes that call `api.storeTreesDetached` hand its insert to background work after
 -- commit and answer without waiting. Document-version writes collected by `docs.Ledger`
 -- instead attempted the insert synchronously after the version transaction committed, before
@@ -20,8 +21,10 @@
 --               (displayCacheKey). Keying on the text rather than on the row that holds it means a
 --               quoted reply, a question an edit carried over and two identical option labels
 --               share one row, and that a text written twice is read once.
---   mode        the display mode the tree was read in: pmdoc.DisplayLatest (0) or
---               pmdoc.DisplayVersion (1). The two readings of one text are two trees
+--   mode        the display mode the tree was read in (pmdoc.DisplayMode). This migration shipped
+--               with two: pmdoc.DisplayLatest (0) and pmdoc.DisplayVersion (1). The column has no
+--               check on its value, so pmdoc.DisplayBody (2), added later for bodies, needed no
+--               migration (package texttrees). Each reading of one text is its own tree
 --               (pmdoc.ReadForDisplay), so the mode is part of the key.
 --   version     pmdoc.DisplayTreeVersionNow(), the display parser version of the build that read
 --               it. A stored tree is served only while the version that stored it stands at the
@@ -34,16 +37,21 @@
 -- it reads, and a tree cut per block would have to be joined on every read.
 --
 -- text_tree_rebuild is the background pass's own record, one row per display parser version: how
--- far through the stored texts that version's pass has reached (through) and whether it has
--- finished (done). It holds no row until a pass writes one.
+-- far through the stored texts that version's pass had reached (through) when this migration
+-- shipped, and whether it has finished (done). Since 20261210035042, through is the moment the
+-- pass's row was written, the bound below which the pass reads texts, and the kind and the last
+-- key the pass stored say how far it has reached (texttreefill's fillVersion and openCursor). It
+-- holds no row until a pass writes one.
 --
--- One index beside the primary key, on version alone. A read names the whole key - `where
--- version = $1 and mode = $2 and sum = any($3)` - and reads the primary key by its leading
--- column. The background retention deletes rows below this build's version and the most recently
--- started other build's version, and keeps the two newest table versions as well while that build
--- is not known: none is recorded, or it is a release that records no version (texttreefill's
--- retainBoundQuery), in version order and bounded batches. The primary key leads on sum, so the
--- delete uses this index instead.
+-- One index beside the primary key, on version alone. A read names the whole key - the version,
+-- and the sum and mode of each text it asks for (texttrees' readKeysQuery) - and reads the
+-- primary key by its leading column. Until text_trees was partitioned (20261221081302), the
+-- background retention deleted the rows of every version it did not keep, in version order and
+-- bounded batches, and the primary key leads on sum, so that delete used this index instead.
+-- Since then this table is the partition text_trees_legacy, and this index is its copy of
+-- text_trees_by_version. Retention now reads its bound from texttreefill's retainBoundQuery and
+-- drops each partition whose versions are all below it, reading none of their rows
+-- (store.DropTextTreePartitionsBelow).
 --
 -- Two new tables, nothing altered: the release before this one neither reads nor writes them, so
 -- it rolls beside this one and reads and writes this schema as it always did
@@ -55,6 +63,7 @@
 -- replaces: 20261105121325_text_trees.up.sql sha256:4d3ca98493724a36464bdd7000e139a20c7367652e9f17e6fe38e4b22e8f82cc
 -- replaces: 20261105121325_text_trees.up.sql sha256:851a754aad280ad2ca3591d3de95d733b55e77781d72c01eb3e9e921a86cf35f
 -- replaces: 20261105121325_text_trees.up.sql sha256:ce4ea4c02064c45791c000374b90e8bd644482d8e454ccefea29a90cbc9772b5
+-- replaces: 20261105121325_text_trees.up.sql sha256:ab0f34bf89c77f4da7e81f891a33a59beba0adb19c766240b59c5d3a441d47ab
 create table text_trees (
     sum bytea not null,
     mode smallint not null,

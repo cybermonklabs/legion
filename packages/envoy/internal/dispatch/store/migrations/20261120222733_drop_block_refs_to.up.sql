@@ -2,6 +2,7 @@
 -- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:7c07a67953717c3bfb41f56e20266f836218a49b77d28ac8dbda246ce54bba16
 -- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e549afe00bcdd8cd92a6ab6ebf591283ba7ca244c6bf2725048f5c535cbf9aa0
 -- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e5031b2f1854d9a610b2f1534336f195741333e4b30dca574acc8ee67c0d5644
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:58d3f550f8d4e6f080e17663d4e9338b3c2b978cf8423063bfca7185c19f4741
 -- block_refs_to, `block_refs (to_kind, to_id)` (0121), was block_refs' index of targets until
 -- block_refs_to_source (20261120222732), `block_refs (to_kind, to_id, ((artifact_id)::text))`, took
 -- its place. Its whole key is the new index's first two columns, so every read it served reads
@@ -17,14 +18,17 @@
 -- the runner's transaction; it reads and rewrites no row. RESTRICT, the default, drops no dependent
 -- object, and the catalog unlink's work does not grow with the table.
 --
--- ACCESS EXCLUSIVE waits for every reader, so this drop sets its own statement-local lock_timeout
--- in the SQL below. pgmigrate.RetryLockTimeouts retries lock failures within the run's shared
+-- ACCESS EXCLUSIVE waits for every reader, so this file sets its own lock_timeout with SET LOCAL
+-- in the SQL below. That setting is transaction-local, and it bounds the drop because the drop is
+-- the one statement after it; the runner then sets pgmigrate.LockTimeout again for its own
+-- statements (Exec, Pin). pgmigrate.RetryLockTimeouts retries lock failures within the run's shared
 -- budget, with capped pauses and no migration lock held during them. The run's lock watch can
 -- cancel a reader-holding wait at the attempt's budget cut; internal/pgmigrate/doc.go owns that
 -- policy and its qualifications.
--- The original override was chosen above the longest call measured on production on 2026-11-20,
--- 22.3 s for refs.Edges' graph_edges read. A stopped caller can leave a statement running at
--- PostgreSQL after Dispatch's shutdown. The drop waits only while a conflicting holder runs.
+-- The file's lock_timeout override was chosen above the longest call measured on production on
+-- 2026-11-20, 22.3 s for refs.Edges' graph_edges read. A stopped caller can leave a statement
+-- running at PostgreSQL after Dispatch's shutdown. The drop waits only while a conflicting holder
+-- runs.
 --
 -- The bound has a cost. Under Recreate nothing serves while the drop waits. Where two builds
 -- serve at once, the drop's queued lock holds off the earlier build's reads and writes of
@@ -36,14 +40,18 @@
 -- only once it has migrated, so a drop that waits out what the boot leaves of those 90 s has the
 -- deployer stop the image; the build before the drop has applied by then, so the deployer refuses
 -- to roll back, and recovery is forward. Lowering a per-wait bound does not eliminate retry
--- time or that failed-roll cost. The original override was chosen for a one-pod Recreate rollout.
+-- time or that failed-roll cost. The file's lock_timeout override was chosen for a one-pod
+-- Recreate rollout.
 --
--- After this drop, `block_refs` keeps one index of targets, with the same target-and-source key
--- shape as the indexes of `comment_block_refs`, `message_block_refs` and `ask_block_refs`. Where
--- two builds serve, the preceding build holds off the earlier build's writes to `block_refs` for
--- its scan; this drop holds back reads and writes as described above. Its `120s` applies to the
--- drop statement after the runner's separate first lock, which is bounded by
--- `pgmigrate.FirstLockTimeout` and does not block ordinary reads or writes.
+-- After this drop, `block_refs` keeps one index of targets for equality reads, with the same
+-- target-and-source key shape as the indexes of `comment_block_refs`, `message_block_refs` and
+-- `ask_block_refs`; 20261215080458 later adds block_refs_to_block_range, `block_refs (to_kind,
+-- to_id collate "C")` over the block kinds of to_kind, for the range read of the links into
+-- blocks. Where two releases serve, 20261120222732's index build holds off the earlier release's
+-- writes to `block_refs` for its scan; this drop holds back reads and writes as described above.
+-- The file's lock_timeout override applies to the drop statement, after the runner's separate
+-- first lock, which is bounded by `pgmigrate.FirstLockTimeout` and does not block ordinary reads
+-- or writes.
 --
 -- Neither index operation refuses or rewrites a row.
 set local lock_timeout = '120s';

@@ -1,8 +1,10 @@
 -- 20261118212431_legion_events.up.sql — where Dispatch's intake of each Legion daemon's state
 -- events stands.
 --
--- dispatch://INFRA-3931: a Legion daemon publishes each change of its state as a state event, one
--- message per committed transaction on notifications.legion.<token>.state, and Dispatch's intake
+-- dispatch://INFRA-3931: a Legion daemon publishes each change of its state as a state event on
+-- notifications.legion.<token>.state, one message per committed transaction, or several where the
+-- transaction's events pass the daemon's stateMessageBound, each but the last carrying
+-- `more: true` (legion_event_parts below), and Dispatch's intake
 -- (internal/dispatch/legion/intake.go, on the held durable `legion-state-events`) writes the
 -- project's observations from those messages. It reads the daemon's whole state only where the
 -- events cannot carry it, for the reasons legion's ReadReason constants name. This migration gives
@@ -17,7 +19,7 @@
 --   transaction of state events the intake applied, whose read_at is the message's `at` (the
 --   daemon's commit time) and whose bytes are its messages'.
 -- - reason is why a whole read was made (legion's ReadReason constants), and null for a batch of
---   events and for the sampler's minute.
+--   events and for a read that an earlier build's per-minute sampler made.
 -- - recorded_at is when Dispatch wrote the row. Beside read_at it is how long an event took to
 --   reach Dispatch, since a batch's read_at is the daemon's own time.
 --
@@ -34,7 +36,8 @@
 -- transaction:
 --
 -- - project is the project's own key and the row's identity, and goes with the project.
--- - state_url is the daemon the row follows: the setting's state_url when the row was written. A
+-- - state_url is the daemon the row follows. A whole read's record sets it to the setting's
+--   state_url, the intake inserts the row with '', and no other write but a reset sets it. A
 --   row naming another daemon than the setting is no starting point, so the intake reads the
 --   setting's daemon whole. A write of the setting (legion.PutSettings) and a delete of it
 --   (legion.DeleteSettings) either leave the row as it is or reset it, by the rule that legion's
@@ -79,9 +82,10 @@
 --   of it the rule of cursor.afterRead.
 -- - read_holds is how many times the message read_holder names has gone back to the stream
 --   holding the read: 1 when the intake records it as the holder, one more at each hand-back after
---   it, and 0 where no message holds it. A lease take-over, which starts the message's own
---   delivery count again, keeps this one. The bound it counts toward, and how long a holder can
---   hold the durable's ack floor, is legion's stateMaxHolds.
+--   it, and 0 where no message holds it. Every lease take-over keeps this count, also one that
+--   creates the durable again and so starts the message's own delivery count again. The bound it
+--   counts toward, and how long a holder can hold the durable's ack floor, is legion's
+--   stateMaxHolds.
 -- - state_id is the id of the daemon's store (the state route's daemon.stateId, which every state
 --   message carries as stateId): a successful whole read sets it, a reset of the row (state_url
 --   above) clears it, and nothing else writes it. The intake applies no message of another
@@ -109,14 +113,17 @@
 --   of the row empties it (read-rule-cases row 6.4b). The intake treats a message of a store in it
 --   as a message of previous_state_id (above). Empty for none.
 -- - released_holders is the stream sequence of each state message whose hold of the owed read a
---   reset of the row ended (read-rule-cases rows 6.3b and 6.5), the newest last. At such a
---   message's next delivery while the project has a setting, the intake acknowledges it unapplied,
---   it holds no read, its store goes into foreign_state_ids as above, and the intake takes its
---   sequence out of the array, and no other. So a write that names another URL ends the hold of the
---   message before it within the holder's remaining hand-back delay (60 s at most) plus one read's
---   60 s and a second, however many such writes come before that message comes back, and a message
---   of the newly named daemon may hold the read from a count of 1. When an entry is added and when
---   it goes is the rule of legion's cursor.reset. Empty for none.
+--   reset of the row ended (read-rule-cases rows 6.3b and 6.5), the newest last, at most legion's
+--   maxReleasedHolders, past which the oldest goes. At such a message's next delivery while the
+--   project has a setting, the intake acknowledges it unapplied, it holds no read, its store goes
+--   into foreign_state_ids as above, and the intake takes its sequence out of the array, and no
+--   other. So a write that names another URL ends the hold of the message before it within the
+--   holder's remaining hand-back delay (legion's ReadRetryAfter at the most) plus one read's
+--   legion.RequestTimeout and a second, as long as fewer than maxReleasedHolders newer entries
+--   join the array before that message comes back, and a message of the newly named daemon may
+--   hold the read from a count of 1. A message whose entry went is judged as any message at its
+--   next delivery, and it may hold a read again from a count of 1.
+--   When an entry is added and when it goes is the rule of legion's cursor.reset. Empty for none.
 -- - skipped_state_ids and skipped_seqs are, pair by pair (the check holds them to one length), a
 --   store and the highest seq of a state message of that store that the intake acknowledged
 --   unapplied because it arrived while legion's stateMaxWaiting messages of the project waited,
@@ -159,14 +166,16 @@
 -- is rewritten. The check holds the new column alone, which every existing row meets at its
 -- default, so it refuses nothing; it is validated by a scan of legion_reads (a week of reads at the
 -- most, legion.ReadRetention) under the ACCESS EXCLUSIVE lock the three columns take. The index is
--- built over the same rows under the same lock. server_processes takes ACCESS EXCLUSIVE for the
--- catalog write of its column, until the migration commits: a heartbeat waits that long, and the
--- scan of legion_reads is the longest step, a week of reads. The new tables no earlier release
+-- built over the same rows under the same lock. server_processes' ALTER is the last statement: it
+-- takes ACCESS EXCLUSIVE on server_processes for the catalog write of its column and holds it until
+-- the migration commits, so a heartbeat waits only for that write and the commit, not for the scan
+-- of legion_reads, which has ended by then. The new tables no earlier release
 -- names, and their foreign keys hold projects and legion_event_cursors in SHARE ROW EXCLUSIVE until
 -- the migration commits. Nothing existing is refused or rewritten. The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration past
 -- the numbered series.
 -- replaces: 20261118212431_legion_events.up.sql sha256:d59fcd71d0f2cef35dc3e6b4d16fa54ba0e56d77f3461f690e087a696ac17edd
+-- replaces: 20261118212431_legion_events.up.sql sha256:c2c4977ab4148d9518dd25fb76a3a65b669d20a4df08967ba3ec3b2cb103103e
 alter table legion_reads
   add column kind text not null default 'read' check (kind in ('read', 'events')),
   add column reason text,

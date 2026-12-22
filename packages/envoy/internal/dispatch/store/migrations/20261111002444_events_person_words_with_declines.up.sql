@@ -9,7 +9,7 @@
 -- only the window's human events of those types through it and filters published_destinations on
 -- those rows, exactly as it did through 0145.
 -- It is built `concurrently`, outside the runner's transaction, because events is the largest
--- table a Dispatch deployment holds and grows with every write Dispatch makes: 0145's plain build
+-- table a Dispatch deployment holds and grows with each event Dispatch appends: 0145's plain build
 -- held SHARE on events for the length of one read of the table, which blocks every write to it,
 -- and that wait now grows with the table. A concurrent build takes no lock that blocks a write,
 -- at the cost of two passes over the table and of waiting for the transactions already open.
@@ -31,6 +31,7 @@
 -- An index build and index drop each refuse and rewrite no row.
 -- replaces: 20261111002444_events_person_words_with_declines.up.sql sha256:a802742dd108328773d78a46f466f2a7275cdfe4a07eb80c3b974187285ce513
 -- replaces: 20261111002444_events_person_words_with_declines.up.sql sha256:401f04241a38b4f88c99174ea3d1e9e661b41ae14c2aab3def57a5bde51a0b42
+-- replaces: 20261111002444_events_person_words_with_declines.up.sql sha256:ae992c0d4de857d9829780bb5ae36c03fe32565a71006f7e2ea9767948edd591
 create index concurrently if not exists events_person_words_with_declines on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved');

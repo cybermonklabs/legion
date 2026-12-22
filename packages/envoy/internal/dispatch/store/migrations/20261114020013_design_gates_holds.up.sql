@@ -1,4 +1,5 @@
 -- replaces: 20261114020013_design_gates_holds.up.sql sha256:f38ddc5a06f1fa9a9863e7f6d86308e2646c42c961ce290c45e810d70167f089
+-- replaces: 20261114020013_design_gates_holds.up.sql sha256:22db91e6266a6b6d9c3cdebf08a3d68784fb9293ab2d37478b5fc9e784821c9f
 --
 -- 20261114020013_design_gates_holds.up.sql — whether a design-gate row holds its issue's tree.
 --
@@ -13,9 +14,12 @@
 -- alone, and that row holds the tree from then on although the project's list does not name it,
 -- so the advice dropped it. Which steps hold a tree is the daemon's rule, so the daemon publishes
 -- its answer for each row (PUT /api/v1/issues/{key}/design-gates, api/issue_design_gates.go) and
--- Dispatch stores it here. The advice keeps a row where `coalesce(holds, step = any(gated_steps))`,
--- so a null row reads as every row read before this column, and the daemon and Dispatch deploy in
--- either order.
+-- Dispatch stores it here. The advice keeps a row where holds is true, or where holds is null and
+-- the project's gated steps name the row's step (`coalesce`); a stored list of the retired
+-- `decisions` step alone counts as `spec` (api/write_advice.go, supersededApprovalGates). So a null
+-- row is read by the project's list, as every row was before this column, and the daemon and
+-- Dispatch deploy in either order: a row that a Dispatch older than the column took from a newer
+-- daemon stays null until the daemon publishes the set again, which each daemon boot does.
 --
 -- Adding a nullable column with no default writes the catalog alone, so the statement holds
 -- design_gates' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; design_gates holds a

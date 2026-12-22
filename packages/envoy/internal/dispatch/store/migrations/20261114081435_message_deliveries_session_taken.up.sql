@@ -10,16 +10,16 @@
 -- this index is that one widened, under a new name, and 20261114081436 drops the old one after it.
 --
 -- The key and the window are 0147's, (session_id, created_at desc), so the read takes only its
--- window's range of one session, and message_id, the one column the read returns, is carried. So
--- is `state`: Postgres drops an index predicate's clause from a scan only for a predicate it can
--- prove the query's own clause implies and that clause the predicate, and over two states it keeps
--- the read's own `state in ('sent', 'queued')` as a filter; a column the index did not carry would
--- turn the index-only scan into a heap read of every row it found. With `state` carried the read
--- is an index-only scan (measured on a scratch database while this change was written: cost 5.26),
--- which is also what makes a cached generic plan, knowing neither the session nor the window's
--- start, choose it over message_deliveries_session (0051, session_id alone). The release before
--- this one reads `state = 'sent'`, which implies this predicate, so it reads through this index
--- as it read through 0147's while the two releases serve together.
+-- window's range of one session, and message_id, the one column the read returns, is carried.
+-- The read's own `state in ('sent', 'queued')` (model.DeliveryTakenStatesSQL) is the index's
+-- predicate itself, so the read can use this index, and with message_id and `state` carried it is
+-- an index-only scan (measured on a scratch database while this change was written: cost 5.26). That
+-- is also what makes a cached generic plan, knowing neither the session nor the window's start,
+-- choose it over message_deliveries_session (0051, session_id alone). The release before this one
+-- reads `state = 'sent'`, which implies this predicate, so it reads through this index as it read
+-- through 0147's while the two releases serve together. `state` is carried for that read: the
+-- predicate does not imply `state = 'sent'`, so Postgres keeps it as a filter, and a column the
+-- index did not carry would turn its index-only scan into a heap read of every row it found.
 --
 -- It is built `concurrently`, outside the runner's transaction: message_deliveries grows with
 -- every message and broadcast copy Dispatch sends, and a plain build would hold SHARE on it, which
@@ -33,6 +33,7 @@
 -- This build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`.
 -- An index build and drop each refuse and rewrite no row.
 -- replaces: 20261114081435_message_deliveries_session_taken.up.sql sha256:3e518de5e89f076e6d5a554314f959f227c735118f283cc825c05d125efb24d4
+-- replaces: 20261114081435_message_deliveries_session_taken.up.sql sha256:0c18f625f1af3893068ee29102a503ba8027bce8e251fe5e24de221203fdda45
 create index concurrently if not exists message_deliveries_session_taken
   on message_deliveries (session_id, created_at desc)
   include (message_id, state)

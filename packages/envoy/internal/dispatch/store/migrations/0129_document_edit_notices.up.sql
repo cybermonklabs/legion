@@ -5,8 +5,10 @@
 -- (docs.recordEditNotice): from_version is the version before the first person's version of the
 -- quiet window, to_version the last one, editors every person who wrote one, last_editor the
 -- actor the notice's event carries, and due_at the end of the quiet window, which each later
--- person's version moves. A leased sweep (docs.RunEditNotices) deletes each due row and appends
--- one artifact.human_edited event for it in the same transaction. The window is a row, not a
+-- person's version moves. A leased sweep (docs.RunEditNotices) deletes a due row and appends one
+-- artifact.human_edited event for it in the same transaction. It deletes the row with no event
+-- when the document's issue is closed, or when the notice's two versions differ only in the
+-- attributes the server keeps on its typed blocks (serverStateOnly). The window is a row, not a
 -- timer in memory, so a notice still pending when a process stops is sent by the next sweep of
 -- any process.
 --
@@ -22,18 +24,21 @@
 -- reviewer of #2137 measured about 11 ms for the table alone). The migration is one transaction,
 -- so that lock is still held while the alter below waits for ACCESS EXCLUSIVE on
 -- doc_settlements_pending, which every document append writes: a long transaction holding that
--- table can hold artifacts writes and every append behind it for up to pgmigrate.LockTimeout,
--- after which the migration fails the boot. The foreign key's on delete cascade keeps that
--- release's artifact deletes working: a deleted document takes its pending notice with it.
+-- table can hold artifacts writes and every append behind it for up to pgmigrate.LockTimeout in
+-- one attempt. The attempt then rolls back, which frees its locks, and the runner tries again
+-- (pgmigrate.RetryLockTimeouts) within pgmigrate.LockTimeoutRetryBudget; the boot fails only when
+-- that budget is spent. The foreign key's on delete cascade keeps the artifact deletes of the
+-- release before this one working: a deleted document takes its pending notice with it.
 --
 -- A settlement of a closed issue's document opens no `document_edit_notices` row, and when it
 -- writes a version it deletes the document's row, so neither a reopen inside the quiet time nor the
 -- first notice after the reopen reports the edits it saved (`docs/settlement_version.go`,
--- versionWrite.closedIssue; `docs/edit_notices.go`, dropEditNotice). The migration
+-- settledEditNotice; `docs/edit_notices.go`, dropEditNotice). The migration
 -- also adds nullable `doc_settlements_pending.last_person`, the known latest person sender of the
 -- pending edits.
 -- replaces: 0129_document_edit_notices.up.sql sha256:6e9e522823424e212f4ceaa72ecbce78b38451778d5b1a4d3103b248709104f8
 -- replaces: 0129_document_edit_notices.up.sql sha256:8f3eb238610f8090c391cfe4745a3ddb3cd751a807aeb946e081cc997c02970a
+-- replaces: 0129_document_edit_notices.up.sql sha256:0c33289476ee90be62d53b721b105c3f625cff8809e66e71aefaf878ff974963
 create table document_edit_notices (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   from_version integer not null,

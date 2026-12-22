@@ -54,14 +54,15 @@ const (
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
-// broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
-// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
-// sign-in's token holds the ones of ScopePerson, ScopeP0 and ScopeIssueCreate
-// its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
-// check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
-// is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
-// one string.
+// broker token's alone. A broker token that names a person under the project scope person holds
+// ScopePerson alone (brokerPersonScopes), except a confirmed box sign-in and the approve-only
+// token, which hold ScopePerson and ScopeApprove (brokerSignInApproveScopes and
+// brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of ScopePerson,
+// ScopeP0 and ScopeIssueCreate its person approved. The token of a machine nobody has signed in on
+// names a service and no person under that project scope and holds no scope. None of them holds
+// this scope. DISPATCH_SCOPES in @legion/contracts and the check on agent_tokens.scopes do not name
+// it either, so no personal token can hold it. The word is the broker's own (oauthwire), so the
+// scope the broker grants and the one Dispatch reads are one string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),

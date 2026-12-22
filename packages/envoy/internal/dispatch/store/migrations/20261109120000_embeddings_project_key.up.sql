@@ -3,17 +3,19 @@
 -- 20261109120000_embeddings_project_key.up.sql — the project a vector belongs to, on the row
 -- that holds the vector.
 --
--- Meaning search ranks each kind on its own arm, each arm `order by embedding <=> $9 limit n`
+-- Meaning search ranked each kind on its own arm, each arm `order by embedding <=> $9 limit n`
 -- against embeddings (api/search.go, searchQueryMeaningBody). Every arm's project filter was a
 -- predicate on a joined table - the issue's project through issues, a document's through
 -- artifacts and projects, a comment's and an ask's through coalesce(issues.project_key,
 -- projects.key), a message's through its issue - and the comment arm's ran above its candidate
 -- limit, because the join below the ordering cost that arm the index entirely (INFRA-988, the
--- measurement searchMeaningCommentArm holds). A filter above the limit is a filter of the
--- wrong 1,000 rows: a project-scoped search reads the 1,000 nearest comment windows of every
--- project and keeps the in-project ones, so a project holding 800 windows can be answered with
+-- measurement searchMeaningCommentArm holds). A filter above the limit was a filter of the
+-- wrong 1,000 rows: a project-scoped search read the 1,000 nearest comment windows of every
+-- project and kept the in-project ones, so a project holding 800 windows was answered with
 -- 2 of them. This column is that filter moved onto the row the index orders, so the predicate
--- rides inside each candidate CTE and the arm's limit is spent on the project that asked.
+-- rides inside each candidate CTE and each arm's limit is spent on the project that asked.
+-- Meaning search now ranks issues, asks and messages, each on its own arm; documents and comments
+-- have no meaning arm (searchMeaningUnindexedKinds).
 --
 -- Measured on the load-test deployment's own database with this column and this index in place
 -- (1,107,674 embedded rows, 723,015 of them comment windows; LOOP 703,365 / LGA 14,850 /
@@ -26,10 +28,14 @@
 --   LOOP, 120,000 rows    embeddings_cosine, the predicate inside the iterative
 --                         scan                                  1,000 rows        289.7 ms
 --
--- So the planner holds two good plans and picks between them on its own statistics: an exact
--- read of one small project's rows, and the HNSW iterative scan for a large one. It never
--- chooses the HNSW index while the predicate sits above the candidate limit, which is why the
--- predicate had to come down onto the row.
+-- So, as measured at this release, the planner held two good plans for the comment arm and
+-- picked between them on its own statistics: an exact read of one small project's rows through
+-- embeddings_kind_project, and the HNSW iterative scan of embeddings_cosine for a large one. While
+-- the project predicate stood on a joined table inside the ordered select, the planner could not
+-- use the HNSW index for the comment arm; with that predicate moved above the candidate limit, the
+-- index served the arm but answered other projects' windows, which is why the predicate had to
+-- come down onto the row. No statement now runs the comment arm
+-- (searchMeaningUnindexedKinds), and embeddings_cosine is retired (store.RetiredIndexes).
 --
 -- The column is text and carries no foreign key to projects. A key is what the arms compare
 -- ($2 is a project key), the row is derived data that a delete of a project would have to
@@ -38,7 +44,7 @@
 -- meaning_vectors' triggers on embeddings (20261212052521) test it for a change and name by it
 -- the meaning_vectors partition an older copy sits in.
 --
--- What writes it. Every row of the table is written through one of two functions, both
+-- What writes it. Every row but the coverage pass's is written through one of two functions, both
 -- replaced below with their signatures unchanged: embeddings_enqueue (0072, 0118, 0151) for the
 -- one whole-text kind left, the issue's, and embeddings_enqueue_window (20261102233625) for the
 -- four window kinds. Each now sets project_key in the same statement that writes the row, from
@@ -49,12 +55,14 @@
 --
 -- Resolved inside the function rather than passed in by each caller, which is what makes the
 -- rolling deploy whole: the release before this one calls both functions with exactly these
--- arguments and has no project key to give (refs/blocks.go's writeWindows, and 0140's two issue
--- triggers, which this migration leaves as they are). A row it writes during the roll is
+-- arguments and has no project key to give (refs/blocks.go's writeWindows, and the issue triggers
+-- of 0073 and 0140, which this migration leaves as they are). A row it writes during the roll is
 -- labelled by the function, so no window written while both releases serve is left unlabelled
 -- and invisible to a scoped search until its text next changes. It costs one lookup by primary
 -- key per row written - a document of fifty windows pays fifty of them inside a statement
 -- measured at 114.3 ms (INFRA-988) - which is the price of that property.
+-- The body's comment above embeddings_enqueue says "the two issue triggers of 0140": they are
+-- 0073's trigger on issues and 0140's on artifact_versions, and 0140 wrote both their functions.
 --
 -- A row's project never changes afterwards: nothing moves an object between projects. Outside
 -- its tests, this module updates a column that decides an item's project (searchlabel.Columns,
@@ -67,13 +75,15 @@
 --
 -- What this costs to apply. The ALTER adds a nullable column with no default, which rewrites no
 -- row: it writes one pg_attribute row and takes embeddings' ACCESS EXCLUSIVE lock for as long as
--- that takes, which is microseconds once the lock is granted. pgmigrate.LockTimeout bounds the
--- wait for the lock itself, and the runner fails the boot past it rather than holding every
--- reader of embeddings behind a queued ALTER.
+-- that takes, which is microseconds once the lock is granted. pgmigrate.LockTimeout bounds each
+-- wait for the lock itself; the runner rolls the attempt back and retries within the run's
+-- pgmigrate.LockTimeoutRetryBudget, and fails the boot once that budget is spent, rather than
+-- holding every reader of embeddings behind a queued ALTER.
 --
--- The index the scoped arms read is not here. It was, inside this transaction and under that
--- same ACCESS EXCLUSIVE lock, which made this migration a build over every row of the table
--- with every reader and writer of embeddings queued behind it; 20261110155257 builds it
+-- The index the scoped arms read is not here. A text of this migration from before it merged
+-- built the index inside this transaction and under that same ACCESS EXCLUSIVE lock, which made
+-- that text a build over every row of the table with every reader and writer of embeddings
+-- queued behind it; no text this file's replaces lines name builds it. 20261110155257 builds it
 -- concurrently instead, and its header holds the index's own design and what a failed
 -- concurrent build leaves behind.
 --
@@ -83,10 +93,14 @@
 -- concurrent index avoids holding its ACCESS EXCLUSIVE lock during that scan.
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:ab529794147bb1852571fd87e002144d4fd56baf23a747f7ee4c708aa314c320
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:da890c4149e380ef4814456514aeb013d3ecefda66fe93e0eef336ecad5ad848
+-- replaces: 20261109120000_embeddings_project_key.up.sql sha256:3ec6a872c553d3dae69881519081c5931517b11fe142ee0d5f49653bdc7e1bae
 --
--- The backfill of the rows already stored is 20261109120100's, a migration of its own because
--- it is the only part of this change whose cost grows with the deployment, and that cost is an
--- hour: see its header.
+-- The backfill of the rows already stored is store.FillEmbeddingProjectKeys, which the boot runs
+-- in the background in committed batches. The fill is not part of this migration because its
+-- cost grows with the deployment: one to two hours on the load-test deployment. No statement of
+-- this migration reads the table's rows; the build of embeddings_kind_project, whose cost also
+-- grows with the table, is 20261110155257's, run concurrently. 20261109120100 holds the fill's
+-- cursor, and its header holds the measurements.
 alter table embeddings add column project_key text;
 
 -- embeddings_owner_project_key is the project of the item an embeddings row stands for, read

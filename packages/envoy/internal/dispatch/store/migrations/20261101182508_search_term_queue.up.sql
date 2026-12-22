@@ -2,16 +2,20 @@
 -- replaces: 20261101182508_search_term_queue.up.sql sha256:d28661f9d48152e8ce7c1b7f889b7e0c3ac59ad1fee01aa6a44da1badb4756f5
 -- replaces: 20261101182508_search_term_queue.up.sql sha256:46b9c032194c58d6f4c3b20bea060fdd4cba35c3d63b4691006e7f42d57a8b64
 -- replaces: 20261101182508_search_term_queue.up.sql sha256:a388e2adb8851a09a7565ba49d48b8bfa1e3158400d08fe5148b2efc355433f5
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:f3357ae1b3e849d5684106623e4761c9867cf00b8a0d871f593528ea07a4203d
 -- The items whose search text has changed since each project's word counts were last written,
 -- which the related-terms refresh applies instead of counting every item of every project again
 -- (api/related_terms.go). In the 24 hours to 2026-10-30 that refresh used 1,882 s of database
 -- time, 20% of Dispatch's total, because ts_stat read every issue, document, comment, ask and
 -- message of every project every 10 minutes while a handful of them had changed.
 --
--- 20261101182522's triggers write one row here for each insert, each delete, and each update of
--- the columns an item's search vector is built from (0057-0061). A refresh pass reads the rows
--- its own snapshot sees, applies them to search_term_stats and search_term_totals, and deletes
--- exactly those.
+-- 20261101182522's triggers write one row here for each insert and each delete of an issue,
+-- comment, ask or message, and for each update of a column its trigger names: search, and
+-- columns its search vector is built from (0057-0061). The trigger on document_search fires on
+-- no delete: it writes one for each insert and each update of search, and the artifact removal
+-- route's delete of a document's row there (api/artifact_removal.go) writes no row here. A
+-- refresh pass reads the rows its own snapshot sees, applies them to search_term_stats and
+-- search_term_totals, and deletes exactly those.
 --
 -- No foreign key to any table: a key to an item would refuse the row a delete queues, which is
 -- the row that takes that deleted item's words back out of the counts.
@@ -21,9 +25,10 @@
 --
 -- Each row names the changed kind and item: a comment, ask or message by id, an issue by key, and a
 -- document by its artifact. The trigger already has the issue or artifact whose project the item
--- takes, so the refresh can find the project after the item has been deleted. The refresh subtracts
--- the old vector and uses `pg_current_xact_id()` to distinguish a change visible to the pass's
--- snapshot from one committed later.
+-- takes, so the refresh can find the project after the item has been deleted. The refresh
+-- subtracts the old vector. It tests each row's xid, the writer's `pg_current_xact_id()`, with
+-- pg_visible_in_snapshot against the snapshot it takes, to tell a change that snapshot sees from
+-- one committed later.
 --
 -- When this migration was written, the pre-deploy census did not exempt CREATE TABLE, so a
 -- REFERENCES clause would also have held the referenced table to its then-current size limit.
