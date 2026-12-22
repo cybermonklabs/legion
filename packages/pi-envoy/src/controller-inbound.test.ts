@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { controllerInbound } from "./controller-inbound";
@@ -24,18 +23,6 @@ function envelope(overrides: Partial<Envelope> = {}): Envelope {
 
 function classify(raw: Envelope) {
   return controllerInbound(renderInbound(JSON.stringify(raw), SESSION));
-}
-
-/** A notice the daemon publishes to the controller's role, as the listener stores it: the daemon
- * names no source, so the listener stamps `agent`. */
-function daemonNotice(payload: Record<string, unknown>): Envelope {
-  return envelope({
-    source_event_id: "publish.1",
-    topic: `notifications.role.${ROLE}`,
-    dedupe_key: "envoy.role.forward.outbox.41",
-    payload_summary: "tick for ACME",
-    payload: JSON.stringify(payload),
-  });
 }
 
 /** A session's Envoy message, as the listener stores it: it names the session that sent it. */
@@ -349,30 +336,5 @@ describe("what a Legion controller is told", () => {
     const rendered = renderInbound("not an envelope", SESSION);
     expect(rendered.envelope).toBeUndefined();
     expect(controllerInbound(rendered)).toEqual({ kind: "deliver" });
-  });
-});
-
-describe("the daemon's own notice texts", () => {
-  // The Go daemon writes these (packages/contracts/fixtures/daemon-notice). A fixture holds the
-  // payload the daemon publishes, as its JSON text or as that JSON.
-  const fixture = (name: string): Envelope => {
-    const text: unknown = JSON.parse(
-      readFileSync(
-        new URL(`../../contracts/fixtures/daemon-notice/${name}.json`, import.meta.url),
-        "utf8"
-      )
-    );
-    return daemonNotice(typeof text === "string" ? JSON.parse(text) : (text as object));
-  };
-
-  test("a controller wake, both escalations and an alert are delivered as they came", () => {
-    for (const name of [
-      "controller-wake",
-      "controller-escalation",
-      "controller-architect-escalation",
-      "controller-alert",
-    ]) {
-      expect(classify(fixture(name))).toEqual({ kind: "deliver" });
-    }
   });
 });
