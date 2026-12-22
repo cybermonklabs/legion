@@ -233,6 +233,15 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := readStepCounts(ctx, q, nil); err != nil {
 		return nil, err
 	}
+	if err := s.endStepSessionOnPool(ctx, pool, 0); err != nil {
+		return nil, err
+	}
+	if err := s.seedStepSamplingOnPool(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := readStepsHeld(ctx, q, step.key == ""); err != nil {
+		return nil, err
+	}
 	if err := lockStepSession(ctx, q, step.key); err != nil {
 		return nil, err
 	}

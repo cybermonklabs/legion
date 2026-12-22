@@ -201,24 +201,19 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", "+read.unread+", so the census cannot tell the functions it calls, which can take a lock or write "+
 				"on any transaction: send SQL the scanner reads, with block comments alone")
 		}
+	case len(read.unproven) > 0:
+		if !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which calls "+strings.Join(read.unproven, ", ")+", which the census cannot show changes nothing "+
+				"outside the statement's transaction, as a call such as pg_current_xact_id's or setseed's does: the capability route changes nothing, so call only a "+
+				"built-in readOnlyBuiltins names, with why it changes nothing")
+		}
 	case at.onTx:
-		writing := slices.ContainsFunc(read.calls, writingFunctionName)
-		switch {
-		case w.admits(statement, at, "", nil):
-		case !read.readOnly || writing:
-			what := "which is neither a read nor DDL"
-			if writing {
-				what = "which calls a function that writes"
-			}
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", "+what+", so the check's read-only transaction can run it: a write reaches "+
+		if !read.readOnly && !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor DDL, so the check's read-only transaction can run it: a write reaches "+
 				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives "+
 				"the check on its connection: send only reads there")
-		case len(read.unproven) > 0:
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which calls "+strings.Join(read.unproven, ", ")+", which the census cannot show changes nothing "+
-				"outside the check's read-only transaction, as a call such as pg_current_xact_id's does: call only a built-in readOnlyBuiltins names, with why it changes "+
-				"nothing")
 		}
-	case keyedwrite.Writes(text) || slices.ContainsFunc(read.calls, writingFunctionName):
+	case keyedwrite.Writes(text):
 		table, columns := writeColumns(text)
 		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's "+
@@ -410,17 +405,22 @@ var callsNothing = []pg_query.Token{
 
 // namesNoCall are the tokens before a name, past its schema's, after which a parenthesis is no
 // call's: an alias's, a type's or a table's column or modifier list (as, ::, a from item's closing
-// parenthesis, into, table, copy, only), a common table expression's (with, recursive), and a
-// clause after an aggregate (a closing parenthesis before filter or over).
-var namesNoCall = []pg_query.Token{pg_query.Token_AS, pg_query.Token_TYPECAST, pg_query.Token_ASCII_41, pg_query.Token_INTO, pg_query.Token_TABLE, pg_query.Token_COPY,
-	pg_query.Token_ONLY, pg_query.Token_WITH, pg_query.Token_RECURSIVE}
+// parenthesis, with ordinality, into, table, copy, only), a common table expression's (with,
+// recursive), and a clause after an aggregate (a closing parenthesis before filter or over).
+var namesNoCall = []pg_query.Token{pg_query.Token_AS, pg_query.Token_TYPECAST, pg_query.Token_ASCII_41, pg_query.Token_ORDINALITY, pg_query.Token_INTO,
+	pg_query.Token_TABLE, pg_query.Token_COPY, pg_query.Token_ONLY, pg_query.Token_WITH, pg_query.Token_RECURSIVE}
+
+// grammarPairs are the keywords that, after the keyword before them, are a clause of Postgres's
+// grammar before a parenthesis, no call: on conflict, and order, group and partition by.
+var grammarPairs = [][2]pg_query.Token{{pg_query.Token_ON, pg_query.Token_CONFLICT}, {pg_query.Token_ORDER, pg_query.Token_BY},
+	{pg_query.Token_GROUP_P, pg_query.Token_BY}, {pg_query.Token_PARTITION, pg_query.Token_BY}}
 
 // provenCall reports whether the parenthesis after tokens, tokens of text, calls a built-in of
 // readOnlyBuiltins, by its name alone or in pg_catalog, or no function: where the name is a keyword
 // Postgres's grammar reads there itself (a reserved or a column-name keyword, unquoted and with no
-// schema, which no function can be named), or follows a token of namesNoCall. A function the
-// migrations create is none of these, though it writes nothing, since one can still take a lock
-// or notify (priority_members_lock, the *_notify functions).
+// schema, which no function can be named, or the second of grammarPairs), or follows a token of
+// namesNoCall. A function the migrations create is none of these, though it writes nothing, since
+// one can still take a lock or notify (priority_members_lock, the *_notify functions).
 func provenCall(text string, tokens []*pg_query.ScanToken) bool {
 	at := previousToken(tokens, len(tokens))
 	if at < 0 {
@@ -438,6 +438,8 @@ func provenCall(text string, tokens []*pg_query.ScanToken) bool {
 	case schema == "" && name.GetToken() != pg_query.Token_IDENT && (kind == pg_query.KeywordKind_RESERVED_KEYWORD || kind == pg_query.KeywordKind_COL_NAME_KEYWORD):
 		return true
 	case before >= 0 && slices.Contains(namesNoCall, tokens[before].GetToken()):
+		return true
+	case schema == "" && before >= 0 && slices.Contains(grammarPairs, [2]pg_query.Token{tokens[before].GetToken(), name.GetToken()}):
 		return true
 	}
 	_, builtin := readOnlyBuiltins[tokenName(text, name)]
@@ -469,25 +471,35 @@ func lockingFunction(name string) bool {
 	return slices.Contains(lockingFunctions, name)
 }
 
-// writingFunctionName reports whether name is a function of keyedwrite.WritingSQLFunctions.
-func writingFunctionName(name string) bool {
-	return slices.Contains(keyedwrite.WritingSQLFunctions, name)
-}
-
 // postgresMajors are the major versions of Postgres whose documentation each entry of
 // readOnlyBuiltins was read against: each the Dispatch server's database runs
 // (TestEachBuiltinIsReadForThePostgresDispatchRuns).
 var postgresMajors = []string{"16", "18"}
 
-// readOnlyBuiltins are the built-in functions a statement on the check's transaction may call,
+// readOnlyBuiltins are the built-in functions a statement the capability route sends may call,
 // each with why it changes nothing outside the statement: it computes its result from its
-// arguments or its rows alone, so Postgres runs it in a read-only transaction, assigns that
-// transaction no id, and leaves no state of the session or the cluster behind. Each was read
-// against the documentation of each major of postgresMajors.
+// arguments, its rows or the transaction's start alone, so Postgres runs it in a read-only
+// transaction, assigns that transaction no id, and leaves no state of the session or the cluster
+// behind. Each was read against the documentation of each major of postgresMajors.
 var readOnlyBuiltins = map[string]string{
-	"cardinality": "the count of an array's elements, computed from the array alone",
-	"count":       "an aggregate: the count of its rows, or of its argument's non-null values",
-	"jsonb_agg":   "an aggregate: its rows' values gathered into one jsonb array",
+	"array_agg":              "an aggregate: its rows' values gathered into one array",
+	"bool_or":                "an aggregate: whether any of its rows' values is true",
+	"cardinality":            "the count of an array's elements, computed from the array alone",
+	"count":                  "an aggregate: the count of its rows, or of its argument's non-null values",
+	"jsonb_agg":              "an aggregate: its rows' values gathered into one jsonb array",
+	"jsonb_build_array":      "a jsonb array of its arguments",
+	"jsonb_build_object":     "a jsonb object of its arguments' keys and values",
+	"jsonb_path_exists":      "whether a jsonb path matches its jsonb argument",
+	"jsonb_path_query_array": "the items a jsonb path matches in its jsonb argument, as an array",
+	"lag":                    "a window function: a value of an earlier row of its window",
+	"lower":                  "its text argument in lower case",
+	"make_interval":          "an interval of its arguments' parts",
+	"max":                    "an aggregate: the greatest of its rows' values",
+	"now":                    "the start time of the statement's transaction, which it reads",
+	"row_number":             "a window function: its row's number in its window",
+	"starts_with":            "whether its first text argument starts with its second",
+	"to_jsonb":               "its argument as jsonb",
+	"unnest":                 "the rows of its array arguments' elements",
 }
 
 // runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds
