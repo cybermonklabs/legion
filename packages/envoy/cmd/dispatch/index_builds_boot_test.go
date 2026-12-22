@@ -83,7 +83,7 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	}
 	leftover := leaveAnInvalidIndex(t, database, "graph_tuples_current_in", "create index concurrently graph_tuples_current_in on graph_tuples (to_kind, to_id)")
 
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-block-ids")
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "backfill-block-ids")
 	t.Logf("backfill-block-ids:\n%s", out)
 	if code != 0 {
 		t.Fatalf("backfill-block-ids exited %d, want 0", code)
