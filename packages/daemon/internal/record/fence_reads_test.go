@@ -5,9 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -116,6 +113,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
+		},
+		"record Postgres.ForgetKeptDecisions": func(ctx context.Context, tx pgx.Tx) error {
+			return records.ForgetKeptDecisions(ctx, tx, "TEST-1", KeptDecisions{Decisions: []DecisionMark{{Ref: "ref-1"}}}, 1)
 		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
@@ -382,7 +382,6 @@ var silentEmpty = []string{
 	"record Postgres.DispatchIssuesOf",
 	"record Postgres.EntryRuns",
 	"record Postgres.FillTold",
-	"record Postgres.ForgetKeptDecisions",
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
@@ -707,27 +706,27 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-// projectReadAllowed lists callers permitted to waive the read fence: the trace also honors a
-// waiver, so it cannot detect a project-wide read sent under that waiver.
 var projectReadAllowed = map[string]string{
-	"internal/daemon (*workflowRuntime).refreshCacheRepositories": "generation-fenced publication, under AllowProjectRead (M7)",
+	"internal/corerun/workflowcore initializeComposition": "one indexed spent-point high-water lookup under the subject's verified tree (dispatch://INFRA-9065/artifact/c3-first-use-decisions-md)",
 }
 
-// Every production reference to treelock.AllowProjectRead is in a function projectReadAllowed
-// names: the read fence passes a read under that context, and the trace with it, so a reference
-// elsewhere would let a read of tree state across the project through unseen. A reference is a call
-// or a function value, under whatever name the file imports treelock (treelockReferences). The
-// control is that the same scan finds treelock.ProjectRead in at least 50 functions, so it sees
-// treelock's references.
-func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
+// A waiver skips both the read fence and its trace. The observed references must match the
+// allowlist, and the scan must see the ordinary guards so an empty walk cannot pass.
+func TestOnlyListedDeclarationsCanWaiveAProjectRead(t *testing.T) {
 	t.Parallel()
 	references := treelockReferences(t)
 	if guards := len(references["ProjectRead"]); guards < 50 {
 		t.Fatalf("the scan finds treelock.ProjectRead in %d functions, fewer than 50: it cannot see treelock's references", guards)
 	}
-	for _, name := range references["AllowProjectRead"] {
-		if _, ok := projectReadAllowed[name]; !ok {
-			t.Errorf("%s names treelock.AllowProjectRead, and projectReadAllowed does not name it", name)
+	sites := references["AllowProjectRead"]
+	for _, site := range sites {
+		if _, allowed := projectReadAllowed[site]; !allowed {
+			t.Errorf("%s names treelock.AllowProjectRead but is not in the allowlist", site)
+		}
+	}
+	for _, site := range slices.Sorted(maps.Keys(projectReadAllowed)) {
+		if !slices.Contains(sites, site) {
+			t.Errorf("the allowlist names %s but the declaration does not reference treelock.AllowProjectRead", site)
 		}
 	}
 }
@@ -735,37 +734,21 @@ func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
 // treelockPath is the import path of package treelock.
 const treelockPath = "github.com/sjawhar/legion/daemon/internal/treelock"
 
-// treelockReferences is each function of treelock that a function of the daemon's non-test source,
-// outside treelock itself and the test tooling under internal/testpg, names, by treelock's
-// function name: the functions that name it, by package
-// and name (functionName), each once. A file's reference is a selector on the name the file imports
-// treelock as (its own name, or an alias), or a bare name where the file imports it with a dot: a
-// call, or a function value.
+// treelockReferences collects production references to each treelock function, once per
+// function or file-level declaration site, including aliases, dot imports, and function values.
 func treelockReferences(t *testing.T) map[string][]string {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	references := map[string][]string{}
 	files := 0
+	skipDir := func(name string) bool {
+		return name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+	}
 	for _, dir := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(file string, entry fs.DirEntry, err error) error {
-			if err == nil && entry.IsDir() && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
-				return filepath.SkipDir
-			}
-			if err != nil || entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
-				return err
-			}
-			files++
-			parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, filepath.Dir(file))
-			if err != nil {
-				return err
-			}
-			pkg := filepath.ToSlash(rel)
+		files += eachDeclaration(t, root, dir, skipDir, func(file, function string, parsed *ast.File, decl ast.Decl) {
+			pkg := filepath.ToSlash(filepath.Dir(file))
 			if pkg == "internal/treelock" || strings.HasPrefix(pkg, "internal/testpg") {
-				return nil
+				return
 			}
 			local := ""
 			for _, spec := range parsed.Imports {
@@ -778,37 +761,30 @@ func treelockReferences(t *testing.T) map[string][]string {
 				}
 			}
 			if local == "" || local == "_" {
-				return nil
+				return
 			}
-			for _, decl := range parsed.Decls {
-				function, ok := decl.(*ast.FuncDecl)
-				if !ok || function.Body == nil {
-					continue
+			name := pkg + " " + function
+			if function == packageLevel {
+				name = file + " " + packageLevel
+			}
+			ast.Inspect(decl, func(node ast.Node) bool {
+				referenced := ""
+				switch typed := node.(type) {
+				case *ast.SelectorExpr:
+					if x, ok := typed.X.(*ast.Ident); ok && x.Name == local {
+						referenced = typed.Sel.Name
+					}
+				case *ast.Ident:
+					if local == "." {
+						referenced = typed.Name
+					}
 				}
-				name := pkg + " " + functionName(function)
-				ast.Inspect(function.Body, func(node ast.Node) bool {
-					referenced := ""
-					switch typed := node.(type) {
-					case *ast.SelectorExpr:
-						if x, ok := typed.X.(*ast.Ident); ok && x.Name == local {
-							referenced = typed.Sel.Name
-						}
-					case *ast.Ident:
-						if local == "." {
-							referenced = typed.Name
-						}
-					}
-					if referenced != "" && !slices.Contains(references[referenced], name) {
-						references[referenced] = append(references[referenced], name)
-					}
-					return true
-				})
-			}
-			return nil
+				if referenced != "" && !slices.Contains(references[referenced], name) {
+					references[referenced] = append(references[referenced], name)
+				}
+				return true
+			})
 		})
-		if err != nil {
-			t.Fatalf("read the Go source under %s: %v", dir, err)
-		}
 	}
 	if files < 100 {
 		t.Fatalf("read %d non-test Go files of the daemon's source, want the whole of it", files)

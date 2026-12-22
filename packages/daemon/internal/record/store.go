@@ -1172,6 +1172,13 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 
 func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
 	if len(kept.Decisions) > 0 {
+		// Without a delivered outbox row there is no claim to release. The delete
+		// below only reads this tree; a release must also read the owners that left it.
+		if row != 0 {
+			if err := treelock.ProjectRead(ctx); err != nil {
+				return err
+			}
+		}
 		refs, at := keptMarks(kept)
 		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
 			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
@@ -1185,11 +1192,13 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 		// stands in now names it. The old architect hearing it as well is the lesser fault, and the
 		// telling that reached it is one this row has already made. Only this row's own claim is
 		// cleared: a row is claimed or held, never both, and no other claim or hold is this row's.
-		if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
-			and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
-			return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
+		if row != 0 {
+			if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
+				from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+				where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
+				and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
+				return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
+			}
 		}
 	}
 	if kept.Approved > 0 {

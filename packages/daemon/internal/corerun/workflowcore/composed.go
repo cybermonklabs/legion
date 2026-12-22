@@ -90,7 +90,9 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 // has to lock the same project row first, so a concurrent initializer must leave the winner's
 // row unchanged.
 func initializeComposition(ctx context.Context, tx pgx.Tx, project string) error {
-	_, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
+	const reason = "the indexed project spent-point high-water mark under the verified current tree; " +
+		"LEGION at 07:23:57Z and 07:28:32Z (dispatch://INFRA-9065/artifact/c3-first-use-decisions-md)"
+	_, err := tx.Exec(treelock.AllowProjectRead(ctx, reason), `insert into core_obligation_tables (core, project, state)
 		select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(legion_spent_point_id(key)), 0)))
 		from core_events where core = $1 and split_part(key, ':', 2) = $2 and legion_spent_point_id(key) is not null
 		on conflict (core, project) do nothing`, Name, project)

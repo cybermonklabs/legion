@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // StatusWriteID is the identity of the status write that starts an issue's next change, one for
@@ -165,6 +167,9 @@ func (s *Postgres) OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 // outdated. It reads from status_write_ids, so its cost grows with the identities kept and not
 // with the finished records the project keeps.
 func (s *Postgres) SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	tag, err := tx.Exec(ctx, `delete from status_write_ids as w
 		where not exists (select 1 from outbox where outbox.id = w.outbox_row)
 		and exists (select 1 from issues where issues.key = w.issue and issues.project = $1 and w.read_seq < issues.last_dispatch_seq)`,

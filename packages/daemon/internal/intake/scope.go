@@ -109,6 +109,10 @@ func typeScope(fact Fact) treelock.Scope {
 		// (openStackedChecks): it holds their trees, read before its take, and may read the pull
 		// requests on that branch (treelock.ForMergedPullRequest).
 		return treelock.ForMergedPullRequest(f.Repo, f.Number, f.Base)
+	case StackedCarryReadDone:
+		scope := treelock.ForIssues(f.Issue)
+		scope.OptionalPullRequests = []treelock.PullRequestRef{{Repo: f.Repo, Number: f.Number}}
+		return scope
 	case PullRequestBranchReadDone:
 		scope := treelock.ForIssues(f.Issue)
 		for _, pr := range f.Open {

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on legion/ACME-0.b. b is done
@@ -1439,5 +1441,45 @@ func TestAKeepReadsAWaitOnARowKeptUnderTheRenamedName(t *testing.T) {
 				t.Errorf("production check of %s = %+v, want open on #42", child, check)
 			}
 		})
+	}
+}
+
+func TestStackedCarryOverANeededBranchKeepsTheSharedScope(t *testing.T) {
+	// Not parallel: UseHooks applies to the process.
+	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	pool, apply := stackedJoinTree(t,
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-b"}, state: record.TaskDone},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: []string{"b"},
+			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+	seedTaskBranch(t, pool, root, "b", task)
+	seedTaskBranch(t, pool, root, "z", claim.IssueBranch(root))
+	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: claim.IssueBranch(child), Base: task, HeadSHA: "head", State: record.PullRequestOpen})
+	mergeChildAndClose(t, pool, apply, task, childAt)
+
+	applyShared := func(id string, fact intake.Fact) {
+		t.Helper()
+		var takes []treelock.Kind
+		restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(_ context.Context, scope treelock.Scope, roots []string) error {
+			takes = append(takes, scope.Kind)
+			if scope.Kind == treelock.KindTrees && !slices.Equal(roots, []string{root}) {
+				t.Errorf("%s held trees %v, want %s", id, roots, root)
+			}
+			return nil
+		}})
+		defer restore()
+		apply(id, fact)
+		if !slices.Equal(takes, []treelock.Kind{treelock.KindTrees}) {
+			t.Errorf("%s took %v, want one shared take", id, takes)
+		}
+	}
+	applyShared("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+	reads := answerCarryReads(t, pool, applyShared, child, map[string][]string{"head-45": {"merge-43"}}, "")
+	if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
+		t.Fatalf("stacked carry reads = %+v, want %+v", reads, want)
+	}
+	if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 {
+		t.Fatalf("production check = %+v, want open on pull request 45", check)
 	}
 }

@@ -1393,6 +1393,9 @@ func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch strin
 	if err != nil {
 		return nil, err
 	}
+	if err := coverPullRequestRows(ctx, tx, recorded); err != nil {
+		return nil, err
+	}
 	var next *record.PullRequest
 	for at := range recorded {
 		row := &recorded[at]
@@ -1697,17 +1700,9 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 // repository, under its configured rename too, is read: a merge there holds nothing of a pull request
 // issue had in a repository it has since moved from.
 func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	repos := []string{issue.GitHubRepo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(issue.GitHubRepo); ok {
-		repos = append(repos, other.String())
-	}
-	var waits []record.StackedCheckWait
-	for _, repo := range repos {
-		of, err := e.store.StackedCheckWaitsOf(ctx, tx, issue.Key, repo)
-		if err != nil {
-			return err
-		}
-		waits = appendWaits(waits, of)
+	waits, err := e.stackedCheckWaitsOf(ctx, tx, issue.Key, issue.GitHubRepo)
+	if err != nil {
+		return err
 	}
 	for _, wait := range waits {
 		next, err := e.laterMergeOf(ctx, tx, issue.GitHubRepo, wait.Base, wait.After)
@@ -1724,6 +1719,22 @@ func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record
 		}
 	}
 	return nil
+}
+
+func (e *Engine) stackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]record.StackedCheckWait, error) {
+	repos := []string{repo}
+	if other, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
+		repos = append(repos, other.String())
+	}
+	var waits []record.StackedCheckWait
+	for _, repo := range repos {
+		of, err := e.store.StackedCheckWaitsOf(ctx, tx, issue, repo)
+		if err != nil {
+			return nil, err
+		}
+		waits = appendWaits(waits, of)
+	}
+	return waits, nil
 }
 
 // stackedBasesCarriedBy is each branch whose stacked check waits merged's merge may carry:
@@ -1816,6 +1827,9 @@ func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string,
 		if err != nil {
 			return "", "", err
 		}
+		if err := coverPullRequestRows(ctx, tx, on); err != nil {
+			return "", "", err
+		}
 		merges = append(merges, on...)
 	}
 	var ownCommit string
@@ -1885,12 +1899,12 @@ func (e *Engine) stackedCarryRead(ctx context.Context, tx pgx.Tx, fact intake.St
 			"issue", fact.Issue, "base", fact.Base, "pullRequest", fact.Number)
 		return intake.Result{}, nil
 	}
-	waits, err := e.stackedCheckWaitsOn(ctx, tx, issue.Project, fact.Repo, fact.Base)
+	waits, err := e.stackedCheckWaitsOf(ctx, tx, fact.Issue, fact.Repo)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	at := slices.IndexFunc(waits, func(wait record.StackedCheckWait) bool {
-		return wait.Issue == fact.Issue && wait.Branch == fact.Branch && wait.After.Equal(fact.After)
+		return wait.Branch == fact.Branch && wait.Base == fact.Base && wait.After.Equal(fact.After)
 	})
 	if at < 0 {
 		e.logOnCommit(ctx, "workflow: a stacked carry read found the wait it was asked for moved or spent; it changes nothing",

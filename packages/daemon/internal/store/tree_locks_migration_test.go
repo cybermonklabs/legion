@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -82,6 +83,34 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 		}
 		return got
 	}
+	listenerFences := func(want int) {
+		t.Helper()
+		var got int
+		if err := st.Pool().QueryRow(ctx, `select count(*) from pg_trigger
+			where tgrelid = 'listener_reports'::regclass
+			  and tgname in ('listener_reports_tree_fence', 'listener_reports_truncate_fence')`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("listener report fences = %d, want %d", got, want)
+		}
+	}
+	truncateUnderFence := func() {
+		t.Helper()
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err = tx.Exec(ctx, `select set_config('legion.fence', 'trees:A', true)`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, `truncate issue_holds`)
+		var pgerr *pgconn.PgError
+		if !errors.As(err, &pgerr) || pgerr.Code != "LGT01" {
+			t.Errorf("truncate under a tree fence: %v, want LGT01", err)
+		}
+	}
 	rollBack := func(version int, what string) {
 		t.Helper()
 		if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, what)); err != nil {
@@ -99,7 +128,11 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withProjects) {
 		t.Fatalf("functions before the way back = %v, want %v", got, withProjects)
 	}
+	listenerFences(0)
+	truncateUnderFence()
 	rollBack(projectBarriersVersion, "the barriers of other projects")
+	listenerFences(2)
+	truncateUnderFence()
 	withHeads := []string{
 		"legion_take_exclusive(text)",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[])",
@@ -128,6 +161,8 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withProjects) {
 		t.Fatalf("functions after the roll forward = %v, want %v", got, withProjects)
 	}
+	listenerFences(0)
+	truncateUnderFence()
 }
 
 // A head resolves to the trees of all pull requests on it, regardless of repository case.

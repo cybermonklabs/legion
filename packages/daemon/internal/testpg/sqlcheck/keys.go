@@ -124,7 +124,7 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 		case "ANY_SUBLINK":
 			if name := nodeNames(link["operName"]); len(name) == 0 || slices.Equal(name, []string{"="}) {
 				if r, column := lv.column(link["testexpr"], targets); r != nil && r.keyOf(column) != (statementKeys{}) {
-					if j, err := judgeStatement(asMap(link["subselect"]), lv.inner()); err == nil && !j.read && oneBoundOutput(j) {
+					if j, err := judgeStatement(asMap(link["subselect"]), lv.inner(), false); err == nil && !j.read && oneBoundOutput(j) {
 						keys[r] = keys[r].and(r.keyOf(column))
 					}
 				}
@@ -389,7 +389,7 @@ func (lv *level) boundValue(node any) bool {
 			if link := asMap(typed["SubLink"]); link != nil {
 				switch link["subLinkType"] {
 				case "EXPR_SUBLINK", "ARRAY_SUBLINK":
-					j, err := judgeStatement(asMap(link["subselect"]), lv.inner())
+					j, err := judgeStatement(asMap(link["subselect"]), lv.inner(), false)
 					own := err == nil && !j.read && oneBoundOutput(j)
 					reads, unbound = reads || own, unbound || !own
 				}
