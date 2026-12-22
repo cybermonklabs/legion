@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // compactionWords is the vocabulary compactionMarkdown draws from: three syllables a word, so a
@@ -212,7 +213,7 @@ func TestARebuiltIndexWithManyLargeLevelZeroSegmentsOwesNoRebuild(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `set maintenance_work_mem = '1MB'`); err != nil {
 		t.Fatal(err)
 	}
