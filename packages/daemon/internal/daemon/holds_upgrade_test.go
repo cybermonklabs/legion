@@ -2260,3 +2260,72 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			start, got, err, entry, token)
 	}
 }
+
+// The migration's resend of a held entry of an issue on its next change, on the issue's own branch,
+// tells the role where its working copy starts (record.StartAt: the issue's branch, and the base
+// and final head of the merge the next change starts from), as every phase task of such a next
+// change does: no mark of a start at the branch is kept any more (store migration
+// 20261222013829_branch_start_mark_removed), so the migration reads none. The control,
+// not_a_next_change, is the same held entry of an issue on no next change: its resend names no
+// start.
+func TestAHeldEntryOfANextChangeIsResentWithItsStartThroughTheMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		next bool
+	}{
+		{name: "next_change", next: true},
+		{name: "not_a_next_change"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			heldEntryOfNextChange(t, tc.next)
+		})
+	}
+}
+
+// heldEntryOfNextChange seeds the held testing entry seedHeldEntryForUpgrade leaves, on its issue's
+// next change at the held generation where next says so, migrates once, and reads the start queued.
+func heldEntryOfNextChange(t *testing.T, next bool) {
+	t.Helper()
+	const base, head = "main", "0123456789abcdef0123456789abcdef01234567"
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool := st.Pool()
+	held := seedHeldEntryForUpgrade(t, st)
+	key, generation := held.Ref.Issue(), held.Ref.Generation()
+	if next {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update issues set next_change=$2, next_change_start_number=41, next_change_start_base=$3,
+				next_change_start_head=$4 where key=$1`, key, int64(generation), base, head)
+			return err
+		}); err != nil {
+			t.Fatalf("put %s on its next change at generation %d: %v", key, generation, err)
+		}
+	}
+	if held.Branch != claim.IssueBranch(key) {
+		t.Fatalf("the predecessor's held run is on %q; want the issue's own branch %s", held.Branch, claim.IssueBranch(key))
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	starts := entryStartRows(t, pool, key)
+	if len(starts) != 1 {
+		t.Fatalf("after the migration, %s has %d ordinary queued starts; want one resend of entry %d", key, len(starts), held.Entry.Entry)
+	}
+	start := starts[0].request
+	if start.Entry != held.Entry.Entry || !start.ResendEntry {
+		t.Fatalf("after the migration, queued start = %+v; want the resend of entry %d", start, held.Entry.Entry)
+	}
+	if !next {
+		if start.StartAt != nil {
+			t.Fatalf("after the migration, the resend of %s, on no next change, names the start %+v; want none", key, *start.StartAt)
+		}
+		return
+	}
+	want := record.StartAt{Bookmark: claim.IssueBranch(key), Base: base, MergedHead: head}
+	if start.StartAt == nil || *start.StartAt != want {
+		t.Fatalf("after the migration, the resend of %s on its next change names the start %+v; want %+v", key, start.StartAt, want)
+	}
+}
