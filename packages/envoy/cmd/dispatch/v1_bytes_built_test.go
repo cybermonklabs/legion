@@ -22,14 +22,15 @@ import (
 // DISPATCH_BASE_SERVER names, booted second, answer each read below with the same status, the same
 // headers that carry the answer (v1AnswerHeaders) and the same body bytes, gzip answers compared
 // once decoded, for the corpus's owner, who may read its private project, and for its outsider, who
-// may not. The reads: both waiting counts, the private project's among them, which an ask handed to
-// the outsider makes 1 for him; the references read, with since= and without; the event log, at the
-// present and at a cut; and the issue read of a public issue with explicit components, of one that
-// inherits them and of an issue of the private project, each at the present, at a cut after the
-// seed and at v1CompareCut. And the writers every route passes through, on GET /api/v1/inbox, a
-// buffered read that tags its answer at /api/v1: in identity and in gzip, with If-None-Match naming
-// the tag the head answered first, and at a cut, each with the successor Link and Deprecation. It
-// fails naming the first read that differs, with its caller, and how the two answers differ.
+// may not. The reads: both waiting counts, the private project's among them, where an ask handed
+// to the outsider waits on him in a project he may not read, so no count of his holds it; the
+// references read, with since= and without; the event log, at the present and at a cut; and the
+// issue read of a public issue with explicit components, of one that inherits them and of an
+// issue of the private project, each at the present, at a cut after the seed and at v1CompareCut.
+// And the writers every route passes through, on GET /api/v1/inbox, a buffered read that tags its
+// answer at /api/v1: in identity and in gzip, with If-None-Match naming the tag the head answered
+// first, and at a cut, each with the successor Link and Deprecation. It fails naming the first
+// read that differs, with its caller, and how the two answers differ.
 //
 // It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
 //
@@ -126,8 +127,16 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 			"the notes that go out with it once the train has left the station?", index))
 	}
 	hidden := ask(privateOpen, "Which of the private project's keys rotates first, and is the vault's audit due before it?")
-	if answer := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+hidden+"/asked-of", `{"asked_of":"`+corpus.Outsider+`"}`, asUser(corpus.Owner)); answer.status != http.StatusOK {
-		t.Fatalf("hand %s's ask to %s: %s", privateOpen, corpus.Outsider, answer)
+	handed := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+hidden+"/asked-of", `{"asked_of":"`+corpus.Outsider+`"}`, asUser(corpus.Owner))
+	var handedTo struct {
+		WaitingOnPerson string `json:"waiting_on_person"`
+	}
+	if err := json.Unmarshal(handed.body, &handedTo); handed.status != http.StatusOK || err != nil {
+		t.Fatalf("hand %s's ask to %s: %s", privateOpen, corpus.Outsider, handed)
+	}
+	if handedTo.WaitingOnPerson != corpus.Outsider {
+		t.Fatalf("UNKNOWN: the hand-on of %s's ask answered waiting_on_person=%q, want %s: no count of his would hold the ask whatever the access rule",
+			privateOpen, handedTo.WaitingOnPerson, corpus.Outsider)
 	}
 	cut := time.Now().UTC().Format(time.RFC3339Nano)
 	ask(publicOpen[0], "Asked after the cut: does the as_of read leave this question out of the inbox it answers?")
@@ -138,8 +147,8 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	hiddenCount := v1CompareRead{name: "the private project's waiting count", path: "/api/v1/projects/" + corpus.PrivateProject + "/asks/waiting-count"}
 	outsiders := hiddenCount
 	outsiders.login = corpus.Outsider
-	if answer := pair.reader.read(t, pair.base, outsiders); answer.cut != nil || answer.status != http.StatusOK || string(answer.body) != "{\"count\":1}\n" {
-		t.Fatalf("UNKNOWN: the base answered GET %s as %s %d %q (%v), want 200 {\"count\":1}: the handed ask does not wait on him",
+	if answer := pair.reader.read(t, pair.base, outsiders); answer.cut != nil || answer.status != http.StatusOK || string(answer.body) != "{\"count\":0}\n" {
+		t.Fatalf("UNKNOWN: the base answered GET %s as %s %d %q (%v), want 200 {\"count\":0}: the base counts an ask of a project he may not read",
 			hiddenCount.path, corpus.Outsider, answer.status, answer.body, answer.cut)
 	}
 

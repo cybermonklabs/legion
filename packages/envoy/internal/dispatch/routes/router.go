@@ -239,6 +239,7 @@ type AppContextOptions struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See api.Deps.IssueStreamBound.
@@ -409,6 +410,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
+		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		IssueStreamBound:         opts.IssueStreamBound,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,

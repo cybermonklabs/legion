@@ -1,10 +1,6 @@
-// Package fixtureimports holds the exemption of issuecolumns.Writers that rests on what the
-// server imports: a writer marked ServerImportsNone may write an issue's status, labels or parent
-// past the Legion status guard (refuseLegionStatusWrite) only because no request reaches it, since
-// no package of the server imports its package (today the delivery history fixture,
-// internal/dispatch/delivery/deliveryseed, and the two corpus fixtures of the list pages and the
-// issue list, internal/dispatch/store/storetest/listseed and issuelistseed). A server package that
-// imported one would let a request reach writes the guard never judges.
+// Package fixtureimports prevents the Dispatch server from importing the offline writers that
+// issuecolumns.Writers marks ServerImportsNone. The fixtures insert historical issue rows without
+// running the server's Legion status guard. No request may reach those writes.
 //
 // The rule is judged in the pass of the server, cmd/dispatch, alone: the server program is every
 // package of the module its non-test files import, directly or through another (package
@@ -33,8 +29,8 @@ var Analyzer = newAnalyzer(issuecolumns.Writers)
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
 // Fixtures is how many writers of issuecolumns.Writers the rule holds to the exemption: the
-// delivery history fixture and the two corpus fixtures.
-const Fixtures = 3
+// delivery history fixture, the command bar evaluation seed and the two corpus fixtures.
+const Fixtures = 4
 
 // newAnalyzer is the rule over writers, the census whose exemptions it holds.
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
