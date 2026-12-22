@@ -21,7 +21,7 @@ Slack prints four-space indentation; it does not claim that these are a delivere
   Every field and value is Slack's, including its public example `token`, `z26uFbvR1xHJEdHE1OQiO6t8`; that value is not a credential.
 - Use: pair `slack/message/none` (the listener's Slack kind `message`, with the action `none`) in `packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json`.
   The generator's `loadSlackPayload` reads this file and records its SHA256, `validateSlackPayload` checks its outer type and inner event type, and `loadPayload` compacts and pads each delivery body.
-  `sharedCorpus` in `corpus_test.go` generates a corpus with those deliveries.
+  `sharedCorpus` and `TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret` in `corpus_test.go` consume those deliveries.
 
 The generated `slack/mention/none` body is corpus output, not a use of this file: the committed mix holds no such pair.
 In a mix that has it, `loadSlackPayload` in `packages/envoy/loadtest/cmd/webhook-corpus/slack.go` derives that body from this file in the corpus only, as `payloads/derived/slack-mention.json`.

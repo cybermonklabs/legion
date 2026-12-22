@@ -34,7 +34,10 @@ go_test(
     name = "webhook-corpus_test",
     srcs = [
         "corpus_test.go",
+        "derived_test.go",
         "inputs_test.go",
+        "mixbuild_test.go",
+        "slack_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep

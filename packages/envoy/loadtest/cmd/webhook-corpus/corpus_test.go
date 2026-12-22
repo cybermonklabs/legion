@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -70,8 +72,6 @@ func sharedCorpus(t *testing.T) string {
 	}
 	return shared.dir
 }
-
-const withActionRead = "testdata/prometheus/session-capture.json"
 
 // builtReading is the reading sharedReadCorpus names in the mix it builds from withActionRead.
 const builtReading = "the test read session-capture.json"
@@ -142,12 +142,88 @@ func readDeliveries(t *testing.T, dir string) []deliveryLine {
 	return lines
 }
 
+// treeFiles lists every file under dir by its slash path relative to dir, sorted.
+func treeFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(at string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, at)
+		files = append(files, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(files)
+	return files
+}
+
 func readMix(path string) (*mixFile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	return parseMix(b)
+}
+
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256Hex(b)
+}
+
+// Two runs of one mix file, the committed payloads and one seed, into two directories, write the
+// same files with the same bytes.
+func TestTheSameMixAndSeedGiveTheSameCorpus(t *testing.T) {
+	t.Parallel()
+	first := sharedCorpus(t)
+	second := filepath.Join(t.TempDir(), "again")
+	if code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", second); code != 0 {
+		t.Fatalf("the second run: exit %d: %s", code, stderr)
+	}
+	a, b := treeFiles(t, first), treeFiles(t, second)
+	if !slices.Equal(a, b) {
+		t.Fatalf("the two runs wrote different files: %d and %d", len(a), len(b))
+	}
+	if len(a) != 10_301 {
+		t.Fatalf("a run wrote %d files, want 10,291 bodies, eight derived payloads, the index and the manifest", len(a))
+	}
+	var differ []string
+	for _, rel := range a {
+		x, err := os.ReadFile(filepath.Join(first, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := os.ReadFile(filepath.Join(second, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(x, y) {
+			differ = append(differ, rel)
+		}
+	}
+	if len(differ) > 0 {
+		t.Errorf("%d files differ between the two runs, the first %s", len(differ), differ[0])
+	}
+}
+
+// The corpus's deliveries by route, event and action are the mix's shares within 1 point.
+// Each route with at least two bodies has nearest-rank p50 and p99 within 5% of its histogram,
+// including the provisional mix's three Slack deliveries.
+func TestTheCorpusFollowsItsMixFile(t *testing.T) {
+	t.Parallel()
+	dir := sharedCorpus(t)
+	mix, err := readMix(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireFollows(t, dir, mix)
 }
 
 // A mix built from the captured session-listener answer holds the read's pair shares under the
@@ -333,6 +409,91 @@ func requireFollows(t *testing.T, dir string, mix *mixFile) {
 	}
 }
 
+// Every delivery's body is the file the manifest names with its sha256, and every file of the
+// corpus is in the manifest. Each GitHub delivery carries the headers GitHub sends and verifies
+// with the manifest's test secret under internal/verify's check, and so does each Slack
+// delivery, at its own timestamp; another secret verifies none.
+func TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret(t *testing.T) {
+	t.Parallel()
+	dir := sharedCorpus(t)
+	m := readManifest(t, dir)
+	if m.TestSecret == "" {
+		t.Fatal("the manifest names no test secret")
+	}
+	listed := map[string]string{}
+	for _, f := range m.Files {
+		listed[f.Path] = f.SHA256
+	}
+	var unlisted []string
+	for _, rel := range treeFiles(t, dir) {
+		if rel == manifestName {
+			continue
+		}
+		want, ok := listed[rel]
+		if !ok {
+			unlisted = append(unlisted, rel)
+			continue
+		}
+		if got := fileSHA256(t, filepath.Join(dir, filepath.FromSlash(rel))); got != want {
+			t.Errorf("%s: sha256 %s, the manifest's %s", rel, got, want)
+		}
+		delete(listed, rel)
+	}
+	if len(unlisted) > 0 || len(listed) > 0 {
+		t.Errorf("files the manifest does not list: %v; listed files the corpus does not hold: %d", unlisted, len(listed))
+	}
+	ids := map[string]bool{}
+	lines := readDeliveries(t, dir)
+	for _, line := range lines {
+		body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(line.Body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := line.Headers
+		switch line.Route {
+		case "github":
+			if !verify.Github(m.TestSecret, body, h["X-Hub-Signature-256"]) {
+				t.Errorf("delivery %d: its signature does not verify with the manifest's secret", line.Delivery)
+			}
+			if h["X-GitHub-Event"] != line.Event || h["Content-Type"] != "application/json" {
+				t.Errorf("delivery %d: event header %q and content type %q, want %q and application/json", line.Delivery, h["X-GitHub-Event"], h["Content-Type"], line.Event)
+			}
+			for _, name := range []string{"X-GitHub-Hook-ID", "X-GitHub-Hook-Installation-Target-Type", "X-GitHub-Hook-Installation-Target-ID", "User-Agent"} {
+				if h[name] == "" {
+					t.Errorf("delivery %d: no %s", line.Delivery, name)
+				}
+			}
+			id := h["X-GitHub-Delivery"]
+			if id == "" || ids[id] {
+				t.Errorf("delivery %d: delivery id %q is empty or another delivery's", line.Delivery, id)
+			}
+			ids[id] = true
+		case "slack":
+			ts := h["X-Slack-Request-Timestamp"]
+			at, err := strconv.ParseInt(ts, 10, 64)
+			if err != nil {
+				t.Fatalf("delivery %d: timestamp %q: %v", line.Delivery, ts, err)
+			}
+			if !verify.Slack(m.TestSecret, body, ts, h["X-Slack-Signature"], time.Unix(at, 0)) {
+				t.Errorf("delivery %d: its Slack signature does not verify with the manifest's secret", line.Delivery)
+			}
+		default:
+			t.Errorf("delivery %d: route %q", line.Delivery, line.Route)
+		}
+	}
+	if len(lines) != 10_291 || m.Deliveries != 10_000 || len(m.LargeBodies) != 291 ||
+		len(lines) != m.Deliveries+len(m.LargeBodies) {
+		t.Errorf("index %d lines, manifest %d mixed deliveries and %d large bodies, want 10,000 + 291", len(lines), m.Deliveries, len(m.LargeBodies))
+	}
+	first, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(lines[0].Body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines[0].Route == "github" && verify.Github(m.TestSecret+"-not", first, lines[0].Headers["X-Hub-Signature-256"]) {
+		t.Error("the first delivery verifies with another secret too")
+	}
+}
+
 // Every supplemental body is a signed check_run, padded only in output.text.
 // The minute templates and the CI-lane volume stay outside the mixed distribution.
 func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
@@ -497,4 +658,225 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 			t.Errorf("CI-lane actual total %d differs from manifest %d", total, meta.BodyBytes)
 		}
 	})
+}
+
+// The manifest of the committed mix names it, its sha256 and that it is provisional, and the
+// mix's ratio of the deliveries that publish nothing is the one its capture gives: each check run
+// one created and one completed delivery, each check suite of github-actions one completed, and
+// each head one check_suite requested. A copy of the mix that is not provisional is named so.
+func TestAProvisionalMixIsNamedSoInTheManifest(t *testing.T) {
+	t.Parallel()
+	m := readManifest(t, sharedCorpus(t))
+	if !m.Mix.Provisional || m.Mix.File != filepath.Base(provisionalMix) || m.Mix.SHA256 != fileSHA256(t, provisionalMix) {
+		t.Errorf("the manifest names the mix %+v, want %s, provisional, with its sha256", m.Mix, filepath.Base(provisionalMix))
+	}
+	mix, err := readMix(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mix.Reading, "Provisional") || !strings.Contains(strings.Join(mix.About, " "), "testdata/ratio") {
+		t.Errorf("the mix's own text does not say it is provisional and built from testdata/ratio: %q", mix.Reading)
+	}
+	if len(mix.Excluded) != 1 {
+		t.Fatalf("provisional exclusions: %+v, want issues status_changed", mix.Excluded)
+	}
+	excluded := mix.Excluded[0]
+	wantExcludedShare := (12892939.0 / 12896602) * 0.09 * (2.0 / 2338)
+	if excluded.Route != "github" || excluded.Event != "issues" || excluded.Action != "status_changed" ||
+		math.Abs(excluded.Share-wantExcludedShare) > 1e-15 || !strings.Contains(excluded.Reason, octokitCommit) {
+		t.Errorf("provisional exclusion %+v, want issues status_changed at original share %.17g", excluded, wantExcludedShare)
+	}
+
+	var runs []struct {
+		SHA   string         `json:"sha"`
+		Total int            `json:"total_count"`
+		ByApp map[string]int `json:"check_runs_by_app"`
+	}
+	var suites []struct {
+		SHA   string         `json:"sha"`
+		Total int            `json:"total_count"`
+		ByApp map[string]int `json:"check_suites_by_app"`
+	}
+	for name, into := range map[string]any{"check-runs.json": &runs, "check-suites.json": &suites} {
+		b, err := os.ReadFile(filepath.Join("testdata", "ratio", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, into); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	checkRuns, actionsSuites := 0, 0
+	for i, head := range runs {
+		sum := 0
+		for _, n := range head.ByApp {
+			sum += n
+		}
+		if sum != head.Total || suites[i].SHA != head.SHA {
+			t.Errorf("head %s: %d check runs by App of %d, or its suites are another head's (%s)", head.SHA, sum, head.Total, suites[i].SHA)
+		}
+		checkRuns += head.Total
+		actionsSuites += suites[i].ByApp["github-actions"]
+	}
+	want := map[pairKey]int{
+		{"github", "check_run", "created"}:     checkRuns,
+		{"github", "check_run", "completed"}:   checkRuns,
+		{"github", "check_suite", "completed"}: actionsSuites,
+		{"github", "check_suite", "requested"}: len(runs),
+	}
+	for _, p := range mix.Pairs {
+		key := pairKey{p.Route, p.Event, p.Action}
+		if got := p.Basis["ratio"]; got != want[key] {
+			t.Errorf("%s: the mix's ratio basis %d, the capture gives %d", key, got, want[key])
+		}
+	}
+
+	b, err := os.ReadFile(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := bytes.Replace(b, []byte(`"provisional": true`), []byte(`"provisional": false`), 1)
+	if bytes.Equal(settled, b) {
+		t.Fatal("the mix holds no provisional mark to clear")
+	}
+	copyPath := filepath.Join(t.TempDir(), "settled.json")
+	if err := os.WriteFile(copyPath, settled, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "corpus")
+	if code, stderr := generate("-mix", copyPath, "-seed", "1", "-out", out); code != 0 {
+		t.Fatalf("the settled copy: exit %d: %s", code, stderr)
+	}
+	if got := readManifest(t, out).Mix; got.Provisional || got.File != "settled.json" {
+		t.Errorf("the manifest of a settled mix names it %+v, want settled.json, not provisional", got)
+	}
+}
+
+// The committed provisional mix keeps the listener's labels: GitHub push with the action none,
+// and Slack's message kind with the action none. A copy, relabelled in its decoded JSON and
+// encoded again by encodeMix, that brings back the empty action or names a Slack inner event and
+// action is refused by parseMix, naming the pair, and the generator writes no manifest of it; a
+// copy with Slack's other kind, mention, parses.
+func TestAMixFileUsesTheListenersLabels(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(provisionalMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseMix(b); err != nil {
+		t.Fatalf("the committed provisional mix: %v", err)
+	}
+	push := pairKey{"github", "push", "none"}
+	message := pairKey{"slack", "message", "none"}
+	excluded := pairKey{"github", "issues", "status_changed"}
+	for _, row := range []struct {
+		name          string
+		old           pairKey // the committed pair to relabel, an exclusion where excluded is set
+		excluded      bool
+		event, action string
+		refusal       string
+	}{
+		{name: "push with an empty action", old: push, event: "push", action: "", refusal: "github/push/: "},
+		{name: "Slack's inner event and action", old: message, event: "event_callback", action: "reaction_added", refusal: "slack/event_callback/reaction_added: "},
+		{name: "Slack's outer event with action none", old: message, event: "event_callback", action: "none", refusal: "slack/event_callback/none: "},
+		{name: "Slack's message with a payload action", old: message, event: "message", action: "reaction_added", refusal: "slack/message/reaction_added: "},
+		{name: "Slack's message with an empty action", old: message, event: "message", action: "", refusal: "slack/message/: "},
+		{name: "an exclusion with an empty action", old: excluded, excluded: true, event: "issues", action: "", refusal: "excluded github/issues/: "},
+		{name: "Slack's mention kind", old: message, event: "mention", action: "none"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mix mixFile
+			if err := json.Unmarshal(b, &mix); err != nil {
+				t.Fatal(err)
+			}
+			relabelled := false
+			if row.excluded {
+				for i := range mix.Excluded {
+					p := &mix.Excluded[i]
+					if (pairKey{p.Route, p.Event, p.Action}) == row.old {
+						p.Event, p.Action = row.event, row.action
+						relabelled = true
+					}
+				}
+			} else {
+				for i := range mix.Pairs {
+					p := &mix.Pairs[i]
+					if (pairKey{p.Route, p.Event, p.Action}) == row.old {
+						p.Event, p.Action = row.event, row.action
+						relabelled = true
+					}
+				}
+			}
+			if !relabelled {
+				t.Fatalf("%s holds no %s to relabel", provisionalMix, row.old)
+			}
+			planted, err := encodeMix(&mix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = parseMix(planted)
+			if row.refusal == "" {
+				if err != nil {
+					t.Errorf("parseMix: %v, want the copy to parse", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("parseMix: %v, want a refusal naming %q", err, row.refusal)
+			}
+			dir := t.TempDir()
+			mixPath := filepath.Join(dir, "planted.json")
+			if err := os.WriteFile(mixPath, planted, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "corpus")
+			if code, stderr := generate("-mix", mixPath, "-seed", "1", "-out", out); code != 1 || !strings.Contains(stderr, row.refusal) {
+				t.Errorf("the generator: exit %d, want 1 naming %q; stderr:\n%s", code, row.refusal, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(out, manifestName)); !os.IsNotExist(err) {
+				t.Errorf("a refused mix wrote %s (stat: %v)", manifestName, err)
+			}
+		})
+	}
+}
+
+// Sparse routes pin distinct nearest-rank p50 and p99 positions, preserve the other midpoint
+// samples and stay ordered. Dense routes retain every midpoint sample.
+func TestSparseRoutesKeepTheirHistogramQuantiles(t *testing.T) {
+	t.Parallel()
+	route := mixRoute{BodyBytes: []bucket{{LE: 10_000, Share: 1}}}
+	for count := 2; count < 100; count++ {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			samples := make([]float64, count)
+			for index := range count {
+				samples[index] = targetQuantile(index, count)
+			}
+			if !slices.IsSorted(samples) {
+				t.Fatalf("%d targets are not ordered: %v", count, samples)
+			}
+			pinned := map[int]bool{}
+			for _, q := range []float64{0.5, 0.99} {
+				rank := int(math.Ceil(q*float64(count))) - 1
+				pinned[rank] = true
+				if got, want := route.quantile(samples[rank]), route.quantile(q); math.Abs(got-want) > 1e-9 {
+					t.Errorf("%d bodies: nearest-rank p%g target %g bytes, want %g", count, q*100, got, want)
+				}
+			}
+			if len(pinned) != 2 {
+				t.Fatalf("%d bodies did not give p50 and p99 distinct ranks", count)
+			}
+			for index, got := range samples {
+				if want := (float64(index) + 0.5) / float64(count); !pinned[index] && got != want {
+					t.Errorf("%d bodies: unpinned sample %d = %g, want midpoint %g", count, index, got, want)
+				}
+			}
+		})
+	}
+	for _, count := range []int{100, 101, 1000, corpusDeliveries} {
+		for index := range count {
+			if got, want := targetQuantile(index, count), (float64(index)+0.5)/float64(count); got != want {
+				t.Errorf("%d bodies: dense sample %d = %g, want unchanged midpoint %g", count, index, got, want)
+			}
+		}
+	}
 }
