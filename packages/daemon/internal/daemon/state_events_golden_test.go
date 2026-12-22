@@ -79,6 +79,7 @@ admission_cap: 1
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+dispatch_token_broker: true
 envoy_url: http://envoy-listener.internal.example:9020
 nats_urls: [nats://nats.internal.example:4222]
 projects:
@@ -164,6 +165,15 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	}
 	t.Fatalf("the database stamped %s, before the seed began at %s", live, r.windows[0].live)
 	return time.Time{}
+}
+
+func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
+	t.Helper()
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
+	}
+	return record.OutboxPublishKey(id, r.stamped(t, createdAt))
 }
 
 // onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
@@ -285,7 +295,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		decodeState(t, publish.topic, publish.message, publish.key, encoded)
 		step.Messages = append(step.Messages, listenerEnvelope{
 			EventID: stateGoldenID("event", message.FirstSeq), Source: "agent", SourceEventID: stateGoldenID("source event", message.FirstSeq),
-			Topic: publish.topic, DedupeKey: publish.key, IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
+			Topic: publish.topic, DedupeKey: r.fixedKey(t, publish.key), IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
 			Payload: string(encoded), TraceID: stateGoldenID("trace", message.FirstSeq),
 		})
 	}

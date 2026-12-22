@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -174,5 +175,69 @@ func TestProjectUploadRejectsUnknownProjectAndPrimary(t *testing.T) {
 	}, "alice")
 	if primary.Code != http.StatusBadRequest || !strings.Contains(primary.Body.String(), `"code":"ARTIFACT_INPUT"`) {
 		t.Fatalf("upload primary project artifact: status=%d body=%s", primary.Code, primary.Body.String())
+	}
+}
+
+// The project list omits the primary spec, but its secondary document still names the whole
+// approval request and keeps every version in the v1 response.
+func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "ACME")
+	issue := asOfIssue(t, world.handler, map[string]any{
+		"project": "ACME", "title": "List the secondary approval", "spec": "# Spec\n\nReview both documents.\n",
+	})
+	owner := "/api/v1/issues/" + issue.Key
+	first := uploadDocument(t, world.handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	second := uploadDocument(t, world.handler, owner, "verification.md", "# Verification\n\nTwo.\n")
+	request := decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, asOfSessionWrite(t, world.handler, http.MethodPost,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		map[string]any{"include_verification": true})).Ask
+	if request.Approval == nil || len(request.Approval.Documents) != 2 ||
+		request.Approval.Documents[0].ArtifactID != issue.PrimaryArtifactID ||
+		request.Approval.Documents[1].ArtifactID != second.Artifact.ID {
+		t.Fatalf("approval request = %#v, want the spec then its secondary document", request.Approval)
+	}
+	projectDocument := createProjectDocument(t, world.handler, "ACME", "Design notes", "# Design notes\n")
+	world.settle(t)
+	wantApproval := &model.ArtifactApproval{
+		State: "awaiting", LatestVersion: second.Version.Number, AskID: &request.ID,
+		RequestedBy: &request.Author, WaitingOn: "human", Documents: request.Approval.Documents,
+	}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + second.Artifact.ID,
+		"/api/v1/projects/ACME/artifacts",
+		"/api/v1/projects/ACME/artifacts?unlinked=false",
+	} {
+		response := dispatchRequest(t, world.handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		var verification model.Artifact
+		if target == "/api/v1/artifacts/"+second.Artifact.ID {
+			verification = decodeBody[model.Artifact](t, response)
+		} else {
+			artifacts := decodeBody[[]model.Artifact](t, response)
+			if len(artifacts) != 2 || artifacts[0].ID != second.Artifact.ID || artifacts[1].ID != projectDocument.ID {
+				t.Fatalf("GET %s: artifacts = %#v, want the secondary then the unlinked document without the primary", target, artifacts)
+			}
+			verification = artifacts[0]
+		}
+		if !reflect.DeepEqual(verification.Approval, wantApproval) {
+			t.Errorf("GET %s: approval = %#v, want %#v", target, verification.Approval, wantApproval)
+		}
+		if len(verification.Versions) != 2 || verification.Versions[0].Number != first.Version.Number ||
+			verification.Versions[1].Number != second.Version.Number {
+			t.Errorf("GET %s: versions = %#v, want both versions in order", target, verification.Versions)
+		}
+	}
+	unlinked := dispatchRequest(t, world.handler, http.MethodGet, "/api/v1/projects/ACME/artifacts?unlinked=true", nil, "alice")
+	if unlinked.Code != http.StatusOK {
+		t.Fatalf("list unlinked project artifacts: status=%d body=%s", unlinked.Code, unlinked.Body.String())
+	}
+	if artifacts := decodeBody[[]model.Artifact](t, unlinked); len(artifacts) != 1 || artifacts[0].ID != projectDocument.ID ||
+		artifacts[0].Approval == nil || artifacts[0].Approval.State != "draft" || len(artifacts[0].Versions) != 1 {
+		t.Fatalf("unlinked artifacts = %#v, want only the draft project document with its version", artifacts)
 	}
 }

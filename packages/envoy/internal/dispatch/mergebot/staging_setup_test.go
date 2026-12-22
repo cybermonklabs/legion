@@ -65,14 +65,14 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		steps = append(steps, map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"})
 		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": steps}
 	}
-	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.StagingCIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"}}
+	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}}
 	if strings.HasPrefix(testFailure, "timeout_") {
 		timeout := job(501, "slow test", mergebot.FailedTargetsStep)
 		timeout["conclusion"] = "cancelled"
 		started := time.Unix(1, 0).UTC()
 		timeout["started_at"], timeout["completed_at"] = started, started.Add(45*time.Minute)
 		timeout["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "cancelled"}}
-		jobs = []any{job(503, mergebot.StagingCIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"}, timeout}
+		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, timeout}
 		if testFailure == "timeout_sibling" {
 			jobs = append(jobs, map[string]any{"name": "cancelled sibling", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/505", "status": "completed", "conclusion": "cancelled"})
 		}
@@ -80,7 +80,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 			jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
 		}
 	} else if testFailure == "ci_only" {
-		jobs = []any{job(501, mergebot.StagingCIOKCheck, setupStep), map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"}, map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
+		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
 	} else if testFailure != "" && testFailure != "outside_cancel" {
 		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
 		if testFailure == "duplicate_name" {
@@ -138,12 +138,16 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base, ownTransport(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client).ForStaging(r.b.Log), active: 100, jobReads: &jobReads}
 	r.b.StagingGitHub = g
+	if r.d.ended == nil {
+		r.d.ended = map[int64]string{}
+	}
+	r.d.ended[100] = "failure"
 	return g
 }
 
@@ -230,16 +234,37 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		recover bool
 	}{
 		{"Set up job", true},
+		// A service container that did not start: GitHub's own step, which no workflow names.
+		{"Initialize containers", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
-		{"Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", true},
+		{"Read the Go version go.work names", true},
 		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
-		{"Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", true},
-		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", true},
-		{"Restore the previous build", true},
-		{"Restore the first-rollout build", true},
-		{"Set up Bazel for the selector harnesses", true},
-		{"Install pinned Quint for model replay", true},
+		{"Read what this leg's part needs", true},
+		{"Read whether this leg runs a test that reads the build graph", true},
+		{"Write the build graph for this leg's tests that read it", true},
+		{"Read the service's settings back", true},
+		{"Check the service allows the tests' Dispatch processes", true},
+		{"Install the prepush strace recorder", true},
+		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
+		// The runner's closing steps, which no workflow names either.
+		{"Stop containers", true},
+		{"Complete job", true},
+		// The cleanup half of a setup step, under GitHub's "Post <step>" name.
+		{"Post Set up Bazel", true},
+		{"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
+		{"Post Run ./.github/actions/setup-bun", true},
+		// Uploads of evidence earlier steps wrote: GitHub's artifact service fails them.
+		{"Keep this leg's evidence", true},
+		{"Warn that this leg's evidence was not kept", true},
+		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
+		{"Post Judge this leg", false},
+		{"Keep the ordinary run's evidence", false},
+		// Steps of retired workflows and retired legs, which the bot's push run does not run.
+		{"Install pinned Quint for model replay", false},
+		{"Upload the go test events", false},
+		{"Restore the previous build", false},
+		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", false},
 		{"Check the cache setup contract", false},
 		{"Set up job diagnostics", false},
 		{mergebot.FailedTargetsStep, false},

@@ -28,29 +28,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
 // results at one commit, each commit asked kept in askedAt), its children, and its Verification
 // document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that. onResults runs at the start of each results read, the read's first Dispatch
+// place of all that, and resultsErrFor what the results read of each issue it names answers in
+// place of resultsErr. onResults runs at the start of each results read, the read's first Dispatch
 // call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
-	mu         sync.Mutex
-	results    dispatch.IssueResults
-	atHead     dispatch.IssueResults
-	askedAt    []string
-	children   []dispatch.IssueChild
-	approved   int
-	blocks     map[int][]dispatch.DocumentBlock
-	resultsErr error
-	onResults  func()
+	mu            sync.Mutex
+	results       dispatch.IssueResults
+	atHead        dispatch.IssueResults
+	askedAt       []string
+	children      []dispatch.IssueChild
+	approved      int
+	blocks        map[int][]dispatch.DocumentBlock
+	resultsErr    error
+	resultsErrFor map[string]error
+	onResults     func()
 }
 
-func (d *closeReadBoard) IssueResults(context.Context, string) (dispatch.IssueResults, error) {
+func (d *closeReadBoard) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	if d.onResults != nil {
 		d.onResults()
+	}
+	if err, named := d.resultsErrFor[key]; named {
+		return d.results, err
 	}
 	return d.results, d.resultsErr
 }
@@ -124,7 +130,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	handler := &outboxFactHandler{}
 	readAt := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, handlers: []intake.Handler{handler},
-		now: func() time.Time { return readAt }}
+		now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return readAt }}
 	run := func(id int64) error {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
@@ -264,14 +270,14 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}}
 			localHandler := &outboxFactHandler{}
 			executor := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: localBoard,
-				handlers: []intake.Handler{localHandler}, now: func() time.Time { return readAt }, tokens: roleTokens{}}
+				handlers: []intake.Handler{localHandler}, now: func() time.Time { return readAt }, tokens: roleTokens{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return readAt }}
 			serving := merge.Repo
 			if tc.servingRepo != "" {
 				serving = tc.servingRepo
 				executor.repositories = renamedRepositories([]string{serving},
 					ghrepo.MustRenames(ghrepo.MustRename(merge.Repo, serving)))
 			}
-			lease, err := (roleTokens{}).Token(t.Context(), appauth.Implement, ghrepo.MustParse(serving).Owner(), []string{"legion"})
+			lease, err := (roleTokens{}).Token(t.Context(), appauth.Implement, ghrepo.MustParse(serving).Owner())
 			if err != nil {
 				t.Fatalf("mint the expected test token: %v", err)
 			}
@@ -407,7 +413,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 				atHead:         dispatch.IssueResults{Issue: results.Issue},
 				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
 			}
-			runner := &outbox{dispatch: board}
+			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
 				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
 			if err != nil {
@@ -477,9 +483,9 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 			}
 			now := since.Add(2 * time.Minute)
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
-				Clock: func() time.Time { return now }}, quietLogger())
+				Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }}
+				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return readAt }}
 			done := make(chan error, 1)
 			if tc.inFlight {
 				go func() { done <- runner.execute(t.Context(), row) }()
@@ -578,7 +584,7 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				t.Fatalf("store the complete merge snapshot: %v", err)
 			}
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories,
-				ProductionCheckRole: claim.RoleTester, Linger: time.Hour, Clock: clock}, quietLogger())
+				ProductionCheckRole: claim.RoleTester, Linger: time.Hour, Clock: clock}, quietLogger(), workflowtest.Core)
 			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
 				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{
 					BlockID: "c-after", When: dispatch.CheckAfterMerge,
@@ -586,7 +592,7 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsUnknown, Reason: dispatch.PassStandsReasonReadFailed},
 				}}}}
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-				handlers: []intake.Handler{engine}, now: clock}
+				handlers: []intake.Handler{engine}, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
 			execute := func(row record.OutboxRow) {
 				t.Helper()
 				if err := runner.execute(ctx, row); err != nil {

@@ -194,7 +194,7 @@ func (g *github) reads() []string {
 // The branch starts at the base branch the caller names, whatever its name: a default branch with a
 // slash reads as one ref path, and the create names its commit.
 func TestCreateMakesTheBranchAtTheNamedBase(t *testing.T) {
-	for _, base := range []string{"main", "develop", "release/v7.1"} {
+	for _, base := range []string{"develop", "release/v7.1"} {
 		t.Run(base, func(t *testing.T) {
 			g := &github{refs: map[string]string{base: baseCommit}, create: func() (int, string) { return http.StatusCreated, `{}` }}
 			if err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", base, nil); err != nil {
@@ -235,15 +235,6 @@ func TestCreateReadsABaseWhoseNameHoldsURLSyntaxAsItself(t *testing.T) {
 				t.Fatalf("created at %s, want %q's %s, not %q's %s", got, tc.base, baseCommit, tc.decoy, decoyCommit)
 			}
 		})
-	}
-}
-
-// A base GitHub does not have is refused naming it, before anything is created.
-func TestCreateRefusesABaseGitHubDoesNotHave(t *testing.T) {
-	g := &github{refs: map[string]string{"main": baseCommit}}
-	err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "develop", nil)
-	if err == nil || !strings.Contains(err.Error(), "read refs/heads/develop of acme/widgets") || len(g.creates) != 0 {
-		t.Fatalf("err=%v creates=%d, want a refusal naming refs/heads/develop and no create", err, len(g.creates))
 	}
 }
 

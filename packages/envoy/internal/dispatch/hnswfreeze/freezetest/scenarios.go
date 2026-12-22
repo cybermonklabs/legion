@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -526,9 +527,48 @@ func (h Harness) quietHorizon(ctx context.Context, table string) error {
 	})
 }
 
+// pinPage pins one page of table from a cursor on a connection of its own, and returns what
+// unpins it; the second and later calls do nothing. An aggressive VACUUM freezes a page that holds
+// a tuple older than its freeze cutoff only under the page's cleanup lock, which a pin withholds, so
+// it waits there (wait event BufferPin) until the pin goes. A cancel still ends that wait, so a
+// worker held this way can still be cancelled. Call it after the heap's last write it must
+// freeze: the cursor's snapshot is part of the vacuum's horizon.
+func (h Harness) pinPage(ctx context.Context, table string) (func() error, error) {
+	conn, err := h.DB.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		conn.Release()
+		return nil, err
+	}
+	var page string
+	if _, err = tx.Exec(ctx, `declare pinned_page cursor for select ctid::text from `+table); err == nil {
+		err = tx.QueryRow(ctx, `fetch 1 from pinned_page`).Scan(&page)
+	}
+	if err != nil {
+		err = fmt.Errorf("pin a page of %s: %w", table, errors.Join(err, tx.Rollback(ctx)))
+		conn.Release()
+		return nil, err
+	}
+	var once sync.Once
+	var unpinned error
+	return func() error {
+		once.Do(func() {
+			unpinned = tx.Rollback(context.WithoutCancel(ctx))
+			conn.Release()
+		})
+		return unpinned
+	}, nil
+}
+
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
-	// About 4,000 heap pages. At cost limit 1 and 10 ms delay the worker stays observable
-	// beyond the real 30 s timeout. This table alone is slowed; no cluster flag is changed.
+	// About 4,000 heap pages. Case c's ordinary worker, at cost limit 1 and 10 ms delay, stays
+	// observable until the freeze backend queues behind it. Case d's wraparound worker is held by a
+	// pinned page instead (pinPage), not slowed: it must outlive the real 30 s timeout, and once the
+	// pin goes it finishes of its own accord at its normal pace. Only this table's settings change;
+	// no cluster flag is changed.
 	if err = h.exec(ctx, `drop table freeze_proof.first`); err != nil {
 		return err
 	}
@@ -538,9 +578,18 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.age(ctx, max(120000, threshold+1000)); err != nil {
 		return err
 	}
-	options := `autovacuum_enabled=true, autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_cost_delay=10, autovacuum_vacuum_cost_limit=1`
-	if which == "d" {
-		options += `, autovacuum_freeze_max_age=100000`
+	options := `autovacuum_enabled=true, autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0`
+	unpin := func() error { return nil }
+	if which == "c" {
+		options += `, autovacuum_vacuum_cost_delay=10, autovacuum_vacuum_cost_limit=1`
+	} else {
+		// A freeze table age of zero makes the forced worker aggressive and a freeze min age of
+		// zero makes it freeze every tuple, so it must wait for the pinned page's cleanup lock.
+		options += `, autovacuum_freeze_max_age=100000, autovacuum_freeze_table_age=0, autovacuum_freeze_min_age=0`
+		if unpin, err = h.pinPage(ctx, "freeze_proof.first"); err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, unpin()) }()
 	}
 	if err = h.exec(ctx, `alter table freeze_proof.first set (`+options+`)`, `select pg_stat_force_next_flush()`); err != nil {
 		return err
@@ -618,6 +667,10 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.inventory(ctx, p); err != nil {
 		return err
 	}
+	// The assertion above is the worker's survival; now let it run to its end at its own pace.
+	if err = unpin(); err != nil {
+		return err
+	}
 	if err = h.wait(ctx, "wraparound autovacuum to finish of its own accord", func() (bool, error) {
 		var exists bool
 		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1)`, pid).Scan(&exists)
@@ -625,9 +678,9 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}); err != nil {
 		return err
 	}
-	// Autovacuum's own freeze made the heap young. Restore its normal freeze age and
+	// Autovacuum's own freeze made the heap young. Restore its normal freeze settings and
 	// age it again so the later pass is owed, without forcing a second wraparound worker.
-	if err = h.exec(ctx, `alter table freeze_proof.first reset (autovacuum_freeze_max_age)`); err != nil {
+	if err = h.exec(ctx, `alter table freeze_proof.first reset (autovacuum_freeze_max_age, autovacuum_freeze_table_age, autovacuum_freeze_min_age)`); err != nil {
 		return err
 	}
 	mark := len(p.Logs())
@@ -646,10 +699,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 
 func (h Harness) two(ctx context.Context) (err error) {
 	// The two homes serve one database, so both processes need the same signing key.
-	signingKey, err := auth.NewSigningKey()
-	if err != nil {
-		return fmt.Errorf("generate the two-process fixture's signing key: %w", err)
-	}
+	signingKey := auth.NewSigningKey()
 	start := h.Start
 	h.Start = func(label string, env map[string]string) (Process, error) {
 		env["DISPATCH_SIGNING_KEY"] = signingKey

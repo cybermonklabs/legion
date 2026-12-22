@@ -1,0 +1,10 @@
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo a
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo b

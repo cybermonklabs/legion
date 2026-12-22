@@ -45,7 +45,7 @@
 # setting changed, or a binary built from a copy of this module with one defect put in.
 #
 # Usage: packages/envoy/scripts/airlock-check.sh <id> [--keep-stack]
-#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 or k47. --keep-stack leaves the stack and
+#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or bound-github. --keep-stack leaves the stack and
 #        the work directory up for a person to look at a failure with. --help prints this usage.
 #        A usage error exits 2.
 #
@@ -56,7 +56,8 @@
 # clients scripts/airlock-clients.sh
 # installs (az, gcloud, pulumi and boto3), k9 needs git, k15 needs lake from the Lean toolchain
 # this environment names and builds the models command (`go -C tools run ./models/cmd/models
-# cpus`, whose module dependencies go fetches), and k47 builds two control brokers with go.
+# cpus`, whose module dependencies go fetches), k47 builds two control brokers with go, and bound-github
+# fetches the GitHub CLI release it pins (ROUTED_GH_VERSION, held to its SHA-256) from github.com.
 # DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
 # there.
@@ -69,6 +70,10 @@
 #
 # k9 is a long run: ten minutes of connections and two stacks, about twenty-five minutes in all.
 # k47 builds two brokers and approves four grants, about ten minutes.
+#
+# bound-github runs stock gh with the slot placeholder of an explicitly granted GitHub App.
+# A separate stored token in the same grant may be used explicitly, but must not be selected
+# for a request carrying the App's placeholder.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,7 +98,7 @@ usage: airlock-check.sh <id> [--keep-stack]
 Runs one before_merge check of the airlock's verification document and prints, for each
 property the check's outcome sentence names, what it expected beside what it got.
 
-  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 or k47
+  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or bound-github
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
   --help         print this
 
@@ -101,6 +106,9 @@ k7 needs AIRLOCK_GCLOUD_SECRET, AIRLOCK_GWS_READ_SECRET and AIRLOCK_GWS_ADMIN_SE
 names of the operator's gcloud and Google Workspace logins) and AIRLOCK_GWS_TIER_KEY (the account
 key in gws/accounts.json whose read tier it reports) in its environment, and refuses to start
 without them.
+
+bound-github starts the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its GitHub
+stand, and runs the GitHub CLI release it pins, fetched from github.com and held to its SHA-256.
 
 --keep-stack does not work with k6: k6 starts a second stack (its --no-kind control) after the
 first, and with the first kept up the second cannot bind (listen tcp 127.0.0.2:443: bind: address
@@ -146,9 +154,9 @@ if [ -z "$CHECK_ID" ]; then
 fi
 
 case "$CHECK_ID" in
-k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47) ;;
+k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47 | bound-github) ;;
 *)
-	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 and k47" >&2
+	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 and bound-github" >&2
 	usage >&2
 	exit 2
 	;;
@@ -515,7 +523,12 @@ release_approved() { # <name> <ttl> <reason>
 			echo "airlock-check: the request for $1 is neither granted nor waiting for a person: $(cat "$WORK_DIR/request.err")" >&2
 			return 1
 		}
-		approve_record "$record" >/dev/null 2>&1 || true
+		# An approval the page answered 503 POLICY_STALE grants nothing, and is not posted again
+		# (approve_record): the release stops here rather than wait a minute for a grant.
+		if ! approve_record "$record" >/dev/null 2>&1 && grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
+			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
+			return 1
+		fi
 		for ((i = 0; i < 60; i++)); do
 			GRANT_ID="$(agent-secrets status "$request" --json 2>/dev/null | jq -r '.grant_id // ""')"
 			[ -n "$GRANT_ID" ] && break
@@ -1395,11 +1408,16 @@ k6_clients() {
 # page sends a browser to the stack's issuer, which signs the approver in with no form to fill,
 # and the decision is posted back with an Origin header, which the page requires. curl's own
 # cookie jar cannot be used - both cookies are Secure and this broker is on http - so each
-# Set-Cookie is read out of the headers and sent back by hand. Every printed and every
-# profile_digest field of the form is posted back: the page token is a MAC over every record the
-# page printed, so an approval that names fewer is refused 403 PAGE_TOKEN_INVALID, and an approval
-# names the fingerprint of each profile the page printed, so one that names fewer is refused as
-# "Profile changed". Either way nothing is decided.
+# Set-Cookie is read out of the headers and sent back by hand. Every printed and
+# scope_digest field is posted back: the page MAC binds each record to its shown
+# scope. A missing field is refused 403 PAGE_TOKEN_INVALID and decides nothing.
+#
+# The answer's status is appended to decisions. A 503 that is the page's POLICY_STALE answer -
+# the broker process that served the POST is behind the committed policy revision after its one
+# catch-up load, and decided nothing more of the form - appends the record to policy-stale,
+# which fails the run naming it (policy_stale_approvals), and answers 1. The decision is posted
+# once and never again: a retry that a replica at the head answered would hide the stale replica
+# the run surfaced.
 approve_record() { # <record id>
 	local rec="$1" d="$WORK_DIR/approve"
 	mkdir -p "$d"
@@ -1416,8 +1434,8 @@ approve_record() { # <record id>
 	curl -sS -H "Cookie: $session" -o "$d/page.html" "$AGENT_SECRETS_URL/approve/$rec"
 	# values is every value of the hidden field the page names, in the page's order, read one
 	# field at a time: the form prints all of its fields on one line, and a field it prints more
-	# than once - one printed field per record, one profile_digest field per profile, each
-	# "<record> <name> <digest>" - comes back once each. field is its first value.
+	# than once - one printed field and one scope_digest per record, each
+	# "<record>=<digest>" - comes back once each. field is its first value.
 	local value
 	values() { grep -o "name=\"$1\" value=\"[^\"]*\"" "$d/page.html" | sed 's/.*value="\([^"]*\)"/\1/'; }
 	field() { values "$1" | head -n 1; }
@@ -1426,16 +1444,36 @@ approve_record() { # <record id>
 		printed+=(--data-urlencode "printed=$value")
 	done < <(values printed)
 	while IFS= read -r value; do
-		digests+=(--data-urlencode "profile_digest=$value")
-	done < <(values profile_digest)
+		digests+=(--data-urlencode "scope_digest=$value")
+	done < <(values scope_digest)
 	# The page's form token reaches curl on standard input (`--data-urlencode token@-`), in no
 	# command line.
-	printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
+	local code
+	code="$(printf '%s' "$(field token)" | curl -sS -o "$d/decided.html" -w '%{http_code}' -H "Cookie: $session" -H "Origin: $AGENT_SECRETS_URL" \
 		--data-urlencode "decision=approve" --data-urlencode "record=$(field record)" \
 		"${printed[@]+"${printed[@]}"}" --data-urlencode token@- \
 		"${digests[@]+"${digests[@]}"}" \
-		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve" >>"$d/decisions"
-	echo >>"$d/decisions"
+		--data-urlencode "expires=$(field expires)" "$AGENT_SECRETS_URL/approve")"
+	printf '%s\n' "$code" >>"$d/decisions"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$d/decided.html"; then
+		printf '%s\n' "$rec" >>"$d/policy-stale"
+		echo "airlock-check: the approval of record $rec answered 503 POLICY_STALE" >&2
+		return 1
+	fi
+}
+
+# policy_stale_approvals fails the run once for each approval the page answered 503 POLICY_STALE
+# (approve_record), naming its record. approve_record runs in a background approver too
+# (approve_watch), whose verdicts would not reach this shell, so it records each one in a file
+# and the run reads them here, before its report.
+policy_stale_approvals() {
+	local stale="$WORK_DIR/approve/policy-stale" rec
+	[ -f "$stale" ] || return 0
+	while IFS= read -r rec; do
+		if [ -n "$rec" ]; then
+			fail "the approval page answered the approval of record $rec 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # approve_watch is the approver sitting at the page while a command waits: it reads the record
@@ -1831,7 +1869,12 @@ check_k6() {
 # setting, with the public URL changed too because this broker must serve the release as well as
 # the proxy, and a session's proof is verified against the public URL it was signed for. Its
 # whole environment is the first stack broker's own, read out of /proc/<pid>/environ, so nothing
-# of the stack's settings is left out.
+# of the stack's settings is left out. Its profiles file is a change of the stack's, so it is at
+# the generation after the stack's (k7_consumer_add_fixtures): the broker's first load commits
+# that generation as the policy head, and from then on the stack's own brokers, at the stack's
+# generation, answer 503 POLICY_STALE to every request, decision and release. Every step after
+# k7_broker goes through this broker; the pod session's lease renewal, which the policy fence does
+# not cover, still goes through the stack's.
 #
 # The pod sets NO_PROXY=* and GIT_CONFIG_COUNT=9 with a GitHub credential helper. NO_PROXY=* is
 # left exactly as it is: the CLI must drop it, and that it does is part of what this check
@@ -1865,7 +1908,9 @@ k7_dotfiles() {
 # A release names the proxy's URL (BROKER_AIRLOCK_PROXY_URL), which the broker must hold at boot
 # while its proxy's port is known only once it has bound, so the proxy is named by a front bound
 # before the broker, pointed at the port the broker logs, as dev-airlock.sh's and dev-broker.sh's
-# fronts are.
+# fronts are. The ca stand is given the policy of this broker's file first
+# (k7_consumer_ca_policy), and the broker is ready once it logs its intermediate: one with no
+# intermediate binds its proxy port and completes no TLS handshake on it.
 k7_broker() {
 	local d="$WORK_DIR/k7" front_pid started proxy_addr
 	: >"$d/proxy-front.log"
@@ -1883,11 +1928,16 @@ k7_broker() {
 		BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 		BROKER_AIRLOCK_PROXY_URL="$K7_PROXY_URL" \
 		BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0"
+	K7_CONSUMER_WORK_DIR="$d" k7_consumer_ca_policy || {
+		echo "airlock-check: the ca stand at $PROXY_CA_URL refused the policy of k7's profiles file" >&2
+		exit 1
+	}
 	: >"$d/broker.log"
 	( with_broker_env "$BROKER_BIN" ) >"$d/broker.log" 2>&1 &
 	started=$!
 	EXTRA_BROKER_PIDS+=("$started")
 	await "k7's broker" 120 "$d/broker.log" '"message":"airlock proxy listening"' "$started"
+	await "k7's proxy intermediate" 60 "$d/broker.log" '"message":"proxy intermediate"' "$started"
 	K7_API_URL="http://$(logged_addr 'broker listening' "$d/broker.log")"
 	proxy_addr="$(logged_addr 'airlock proxy listening' "$d/broker.log")"
 	if [ "$K7_API_URL" = "http://" ] || [ -z "$proxy_addr" ]; then
@@ -2004,7 +2054,7 @@ check_k7() {
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_add_fixtures
 	k7_broker
-	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json")"
+	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json"), profile generation $(jq -c '.generation' "$WORK_DIR/k7/profiles.json") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE")"
 
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_write_pulumi
@@ -2047,7 +2097,7 @@ check_k7() {
 	# what each consumer printed of it is what is read here.
 	local refused=0 refusals=""
 	k7_refused() { # <label> <what it said>
-		if printf '%s' "$2" | grep -qiE '401|403|not_authed|invalid_auth|unauthor|unauthenticated|forbid|refus|denied|Bad credentials|permission|authentication failed|invalid username or token|CREDENTIALS_MISSING|ACCESS_TOKEN_TYPE'; then
+		if grep -qiE '401|403|not_authed|invalid_auth|unauthor|unauthenticated|forbid|refus|denied|Bad credentials|permission|authentication failed|invalid username or token|CREDENTIALS_MISSING|ACCESS_TOKEN_TYPE' <<<"$2"; then
 			refused=$((refused + 1))
 			refusals="$refusals; $1 refused it"
 		else
@@ -2087,13 +2137,13 @@ check_k7() {
 	# HTTP/2 would make the gRPC client fail ALPN with an "application protocol" error before it
 	# ever reached Cloud KMS. Its absence, with the positive "unauthenticated" and a logged call,
 	# is how the check reads that HTTP/2 was negotiated end to end.
-	judge "$(printf '%s' "${K7[kms]-}" | grep -qi 'unauthenticated' && ! printf '%s' "${K7[kms]-}" | grep -qi 'application protocol' && [ "$kms_calls" -ge 1 ] && echo 0 || echo 1)" \
+	judge "$(grep -qi 'unauthenticated' <<<"${K7[kms]-}" && ! grep -qi 'application protocol' <<<"${K7[kms]-}" && [ "$kms_calls" -ge 1 ] && echo 0 || echo 1)" \
 		"a gRPC client reaches its service through the proxy in HTTP/2, and the service refuses the fake value" \
 		"Pulumi's gcpkms secrets manager said '$(printf '%s' "${K7[kms]-}" | head -c 300)', and the proxy logged $kms_calls calls to cloudkms.googleapis.com"
 	if [ -z "$K7_GH_DIR" ]; then
 		fail "the gh consumer's own call is refused the fake value by GitHub — this step did not run: LEGION_GH_PATH is unset or names no runnable file in this pod, and it names the only real GitHub CLI here. The step's command is \`agent-secrets GITHUB_ADMIN_PAT --reason … -- sh -c 'GH_TOKEN=\$GITHUB_ADMIN_PAT exec gh …'\`, and the other gh on PATH is Legion's wrapper, which refuses a call whose GH_TOKEN is set and refuses to run at all when another gh is ahead of it, so running the step against the wrapper would prove nothing about the airlock. Set LEGION_GH_PATH to the real CLI and run this check again."
 	else
-		judge "$(printf '%s' "${K7[gh]-}" | grep -qiE '401|403|Bad credentials|unauthor' && echo 0 || echo 1)" \
+		judge "$(grep -qiE '401|403|Bad credentials|unauthor' <<<"${K7[gh]-}" && echo 0 || echo 1)" \
 			"the gh consumer's own call is refused the fake value by GitHub" \
 			"the real GitHub CLI ($LEGION_GH_PATH, first on PATH for that one step) sent the fake admin token to api.github.com through the proxy and GitHub answered: $(printf '%s' "${K7[gh]-}" | head -c 200)"
 	fi
@@ -2139,9 +2189,11 @@ check_k7() {
 #
 # The rules test of the head's profiles file and of ten changed copies, each run as the
 # deployment's pull-request check runs it (`envoy-broker profiles check <copy> --against <head's
-# file>`), the local broker on each failing copy, and the policy load's refusal of a judge tag of
-# 1800 seconds. The pull request half of k8 (a draft pull request whose required check goes red)
-# is the deployment's and is not run here.
+# file> --config <descriptor> --against-config <descriptor>`, each copy at the generation after the
+# head's and each descriptor the stack broker's own, from its settings), the local broker on each
+# failing copy, and the policy load's refusal of a judge tag of 1800 seconds. The pull request half
+# of k8 (a draft pull request whose required check goes red) is the deployment's and is not run
+# here.
 
 # k8_start_broker starts a broker on one profiles file and answers 0 when it refused to start
 # for that file, leaving why in K8_WHY. Its environment is the running stack broker's own, with
@@ -2168,22 +2220,60 @@ k8_start_broker() { # <profiles file> <label>
 # what it changes, and the list of them, one "<label> <what it should do>" a line, where the
 # second word is fail or pass: a kind with no host, a kind's new host, header and variable, a
 # kind's changed fields, a new row of a kind's allow, a new row inside its kind's allow of a
-# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. The fields
-# copy is listed as unknown: a kind's fields are the named-fields slice's, which this head does
-# not build, so the copy is not written.
+# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. Each copy
+# but the one that is not JSON is at the generation after the head's, as a change of the file must
+# be. The fields copy is listed as unknown: a kind's fields are the named-fields slice's, which this
+# head does not build, so the copy is not written.
 k8_copies() { # <head's file> <directory>
-	local head="$1" d="$2"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) = []' "$head" >"$d/no-host.json"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]' "$head" >"$d/new-host.json"
-	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]' "$head" >"$d/new-header.json"
-	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]' "$head" >"$d/new-variable.json"
-	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]' "$head" >"$d/kind-allow-row.json"
-	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]' "$head" >"$d/profile-allow-row.json"
-	jq '.kinds |= map(select(.name != "aws"))' "$head" >"$d/removed-kind.json"
-	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}' "$head" >"$d/names-secret.json"
+	local head="$1" d="$2" next=' | .generation = ((.generation // 0) + 1)'
+	jq '(.kinds[] | select(.name == "stest") | .hosts) = []'"$next" "$head" >"$d/no-host.json"
+	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]'"$next" "$head" >"$d/new-host.json"
+	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]'"$next" "$head" >"$d/new-header.json"
+	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]'"$next" "$head" >"$d/new-variable.json"
+	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]'"$next" "$head" >"$d/kind-allow-row.json"
+	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]'"$next" "$head" >"$d/profile-allow-row.json"
+	jq '.kinds |= map(select(.name != "aws"))'"$next" "$head" >"$d/removed-kind.json"
+	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}'"$next" "$head" >"$d/names-secret.json"
 	printf '{"kinds": [{"name": "a", "hosts": ["a.airlock.test"], "ways": ["swap"]},], "profiles": []}' >"$d/malformed.json"
 	printf '%s\n' "no-host fail" "new-host pass" "new-header pass" "new-variable pass" "fields unknown" \
 		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "malformed fail" >"$d/copies"
+}
+
+# k8_settings_json writes the settings file `envoy-broker policy-config descriptor` reads, from the
+# environment broker_env read (BROKER_ENV): one JSON object naming each setting <listed settings>
+# lists, one a line as `envoy-broker policy-config settings` prints them, with BROKER_ENV's value
+# of it, the last entry of the name winning as it does for the broker, and "" for one BROKER_ENV
+# does not hold. A setting outside the list, a credential among them, is never written, and every
+# value goes to jq on its standard input, never in an argument.
+k8_settings_json() { # <listed settings>
+	local name entry value
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		value=""
+		for entry in "${BROKER_ENV[@]}"; do
+			[[ "$entry" == "$name="* ]] && value="${entry#"$name="}"
+		done
+		printf '%s\0%s\0' "$name" "$value"
+	done <"$1" | jq -Rs 'split("\u0000") | .[:-1] as $f | [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries'
+}
+
+# k8_descriptor writes <descriptor file>, the policy configuration's descriptor `envoy-broker
+# policy-config descriptor` makes of <settings json>, and observes its digest. A descriptor command
+# that fails, and one that writes no digest, fail the run naming why and answer 1, which check_k8
+# stops on: every copy's run compares that descriptor, and an empty one would only fail them all.
+# Its status is read here rather than left to set -e, which would end the run before any verdict,
+# and jq of an empty file exits 0, so the digest's absence is read off jq -e.
+k8_descriptor() { # <settings json> <descriptor file>
+	local status=0 said digest=""
+	said="$("$BROKER_BIN" policy-config descriptor --settings-json "$1" 2>&1 >"$2")" || status=$?
+	said="$(printf '%s' "$said" | tail -n 1)"
+	[ "$status" -ne 0 ] || digest="$(jq -er '.digest | strings' "$2" 2>/dev/null)" || digest=""
+	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: ${digest:-none}"
+	if [ -n "$digest" ]; then
+		return 0
+	fi
+	fail "the stack broker's settings give the descriptor every copy's run compares — policy-config descriptor exited $status${said:+ saying '$said'}, and its descriptor holds no digest"
+	return 1
 }
 
 # k8_names is what each copy's output must name, beside its exit status: the kind and the value a
@@ -2206,13 +2296,21 @@ k8_names() { # <label>
 k8_named() { # <label> <output>
 	local want
 	if [ "$1" = malformed ]; then
-		printf '%s' "$2" | grep -qE '(byte|offset|line|column|character) [0-9]+'
+		grep -qE '(byte|offset|line|column|character) [0-9]+' <<<"$2"
 		return
 	fi
 	while IFS= read -r want; do
 		[ -n "$want" ] || continue
 		contains "$want" "$2" || return 1
 	done < <(k8_names "$1")
+}
+
+# k8_some_answer_lacks answers 0 when one of <answers>, split at each ";" and each line, lacks
+# <text>; an empty answer, one a trailing ";" leaves among them, lacks it. grep reads the answers
+# from a process substitution, not a pipe: grep -q leaves at its first match, and a writer it
+# leaves mid-list then fails outside any pipeline that pipefail reads.
+k8_some_answer_lacks() { # <answers> <text>
+	grep -qv -- "$2" < <(printf '%s' "$1" | tr ';' '\n')
 }
 
 # k8_untagged writes a store list (k47_secrets_json's form) with the proxy tag taken off each
@@ -2262,6 +2360,18 @@ check_k8() {
 	k8_untagged "$d/secrets.json" aws >"$d/secrets-aws-untagged.json"
 	local aws_tagged
 	aws_tagged="$(jq -r '[.[] | select(.annotations.proxy == "aws") | .name] | length' "$d/secrets.json")"
+	# Each run compares the policy configuration too, as the deployment's gate does: the stack
+	# broker's own settings, each one envoy-broker policy-config settings lists, made a settings
+	# file, and that file's descriptor on both sides, since this check changes the profiles file
+	# alone. A run without the two would answer 3 (UNKNOWN) for the head's file against itself.
+	"$BROKER_BIN" policy-config settings >"$d/policy-settings.txt"
+	broker_env
+	k8_settings_json "$d/policy-settings.txt" >"$d/policy-settings.json"
+	k8_descriptor "$d/policy-settings.json" "$d/descriptor.json" || {
+		stop_stack
+		return
+	}
+	local configs=(--config "$d/descriptor.json" --against-config "$d/descriptor.json")
 
 	local label want status out failing=()
 	while read -r label want <&3; do
@@ -2269,9 +2379,9 @@ check_k8() {
 			unknown "the $label copy: a kind's fields are the named-fields slice's (s-fields), which this head does not build, so the copy was not run"
 			continue
 		fi
-		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 		status=$?
-		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:)' | head -n 4 | tr '\n' ' ')"
+		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:|generation |policy configuration)' | head -n 4 | tr '\n' ' ')"
 		case "$want" in
 		fail)
 			failing+=("$label")
@@ -2287,10 +2397,10 @@ check_k8() {
 		leaves)
 			# The store as it is: a secret still tagged proxy=aws would name no kind of the copy,
 			# so the rules test refuses the copy as the policy load would refuse that secret.
-			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && printf '%s' "$out" | grep -qiE 'airlock[-_]aws[-_]key' && echo 0 || echo 1)" \
+			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && grep -qiE 'airlock[-_]aws[-_]key' <<<"$out" && echo 0 || echo 1)" \
 				"the $label copy, while a secret carries the aws kind's proxy tag, is refused, naming that secret and proxy-kind-unknown" \
 				"$aws_tagged secret(s) in the store list carry proxy=aws; it exited $status saying '$(printf '%s' "$out" | grep -iE 'proxy-kind-unknown|leaving' | head -n 2 | tr '\n' ' ')'"
-			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" 2>&1)"
+			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" "${configs[@]}" 2>&1)"
 			status=$?
 			observe "$label, with the aws kind's secrets untagged: exit $status; $(printf '%s' "$out" | grep -F 'kind "aws"' | head -n 2 | tr '\n' ' ')"
 			judge "$([ "$status" = 0 ] && k8_named "$label" "$out" && echo 0 || echo 1)" \
@@ -2313,7 +2423,7 @@ check_k8() {
 	judge "$([ "${#failing[@]}" -gt 0 ] && [ "$refusals" = "${#failing[@]}" ] && echo 0 || echo 1)" \
 		"the local broker refuses to start on each failing copy" "$refusals of ${#failing[@]} refused, naming the file"
 
-	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 	status=$?
 	control "the head's file against itself exited $status saying: $(printf '%s' "$out" | tail -n 1)"
 	judge "$([ "$status" = 0 ] && contains "nothing changed" "$out" && echo 0 || echo 1)" \
@@ -2329,7 +2439,7 @@ check_k8() {
 	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}"
 	case "$over_answers" in "" | *unsigned* | *served=true*) ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && ok=1
+	k8_some_answer_lacks "$over_answers" 'reason=judge-out-of-range' && ok=1
 	judge "$([ "$ok" = 0 ] && contains '"reason":"judge-out-of-range"' "$over_line" && contains "$suffix" "$over_line" && echo 0 || echo 1)" \
 		"the policy load refuses the judge tag of 1800 seconds and names the key" \
 		"rereads [$over_answers]; log line ${over_line:-none}"
@@ -2338,7 +2448,7 @@ check_k8() {
 	k8_reread "$name"
 	ok=0
 	case "$K8_ANSWERS" in "" | *unsigned* | *served=false*) ok=1 ;; esac
-	printf '%s' "$K8_ANSWERS" | tr ';' '\n' | grep -qv 'served=true' && ok=1
+	k8_some_answer_lacks "$K8_ANSWERS" 'served=true' && ok=1
 	control "the same key retagged with a judge of 900 seconds, after a reread: the brokers answered [$K8_ANSWERS]"
 	judge "$ok" "negative control: the same policy load with a judge tag of 900 seconds refuses nothing" \
 		"rereads [$K8_ANSWERS], where at 1800 they answered [$over_answers]"
@@ -3206,6 +3316,311 @@ k47_read_out() { # <label>
 }
 
 ###############################################################################################
+# bound-github
+###############################################################################################
+
+# The proof uses the stock release rather than any gh wrapper on PATH.
+ROUTED_GH_VERSION="2.104.0"
+ROUTED_GH_SHA256_AMD64="98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e"
+ROUTED_GH_SHA256_ARM64="cb34cefc6f4e77b90731374a2b737516bb8f3033c6ca46aa949e5344f68069e3"
+
+# Calls carry an App slot placeholder, except the explicit stored-token control.
+ROUTED_STEPS=(acme beta enqueue upstream viewer stranger control_beta control_upstream)
+
+# Each property needs its own result. A setup failure cannot appear to pass an empty run.
+ROUTED_PROPERTIES=(
+	"gh api repos/acme-org/a answers 200, sent with acme-org's installation token"
+	"gh api repos/beta-org/b answers 200, sent with beta-org's installation token"
+	"a GraphQL enqueuePullRequest naming its pull request by node id alone answers 200 under beta-org's installation"
+	"the explicitly requested stored token reads its repository at upstream/u"
+	"gh api graphql of {viewer{login}} exits non-zero printing GITHUB_ACCOUNT_UNNAMED, and no call reaches GitHub"
+	"gh api repos/stranger/s exits non-zero printing GITHUB_REPOSITORY_NOT_SERVED, and the stand saw no request for stranger/s"
+	"the App's slot reaches beta-org's installation but cannot use the separate stored token to read upstream/u"
+	"negative control: a read of beta-org/b the stand takes under acme-org's token is recorded as acme-org's installation and answered 404"
+)
+
+# routed_not_run fails every property of the check with why its steps did not run.
+routed_not_run() { # <why>
+	local property
+	for property in "${ROUTED_PROPERTIES[@]}"; do
+		fail "$property — not run: $1"
+	done
+}
+
+# routed_gh fetches the pinned release for this machine into the work directory, holds it to its
+# SHA-256 and to its own --version, and leaves its gh's path in ROUTED_GH. It answers 1, with
+# ROUTED_GH_WHY saying why, where it cannot, so the check fails naming that and runs no other gh.
+routed_gh() {
+	local d="$WORK_DIR/routed/gh" arch sha archive version
+	ROUTED_GH="" ROUTED_GH_WHY=""
+	case "$(uname -m)" in
+	x86_64 | amd64) arch=amd64 sha="$ROUTED_GH_SHA256_AMD64" ;;
+	aarch64 | arm64) arch=arm64 sha="$ROUTED_GH_SHA256_ARM64" ;;
+	*)
+		ROUTED_GH_WHY="no gh $ROUTED_GH_VERSION release is pinned for the machine $(uname -m)"
+		return 1
+		;;
+	esac
+	mkdir -p "$d"
+	archive="$d/gh_${ROUTED_GH_VERSION}_linux_$arch.tar.gz"
+	if ! curl -fsSL --retry 3 --max-time 300 -o "$archive" "https://github.com/cli/cli/releases/download/v$ROUTED_GH_VERSION/gh_${ROUTED_GH_VERSION}_linux_$arch.tar.gz"; then
+		ROUTED_GH_WHY="the gh $ROUTED_GH_VERSION release for linux_$arch could not be fetched from github.com"
+		return 1
+	fi
+	if ! printf '%s  %s\n' "$sha" "$archive" | sha256sum -c --quiet - >/dev/null 2>&1; then
+		ROUTED_GH_WHY="the fetched gh $ROUTED_GH_VERSION archive's SHA-256 starts $(sha256sum "$archive" | cut -c1-16), not the pinned ${sha:0:16}"
+		return 1
+	fi
+	if ! tar -xzf "$archive" -C "$d" --strip-components=1 --wildcards '*/bin/gh' 2>/dev/null || [ ! -x "$d/bin/gh" ]; then
+		ROUTED_GH_WHY="the pinned gh $ROUTED_GH_VERSION archive holds no bin/gh"
+		return 1
+	fi
+	version="$("$d/bin/gh" --version 2>&1)"
+	if [[ "$version" != "gh version $ROUTED_GH_VERSION "* ]]; then
+		ROUTED_GH_WHY="the pinned archive's gh says ${version%%$'\n'*}, not gh version $ROUTED_GH_VERSION"
+		return 1
+	fi
+	ROUTED_GH="$d/bin/gh"
+}
+
+# routed_node_id is GitHub's node id of today's form for one object of a repository: the type's
+# prefix, "_", and the URL-safe base64, unpadded, of the MessagePack array [0, repository id,
+# object id], each number in the uint32 form GitHub writes one below 2^32 in, as
+# proxyrulestest.GitHubNodeID mints it. The check validates the encoder against a known ID.
+routed_node_id() { # <prefix> <repository id> <object id>
+	local packed='\223\000' n
+	for n in "$2" "$3"; do
+		if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -ge 4294967296 ]; then
+			return 1
+		fi
+		packed+="$(printf '\\316\\%03o\\%03o\\%03o\\%03o' $((n >> 24 & 255)) $((n >> 16 & 255)) $((n >> 8 & 255)) $((n & 255)))"
+	done
+	# shellcheck disable=SC2059 # packed is the array's bytes, written above as printf's octal escapes
+	printf '%s_%s\n' "$1" "$(printf "$packed" | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+}
+
+# Run the stock CLI with each credential's own placeholder and record what reached the stand.
+routed_steps() { # <the enqueue's node id>
+	local d="$WORK_DIR/routed"
+	cat >"$d/steps.sh" <<EOF
+set -u
+d=$(printf %q "$d")
+out="\$d/out"
+: >"\$out"
+say() { printf '%s\n' "\$1" >>"\$out"; }
+config="\$d/gh-config"
+unset GITHUB_TOKEN GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+mkdir -p "\$config"
+acme="\$(printf '%s' "\${$AIRLOCK_ROUTED_GITHUB_PROFILE:-}" | jq -r --arg o $(printf %q "$AIRLOCK_GITHUB_OWNER") '.installations[\$o].token // empty' 2>/dev/null)"
+beta="\$(printf '%s' "\${$AIRLOCK_ROUTED_GITHUB_PROFILE:-}" | jq -r --arg o $(printf %q "$AIRLOCK_SECOND_GITHUB_OWNER") '.installations[\$o].token // empty' 2>/dev/null)"
+whose() {
+	case "\$1" in
+	'') echo none ;;
+	"\${$AIRLOCK_PUBLIC_GITHUB_PROFILE:-}") echo $(printf %q "$AIRLOCK_PUBLIC_GITHUB_PROFILE's placeholder") ;;
+	"\$acme") echo $(printf %q "$AIRLOCK_ROUTED_GITHUB_PROFILE's $AIRLOCK_GITHUB_OWNER slot placeholder") ;;
+	"\$beta") echo $(printf %q "$AIRLOCK_ROUTED_GITHUB_PROFILE's $AIRLOCK_SECOND_GITHUB_OWNER slot placeholder") ;;
+	*) echo 'no placeholder of the grant' ;;
+	esac
+}
+say "stored_placeholder=\$(whose "\${$AIRLOCK_PUBLIC_GITHUB_PROFILE:-}")"
+say "acme_placeholder=\$(whose "\$acme")"
+calls() { curl -sS --noproxy '*' $(printf %q "$AIRLOCK_GITHUB_CALLS_URL") | jq 'length'; }
+call() {
+	local step="\$1" token="\$2" before code
+	shift 2
+	before="\$(calls)"
+	GH_CONFIG_DIR="\$config" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 NO_COLOR=1 GH_TOKEN="\$token" $(printf %q "$ROUTED_GH") api -i "\$@" >"\$d/\$step.out" 2>"\$d/\$step.err"
+	code=\$?
+	say "\$step=\$code \$before"
+}
+call acme "\$acme" $(printf %q "repos/$AIRLOCK_GITHUB_REPOSITORY")
+call beta "\$acme" $(printf %q "repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")
+call enqueue "\$acme" graphql -f $(printf %q "query=mutation{enqueuePullRequest(input:{pullRequestId:\"$1\"}){clientMutationId}}")
+call upstream "\${$AIRLOCK_PUBLIC_GITHUB_PROFILE:-}" $(printf %q "repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")
+call viewer "\$acme" graphql -f $(printf %q 'query={viewer{login}}')
+call stranger "\$acme" repos/stranger/s
+call control_beta "\$acme" $(printf %q "repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")
+call control_upstream "\$acme" $(printf %q "repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")
+say "end=\$(calls)"
+EOF
+}
+
+# routed_read is what the stand recorded of one step on GitHub's API host to one method and path:
+# how many such calls, and for each its installation (0 for a credential no installation minted),
+# status, whether the stand minted its credential, the first 16 hex digits of that credential's
+# SHA-256 and the GraphQL field it asked for.
+routed_read() { # <step> <method> <path>
+	jq -r --arg m "$2" --arg p "$3" '[.[] | select(.method == $m and .path == $p)]
+		| "calls=\(length)" + (map(" installation=\(.installation // 0) status=\(.status) minted=\(.minted) token=\((.token_sha256 // "")[0:16])" + (if .graphql then " graphql=\(.graphql)" else "" end)) | join(";"))' \
+		<<<"${ROUTED_SLICE[$1]:-[]}" 2>/dev/null
+}
+
+# routed_status is the HTTP status gh api -i printed first for one step, and routed_code the
+# Cipher-Proxy-Code header it printed, the name the proxy refused the call by; each is empty where
+# gh printed none.
+routed_status() { awk '/^HTTP\/[0-9.]+ [0-9][0-9][0-9]/ { print $2; exit }' "$WORK_DIR/routed/$1.out" 2>/dev/null; }
+routed_code() { awk 'tolower($1) == "cipher-proxy-code:" { sub(/\r$/, "", $2); print $2; exit }' "$WORK_DIR/routed/$1.out" 2>/dev/null; }
+
+# routed_said is gh's whole output of one step, standard output and error, on one line and cut, for
+# a FAIL: line that has to say what gh printed. gh prints the answer, and no answer of the proxy or
+# the stand carries a placeholder; routed_masked writes any it might as <placeholder> all the same.
+routed_said() { cat "$WORK_DIR/routed/$1.out" "$WORK_DIR/routed/$1.err" 2>/dev/null | routed_masked | tr -d '\r' | tr '\n' ' ' | cut -c1-400; }
+routed_masked() { sed -E 's/agent-secrets-placeholder-[A-Za-z0-9_-]*/<placeholder>/g'; }
+
+check_bound_github() {
+	expect "stock gh under the same App placeholder reads acme-org/a and beta-org/b through their respective installations (7 and 9)"
+	expect "gh api graphql of an enqueuePullRequest naming its pull request by node id alone, the MessagePack [0, beta-org/b's repository id, 1], answers 200, and the stand records the mutation under beta-org's installation"
+	expect "gh api repos/upstream/u answers 200, and the stand records it sent with the stored token GITHUB_PUBLIC_TEST holds, which no installation minted (compared by SHA-256)"
+	expect "gh api graphql of {viewer{login}} exits non-zero printing GITHUB_ACCOUNT_UNNAMED, and gh api repos/stranger/s exits non-zero printing GITHUB_REPOSITORY_NOT_SERVED; neither call reaches GitHub, and the stand records no request for stranger/s"
+	expect "the bound App cannot read upstream/u with the separate stored token in the same grant; neither a stray repository nor a request naming nothing reaches GitHub"
+
+	local d="$WORK_DIR/routed"
+	mkdir -p "$d"
+	local known
+	known="$(routed_node_id PR 1900000202 1)"
+	if [ "$known" != PR_kwDOcT-zys4AAAAB ]; then
+		routed_not_run "the synthetic pull request encoder made ${known:-nothing}; want PR_kwDOcT-zys4AAAAB"
+		return
+	fi
+	if ! routed_gh; then
+		routed_not_run "the GitHub CLI this check runs: $ROUTED_GH_WHY"
+		return
+	fi
+	local version
+	version="$("$ROUTED_GH" --version 2>&1)"
+	observe "gh: ${version%%$'\n'*}, fetched from cli/cli's release into this run's work directory and held to its pinned SHA-256"
+
+	# GitHub's three names reach the github-tls stand, through the proxy and for the proxy's own
+	# owner lookups alike, only with DEV_AIRLOCK_PROXIED_GITHUB=1; without it they would reach GitHub.
+	DEV_AIRLOCK_PROXIED_GITHUB=1 start_stack
+	stack_facts
+	local missing="" name
+	for name in AIRLOCK_ROUTED_GITHUB_PROFILE AIRLOCK_PUBLIC_GITHUB_PROFILE AIRLOCK_GITHUB_OWNER AIRLOCK_GITHUB_INSTALLATION \
+		AIRLOCK_SECOND_GITHUB_OWNER AIRLOCK_SECOND_GITHUB_INSTALLATION AIRLOCK_GITHUB_REPOSITORY AIRLOCK_SECOND_GITHUB_REPOSITORY \
+		AIRLOCK_SECOND_GITHUB_REPOSITORY_ID AIRLOCK_PUBLIC_GITHUB_REPOSITORY AIRLOCK_GITHUB_CALLS_URL AIRLOCK_GITHUB_URL \
+		AIRLOCK_GITHUB_PROXIED_ADDRESS; do
+		[ -n "${!name:-}" ] || missing+=" $name"
+	done
+	if [ -z "$missing" ] && ! [[ "$AIRLOCK_ROUTED_GITHUB_PROFILE" =~ ^[A-Z][A-Z0-9_]*$ && "$AIRLOCK_PUBLIC_GITHUB_PROFILE" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+		missing=" fixture profile names usable as shell variables"
+	fi
+	if [ -n "$missing" ]; then
+		routed_not_run "the stack, dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, exports none of:$missing"
+		stop_stack
+		return
+	fi
+	observe "the stack: $AIRLOCK_ROUTED_GITHUB_PROFILE and $AIRLOCK_PUBLIC_GITHUB_PROFILE are independently granted; their stand binds GitHub's names to $AIRLOCK_GITHUB_PROXIED_ADDRESS"
+
+	# The stored token GITHUB_PUBLIC_TEST is a profile of, read out of the store, so the comparison
+	# is against what the broker holds and not a string this script carries.
+	local public_source public_value
+	public_source="$(jq -r --arg n "$AIRLOCK_PUBLIC_GITHUB_PROFILE" '[.profiles[] | select(.name == $n) | .source][0] // empty' "$AIRLOCK_PROFILES_FILE")"
+	public_value="$(stored_value "${STACK_SECRETS_PREFIX}$(printf '%s' "$public_source" | tr '[:upper:]' '[:lower:]' | tr '_' '-')")"
+
+	local node
+	node="$(routed_node_id PR "$AIRLOCK_SECOND_GITHUB_REPOSITORY_ID" 1)"
+	observe "the enqueue names its pull request by $node alone, the MessagePack [0, $AIRLOCK_SECOND_GITHUB_REPOSITORY_ID, 1]: $AIRLOCK_SECOND_GITHUB_REPOSITORY's repository id"
+	routed_steps "$node"
+	agent-secrets "$AIRLOCK_ROUTED_GITHUB_PROFILE" "$AIRLOCK_PUBLIC_GITHUB_PROFILE" --ttl 10m -- bash "$d/steps.sh" >"$d/cli.out" 2>"$d/cli.err"
+	local cli_exit=$?
+	observe "agent-secrets $AIRLOCK_ROUTED_GITHUB_PROFILE $AIRLOCK_PUBLIC_GITHUB_PROFILE -- bash steps.sh exited $cli_exit$([ -s "$d/cli.err" ] && printf ': %s' "$(head -n 3 "$d/cli.err" | routed_masked | tr '\n' ' ' | cut -c1-300)")"
+
+	local -A out=() ROUTED_EXIT=() ROUTED_SLICE=()
+	local key value
+	if [ -f "$d/out" ]; then
+		while IFS='=' read -r key value; do [ -n "$key" ] && out["$key"]="$value"; done <"$d/out"
+	fi
+	observe "the App calls carry ${out[acme_placeholder]:-no placeholder read}; the separate stored-token control carries ${out[stored_placeholder]:-no placeholder read}"
+	local calls i step code from to
+	calls="$(curl -sS --noproxy '*' "$AIRLOCK_GITHUB_CALLS_URL" 2>/dev/null)"
+	for ((i = 0; i < ${#ROUTED_STEPS[@]}; i++)); do
+		step="${ROUTED_STEPS[i]}"
+		read -r code from <<<"${out[$step]:-}"
+		if ((i + 1 < ${#ROUTED_STEPS[@]})); then
+			read -r _ to <<<"${out[${ROUTED_STEPS[i + 1]}]:-}"
+		else
+			to="${out[end]:-}"
+		fi
+		ROUTED_EXIT[$step]="$code"
+		if [[ "$from" =~ ^[0-9]+$ && "$to" =~ ^[0-9]+$ ]]; then
+			# GitHub's API host alone: the broker's own mints and give-backs reach the plain stand, by
+			# its address, and may land between two steps.
+			ROUTED_SLICE[$step]="$(jq -c --argjson from "$from" --argjson to "$to" '[.[$from:$to][] | select(.host | test("^api\\.github\\.com(:443)?$"))]' <<<"$calls" 2>/dev/null)"
+		fi
+	done
+
+	local seen status want
+	for step in acme beta; do
+		local repository="$AIRLOCK_GITHUB_REPOSITORY" installation="$AIRLOCK_GITHUB_INSTALLATION" property="${ROUTED_PROPERTIES[0]}"
+		if [ "$step" = beta ]; then
+			repository="$AIRLOCK_SECOND_GITHUB_REPOSITORY" installation="$AIRLOCK_SECOND_GITHUB_INSTALLATION" property="${ROUTED_PROPERTIES[1]}"
+		fi
+		seen="$(routed_read "$step" GET "/repos/$repository")"
+		status="$(routed_status "$step")"
+		observe "gh api repos/$repository: exit ${ROUTED_EXIT[$step]:-none, it did not run}, HTTP ${status:-none}; the stand recorded ${seen:-nothing}"
+		judge "$([ "${ROUTED_EXIT[$step]:-}" = 0 ] && [ "$status" = 200 ] && [[ "$seen" == "calls=1 installation=$installation status=200 minted=true token="* ]] && echo 0 || echo 1)" \
+			"$property" "exit ${ROUTED_EXIT[$step]:-none}, HTTP ${status:-none}; the stand recorded ${seen:-nothing}, where installation $installation is the one wanted$([ "${ROUTED_EXIT[$step]:-}" = 0 ] || printf '; gh said: %s' "$(routed_said "$step")")"
+	done
+
+	local lookups
+	seen="$(routed_read enqueue POST /graphql)"
+	status="$(routed_status enqueue)"
+	lookups="$(jq -r --arg p "/repositories/$AIRLOCK_SECOND_GITHUB_REPOSITORY_ID" '[.[] | select(.method == "GET" and .path == $p) | "installation \(.installation // 0) answered \(.status)"] | join(", ")' <<<"${ROUTED_SLICE[enqueue]:-[]}" 2>/dev/null)"
+	observe "gh api graphql enqueuePullRequest($node): exit ${ROUTED_EXIT[enqueue]:-none, it did not run}, HTTP ${status:-none}; the proxy asked GitHub whose repository $AIRLOCK_SECOND_GITHUB_REPOSITORY_ID is under ${lookups:-no token}; the stand recorded ${seen:-nothing}"
+	judge "$([ "${ROUTED_EXIT[enqueue]:-}" = 0 ] && [ "$status" = 200 ] && [[ "$seen" == "calls=1 installation=$AIRLOCK_SECOND_GITHUB_INSTALLATION status=200 minted=true token="*" graphql=enqueuePullRequest" ]] && grep -q '"mergeQueueEntry"' "$d/enqueue.out" 2>/dev/null && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[2]}" "exit ${ROUTED_EXIT[enqueue]:-none}, HTTP ${status:-none}, $(grep -q '"mergeQueueEntry"' "$d/enqueue.out" 2>/dev/null && echo 'a mergeQueueEntry answered' || printf 'no mergeQueueEntry answered (gh said: %s)' "$(routed_said enqueue)"); the stand recorded ${seen:-nothing}, where installation $AIRLOCK_SECOND_GITHUB_INSTALLATION is the one wanted"
+
+	seen="$(routed_read upstream GET "/repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")"
+	status="$(routed_status upstream)"
+	want="calls=1 installation=0 status=200 minted=false token=$(digest "$public_value")"
+	observe "gh api repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY: exit ${ROUTED_EXIT[upstream]:-none, it did not run}, HTTP ${status:-none}; the stand recorded ${seen:-nothing}; the stored token of $AIRLOCK_PUBLIC_GITHUB_PROFILE ($public_source) is $(shape "$public_value")"
+	judge "$([ -n "$public_value" ] && [ "${ROUTED_EXIT[upstream]:-}" = 0 ] && [ "$status" = 200 ] && [ "$seen" = "$want" ] && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[3]}" "exit ${ROUTED_EXIT[upstream]:-none}, HTTP ${status:-none}; the stand recorded ${seen:-nothing}; want $want, the stored token compared by SHA-256"
+
+	local refused_calls stranger_calls
+	status="$(routed_status viewer)"
+	refused_calls="$(jq 'length' <<<"${ROUTED_SLICE[viewer]:-}" 2>/dev/null)"
+	observe "gh api graphql {viewer{login}}: exit ${ROUTED_EXIT[viewer]:-none, it did not run}, HTTP ${status:-none}, Cipher-Proxy-Code $(routed_code viewer); ${refused_calls:-unread} call(s) reached the stand on GitHub's names"
+	judge "$([ -n "${ROUTED_EXIT[viewer]:-}" ] && [ "${ROUTED_EXIT[viewer]}" != 0 ] && [ "$status" = 400 ] && grep -q GITHUB_ACCOUNT_UNNAMED "$d/viewer.out" "$d/viewer.err" 2>/dev/null && [ "$refused_calls" = 0 ] && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[4]}" "exit ${ROUTED_EXIT[viewer]:-none}, HTTP ${status:-none}; gh said: $(routed_said viewer); ${refused_calls:-unread} call(s) reached the stand"
+
+	status="$(routed_status stranger)"
+	refused_calls="$(jq 'length' <<<"${ROUTED_SLICE[stranger]:-}" 2>/dev/null)"
+	stranger_calls="$(jq '[.[]? | select(.path | ascii_downcase | startswith("/repos/stranger/"))] | length' <<<"$calls" 2>/dev/null)"
+	observe "gh api repos/stranger/s: exit ${ROUTED_EXIT[stranger]:-none, it did not run}, HTTP ${status:-none}, Cipher-Proxy-Code $(routed_code stranger); the stand's whole record holds ${stranger_calls:-an unread number of} request(s) for stranger/s"
+	judge "$([ -n "${ROUTED_EXIT[stranger]:-}" ] && [ "${ROUTED_EXIT[stranger]}" != 0 ] && [ "$status" = 403 ] && grep -q GITHUB_REPOSITORY_NOT_SERVED "$d/stranger.out" "$d/stranger.err" 2>/dev/null && [ "$refused_calls" = 0 ] && [ "$stranger_calls" = 0 ] && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[5]}" "exit ${ROUTED_EXIT[stranger]:-none}, HTTP ${status:-none}; gh said: $(routed_said stranger); ${refused_calls:-unread} call(s) of this step and ${stranger_calls:-unread} for stranger/s in the stand's whole record"
+
+	# The other App slot can carry the call, but the stored token is never a fallback.
+	local control_beta control_upstream beta_status upstream_status
+	control_beta="$(routed_read control_beta GET "/repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")"
+	control_upstream="$(routed_read control_upstream GET "/repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")"
+	beta_status="$(routed_status control_beta)"
+	upstream_status="$(routed_status control_upstream)"
+	control "carrying ${out[acme_placeholder]:-nothing read}: gh api repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY exited ${ROUTED_EXIT[control_beta]:-none, it did not run}, HTTP ${beta_status:-none}, and the stand recorded ${control_beta:-nothing}; gh api repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY exited ${ROUTED_EXIT[control_upstream]:-none, it did not run}, HTTP ${upstream_status:-none}, and the stand recorded ${control_upstream:-nothing}"
+	judge "$([[ "${out[acme_placeholder]:-}" == *" $AIRLOCK_GITHUB_OWNER slot placeholder" ]] && [ "${ROUTED_EXIT[control_beta]:-}" = 0 ] && [ "$beta_status" = 200 ] \
+		&& [[ "$control_beta" =~ ^calls=1\ installation=$AIRLOCK_SECOND_GITHUB_INSTALLATION\ status=(200|304)\ minted=true\ token= ]] \
+		&& [ -n "${ROUTED_EXIT[control_upstream]:-}" ] && [ "${ROUTED_EXIT[control_upstream]}" != 0 ] && [ "$upstream_status" = 403 ] \
+		&& [ "$(routed_code control_upstream)" = GITHUB_REPOSITORY_NOT_SERVED ] \
+		&& [ "${ROUTED_SLICE[control_upstream]:-unread}" = '[]' ] && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[6]}" "beta-org/b reached $control_beta; the App's upstream/u call answered $upstream_status $(routed_code control_upstream) and the stand saw $control_upstream"
+
+	# The record itself: the call the guess would make of beta-org/b, made at the plain stand with an
+	# acme-org token minted there, as the broker's minter mints one. It shows that the reading above,
+	# beta-org/b answered 200 under installation 9, is one a guessed installation cannot give.
+	local guess_token guess_status guess_seen
+	guess_token="$(curl -sS --noproxy '*' -X POST -H 'Content-Type: application/json' --data '{}' "$AIRLOCK_GITHUB_URL/app/installations/$AIRLOCK_GITHUB_INSTALLATION/access_tokens" 2>/dev/null | jq -r '.token // empty' 2>/dev/null)"
+	guess_status="$(printf 'Authorization: Bearer %s' "$guess_token" | curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' -H @- "$AIRLOCK_GITHUB_URL/repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY" 2>/dev/null)"
+	guess_seen="$(curl -sS --noproxy '*' "$AIRLOCK_GITHUB_CALLS_URL" 2>/dev/null | jq -r --arg p "/repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY" --arg t "$(printf '%s' "$guess_token" | sha256sum | cut -d' ' -f1)" \
+		'[.[] | select(.method == "GET" and .path == $p and .token_sha256 == $t)] | if length == 1 then "installation=\(.[0].installation // 0) status=\(.[0].status)" else "calls=\(length)" end' 2>/dev/null)"
+	control "a read of $AIRLOCK_SECOND_GITHUB_REPOSITORY at the stand under a token of installation $AIRLOCK_GITHUB_INSTALLATION ($(shape "$guess_token")), as a guess from acme-org's placeholder would send it: answered ${guess_status:-nothing}, recorded ${guess_seen:-nothing}"
+	judge "$([ -n "$guess_token" ] && [ "$guess_status" = 404 ] && [ "$guess_seen" = "installation=$AIRLOCK_GITHUB_INSTALLATION status=404" ] && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[7]}" "answered ${guess_status:-nothing}, recorded ${guess_seen:-nothing}; want installation=$AIRLOCK_GITHUB_INSTALLATION status=404"
+
+	stop_stack
+}
+
+###############################################################################################
 
 # From here on a step that answers non-zero is a property that did not pass, not the end of the
 # run: a check must report every one of its properties, and a refused request, a command that
@@ -3231,6 +3646,8 @@ k8) check_k8 ;;
 k9) check_k9 ;;
 k15) check_k15 ;;
 k47) check_k47 ;;
+bound-github) check_bound_github ;;
 esac
 
+policy_stale_approvals
 report

@@ -390,10 +390,21 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
   };
 }
 
-/** The stack's bucket in the file store the caller started, made here with one request. A bucket
- *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). */
-async function stackBucket(
+/** The variable that names the stacks' buckets in the file store the caller started, joined by
+ *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
+ *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
+export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
+
+/** The stack's bucket in the file store the caller started. A bucket is mutable state every stack
+ *  would otherwise share; a run of one stack keeps the caller's own.
+ *
+ *  A bucket `stackBucketsVariable` names is the caller's, and the stack takes it once a HeadBucket
+ *  of it answers 200. It sends that bucket no PutBucket, which SeaweedFS 3.97 answers with
+ *  BucketAlreadyExists for a bucket that exists (weed/s3api/s3api_bucket_handlers.go:111-137 at its
+ *  tag 3.97). Without that variable the stack makes a bucket of its own with one PutBucket, and
+ *  every answer but success is a refusal, an existing bucket's among them: a bucket this run did
+ *  not make can hold another run's objects. */
+export async function stackBucket(
   index: number,
   count: number,
   env: NodeJS.ProcessEnv
@@ -401,6 +412,24 @@ async function stackBucket(
   const endpoint = (env.DISPATCH_E2E_FILE_STORE_ENDPOINT ?? "").trim().replace(/\/$/, "");
   const bucket = (env.DISPATCH_E2E_FILE_STORE_BUCKET ?? "").trim();
   if (count === 1 || endpoint === "" || bucket === "") return undefined;
+  const listed = (env[stackBucketsVariable] ?? "").trim();
+  if (listed !== "") {
+    const buckets = listed.split(",");
+    if (buckets.length < count) {
+      throw new Error(
+        `${stackBucketsVariable} names ${buckets.length} buckets (${listed}) for ${count} stacks`
+      );
+    }
+    const own = buckets[index];
+    const there = await fetch(`${endpoint}/${own}`, { method: "HEAD" });
+    if (there.status !== 200) {
+      throw new Error(
+        `the file store at ${endpoint} answered a HeadBucket of stack ${index}'s bucket ${own}, ` +
+          `which ${stackBucketsVariable} names, with ${there.status}`
+      );
+    }
+    return own;
+  }
   const own = `${bucket}-worker-${index}`;
   const made = await fetch(`${endpoint}/${own}`, { method: "PUT" });
   if (!made.ok) {
@@ -503,8 +532,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them - the
-      // bus, the bucket the file store makes and the harness - stops it rather than leave it
-      // behind, and stops the bus too once that is up.
+      // bus, the stack's bucket and the harness - stops it rather than leave it behind, and stops
+      // the bus too once that is up.
       let stackOwnBus: StackBus | undefined;
       let harness: Harness | undefined;
       let control: ControlServer | undefined;

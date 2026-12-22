@@ -14,25 +14,30 @@
 // and its sockets.
 //
 // Each wait is bounded and says what it waited for, so a proxy that never makes its socket fails
-// its row in a few seconds and leaves nothing behind.
+// its row and leaves nothing behind. The proxy's start (`startedProxy`), a read up to a
+// connection's close (`untilClosed`), the close of Dispatch's connections and the proxy's exit
+// (`finish`) end at the row's deadline (`@legion/test-fixtures/wait`); a row that keeps a guard of
+// its own, `test`'s third argument, declares it first with `useRowGuard`, so each of those waits
+// fails by name before Bun ends the row.
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
   NO_ROUTE_MESSAGE_PREFIX,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { bearerCredential } from "../bearer";
-import { runDispatchCli } from "../dispatch-cli";
+import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -54,6 +59,8 @@ const running = new Set<ProxyRun>();
 // run's command ends while the file it waits for can still be made, and the proxy exits before
 // the stand-ins it talks to stop.
 afterEach(async () => {
+  // A row that moved the clock the token client reads puts it back, whatever it asserted.
+  setSystemTime();
   const runs = [...running];
   running.clear();
   for (const run of runs) {
@@ -124,17 +131,21 @@ function lastLine(text: string): string {
 let stateDir = "";
 beforeEach(() => {
   stateDir = makeDirectory("state");
+  toolRead.bytes = Buffer.alloc(0);
+  toolRead.watchers.clear();
 });
 
 type Environment = Record<string, string | undefined>;
 
 /** A pod's environment under `DISPATCH_TOKEN_BROKER=1`, as a role's `dispatch` command reads it:
  *  the host and session the plugin sets, the broker to trade at with the pod's projected token,
- *  the Dispatch server, and this row's own state directory. */
+ *  the Dispatch server, and this row's own state directory. The proxy hands it to its command, a
+ *  Bun child under the stand-ins' fresh HOME, so it carries `bunCacheOff`. */
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
     PATH: process.env.PATH,
     ...podEnvironment(brokerUrl, dispatchUrl),
+    ...bunCacheOff,
     DISPATCH_HOST: "omp",
     DISPATCH_SESSION_ID: SESSION,
     DISPATCH_TOKEN_BROKER: "1",
@@ -199,8 +210,8 @@ function accepts(path: string): Promise<boolean> {
   return promise;
 }
 
-/** Waits until the run's socket accepts a connection; fails at once, naming what it printed,
- *  where the run ends first. */
+/** Waits until the run's socket accepts a connection, up to the row's deadline; fails at once,
+ *  naming what it printed, where the run ends first. */
 async function untilAccepting(run: ProxyRun): Promise<void> {
   let ended: number | undefined;
   run.exited.then(
@@ -211,7 +222,7 @@ async function untilAccepting(run: ProxyRun): Promise<void> {
       ended = -1;
     }
   );
-  await until(`proxy socket ${run.socket} to accept a connection`, async () => {
+  await until(`the proxy's socket ${run.socket} to accept a connection`, async () => {
     if (ended !== undefined) {
       throw new Error(
         `dispatch proxy exited ${ended} before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(run.printed.stdout)}; standard error: ${JSON.stringify(run.printed.stderr)}`
@@ -236,7 +247,8 @@ async function startedProxy(env: Environment, userAgent?: string): Promise<Proxy
   return run;
 }
 
-/** Ends the run's command, and answers the proxy's exit status and what it printed. */
+/** Ends the run's command, and answers the proxy's exit status and what it printed. The wait for
+ *  the exit ends at the row's deadline. */
 async function finish(run: ProxyRun): Promise<{ code: number; stdout: string; stderr: string }> {
   writeFileSync(run.done, "");
   const code = await settled("dispatch proxy exited once its command ended", run.exited);
@@ -406,10 +418,16 @@ interface ToolSide {
   readonly hangUpAfter?: number;
 }
 
+/** Everything the tools of the running row read from the proxy's socket ({@link untilClosed}), and
+ *  the gates of the hand-written Dispatch ({@link Gate}) that watch it, each called once more bytes
+ *  came or a Dispatch connection closed. */
+const toolRead = { bytes: Buffer.alloc(0), watchers: new Set<() => void>() };
+
 /**
  * The bytes the proxy writes on one connection up to the connection's close, for `requests`
  * written as they stand: what a tool reads past an answer's own framing, a cut body included. A
- * connection that does not close within RAW_ANSWER_MS fails, naming `what` and the bytes that came.
+ * connection that does not close by the row's deadline (`timeLeft`) fails, naming `what` and the
+ * bytes that came.
  */
 function untilClosed(
   socket: string,
@@ -423,17 +441,20 @@ function untilClosed(
   const arrivals: { readonly at: number; readonly total: number }[] = [];
   let written = side.pipelined === true ? requests.length : 1;
   let hungUp = false;
+  const left = timeLeft();
   const timer = setTimeout(() => {
     connection.destroy();
     reject(
       new Error(
-        `${what}: the connection did not close within ${RAW_ANSWER_MS} ms; ${bytes.length} bytes came: ${JSON.stringify(bytes.toString("latin1").slice(0, 300))}`
+        `${what}: the connection did not close by the row's deadline, ${Math.ceil(left)} ms after the read began; ${bytes.length} bytes came: ${JSON.stringify(bytes.toString("latin1").slice(0, 300))}`
       )
     );
-  }, RAW_ANSWER_MS);
+  }, left);
   connection.on("data", (chunk: Buffer) => {
     bytes = Buffer.concat([bytes, chunk]);
     arrivals.push({ at: Date.now(), total: bytes.length });
+    toolRead.bytes = Buffer.concat([toolRead.bytes, chunk]);
+    for (const watcher of [...toolRead.watchers]) watcher();
     const whole = answersIn(bytes).filter((answer) => answer.whole).length;
     if (written < requests.length && whole >= written) {
       connection.write(requests[written] ?? "");
@@ -532,10 +553,9 @@ interface BrokerTrade {
 
 /**
  * A secrets broker whose `answer` a row may change between trades: a random token good for a
- * given number of seconds, a 503, or the final refusal of "Fixtures from the real system". Each
- * answer waits `delayMs` first.
+ * given number of seconds, a 503, or the final refusal of "Fixtures from the real system".
  */
-function standInBroker(first: BrokerAnswer, delayMs = 0) {
+function standInBroker(first: BrokerAnswer) {
   const broker = {
     url: "",
     answer: first,
@@ -550,7 +570,6 @@ function standInBroker(first: BrokerAnswer, delayMs = 0) {
     fetch: async (request) => {
       const form = new URLSearchParams(await request.text());
       const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0).jwk;
-      if (delayMs > 0) await Bun.sleep(delayMs);
       const answer = broker.answer;
       if (answer.kind === "unavailable") {
         broker.trades.push({ form, jwk, status: 503, token: undefined, at: Date.now() });
@@ -720,9 +739,22 @@ function onTheWire(
   return Buffer.concat([Buffer.from(head, "latin1"), Buffer.from(body)]);
 }
 
-/** One step of an answer the hand-written Dispatch writes: bytes as they stand, or a wait of that
- *  many milliseconds. */
-type Step = Buffer | string | number;
+/** A wait in a hand-written answer for a fact rather than for time: until the tools of the row
+ *  have read `toolRead` from the proxy's socket ({@link untilClosed}), until Dispatch's request
+ *  for the target `asked` has come and its answer's steps up to their first wait are written,
+ *  until Dispatch's connection for the target `ended` has closed, or until the proxy hangs up the
+ *  connection it waits on. */
+type Gate =
+  | { readonly toolRead: Buffer | string }
+  | { readonly asked: string }
+  | { readonly ended: string }
+  | { readonly hungUp: true };
+
+/** One step of an answer the hand-written Dispatch writes: bytes as they stand, a {@link Gate}, or
+ *  a wait of that many milliseconds. A wait in milliseconds is kept only where the span itself is
+ *  what the row reads: JSON_401_CUT_AFTER_10's silence, during which the proxy reads a body that
+ *  never comes and gives the tool nothing, so no fact on the tool's side marks its end. */
+type Step = Buffer | string | number | Gate;
 
 /**
  * A Dispatch written by hand over `node:net`, for answers `Bun.serve` does not send as they
@@ -739,12 +771,33 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
   const cutShort: string[] = [];
   const closings: Promise<void>[] = [];
   const sockets = new Set<Socket>();
-  // Real waits: the proxy reads each answer over a real connection, as its bytes arrive.
+  const closedTargets = new Set<string>();
+  /** Settles once `gate` holds for the connection `socket`, or once the proxy hangs it up. */
+  const passed = (socket: Socket, gate: Gate): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const check = () => {
+      const holds =
+        socket.destroyed ||
+        ("toolRead" in gate
+          ? toolRead.bytes.includes(gate.toolRead)
+          : "asked" in gate
+            ? targets.includes(gate.asked)
+            : "ended" in gate && closedTargets.has(gate.ended));
+      if (!holds) return;
+      toolRead.watchers.delete(check);
+      resolve();
+    };
+    toolRead.watchers.add(check);
+    check();
+    return promise;
+  };
+  // The proxy reads each answer over a real connection, as its bytes arrive.
   const write = async (socket: Socket, steps: readonly Step[]): Promise<void> => {
     for (const step of steps) {
       if (socket.destroyed) return;
       if (typeof step === "number") await Bun.sleep(step);
-      else socket.write(step);
+      else if (typeof step === "string" || Buffer.isBuffer(step)) socket.write(step);
+      else await passed(socket, step);
     }
   };
   const server = createServer((socket) => {
@@ -757,7 +810,9 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
     let done = false;
     socket.on("close", () => {
       if (target !== undefined && !done) cutShort.push(target);
+      if (target !== undefined) closedTargets.add(target);
       closing.resolve();
+      for (const watcher of [...toolRead.watchers]) watcher();
     });
     socket.on("data", (chunk: Buffer) => {
       if (target !== undefined) return;
@@ -767,7 +822,9 @@ async function rawDispatch(answers: Readonly<Record<string, readonly Step[]>>) {
       const asked = head.subarray(0, end).toString("latin1").split(" ")[1] ?? "";
       target = asked;
       targets.push(asked);
-      void write(socket, answers[asked] ?? []).then(() => {
+      const writing = write(socket, answers[asked] ?? []);
+      for (const watcher of [...toolRead.watchers]) watcher();
+      void writing.then(() => {
         if (socket.destroyed) return;
         done = true;
         ended.set(asked, Date.now());
@@ -913,6 +970,41 @@ test("exits 2, runs no command and names the cause", async () => {
   expect(refusing.trades.length).toBeGreaterThan(0);
   expect(dispatch.received).toEqual([]);
 }, 20_000);
+
+test("checkout warnings stay on stderr before a proxy configuration refusal", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const pod = podProxyEnvironment(broker.url, dispatch.url);
+  const old = join(stateDir, ".opencode", "envoy.json");
+  mkdirSync(dirname(old), { recursive: true });
+  writeFileSync(old, "{}");
+  const socket = socketPath();
+  const home = makeDirectory("home");
+  const chosen = join(home, "envoy.json");
+  writeFileSync(chosen, JSON.stringify({ dispatch: { enabled: false } }));
+  const { code, stdout, stderr } = await ran(["proxy", "--socket", socket, "--", "true"], {
+    ...pod,
+    DISPATCH_URL: undefined,
+    ENVOY_CONFIG_FILE: chosen,
+    HOME: home,
+  });
+
+  expect(code, stderr).toBe(2);
+  expect(stdout).toBe("");
+  expect(stderr).toStartWith(`dispatch: warning: ${old} is not read: mkdir -p `);
+  const problem = `dispatch: ${chosen} sets dispatch.enabled to false: Dispatch is off`;
+  expect(stderr.split("\n")).toEqual([
+    expect.stringMatching(/^dispatch: warning: /),
+    problem,
+    exitLine(0, 0, 0),
+    "",
+  ]);
+  expect(stderr.split("\n")[1]).not.toStartWith("dispatch: warning: ");
+  expect(cliRefusals(stderr)).toEqual([{ line: problem, command: null }]);
+  expect(existsSync(socket)).toBe(false);
+  expect(broker.trades).toEqual([]);
+  expect(dispatch.received).toEqual([]);
+});
 
 test("trades once for 500 requests under a token that lives an hour, for the session DISPATCH_SESSION_ID names, and counts them in its exit line", async () => {
   useRowGuard(30_000);
@@ -1492,29 +1584,32 @@ const SECOND_STEPS: readonly Step[] = [
   chunk(SECOND_BODY) + LAST_CHUNK,
 ];
 
-/** A slow answer: 15 bytes in five writes over 400 ms. */
+/** A slow answer of 15 bytes in five writes, which a pipelined request's answer queues behind: it
+ *  starts once the queued request has reached Dispatch, writes each three bytes once the tool has
+ *  read the ones before them, and holds its last six until Dispatch's connection for the queued
+ *  request has closed, so that answer breaks off while it is still queued. */
 const SLOW_STEPS: readonly Step[] = [
   onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 15"]),
+  { asked: FRAMED },
   "aaa",
-  100,
+  { toolRead: "aaa" },
   "bbb",
-  100,
+  { toolRead: "aaabbb" },
   "ccc",
-  100,
+  { ended: FRAMED },
   "ddd",
-  100,
   "eee",
 ];
 
-/** An answer of 100000 bytes still on its way when the tool hangs up: 100 bytes, 100 more 100 ms
- *  later, then nothing for 2 s. */
+/** An answer of 100000 bytes still on its way when the tool hangs up: 100 bytes, 100 more once the
+ *  tool has read them, then nothing until the proxy hangs up Dispatch's connection. */
 function longSteps(fill: string): readonly Step[] {
   return [
     onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 100000"]),
     fill.repeat(100),
-    100,
+    { toolRead: fill.repeat(100) },
     fill.repeat(100),
-    2_000,
+    { hungUp: true },
   ];
 }
 
@@ -1577,7 +1672,7 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Transfer-Encoding: chunked"]),
           chunk("hello "),
-          50,
+          { toolRead: "hello " },
           chunk("world"),
           LAST_CHUNK,
         ],
@@ -1741,7 +1836,7 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: application/json", "Content-Length: 100"]),
           TEN_OF_100,
-          300,
+          { toolRead: TEN_OF_100 },
         ],
       },
       requests: [rawGet(FRAMED)],
@@ -1779,7 +1874,7 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Transfer-Encoding: chunked"]),
           chunk("hello "),
-          300,
+          { toolRead: "hello " },
         ],
       },
       requests: [keptGet(FRAMED)],
@@ -1796,11 +1891,11 @@ function framingRows(): readonly FramingRow[] {
             "Transfer-Encoding: chunked",
           ]),
           chunk("data: one\n\n"),
-          100,
+          { toolRead: "data: one\n\n" },
           chunk("data: two\n\n"),
-          100,
+          { toolRead: "data: two\n\n" },
           chunk("data: three\n\n"),
-          300,
+          { toolRead: "data: three\n\n" },
         ],
       },
       requests: [keptGet(FRAMED)],
@@ -1826,7 +1921,7 @@ function framingRows(): readonly FramingRow[] {
             `Content-Length: ${MIB}`,
           ]),
           FIRST_64_KIB,
-          300,
+          { toolRead: FIRST_64_KIB },
         ],
       },
       requests: [keptGet(FRAMED)],
@@ -1843,7 +1938,7 @@ function framingRows(): readonly FramingRow[] {
         [FRAMED]: [
           onTheWire("HTTP/1.1 200 OK", ["Content-Type: application/json", "Content-Length: 100"]),
           TEN_OF_100,
-          100,
+          { toolRead: "aaabbb" },
         ],
       },
       requests: [keptGet(SLOW), keptGet(FRAMED)],
@@ -1951,7 +2046,7 @@ function readRule(expected?: Expected): {
 
 // Each row reads the tool's side byte for byte up to the connection's close, then asks for a
 // second answer on a new connection, so every row also shows that the proxy serves on. Each read
-// fails within RAW_ANSWER_MS, naming the row, where the connection does not close; and Bun's test
+// fails before the row's guard, naming the row, where the connection does not close; and Bun's test
 // runner fails a row in which the proxy leaves an unhandled rejection.
 for (const row of framingRows()) {
   test(`gives back each answer as Dispatch framed it, and a cut one as cut: ${row.name}`, async () => {
@@ -2017,8 +2112,7 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
 
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
   useRowGuard(15_000);
-  // The trade takes a while, so a command started before it lands starts before its answer.
-  const broker = standInBroker({ kind: "token", seconds: 3600 }, 300);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
   const dir = makeDirectory("command");
   const script = join(dir, "first-request.mjs");
@@ -2028,33 +2122,45 @@ test("starts its command only once the socket accepts and its first trade is mad
     [
       'import { writeFileSync } from "node:fs";',
       'const socket = process.env.DISPATCH_PROXY_SOCKET ?? "";',
-      "const started = Date.now();",
       'let status = "";',
       "try {",
       '  status = String((await fetch("http://dispatch/api/v1/issues", { unix: socket })).status);',
       "} catch (error) {",
       '  status = "no answer: " + String(error);',
       "}",
-      "writeFileSync(process.argv[2], JSON.stringify({ socket, started, status }));",
+      "writeFileSync(process.argv[2], JSON.stringify({ socket, status }));",
       "",
     ].join("\n")
   );
   const socket = socketPath();
-  const run = launch(
-    ["proxy", "--socket", socket, "--", process.execPath, script, report],
-    podProxyEnvironment(broker.url, dispatch.url),
-    socket
-  );
+  // The proxy starts its command with Bun.spawn in this process; each call goes through to it,
+  // and what had happened by then is kept, so the order is read rather than raced.
+  const realSpawn = Bun.spawn;
+  const atSpawn: { readonly trades: number; readonly socketMade: boolean }[] = [];
+  const spawned = spyOn(Bun, "spawn").mockImplementation(((
+    ...args: Parameters<typeof Bun.spawn>
+  ) => {
+    atSpawn.push({ trades: broker.trades.length, socketMade: existsSync(socket) });
+    return realSpawn(...args);
+  }) as typeof Bun.spawn);
+  try {
+    const run = launch(
+      ["proxy", "--socket", socket, "--", process.execPath, script, report],
+      podProxyEnvironment(broker.url, dispatch.url),
+      socket
+    );
+    const code = await settled("dispatch proxy exited once its command ended", run.exited);
+    expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
+    expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
+  } finally {
+    spawned.mockRestore();
+  }
+  expect(atSpawn).toEqual([{ trades: 1, socketMade: true }]);
 
-  const code = await settled("dispatch proxy exited once its command ended", run.exited);
-  expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
   const seen: unknown = JSON.parse(readFileSync(report, "utf-8"));
   // The command's one connection, made as it started, was accepted and answered.
   expect(seen).toMatchObject({ socket, status: "200" });
-  const started = seen !== null && typeof seen === "object" && "started" in seen ? seen.started : 0;
   expect(broker.tokens()).toHaveLength(1);
-  expect(Number(started)).toBeGreaterThanOrEqual(broker.trades[0]?.at ?? Number.POSITIVE_INFINITY);
-  expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
   expect(existsSync(socket)).toBe(false);
 }, 15_000);
 
@@ -2088,9 +2194,10 @@ test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing wh
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   broker.answer = { kind: "refused" };
-  // A real wait: the token's life is the broker's `expires_in`, counted by the one client's
-  // clock, so the row waits it out rather than move a clock the client does not share.
-  await Bun.sleep(Math.max(0, (broker.trades[0]?.at ?? Date.now()) + 2_500 - Date.now()));
+  // The token's life is the broker's `expires_in`, counted on the token client's clock, which
+  // reads Date.now: the row moves that clock past the lapse rather than wait it out. Only the
+  // date moves; every timer still runs on the real clock.
+  setSystemTime(new Date((broker.trades[0]?.at ?? Date.now()) + 2_500));
 
   const read = await viaSocket(run.socket, "/api/v1/issues");
   const write = await viaSocket(run.socket, COMMENTS, {
@@ -2482,6 +2589,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
   related: "related",
+  deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   // The route, and the older route where Dispatch has no route for the newer one.
   syncArchitectureSources: "architecture-sync",
@@ -2572,8 +2680,9 @@ test("answers each refusal of its own with 400, 405 or 502 and a code that start
     )
   );
   broker.answer = { kind: "refused" };
-  // A real wait, as the trade-refused row's: the last token traded lapses 2 s after its trade.
-  await Bun.sleep(Math.max(0, (broker.trades.at(-1)?.at ?? Date.now()) + 2_500 - Date.now()));
+  // As the trade-refused row does: the last token traded lapses 2 s after its trade, on the token
+  // client's clock, which the row moves past the lapse.
+  setSystemTime(new Date((broker.trades.at(-1)?.at ?? Date.now()) + 2_500));
   record(
     "a read once the token has ended and the broker refuses a new one",
     await viaSocket(run.socket, "/api/v1/issues")
@@ -2738,4 +2847,295 @@ test("--dry-run prints the Dispatch server, the session and the socket, trades n
   expect(dispatch.received).toEqual([]);
   // The projected token is the pod's identity: a dry run reads nothing a trade would send.
   expect(`${dry.stdout}${dry.stderr}`).not.toContain(projectedToken);
+});
+
+// An answer queued behind another on a pipelined connection, and not cut, streams as an answer
+// that is not queued does, two setImmediate turns after its turn comes (`HeldWhileQueued` in
+// dispatch-proxy.ts): the tool reads its first frame before Dispatch writes the second, which
+// Dispatch writes only once the tool has read the first. A proxy that held a queued answer until it
+// was whole would hold this row until its read fails.
+test("streams an SSE answer queued behind a slow answer on a pipelined connection, frame by frame, once its turn comes", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = await rawDispatch({
+    [SLOW]: [
+      onTheWire("HTTP/1.1 200 OK", ["Content-Type: text/plain", "Content-Length: 6"]),
+      { asked: FRAMED },
+      "aaa",
+      { toolRead: "aaa" },
+      "bbb",
+    ],
+    [FRAMED]: [
+      onTheWire("HTTP/1.1 200 OK", [
+        "Content-Type: text/event-stream",
+        "Cache-Control: no-store",
+        "Transfer-Encoding: chunked",
+      ]),
+      chunk("data: one\n\n"),
+      { toolRead: "data: one\n\n" },
+      chunk("data: two\n\n") + LAST_CHUNK,
+    ],
+  });
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const what = "an SSE answer queued behind a slow answer";
+  const read = await untilClosed(run.socket, what, [keptGet(SLOW), rawGet(FRAMED)], {
+    pipelined: true,
+  });
+  const expected: readonly Expected[] = [
+    { status: 200, length: "6", chunked: false, body: "aaabbb", cut: false },
+    {
+      status: 200,
+      chunked: true,
+      headers: { "content-type": "text/event-stream" },
+      body: "data: one\n\ndata: two\n\n",
+      cut: false,
+    },
+  ];
+  expect(
+    answersIn(read.bytes).map((seen, at) => seenAs(seen, expected[at])),
+    what
+  ).toEqual(expected.map(expectedAs));
+  await settled(`${what}: each connection to Dispatch closed`, dispatch.closed());
+  expect(dispatch.cutShort, what).toEqual([]);
+  const { code, stderr } = await finish(run);
+  expect({ code, line: lastLine(stderr) }, what).toEqual({
+    code: 0,
+    line: exitLine(dispatch.targets.length, 1, 0),
+  });
+});
+
+// The bound of the queued answer's hold (`HeldWhileQueued` in dispatch-proxy.ts): a queued answer
+// whose bytes reach the response's high water mark is read no further until its turn, so the proxy
+// meets a break-off behind them only after it wrote what it held. Which of the two the proxy meets
+// first turns on how Bun's fetch splits the bytes and when it hands on the break-off, so the tool
+// reads either nothing of the queued answer or its head and a start of the bytes Dispatch sent;
+// never more than Dispatch sent, and never the answer whole.
+test("gives back at most a start of a 1 MiB answer cut after 128 KiB, queued behind a slow answer on a pipelined connection", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const sent = Buffer.concat([FIRST_64_KIB, FIRST_64_KIB]);
+  const dispatch = await rawDispatch({
+    [SECOND]: SECOND_STEPS,
+    [SLOW]: SLOW_STEPS,
+    [FRAMED]: [
+      onTheWire("HTTP/1.1 200 OK", [
+        "Content-Type: application/octet-stream",
+        `Content-Length: ${MIB}`,
+      ]),
+      FIRST_64_KIB,
+      FIRST_64_KIB,
+      { toolRead: "aaabbb" },
+    ],
+  });
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const what = "an answer cut after 128 KiB of its 1 MiB, queued behind a slow answer";
+  const read = await untilClosed(run.socket, what, [keptGet(SLOW), keptGet(FRAMED)], {
+    pipelined: true,
+  });
+  // The slow answer, then at most one more: the queued answer, if the proxy wrote any of it.
+  const start: Expected = {
+    status: 200,
+    length: String(MIB),
+    chunked: false,
+    body: sent,
+    cut: "anyStart",
+  };
+  const answers = answersIn(read.bytes);
+  const expected = [SLOW_ANSWER, ...(answers.length > 1 ? [start] : [])];
+  expect(
+    answers.map((seen, at) => seenAs(seen, expected[at])),
+    `${what}: the slow answer, then nothing or a start of the bytes Dispatch sent`
+  ).toEqual(expected.map(expectedAs));
+
+  const next = await untilClosed(run.socket, `${what}, then a new connection`, [rawGet(SECOND)]);
+  expect(
+    answersIn(next.bytes).map((seen) => seenAs(seen, SECOND_ANSWER)),
+    what
+  ).toEqual([expectedAs(SECOND_ANSWER)]);
+  await settled(`${what}: each connection to Dispatch closed`, dispatch.closed());
+  expect([...dispatch.cutShort], what).toEqual([]);
+  expect([...dispatch.targets].sort(), what).toEqual([FRAMED, SECOND, SLOW].sort());
+  const { code, stderr } = await finish(run);
+  expect({ code, line: lastLine(stderr) }, what).toEqual({
+    code: 0,
+    line: exitLine(dispatch.targets.length, 1, 0),
+  });
+});
+
+/** A worker of task-order-worker.ts in `role`, the two cells it shares with this thread, and each
+ *  message it posts this thread handed to `onMessage`. */
+function taskOrderWorker(
+  role: "post" | "serve",
+  onMessage: (data: unknown) => void
+): { readonly worker: Worker; readonly cells: Int32Array } {
+  const worker = new Worker(new URL("./task-order-worker.ts", import.meta.url).href);
+  const cells = new Int32Array(new SharedArrayBuffer(8));
+  worker.onmessage = (event: MessageEvent) => onMessage(event.data);
+  worker.postMessage({ role, cells: cells.buffer });
+  return { worker, cells };
+}
+
+/** Holds this thread, so its event loop runs nothing, until the worker stores `value` or more in
+ *  cell 1 of `cells`; fails at the row's deadline (`timeLeft`), naming `what`. */
+function heldUntil(cells: Int32Array, value: number, what: string): void {
+  for (let seen = Atomics.load(cells, 1); seen < value; seen = Atomics.load(cells, 1)) {
+    const left = timeLeft();
+    if (left === 0) throw new Error(`gave up waiting for ${what} at the row's deadline`);
+    Atomics.wait(cells, 1, seen, left);
+  }
+}
+
+/** Workers of task-order-worker.ts, once each has started: `post(index)` has the worker at `index`
+ *  post this thread its one task, and holds this thread until it has; this thread then hands that
+ *  task's message to `onPosted`. */
+async function taskPosters(
+  count: number,
+  onPosted: (index: number) => void
+): Promise<{ readonly post: (index: number) => void; readonly stop: () => void }> {
+  let stopped = false;
+  const posters = Array.from({ length: count }, (_, index) => {
+    const started = Promise.withResolvers<void>();
+    const { worker, cells } = taskOrderWorker("post", (data) => {
+      if (data === "ready") started.resolve();
+      else if (!stopped) onPosted(index);
+    });
+    return { worker, cells, started: started.promise };
+  });
+  const stop = (): void => {
+    stopped = true;
+    for (const { worker, cells } of posters) {
+      Atomics.store(cells, 0, 1);
+      Atomics.notify(cells, 0);
+      worker.terminate();
+    }
+  };
+  try {
+    await settled(
+      `${count} posting workers started`,
+      Promise.all(posters.map(({ started }) => started))
+    );
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  const cellsAt = (index: number): Int32Array => {
+    const poster = posters[index];
+    if (poster === undefined) throw new Error(`no posting worker ${index}`);
+    return poster.cells;
+  };
+  return {
+    post: (index) => {
+      const cells = cellsAt(index);
+      Atomics.store(cells, 0, 1);
+      Atomics.notify(cells, 0);
+      heldUntil(cells, 1, `posting worker ${index} posted its task`);
+    },
+    stop,
+  };
+}
+
+// `HeldWhileQueued` (dispatch-proxy.ts) lets go of a queued answer's bytes two setImmediate turns
+// after the answer's turn comes. It rests on this order of Bun 1.4.4's event loop: a task posted
+// before the first setImmediate is set runs before the second, also where the tick that set it
+// took posted tasks the most times a tick does (once at its start, and eight times more,
+// `CONCURRENT_REFILLS_PER_TICK`), so that the task stays posted past that tick and one setImmediate
+// runs before it. Ten workers each post one task. Each of the first nine tasks has the next worker
+// post while this thread is held in it, so the tick takes the first at its start and one at each
+// refill; the ninth has the tenth post the task the row watches, and sets both turns. A Bun whose
+// loop takes tasks otherwise fails the row.
+test("Bun's order that a queued answer's hold rests on: a task posted before two setImmediate turns runs before them, also where it runs after one", async () => {
+  const order: string[] = [];
+  const turns = Promise.withResolvers<void>();
+  const posters = await taskPosters(10, (index) => {
+    if (index < 8) {
+      posters.post(index + 1);
+      return;
+    }
+    if (index === 8) {
+      posters.post(9);
+      setImmediate(() => order.push("one turn"));
+      setImmediate(() =>
+        setImmediate(() => {
+          order.push("two turns");
+          turns.resolve();
+        })
+      );
+      return;
+    }
+    order.push("the task posted in the tick's last run");
+  });
+  try {
+    // From a setImmediate, which runs between two ticks: the next tick takes the first task at its
+    // start.
+    setImmediate(() => posters.post(0));
+    await settled("two setImmediate turns after the ninth task", turns.promise);
+  } finally {
+    posters.stop();
+  }
+  expect(order).toEqual(["one turn", "the task posted in the tick's last run", "two turns"]);
+});
+
+// The other half of that order, in Bun 1.4.4's fetch: its HTTP thread posts one task per fetch and
+// folds each later chunk, and the end, into that fetch's task while the task waits
+// (`FetchTasklet::callback`). So an answer's task, posted for bytes that came before another answer
+// broke off, carries the bytes and the end that came after, as the slow answer's task does in the
+// pipelined row of the framing table; and the break-off, posted before this thread runs either,
+// runs before two setImmediate turns set at that end. The worker writes while this thread is held,
+// and lets it go only once its fetch of /c has reached its server: Bun's HTTP thread starts a
+// request only between two whole passes of its loop (`drain_events` in src/http/HTTPThread.rs), so
+// by then the pass that closed /a has also folded /a's end into /a's task. Which of the two
+// fetches' tasks Bun posts first turns on which socket its HTTP thread reads first, so the row asks
+// nothing of that order.
+test("Bun's fetch folds later bytes and the end into an answer's waiting task, and a break-off posted before them runs before two setImmediate turns", async () => {
+  const port = Promise.withResolvers<number>();
+  const { worker, cells } = taskOrderWorker("serve", (data) => {
+    if (typeof data === "object" && data !== null && "port" in data)
+      port.resolve(Number(data.port));
+  });
+  try {
+    const at = `http://127.0.0.1:${await settled("the worker's server port", port.promise)}`;
+    const [a, b] = await settled(
+      "the heads of the answers to /a and /b",
+      Promise.all([fetch(`${at}/a`), fetch(`${at}/b`)])
+    );
+    const aBody = a.body?.getReader();
+    const bBody = b.body?.getReader();
+    if (aBody === undefined || bBody === undefined) throw new Error("an answer came with no body");
+    // A read's value, or "(end)" where the read found the body's end and so carries none.
+    const text = (value: Uint8Array | undefined): string =>
+      value === undefined ? "(end)" : Buffer.from(value).toString("latin1");
+    expect(text((await settled("/a's first bytes", aBody.read())).value)).toBe("aaa");
+    expect(text((await settled("/b's first bytes", bBody.read())).value)).toBe(TEN_OF_100);
+
+    const order: string[] = [];
+    const turns = Promise.withResolvers<void>();
+    bBody.read().then(
+      (part) => order.push(`b: ${text(part.value)}`),
+      () => order.push("b: broke off")
+    );
+    void (async () => {
+      for (let part = await aBody.read(); !part.done; part = await aBody.read()) {
+        order.push(`a: ${text(part.value)}`);
+      }
+      order.push("a: end");
+      setImmediate(() =>
+        setImmediate(() => {
+          order.push("two turns");
+          turns.resolve();
+        })
+      );
+    })().catch(() => {
+      order.push("a: broke off");
+      turns.resolve();
+    });
+    worker.postMessage("go");
+    heldUntil(cells, 1, "the worker wrote /a's last bytes, the fetch closed /a, and /c reached it");
+    await settled("two setImmediate turns after /a's end", turns.promise);
+    const fetchA = order.filter((step) => step.startsWith("a: "));
+    expect(fetchA, `${order}`).toEqual(["a: bbbccc", "a: end"]);
+    expect(order.indexOf("b: broke off"), `${order}`).toBeGreaterThan(-1);
+    expect(order.indexOf("b: broke off"), `${order}`).toBeLessThan(order.indexOf("two turns"));
+  } finally {
+    worker.terminate();
+  }
 });

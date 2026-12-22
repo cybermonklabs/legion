@@ -151,11 +151,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout, keep)
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -415,7 +415,7 @@ func (rig *crashRig) lateForward(previous, role, message string) string {
 func (rig *crashRig) storeToSession(sessionID string, n int) {
 	rig.t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
-	js, err := rig.lane.JetStream()
+	js, err := rig.lane.JetStream(testnats.MaxWait(rig.t))
 	if err != nil {
 		rig.t.Fatalf("open JetStream: %v", err)
 	}

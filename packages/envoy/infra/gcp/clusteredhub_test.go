@@ -174,11 +174,13 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	})
 }
 
-// The users that run Envoy programs on the clustered hub hold the update of each bucket's stream
-// their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above a bucket's copies
-// raises it with that update, which the hub would refuse without the grant. The tailnet listener
-// and a host user open the listener's four buckets, and Dispatch's user also its redelivery
-// bucket; the explicit-permissions user and the session user hold only what they name.
+// The users that run Envoy programs owning their buckets on the clustered hub hold the update of
+// each bucket's stream their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above
+// a bucket's copies raises it with that update, which the hub would refuse without the grant. The
+// tailnet listener opens the listener's four buckets, and Dispatch's user also its redelivery
+// bucket. The host user, which a host's sessions share, holds no stream's update, so its listener
+// raises none and opens only the buckets it finds at the deployment's copies; the
+// explicit-permissions user and the session user hold only what they name.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -195,13 +197,17 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
 	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
 	for _, user := range []struct{ name, nkey string }{
-		{"the tailnet listener", keyListener}, {"the host user", keyA}, {"Dispatch's user", keyC},
+		{"the tailnet listener", keyListener}, {"Dispatch's user", keyC},
 	} {
 		for _, bucket := range listenerBuckets {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
 	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
+	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
+	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
+		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)
+	}
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}
@@ -317,11 +323,11 @@ func TestClusteredNatsHubDefaults(t *testing.T) {
 
 // The listener runs as its machine id on every address of its own pod at the listener's port,
 // serves the Service's tailnet name before the operator's further hosts, and reaches NATS through
-// the in-cluster Service, which Env marks remote. ENVOY_NATS_REPLICAS and ENVOY_STREAM_MAX_BYTES
-// are rendered exactly when natsReplicas and streamMaxBytes are given. This is
-// core.ListenerConfig.Env's whole output: NATS_NKEY_SEED_FILE and
-// ENVOY_API_ALLOW_UNAUTHENTICATED are the container's, added by clusteredHubListenerEnv
-// (TestClusteredNatsHubListenerEnvironment, the pod's).
+// the in-cluster Service, which Env marks remote. ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and
+// ENVOY_NOTIFICATIONS_RETENTION are rendered exactly when natsReplicas, streamMaxBytes and
+// notificationsRetention are given. This is core.ListenerConfig.Env's whole output:
+// NATS_NKEY_SEED_FILE and ENVOY_API_ALLOW_UNAUTHENTICATED are the container's, added by
+// clusteredHubListenerEnv (TestClusteredNatsHubListenerEnvironment, the pod's).
 func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	t.Parallel()
 	base := []string{
@@ -335,22 +341,25 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	for _, row := range []struct {
 		name                         string
 		natsReplicas, streamMaxBytes *int
+		notificationsRetention       *string
 		want                         []string
 	}{
-		{"neither", nil, nil, nil},
-		{"natsReplicas", pulumi.IntRef(3), nil, []string{"ENVOY_NATS_REPLICAS=3"}},
-		{"streamMaxBytes", nil, pulumi.IntRef(1 << 30), []string{"ENVOY_STREAM_MAX_BYTES=1073741824"}},
-		{"both", pulumi.IntRef(1), pulumi.IntRef(5), []string{"ENVOY_NATS_REPLICAS=1", "ENVOY_STREAM_MAX_BYTES=5"}},
+		{"none", nil, nil, nil, nil},
+		{"natsReplicas", pulumi.IntRef(3), nil, nil, []string{"ENVOY_NATS_REPLICAS=3"}},
+		{"streamMaxBytes", nil, pulumi.IntRef(1 << 30), nil, []string{"ENVOY_STREAM_MAX_BYTES=1073741824"}},
+		{"notificationsRetention limits", nil, nil, pulumi.StringRef("limits"), []string{"ENVOY_NOTIFICATIONS_RETENTION=limits"}},
+		{"notificationsRetention interest", nil, nil, pulumi.StringRef("interest"), []string{"ENVOY_NOTIFICATIONS_RETENTION=interest"}},
+		{"all three", pulumi.IntRef(1), pulumi.IntRef(5), pulumi.StringRef("interest"), []string{"ENVOY_NATS_REPLICAS=1", "ENVOY_STREAM_MAX_BYTES=5", "ENVOY_NOTIFICATIONS_RETENTION=interest"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
 			args.Tailnet.Listener.AllowedHosts = []string{"envoy.example.com"}
-			args.NatsReplicas, args.StreamMaxBytes = row.natsReplicas, row.streamMaxBytes
+			args.NatsReplicas, args.StreamMaxBytes, args.NotificationsRetention = row.natsReplicas, row.streamMaxBytes, row.notificationsRetention
 			s, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
 			env := s.Listener.Env
 			require.ElementsMatch(t, append(slices.Clone(base), row.want...), env)
-			for _, name := range []string{"ENVOY_NATS_REPLICAS=", "ENVOY_STREAM_MAX_BYTES=", "ENVOY_API_TOKEN="} {
+			for _, name := range []string{"ENVOY_NATS_REPLICAS=", "ENVOY_STREAM_MAX_BYTES=", "ENVOY_NOTIFICATIONS_RETENTION=", "ENVOY_API_TOKEN="} {
 				present := slices.ContainsFunc(row.want, func(e string) bool { return strings.HasPrefix(e, name) })
 				require.Equal(t, present, slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, name) }), name)
 			}

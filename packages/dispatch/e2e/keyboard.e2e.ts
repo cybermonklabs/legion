@@ -11,8 +11,7 @@ import { asUser } from "./users";
  * roving are in `keyboard.stub.e2e.ts`.
  */
 
-// @pr: Create through answer to close: the create itself - c opens the dialog, and the issue the API returns is the one the SPA opens.
-test("c opens the create dialog; project and title create an issue the API returns and the SPA opens @pr", async ({
+test("c opens the create dialog; project and title create an issue the API returns and the SPA opens", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -122,7 +121,7 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     expect((await getIssue(echo.key)).closed_at).not.toBeNull();
 
     // Out of Done reopens: with the edges shown, Shift+H from the Done column.
-    await page.getByRole("button", { name: "Show Icebox & Done" }).click();
+    await page.getByRole("button", { name: "Show Icebox and Done" }).click();
     const doneColumn = page.getByRole("region", { name: "Done", exact: true });
     const echoInDone = doneColumn.getByRole("article", { name: `${echo.key} Echo` });
     await expect(echoInDone).toBeVisible();

@@ -40,19 +40,27 @@ func anthropicKind(kind Kind) bool {
 }
 
 // refusesForcedToolUse is whether a model answers a forced tool choice (Anthropic's "any" or one
-// named tool) with a 400: Claude Opus 5.5, Sonnet 5.5, Fable 5 and Mythos 5, as Anthropic's tool
-// docs list them (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools).
-// The Anthropic provider switches such a choice to auto for Sonnet 5.5 alone.
+// named tool) with a 400: Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.1 and
+// 5.2, as Anthropic's tool docs list them
+// (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools), each named as a
+// whole version in the model id, so claude-fable-5 and claude-fable-5-10 are not among them. The
+// Anthropic provider switches such a choice to auto for Sonnet 5.5 alone.
 func refusesForcedToolUse(kind Kind, modelID string) bool {
 	if !anthropicKind(kind) {
 		return false
 	}
-	for _, family := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5", "claude-mythos-5"} {
-		if strings.Contains(modelID, family) {
+	for _, version := range forcedToolUseRefused {
+		at, end := strings.Index(modelID, version), 0
+		if end = at + len(version); at >= 0 && (end == len(modelID) || modelID[end] < '0' || modelID[end] > '9') {
 			return true
 		}
 	}
 	return false
+}
+
+var forcedToolUseRefused = []string{
+	"claude-opus-5-5", "claude-sonnet-5-5",
+	"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
 }
 
 // Endpoint is where a model is called and how that call is authorized. Every part of it comes
@@ -102,11 +110,17 @@ type Model struct {
 	Endpoint Endpoint
 	// ID is the model id the provider knows the model by, and Effort the reasoning effort
 	// asked of it, in the provider's own words. An empty Effort leaves the provider's
-	// default.
+	// default. Two words are the loop's own: "off", no reasoning at all, and
+	// EffortThinkingOff.
 	ID, Effort string
 	// Price is what the model charges, and is what every Usage.CostUSD is computed from.
 	Price Price
 }
+
+// EffortThinkingOff asks a model for no thinking and leaves the rest of its reply at the
+// provider's default effort: on the Messages API thinking disabled with no output_config effort,
+// where "off" sends effort low beside it; on an OpenAI API it is "none", as "off" is.
+const EffortThinkingOff = "thinking-off"
 
 // validate is whether the model is one this package can call at all: it names a model and its
 // endpoint reads a token. Run and Decide make the same two checks, and say the same thing of a
@@ -276,7 +290,10 @@ type Request struct {
 	// StreamLimit is the most bytes of one model call's response the run reads, and
 	// ReplyLimit the most bytes of the reply one call builds: its prose, its reasoning and its
 	// tool calls' arguments. A call past either is cut there, and the run ends with
-	// FaultTooLarge. Zero sets no limit.
+	// FaultTooLarge. Zero sets no limit. As the reply streams, the run counts its prose,
+	// reasoning and tool input together as the SDK hands each piece on (drain), and a Final
+	// reply's text on its own at each delta (finalPartials); the three together are counted
+	// again once the call ends.
 	StreamLimit int64
 	ReplyLimit  int
 	// FirstToolIndex is the number of tool calls an earlier run of the same work already
@@ -314,11 +331,12 @@ type Request struct {
 	// must call one of: that ask's first call sends a tool choice that requires one of them,
 	// naming the one where there is one, with every tool still offered, and offering those of
 	// several alone, of the ones Tools offers; unless it is the run's last call, which offers
-	// none. A model that answers a forced tool choice with a 400 (Claude Opus 5.5, Sonnet 5.5,
-	// Fable 5 and Mythos 5) is offered those tools alone with an auto choice instead, and a reply
-	// of that call that calls none of them is asked again with the same sentence, counted
-	// against AskAgain. Every later call is sent as without it. A refusal that names no tool
-	// Tools offers is sent as any other refusal is.
+	// none. A model that answers a forced tool choice with a 400 (refusesForcedToolUse) is
+	// offered those tools alone with an auto choice instead, and a Final reply of that call
+	// that calls none of them is asked again with the same sentence, counted against AskAgain;
+	// a reply that is no Final object at all is out of form, and the call after it is the run's
+	// last, as after any reply out of form. Every later call is sent as without it. A refusal
+	// that names no tool Tools offers is sent as any other refusal is.
 	Check    func(value json.RawMessage) error
 	AskAgain int
 	// LastCall is the caller's sentence for the run's last call, the one that offers no
@@ -412,6 +430,10 @@ type Usage struct {
 	// prompt_tokens + completion_tokens + reasoning_tokens counts it apart, and Output is
 	// completion_tokens + reasoning_tokens. A usage with no total_tokens is read as OpenAI's.
 	Input, Output, CacheWrite, CacheRead, Reasoning int
+	// ReasoningReported says the provider reported Reasoning, 0 included; a usage with no
+	// reasoning count of the provider's has Reasoning 0 and this false, so a caller tells a
+	// reported 0 from no report.
+	ReasoningReported bool
 	// CostUSD is those counts priced with Model.Price.
 	CostUSD float64
 	// Metered is false when the provider reported no counts at all, so that a zero Usage
