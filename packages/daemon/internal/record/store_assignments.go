@@ -15,7 +15,7 @@ import (
 // issues.memory_* columns the single hard-coded experiment was kept in are written by nothing
 // from this release on, are read by nothing this release's daemon runs but the back-fill of
 // 20261111045636_experiment_assignments, and by the copy by hand an operator runs on a roll
-// forward (docs/kubernetes.md), and Issue carries none of them. A project declares as many
+// forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), and Issue carries none of them. A project declares as many
 // experiments as it likes (config.Project.ExperimentsDeclared), so each answer is a row named by
 // its experiment rather than a column named after it.
 //

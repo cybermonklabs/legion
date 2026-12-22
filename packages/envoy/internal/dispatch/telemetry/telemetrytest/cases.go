@@ -377,9 +377,8 @@ type CaseCounts map[string]TableCounts
 // durable that does not.
 const redeliveryDeadline = 3 * time.Minute
 
-// The first way's hold (Store.HoldAcks): each durable that reads a publish waits 1 s for an
-// acknowledgement, and the reader's insert of each block on a held subject takes 2.5 s, so the
-// stream delivers each held message again before its first acknowledgement.
+// The first delivery on a held subject delays the reader's acknowledgement
+// by 2.5 s, past the durable's wait of 1 s. The redelivery is not held again.
 const (
 	ackWait = time.Second
 	ackHold = 2500 * time.Millisecond
@@ -409,6 +408,9 @@ const (
 func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	t.Helper()
 	views := s.typedViews(t)
+	if s.caseMessages == nil {
+		s.caseMessages = make(map[heldMessageKey]bool)
+	}
 	var first []Message
 	for _, publish := range c.Publishes {
 		first = append(first, c.redeliver(t, s, views, publish, send)...)
@@ -422,6 +424,7 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	all, newEnvelope := slices.Clone(first), false
 	for _, publish := range c.Publishes {
 		for _, message := range c.publishAgain(t, s, views, publish, send, first, afterFirst) {
+			s.caseMessages[heldMessageKey{message.Subject, string(message.Data)}] = true
 			newEnvelope = newEnvelope || !envelopes[envelopeID(message)]
 			all = append(all, message)
 		}
@@ -476,6 +479,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
 	}
 	held := s.read(sent.Messages)
+	for _, message := range held {
+		requireUniqueHeld(t, s.caseMessages, message)
+	}
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
