@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -148,7 +149,7 @@ var approvedSpecTextsQuery = `
 		) approved
 		where covered.kind = 'doc'
 		  and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = covered.id and deletion.deleted_at is not null) and (
-			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + documentRolePredicate("covered", model.ArtifactRoleVerification) + `))
+			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + inboxsql.DocumentRolePredicate("covered", model.ArtifactRoleVerification) + `))
 			or (covered.issue_key = $2 and covered.slug = $3)
 		)
 		order by covered.issue_key, covered.id
