@@ -1251,11 +1251,11 @@ theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Op
 
 theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassReadHead s) :
     PhR (awaitAgent s at_ start) := by
-  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, -, -, -, -, hc⟩ | ⟨ti, stp, -, -, -, hc⟩ |
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨_, _, _, _, _, hc⟩ | ⟨ti, stp, -, -, -, hc⟩ |
       ⟨ti, stp, since, -, -, hc⟩ <;> rw [hc]
   · exact h
   · exact h
-  · exact Ph.enterReady (st := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ }) h
+  · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=

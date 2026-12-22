@@ -611,11 +611,8 @@ theorem Reach.ow {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 /-- Every path of a report keeps the issue's `outOfWorkflow`. -/
 theorem report_owKept (s : State) (t : Core.Time) (r : Report) : OwKept s (report s t r) := by
   have h0 : Ow s.outOfWorkflow { s, effects := [], «at» := t } := ow_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact owKept_refuse h0
-  · rw [report_appliedSame h]; exact owKept_same s
-  · rw [report_changedRetry h]; exact owKept_refuse h0
-  · rw [report_writeFailed h]; exact owKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
@@ -630,6 +627,7 @@ theorem report_owKept (s : State) (t : Core.Time) (r : Report) : OwKept s (repor
     rw [hw]; exact owKept_refuse (Ow.spend h0)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]; exact owKept_refuse h0
+  · rw [report_superseded h.1 h.2]; exact owKept_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact owKept_refuse h0
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
@@ -692,13 +690,11 @@ theorem agentAvailable_owKept (s : State) (t : Core.Time) (generation : Int64) (
 
 theorem awaitAgent_owKept (s : State) (t : Core.Time) (start : Owe) : OwKept s (awaitAgent s t start) := by
   have h0 : Ow s.outOfWorkflow { s, effects := [], «at» := t } := ow_init s t
-  have hE : ∀ ti, Ow s.outOfWorkflow { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } :=
-    fun _ => rfl
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, -, -, -, h⟩ |
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨_, _, _, _, _, h⟩ | ⟨ti, stp, -, -, -, h⟩ |
       ⟨ti, stp, since, -, -, h⟩ <;> rw [h]
   · exact owKept_same s
-  · rfl
-  · exact owKept_of (Ow.enterReady (hE ti))
+  · exact owKept_same s
+  · exact owKept_of (Ow.enterReady h0)
   · exact owKept_of (Ow.waitAgent (Ow.forgetRunningAgent (Ow.mootOwed h0)))
 
 theorem settle_owKept (s : State) (t : Core.Time) : OwKept s (settle s t) :=
