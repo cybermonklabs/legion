@@ -201,12 +201,13 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 // and a delivery inherited (design_news_inherited cascades from design_news_told, which cascades
 // from issues: two levels), a settled head of A's pull request (its key cascades on the pull
 // request's update and delete), issue A-2 of tree A holding a slot (a row of the exclusive class
-// that cascades from its issue), an outbox row of C-1, an issue with no record (the outbox has no
-// key to issues), and a plan of Z-9, an issue with no record: plan_steps cascades from plan_tasks,
-// which cascades from issue_plans, which has no key to issues, so the chain never reaches the row
-// that names a tree.
+// that cascades from its issue), issue A-3 of tree A with no children besides the ones each scratch
+// chain adds, an outbox row of C-1, an issue with no record (the outbox has no key to issues), and a
+// plan of Z-9, an issue with no record: plan_steps cascades from plan_tasks, which cascades from
+// issue_plans, which has no key to issues, so the chain never reaches the row that names a tree.
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
-	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
+	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1),
+	('A-3', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
 insert into claim_capabilities (claim_token, generation, incarnation, locator, measured_at, reported_at, report) values
 	('claim-a', 1, 'i', '{}', now(), now(), '{}'), ('claim-b', 1, 'i', '{}', now(), now(), '{}');
@@ -245,7 +246,7 @@ create trigger fence_cycle_a_tree_fence after insert or update or delete on fenc
 create trigger fence_cycle_b_tree_fence after insert or update or delete on fence_cycle_b
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// argumentTables plants below issue A-1 a scratch chain of the issue class whose middle table
+// argumentTables plants below issue A-3 a scratch chain of the issue class whose middle table
 // names its issue by column: fence_arg_mid's key over column cascades from issues, and
 // fence_arg_leaf's key cascades from fence_arg_mid's column, so the leaf's row passes only where
 // the cascade check reads fence_arg_mid's trigger as holding the issue class over column. A
@@ -254,25 +255,25 @@ create trigger fence_cycle_b_tree_fence after insert or update or delete on fenc
 func argumentTables(column string) string {
 	quoted := `"` + column + `"`
 	return `create table fence_arg_mid (` + quoted + ` text not null primary key references issues (key) on delete cascade);
-insert into fence_arg_mid values ('A-1');
+insert into fence_arg_mid values ('A-3');
 create table fence_arg_leaf (issue text not null references fence_arg_mid (` + quoted + `) on delete cascade);
-insert into fence_arg_leaf values ('A-1');
+insert into fence_arg_leaf values ('A-3');
 create trigger fence_arg_mid_tree_fence after insert or update or delete on fence_arg_mid
 	for each row execute function legion_tree_fence('issue', '` + column + `');
 create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
 	for each row execute function legion_tree_fence('issue', 'issue')`
 }
 
-// otherColumnTables plants below issue A-1 a scratch chain whose middle table has two columns
+// otherColumnTables plants below issue A-3 a scratch chain whose middle table has two columns
 // that each cascade from issues, col1 and col10, and a trigger that judges col10 alone, while
 // fence_arg_leaf's key cascades from col1: fence_arg_mid's trigger does not hold the issue class
 // over the column the leaf's key maps onto, so the leaf's row is refused. A trim of the rendered
 // arguments read the trigger's col10 as col1.
 const otherColumnTables = `create table fence_arg_mid (col1 text not null unique references issues (key) on delete cascade,
 	col10 text not null references issues (key) on delete cascade);
-insert into fence_arg_mid values ('A-1', 'A-1');
+insert into fence_arg_mid values ('A-3', 'A-3');
 create table fence_arg_leaf (issue text not null references fence_arg_mid (col1) on delete cascade);
-insert into fence_arg_leaf values ('A-1');
+insert into fence_arg_leaf values ('A-3');
 create trigger fence_arg_mid_tree_fence after insert or update or delete on fence_arg_mid
 	for each row execute function legion_tree_fence('issue', 'col10');
 create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
@@ -342,29 +343,33 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
-		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, passes: true},
-		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-1'`, passes: true},
-		{name: "an issue of A, through a key onto a column its fenced table's trigger does not judge, under A", scope: a, prepare: otherColumnTables, write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf"},
+		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-3'`, passes: true},
+		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-3'`, passes: true},
+		{name: "an issue of A, through a key onto a column its fenced table's trigger does not judge, under A", scope: a, prepare: otherColumnTables, write: `delete from issues where key = 'A-3'`, refuser: "fence_arg_leaf"},
 		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
-	for _, write := range writes {
-		if verdict := cascadeVerdict(writeUnder(ctx, st, &write.scope, write.prepare, write.write), write); verdict != "" {
-			t.Errorf("%s: %s", write.name, verdict)
-		}
-	}
-
-	const noCascades = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
+	// Replace the migrated function, not a new function in the login's own schema.
+	const noCascades = `create or replace function public.legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
 		returns boolean language sql stable as 'select false'`
 	for _, write := range writes {
 		if !write.passes {
 			continue
 		}
-		err := writeUnder(ctx, st, &write.scope, noCascades, write.write)
-		if err != nil && strings.HasPrefix(err.Error(), "prepare:") {
-			t.Fatalf("control: replace legion_fence_cascades: %v", err)
+		prepare := noCascades
+		if write.prepare != "" {
+			prepare = write.prepare + ";\n" + noCascades
 		}
-		if cascadeVerdict(err, write) == "" {
-			t.Errorf("control: with legion_fence_cascades answering false, %s still reads as passing (%v): the test cannot see the rule", write.name, err)
+		err := writeUnder(ctx, st, &write.scope, prepare, write.write)
+		if err != nil && (strings.HasPrefix(err.Error(), "prepare:") || strings.HasPrefix(err.Error(), "take:")) {
+			t.Fatalf("control: %s: %v", write.name, err)
+		}
+		if verdict := fenceVerdict(err, false); verdict != "" {
+			t.Errorf("control: with legion_fence_cascades answering false, %s: %s", write.name, verdict)
+		}
+	}
+	for _, write := range writes {
+		if verdict := cascadeVerdict(writeUnder(ctx, st, &write.scope, write.prepare, write.write), write); verdict != "" {
+			t.Errorf("%s: %s", write.name, verdict)
 		}
 	}
 }
@@ -405,7 +410,7 @@ var openTables = map[string]string{
 	"answer_spend":                "the answer loop's project-wide daily model spend",
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
-	"listener_reports": "the project's listener-ready report; the greatest observation wins",
+	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
 // Every table of the store either carries the write fence, a <table>_tree_fence trigger that calls

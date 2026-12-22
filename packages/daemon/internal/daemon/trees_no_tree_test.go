@@ -207,6 +207,8 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 		a := r.roots[0]
 		release := newTreesFactHold(basePushTo("release"))
 		main := newTreesFactHold(basePushTo("main"))
+		defer release.let()
+		defer main.let()
 		r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, release, main) })
 
 		mark := r.markTree(a)
@@ -307,6 +309,7 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 			f, ok := fact.(intake.PullRequestOpened)
 			return ok && f.Number == a.number
 		})
+		defer opened.let()
 		r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, opened) })
 		r.forgetPullRequest(a)
 

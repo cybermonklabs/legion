@@ -10,9 +10,11 @@ body: >-
   project with a recorded tree, blocking shared facts there until the write commits. Daemons older
   than the release that introduced the project barrier do not take it. Upgrade or stop those
   daemons before you enable shared facts on that database. Run only one release for each project.
-  Each migration's header gives its rollback. Stop the daemons before rolling back either
-  migration, and roll back 20261222045352 before 20261222045321. To turn off concurrent facts
-  without rolling back the schema,
+  A first workflow-core apply can initialize its project point row under the subject's current
+  tree key. Migrations 20261222072933 and 20261222073043 index spent point identifiers and
+  restore missing project rows above the old identifiers without rewriting an existing row.
+  Stop the daemons before applying a way back, and run the migration headers in reverse order.
+  The way back keeps restored point identifiers. To turn off concurrent facts without rolling back,
   set fact_scope to serial and restart. Writes that need another project's barrier still retry in
   serial mode. The daemon logs `trees: facts in flight over the last minute` once a minute and
   combines duplicate merge-state reads of the same pull request within a transaction.
