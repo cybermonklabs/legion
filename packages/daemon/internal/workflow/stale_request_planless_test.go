@@ -11,10 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// walkTodaysLineTo takes key, admitted at a new generation, through its first step, which stores
+// walkTodaysLineToAccepting takes key, admitted at a new generation, through its first step, which stores
 // the project's default steps as every run of this release does, and along today's line to
 // accepting.
-func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+func walkTodaysLineToAccepting(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	firstStep(t, pool, engine, key)
 	move(t, pool, engine, key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -55,7 +55,7 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 			{name: "control: the request of the record its route read"},
 			{"the root left and was admitted again, and its work came back to the same place", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				readmitRoot(t, pool, engine, "LEGION-208")
-				walkTodaysLineTo(t, pool, engine, "LEGION-208")
+				walkTodaysLineToAccepting(t, pool, engine, "LEGION-208")
 			}, codes[request.name].generation, func(fact intake.Fact, now record.Issue, _ record.StepEntry) *intake.Refusal {
 				return staleGenerationOf(fact, now.Generation)
 			}},
