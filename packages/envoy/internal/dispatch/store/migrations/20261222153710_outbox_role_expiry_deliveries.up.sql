@@ -1,4 +1,4 @@
--- 20261222000132_outbox_role_expiry_deliveries.up.sql
+-- 20261222153710_outbox_role_expiry_deliveries.up.sql
 --
 -- The receipt marks of the listeners' expiry notices (bus.KeptCopyExpiry) the outbox accepted
 -- (recordKeptExpiry and markKeptExpiry in internal/dispatch/outbox/role_expiry_notices.go): one row
@@ -11,7 +11,7 @@
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this one
 -- neither reads nor writes it, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`, "Rolling releases"). Nothing needs draining before a
--- rollback past 20261222000132: a row is only the receipt of a notice whose effect is recorded in
+-- rollback past 20261222153710: a row is only the receipt of a notice whose effect is recorded in
 -- outbox_role_copy_expiries or kept_delivery_expiries, which the release before reads and writes as
 -- this one does.
 create table outbox_role_expiry_deliveries (
