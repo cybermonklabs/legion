@@ -6,7 +6,7 @@
 // binary by about 2.7 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone).
 // The test starts no goroutine of its own: the settlement runs once, on its goroutine. The
 // settlement's concurrent paths stay under the detector in the package's other settlement tests.
-// docs_norace_test, a plain build (BUILD.bazel), runs it at full size.
+// docs_norace_settlement_test runs it at full size.
 
 package docs
 

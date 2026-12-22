@@ -1,7 +1,7 @@
 //go:build !race
 
 // The decode cap is 1 << 20 items, which a document cannot shrink below under the race detector.
-// docs_norace_test, a plain build (BUILD.bazel), runs this regression at full size.
+// docs_norace_rebuild_test runs this regression at full size.
 
 package docs
 
