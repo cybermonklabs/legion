@@ -343,7 +343,6 @@ func readSummaries(path string) (map[string]string, error) {
 		return nil, err
 	}
 	defer f.Close()
-	// Native comparison artifacts contain extracted summaries, not the original event stream.
 	_, err = readBEP(f, func(e bepEvent) {
 		if e.ID.TestSummary == nil || e.TestSummary == nil {
 			return

@@ -41,19 +41,9 @@ type testReportReceipt struct {
 }
 
 func sendTestReport(ctx context.Context, client *http.Client, output, project string, stderr io.Writer) (resultErr error) {
-	deadline := time.Now().Add(testReportDeliveryBound)
-	if value := os.Getenv("CI_REPORT_DEADLINE"); value != "" {
-		earlier, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			return errors.New("CI_REPORT_DEADLINE must be an RFC3339 timestamp")
-		}
-		if earlier.Before(deadline) {
-			deadline = earlier
-		}
-	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	ctx, cancel := context.WithTimeout(ctx, testReportDeliveryBound)
 	defer cancel()
-	deadline, _ = ctx.Deadline()
+	deadline, _ := ctx.Deadline()
 
 	path := filepath.Join(output, "report.json")
 	body, err := os.ReadFile(path)

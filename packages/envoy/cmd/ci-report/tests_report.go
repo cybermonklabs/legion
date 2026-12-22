@@ -143,7 +143,7 @@ func prepareTestReport(input, output, expected, mode string, stderr io.Writer) e
 		return fmt.Errorf("meta.json run_attempt %d does not match attempt %d", meta.RunAttempt, attempt)
 	}
 	if meta.Commit != expected {
-		return errors.New("meta.json commit does not match the expected tested commit")
+		return fmt.Errorf("meta.json commit does not match the expected tested commit: checkout %s, requested %s", meta.Commit, expected)
 	}
 	repo, event, ref, sha := os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_REF"), os.Getenv("GITHUB_SHA")
 	if !runner.ValidRepository(repo) {

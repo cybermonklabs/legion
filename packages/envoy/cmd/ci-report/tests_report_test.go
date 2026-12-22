@@ -39,7 +39,6 @@ func newReportTestFixture(t *testing.T, inventory, bep string) reportTestFixture
 	t.Setenv("GITHUB_SHA", otherSHA)
 	t.Setenv("GITHUB_STEP_SUMMARY", f.summary)
 	t.Setenv("DISPATCH_URL", "https://dispatch.example.test")
-	t.Setenv("CI_REPORT_DEADLINE", "")
 	t.Setenv("DISPATCH_RESULTS_TOKEN", reportTestPlaceholder)
 	f.writeInput(t, "meta.json", reportTestMeta)
 	f.writeInput(t, "inventory.xml", inventory)
@@ -308,7 +307,7 @@ func TestDeliveryRetriesForTwoMinutesThenKeepsTheArtifact(t *testing.T) {
 		{"temporary", 503, 0, 2 * time.Minute},
 		{"earlier job deadline", 503, 9 * time.Second, 9 * time.Second},
 		{"permanent client refusal", 403, 0, 0},
-		{"proxy grant not live", 407, 0, 0},
+		{"proxy grant not live", 503, 0, 0},
 		{"conflict", 409, 0, 0},
 		{"endpoint not implemented", 501, 0, 0},
 		{"redirect", 307, 0, 0},
@@ -333,6 +332,9 @@ func TestDeliveryRetriesForTwoMinutesThenKeepsTheArtifact(t *testing.T) {
 						t.Fatalf("retry changed prepared report: %s (%v)", data, err)
 					}
 					response := reportTestResponse(row.status, `{"code":"DECLINED","message":"`+reportTestPlaceholder+`"}`)
+					if row.name == "proxy grant not live" {
+						response.Header.Set("Cipher-Proxy-Code", "GRANT_NOT_LIVE")
+					}
 					if row.status == 307 {
 						response.Header.Set("Location", "https://other.example.test")
 					}
@@ -409,7 +411,7 @@ func TestTheReportReadsOnlyItsOwnRunsAttemptInput(t *testing.T) {
 		{"missing", "", "meta.json"},
 		{"run", strings.Replace(reportTestMeta, `"run_id":42`, `"run_id":41`, 1), "run_id"},
 		{"attempt", strings.Replace(reportTestMeta, `"run_attempt":2`, `"run_attempt":1`, 1), "run_attempt"},
-		{"commit", strings.Replace(reportTestMeta, testedReportSHA, otherSHA, 1), "commit"},
+		{"commit", strings.Replace(reportTestMeta, testedReportSHA, otherSHA, 1), "checkout " + otherSHA + ", requested " + testedReportSHA},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newReportTestFixture(t, reportTestInventory(), "")
@@ -420,6 +422,15 @@ func TestTheReportReadsOnlyItsOwnRunsAttemptInput(t *testing.T) {
 			}
 			if row.want != "" {
 				f.requireRefused(t, row.want)
+				if row.name == "commit" {
+					client := &http.Client{Transport: reportRoundTrip(func(*http.Request) (*http.Response, error) {
+						t.Fatal("a mismatched checkout reached the report route")
+						return nil, nil
+					})}
+					if code := f.send(t.Context(), client, io.Discard); code != 1 {
+						t.Fatalf("send after refused preparation exited %d, want 1", code)
+					}
+				}
 				return
 			}
 			f.requirePrepared(t, "")
