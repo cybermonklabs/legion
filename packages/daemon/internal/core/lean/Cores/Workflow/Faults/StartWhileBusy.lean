@@ -32,7 +32,7 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
       continue
     if w.episode != 0 && invalidAgentWait s w == "" then
       return (s, [])
-  if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+  if stillOwesStart s t step start.claim then
     return (s, [])
   let st : Stepping := { s, effects := [], «at» := at_ }
   let out := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed

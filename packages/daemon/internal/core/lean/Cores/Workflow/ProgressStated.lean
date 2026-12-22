@@ -44,13 +44,10 @@ namespace Progress
 
 /-! ## The loader's contract and the contract on acts, as the statement reads them -/
 
-/-- The loader's contract the statement reads: every part of `Contract` (`Progress.lean`) but `OwesApart`. Its part
-`NoMergeWaits` (no held start is a merge's) the loader keeps because the core's wait is the one writer of a wait for an
-agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
-(`ProgressEntry.waitAgent_keeps`). -/
+/-- The loader's contract the statement reads: every part of `Contract` (`Progress.lean`) but `OwesApart`. -/
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ RunsApart s ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
 /-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no

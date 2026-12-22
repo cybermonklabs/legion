@@ -13,13 +13,13 @@ for `StuckAttest`, `HeldAnyOutcome`, `GateHoldOutcome` and `LateReviewOutcome`. 
 `applied`, `movedAt`, `runs`, `owed`, the task places and the effects, and this planted step met them.
 
 `s1` is W1b's `twoTasks` (`Cores/Acceptance/Workflow/StillDropsMergerOwed.lean`) on a plan that attests: task `a`
-verifies, its merger owed; task `b`'s tester reports no verdict (valid, still). `broken` is `Workflow.step` with one
-change, W1b's: at that report it clears `mergerOwed`. `refutes` shows the registered `ValidReportAdvances` rejects it, by
+is done, its merger owed for entry 1; task `b`'s tester reports no verdict (valid, still). `broken` is `Workflow.step`
+with one change, W1b's: at that report it clears `mergerOwed`. `refutes` shows that `ValidReportAdvances` rejects it, by
 clause 28 (`StaysAttest`): its `pre` keeps `s1`'s MergerOwed, no task of `pre` waits for its attestation or stands at
 its owner's acceptance waiting for nothing, so the copy's settle moves no task on and keeps MergerOwed
 (`settle_keeps_mergerOwed`), and the planted answer has it cleared. The second premise is needed: each round of the
-settle begins with the owner's sign-off pass, whose move of a task signed off into a merge that takes the merge writes
-MergerOwed (`settle_drops_mergerOwed_of_signedOff`).
+settle begins with the owner's sign-off pass. Taking the merge after a sign-off can clear that task's old debt
+(`settle_drops_mergerOwed_of_signedOff`).
 `satisfies_c5`: the other step-function statements still hold. `merger_completion_lost`: the merger's completion of `a`
 then is refused, where after the copy it asks `judge_close`.
 -/
@@ -32,23 +32,24 @@ def s1 : State := { twoTasks with attests := true }
 def e1 : Event := NewReport 200 stillB
 
 def broken (s : State) (e : Event) : State × List Effect :=
-  if s = s1 ∧ e = e1 then ({ (step s e).1 with mergerOwed := false }, (step s e).2) else step s e
+  if s = s1 ∧ e = e1 then ({ (step s e).1 with mergerOwed := [] }, (step s e).2) else step s e
 
 /-- The stepping before the settle that `broken`'s answer settles from. -/
-def pre' : Stepping := { afterTaken s1 200 stillB with s.mergerOwed := false }
+def pre' : Stepping := { afterTaken s1 200 stillB with s.mergerOwed := [] }
 
 theorem case_facts : Valid s1 stillB ∧ s1.attests = true ∧ ¬ LateReviewed s1 stillB ∧ Still s1 200 stillB ∧
-    StillAttest s1 200 stillB ∧ s1.mergerOwed = true ∧ (step s1 e1).1.mergerOwed = true ∧
+    StillAttest s1 200 stillB ∧ s1.mergerOwed = [{ task := "a", entry := 1 }] ∧
+    (step s1 e1).1.mergerOwed = [{ task := "a", entry := 1 }] ∧
     (step s1 e1).1.applied ≠ s1.applied := by
   decide +kernel
 
 theorem broken_other {s : State} {e : Event} (h : ¬ (s = s1 ∧ e = e1)) : broken s e = step s e := by
   simp only [broken, h, ↓reduceIte]
 
-theorem planted : broken s1 (NewReport 200 stillB) = ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) := by
+theorem planted : broken s1 (NewReport 200 stillB) = ({ (step s1 e1).1 with mergerOwed := [] }, (step s1 e1).2) := by
   simp only [broken, e1, and_self, ↓reduceIte]
 
-theorem pre_settles : Settles pre' ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) := by
+theorem pre_settles : Settles pre' ({ (step s1 e1).1 with mergerOwed := [] }, (step s1 e1).2) := by
   unfold Settles; decide +kernel
 
 /-! The copy's settle of the attestations writes MergerOwed only where it moves a task on into a merge that takes the
@@ -230,28 +231,31 @@ def xSignedBeforeMerge : Task :=
                phase := Accepting, role := Architect, claim := "L-1/architect", owner := true },
              { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
 
-/-- A plan that does not attest, its merger owed, task `x` signed off (its acceptance's row completed), no run at its
-merge. -/
+/-- A plan that does not attest: `x` has signed off and owes its merger for the run at entry 1.
+Its newer entry 2 was not given. -/
 def mergeSignedState : State :=
   { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 1, owner := "L-1/architect", mergerOwed := true,
+    issue := "L-7", tree := "L-1", generation := 1, owner := "L-1/architect",
+    mergerOwed := [{ task := "x", entry := 1 }],
     tasks := [xSignedBeforeMerge],
+    runs := [{ (run 2 Merger "m" 1) with task := "x" },
+             { (run 2 Merger "m" 2) with task := "x", given := false }],
     rows := [{ (default : Row) with task := "x", place := 1, role := Architect, completed := 200 }] }
 
-/-- **Why `settle_keeps_mergerOwed` reads the acceptance**: no task waits for its attestation, yet the settle clears
-MergerOwed. Its first round's sign-off pass moves `x` into its merge, which takes the merge of its own pull request
-(`takesMergeAtMove`), and `takeMerge` writes MergerOwed from the merge's run, which does not stand (INFRA-6532 S4: Go's
-`settleAttestations` runs `settleSignOffs` at the start of each round, `core/workflow/attest.go:1053-1061`). -/
+/-- Why `settle_keeps_mergerOwed` reads the acceptance: no task waits for its attestation, yet the settle clears
+`x`'s old merger debt. Its first round's sign-off pass moves `x` into its merge, which takes the merge of its own
+pull request (`takesMergeAtMove`). The newer run was not given, so the take adds no debt to replace the old one. -/
 theorem settle_drops_mergerOwed_of_signedOff :
-    (∀ u ∈ mergeSignedState.tasks, u.wait ≠ WaitAttestation) ∧ mergeSignedState.mergerOwed = true ∧
-    (settleAttestations { s := mergeSignedState, effects := [], «at» := 300 }).s.mergerOwed = false := by
+    (∀ u ∈ mergeSignedState.tasks, u.wait ≠ WaitAttestation) ∧
+    mergeSignedState.mergerOwed = [{ task := "x", entry := 1 }] ∧
+    (settleAttestations { s := mergeSignedState, effects := [], «at» := 300 }).s.mergerOwed = [] := by
   decide +kernel
 
 /-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
 waiting for its attestation or at its owner's acceptance waiting for nothing, so its settle keeps MergerOwed, which the
 planted answer clears. -/
 theorem stays_refuted :
-    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) [] := by
+    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := [] }, (step s1 e1).2) [] := by
   rintro ⟨pre, hS, ⟨L, ev, hpre⟩, -, -, -, -, -, -⟩
   have hT : pre.s.tasks = s1.tasks := by
     rw [hpre]
@@ -264,13 +268,13 @@ theorem stays_refuted :
     rw [hT]
     unfold SettleFrame.AtAcceptance
     decide +kernel
-  have hm : pre.s.mergerOwed = true := by
+  have hm : pre.s.mergerOwed = [{ task := "a", entry := 1 }] := by
     rw [hpre]
     exact case_facts.2.2.2.2.2.1
   have h1 := congrArg (fun o : State × List Effect => o.1.mergerOwed) hS
   simp only at h1
   rw [settle_keeps_mergerOwed pre hW hA, hm] at h1
-  exact Bool.false_ne_true h1
+  cases h1
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h

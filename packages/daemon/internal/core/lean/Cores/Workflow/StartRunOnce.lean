@@ -99,7 +99,8 @@ theorem stray_takeMerge (id : String) (place : Int64) (role : String) (st : Step
     (claim : String) (ended : Notice) :
     count (stray id place role) (takeMerge st t step claim ended) = count (stray id place role) st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded,
+    count_forget]
   stray_kinds
 
 set_option maxHeartbeats 4000000 in
