@@ -51,6 +51,7 @@ func (s *session) requestTokens() int {
 				n += textTokens(cp.WindowHead.SystemPrompt)
 			}
 			n += itemTokens(cp.WindowItems, kind)
+			n += itemTokens(cp.AfterItems, kind)
 		}
 	}
 	for _, ev := range evs[from:] {

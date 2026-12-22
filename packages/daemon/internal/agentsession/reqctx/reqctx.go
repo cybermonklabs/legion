@@ -302,6 +302,8 @@ func items(w Window, target Target, copyAt *copyPoint) ([]event.Item, error) {
 				}
 				out = append(out, item)
 			}
+		case event.KindTurnEnded:
+			settle(nil)
 		case event.KindToolResult:
 			r := b.result
 			if !answer(r.CallID) {

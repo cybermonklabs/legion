@@ -249,6 +249,45 @@ func TestWindowAtMidTurn(t *testing.T) {
 			}
 		}
 	}
+	t.Run("fork turn numbers follow copied calls", func(t *testing.T) {
+		fork := d.fork(d.sid, point, d.at(point, AtOptions{}))
+		copy, err := WindowAt(d.ctx, d.log, fork, point+1, AtOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := ForkCheckpoint(copy, event.ForkRef{Session: fork, Seq: point + 1}, "", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := core.Init(checkpointBody(t, cp).CoreState)
+		if err != nil || s.Turn != 1 || len(s.Calls) != 0 {
+			t.Fatalf("fork state = %+v (%v); want turn 1 and no live calls", s, err)
+		}
+	})
+	t.Run("closed call keeps the source result", func(t *testing.T) {
+		d.write(event.KindCancelApplied, event.CancelApplied{Turn: 1, Code: event.CodeCancelled})
+		ended := d.write(event.KindTurnEnded, event.TurnEnded{Turn: 1, Code: event.CodeCancelled, InputSeqs: []int64{input}})
+		snap, err := d.log.Load(d.ctx, d.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := Resume(snap.Checkpoint, snap.Tail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := Items(source, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied := d.at(ended, AtOptions{}).AfterItems
+		if !reflect.DeepEqual(copied, want) {
+			t.Fatalf("copied items = %+v; want source items %+v", copied, want)
+		}
+		last := copied[len(copied)-1]
+		if last.CallID != "second" || len(last.Output) != 1 || last.Output[0].Text != noResult {
+			t.Fatalf("closed call was not answered with noResult: %+v", last)
+		}
+	})
 }
 
 func TestWindowAtFork(t *testing.T) {
@@ -314,6 +353,9 @@ func TestWindowAtRemote(t *testing.T) {
 	d := newAtLog(t)
 	d.atCheckpoint(event.MethodOpen, 0, nil, nil, nil, nil)
 	d.fill(39)
+	if plain := d.at(39, AtOptions{}); plain.Raw != nil || plain.Provider != nil || plain.OpensWith != "" {
+		t.Fatalf("plain opening carries remote data: raw=%q provider=%+v opens_with=%q", plain.Raw, plain.Provider, plain.OpensWith)
+	}
 	opening := []event.Item{event.Text(event.RoleUser, "readable opening")}
 	provider := &event.ProviderRef{Provider: "anthropic", API: string(agentloop.AnthropicMessages), ModelID: "claude-opus-5-5"}
 	raw := []byte(`{"type":"compaction","content":"remote"}`)
@@ -410,14 +452,18 @@ func TestOpaqueByReply(t *testing.T) {
 func TestForkCheckpointMarker(t *testing.T) {
 	prior := event.Text(event.RoleUser, "prior")
 	for _, tc := range []struct {
-		name         string
+		name, parent string
 		keep, marker []string
+		oneTurn      bool
 	}{
-		{"read", []string{"read"}, []string{"read"}}, {"empty", []string{}, []string{}}, {"unset", nil, nil}, {"superset", []string{"write", "read", "bash", "task"}, nil},
+		{"read", "parent", []string{"read"}, []string{"read"}, true},
+		{"empty", "parent", []string{}, []string{}, true},
+		{"unset", "", nil, nil, false},
+		{"superset", "parent", []string{"write", "read", "bash", "task"}, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := At{Head: atHead, AfterItems: []event.Item{prior}}
-			cp, err := ForkCheckpoint(a, event.ForkRef{Session: uuid.New(), Seq: 7}, "parent", true, tc.keep)
+			cp, err := ForkCheckpoint(a, event.ForkRef{Session: uuid.New(), Seq: 7}, tc.parent, tc.oneTurn, tc.keep)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -427,7 +473,7 @@ func TestForkCheckpointMarker(t *testing.T) {
 				want = append(want, event.ToolsAllowed(tc.marker))
 			}
 			s, err := core.Init(b.CoreState)
-			if err != nil || !s.OneTurn || s.Parent != "parent" || !reflect.DeepEqual(b.AfterItems, want) {
+			if err != nil || s.OneTurn != tc.oneTurn || s.Parent != tc.parent || !reflect.DeepEqual(b.AfterItems, want) {
 				t.Fatalf("fork body = %+v, state = %+v, err = %v, want after items %+v", b, s, err, want)
 			}
 		})

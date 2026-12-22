@@ -28,6 +28,8 @@ type At struct {
 	Raw         []byte
 	Provider    *event.ProviderRef
 	OpensWith   event.Method
+	// Turn keeps the next call's turn-and-step prefix distinct from the copied calls' prefixes.
+	Turn int64
 }
 
 var ErrNoWindow = errors.New("reqctx: the session has no checkpoint, so it has no window yet")
@@ -85,11 +87,25 @@ func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, 
 	if body.WindowHead == nil {
 		return At{}, fmt.Errorf("reqctx: checkpoint seq %d of session %s records no window head", cp.Seq, sid)
 	}
+	state, err := core.Init(body.CoreState)
+	if err != nil {
+		return At{}, fmt.Errorf("reqctx: checkpoint seq %d of session %s: %w", cp.Seq, sid, err)
+	}
+	turn := state.Turn
 	var tail []event.Event
 	if body.CoversToSeq < at {
 		tail, err = log.Range(ctx, sid, body.CoversToSeq+1, at)
 		if err != nil {
 			return At{}, err
+		}
+	}
+	for _, ev := range tail {
+		if ev.Kind == event.KindTurnStarted {
+			started, err := event.Decode[event.TurnStarted](ev.Body)
+			if err != nil {
+				return At{}, fmt.Errorf("seq %d: %w", ev.Seq, err)
+			}
+			turn = max(turn, int64(started.Turn))
 		}
 	}
 	absolutizeFrames(body.WindowItems, sid, cp.Seq)
@@ -98,7 +114,7 @@ func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, 
 	if err != nil {
 		return At{}, err
 	}
-	out := At{Head: *body.WindowHead, WindowItems: body.WindowItems, AfterItems: after}
+	out := At{Head: *body.WindowHead, WindowItems: body.WindowItems, AfterItems: after, Turn: turn}
 	if body.RemoteItem() {
 		out.Raw, out.Provider, out.OpensWith = cp.Raw, body.Provider, event.MethodRemote
 	}
@@ -107,7 +123,7 @@ func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, 
 
 // ForkCheckpoint starts with fresh core state so no call from the copied window can run in the fork.
 func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep []string) (event.Event, error) {
-	s, _ := core.Step(core.State{}, core.Opened{Parent: parent, OneTurn: oneTurn})
+	s, _ := core.Step(core.State{Turn: at.Turn}, core.Opened{Parent: parent, OneTurn: oneTurn})
 	cp := at.checkpoint(event.MethodFork, fork.Seq, core.EncodeState(s))
 	cp.Fork = &fork
 	if keep != nil {
