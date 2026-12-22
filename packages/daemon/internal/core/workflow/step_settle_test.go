@@ -93,6 +93,11 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			task = e.Inputs.Task
 		case EffectTakeMerge:
 			task = e.Step.Task
+		case EffectRetroBesideMerge:
+			// The entry into a merge a settle makes opens its task's retro beside it (S7 enterMerge).
+			task = e.Retro.Task
+		case EffectSignOffCredit:
+			task = e.Step.Task
 		case EffectOpen:
 			if !ownSubject(e.Open.Subject) {
 				faults = append(faults, "it opened an obligation of another issue: "+e.Open.Subject)
@@ -402,13 +407,14 @@ func settleSequences() []sequence {
 		},
 		{
 			name:    "on the line of the retro beside the merge, a settle that finds nothing holding the held task enters its merge, owing the merger",
-			control: "the release reads a retro place alone",
+			control: "the release reads a retro place alone; or the release into the merge opens no retro beside it",
 			start:   besideMerge,
 			steps: []step{
-				{NewSettle(300), mergeReleased, []Effect{
+				{NewSettle(300), with(mergeReleased, func(s *State) { s.Tasks[0].RetroOpened, s.LastEffect = true, 6 }), []Effect{
 					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 5, Phase: Merging, Entry: 1,
 						Report: reviewHandoff()}},
 					openStep(5, "LEG-7/a/5/merger/1", 4),
+					{ID: 6, Kind: EffectRetroBesideMerge, Step: StepRecord{Task: "a", Place: 5}, Retro: RetroBesideMerge{Task: "a", Place: 5, Generation: 3}},
 				}},
 			},
 		},

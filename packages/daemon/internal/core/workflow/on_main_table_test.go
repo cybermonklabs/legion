@@ -85,14 +85,15 @@ func TestOnMainTable(t *testing.T) {
 		// site5_control_running_open state.
 		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
 		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
-		// merger's start is owed as usual (the copy's OnMainProbe trace).
+		// merger's start is owed as usual (the copy's OnMainProbe trace). The line has no retro place, so
+		// the entry opens the task's retro beside the merge after the start (S7 enterMerge).
 		{name: "the_merge_gate_of_a_task_on_main_opens",
 			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
 			on:    []string{"m"},
 			event: NewSettle(300),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
-				"effect owe_task task=m place=2", "effect open", "effect notice",
+				"effect owe_task task=m place=2", "effect open", "effect notice", "effect retro_beside_merge",
 				"effect end_step task=m result=passed returnedTo=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",

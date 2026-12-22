@@ -65,16 +65,21 @@ func TestMergedGateTable(t *testing.T) {
 		failed *FailedInput
 		also   func(t *testing.T, effects []Effect)
 	}{
+		// A merge already made is taken at the move into the merge, after the retro beside the merge
+		// the entry opens: the merge line has no retro place (S7 enterMerge, retro before take).
 		{name: "merged_lacking_moves", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
-			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
+			kinds: []EffectKind{EffectNotice, EffectRetroBesideMerge, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
-				if e := effects[1]; e.Merge.Number != 7 || e.Step.Task != "m" || e.Step.Place != 2 {
+				if e := effects[2]; e.Merge.Number != 7 || e.Step.Task != "m" || e.Step.Place != 2 {
 					t.Errorf("take_merge names #%d, task %s at %d; want #7, m at 2", e.Merge.Number, e.Step.Task, e.Step.Place)
+				}
+				if r := effects[1].Retro; r != (RetroBesideMerge{Task: "m", Place: 2, Generation: 1}) {
+					t.Errorf("retro_beside_merge names %+v; want task m's retro at its merge, 2, of generation 1", r)
 				}
 			}},
 		{name: "merged_holding_moves", start: mergedGateAt(mergedGateHolding, PullRequestMerged, false, merged), task: 1,
-			want: Task{State: TaskVerifying, At: 2}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
+			want: Task{State: TaskVerifying, At: 2}, kinds: []EffectKind{EffectNotice, EffectRetroBesideMerge, EffectTakeMerge, EffectEndStep}},
 		{name: "open_lacking_returns", task: 1,
 			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
@@ -87,7 +92,7 @@ func TestMergedGateTable(t *testing.T) {
 		// merge takes the merge already made.
 		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, false, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
-			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
+			kinds: []EffectKind{EffectNotice, EffectRetroBesideMerge, EffectTakeMerge, EffectEndStep}},
 		// Row 7b of Main9982.lean: m's own pull request merged to main, no read of h, and o runs, so the gate
 		// stays shut, and no read of h is asked: no read of its head can send merged work back.
 		{name: "merged_gate_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
@@ -104,9 +109,9 @@ func TestMergedGateTable(t *testing.T) {
 		// m at its merge gate; the move reads m's own pull request, so it still takes m's merge, #7.
 		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
 			task: 1, want: Task{State: TaskVerifying, At: 2},
-			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
+			kinds: []EffectKind{EffectNotice, EffectRetroBesideMerge, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
-				if e := effects[1]; e.Merge != (PullRequestKey{Repo: "o/r", Number: 7}) || e.Step.Task != "m" || e.Step.Place != 2 {
+				if e := effects[2]; e.Merge != (PullRequestKey{Repo: "o/r", Number: 7}) || e.Step.Task != "m" || e.Step.Place != 2 {
 					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 2", e.Merge, e.Step.Task, e.Step.Place)
 				}
 			}},
