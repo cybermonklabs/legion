@@ -622,7 +622,7 @@ func TestSubmittedReviewOfChecksTheOwnersTree(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	trace := &sqlcheck.Tracer{}
-	st, err := store.OpenTraced(ctx, testpg.Clone(t, "legion_record_test"), trace)
+	st, err := store.Open(ctx, testpg.Clone(t, "legion_record_test"), pg.WithTracer(trace))
 	must(t, err)
 	t.Cleanup(st.Close)
 	records := NewStore()
