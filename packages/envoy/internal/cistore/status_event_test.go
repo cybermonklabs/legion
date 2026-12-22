@@ -23,8 +23,10 @@ import (
 // The listener drops each commit status webhook: a signed `status` delivery through the real
 // webhook handler, wired to the real CI store and summary loop, is answered 200, records nothing in
 // the CI record bucket and publishes nothing on NATS. A status event carries a commit and no pull
-// request, so the listener cannot tell which head's record it belongs to; Dispatch's CI reconcile
-// reads each open head's statuses from GitHub and records them instead (cistore.Writer.RecordStatus).
+// request, and though the listener could find the records of that commit as it finds them for a
+// check run that names none (Store.RecordHeld), no reader of a record takes a status a webhook
+// carried: Dispatch's CI reconcile reads each open head's statuses from GitHub and records them
+// instead (cistore.Writer.RecordStatus).
 // The store and its loop run at cmd/listener's debounce and tick on a fake clock the test moves
 // through every pass the loop arms up to its debounce and a tick past the status delivery. A
 // pull_request delivery after those passes is published on the same connection, so it is the first
