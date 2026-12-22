@@ -235,7 +235,7 @@ def live_proofs():
         deadline = _DEADLINES["large"],
         envoy = _CLI_ENVOY,
         cli = True,
-        tools = ["gh", "jq", "tmux"],
+        tools = ["gh", "git", "jq", "tmux"],
         data = [":composed_previous"],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
     )
