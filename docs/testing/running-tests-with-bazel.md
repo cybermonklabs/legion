@@ -45,6 +45,8 @@ Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
 A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from a build action, not by running `go` itself: build it once in an action from a `go_source_tree` (`bazel/go/srcs.bzl`) with the declared SDK and `@go_module_proxy`, as `dispatch_next_release_build` (`packages/envoy/scripts/defs.bzl`) builds release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+`//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
+For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
@@ -222,9 +224,13 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
-  `bazel/chromium.bzl`'s repository holds them, fetched by `MODULE.bazel` from Playwright's download hosts or Chrome for Testing's and each held to its sha256.
+  The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
+  Bazel fetches them from Playwright's download hosts or Chrome for Testing.
   The wrapper sets `PLAYWRIGHT_BROWSERS_PATH` to the repository's root, so Playwright launches the declared browser and downloads nothing.
-  The repository resolves the host library closure of Chrome and its headless shell and lists the host's fontconfig configuration and font files, watches each, and declares their byte digests in its `host-runtime.json`, which the test holds.
+  Bazel also fetches the Debian libraries and fonts in `bazel/chromium-runtime.lock.json` by SHA-256.
+  The Chromium launchers use those runfiles without changing what other test processes load.
+  Fetching the repository needs no libraries or fonts from the build machine.
+  To run Chromium, the machine still supplies Linux and its glibc loader and runtime.
   It has an x86_64 build alone, so a test that names it carries the `x86_64` tag; the Dispatch browser targets that run Playwright on the host through `bazel/bun/runner.sh` name it (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`).
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.

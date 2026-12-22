@@ -2355,10 +2355,8 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({ skip: true, content: "" });
   });
 
-  // The one thing `envoy_subscribe notifications.dispatch.issue.<KEY>.>` is for
-  // (skills/using-dispatch/SKILL.md): a session following an issue hears what the agents on it do.
-  // Every such event carries notify false, because notify asks whether to wake the issue's route
-  // and claimant, so a reader that skipped on notify saw none of them.
+  // An issue subscription includes agent activity even if the event does not wake the
+  // issue's route or claimant. See docs/site/src/content/docs/dispatch/for-agents.md.
   test("shows an agent's comment on the issue topic it subscribed to", () => {
     const rendered = renderInbound(
       dispatchEvent("comment.created", { id: "comment-9", body: "Slice 3 is pushed." }, actor, {
