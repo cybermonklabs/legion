@@ -1,7 +1,4 @@
 name: Release envoy-infra
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
-run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # The envoy-infra Pulumi plugin and the envoy-infra command (packages/envoy/infra), released
 # together on an envoy-infra-v* tag of the commit the run checked out, as two archives per target
@@ -13,32 +10,22 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # The corrected AWS provider plugin aws:NatsService needs (packages/envoy/infra/aws-provider) has
 # a release of its own, tagged envoy-infra-aws-v<the version its pins.json names>: aws-provider
 # decides from that tag's release, aws-provider-build builds and checks the plugin, and
-# aws-provider-publish releases it, from a main commit whose tree a passing CI run tested
-# (tree_tested). No job of the component's needs one of them, so neither release can stop the
-# other; publish names the provider in a component release whose accepted provider version moved.
+# aws-provider-publish releases it, from the main commit release.yaml's production release gate
+# admitted (release_sha, which ref matches to the run's source). No job of the component's needs
+# one of them, so neither release can stop the other; publish names the provider in a component
+# release whose accepted provider version moved.
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      request_id:
-        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+      release_sha:
+        description: Main commit admitted by the production release gate
         type: string
-        required: false
-        default: ""
+        required: true
 
 permissions: {}
 
-# One run of a ref at a time, build and publish together, so a main run's version step always sees
-# the tag the main run before it pushed. A pending main run GitHub drops in favor of a newer one
-# loses nothing: the version step bumps from the last tag to HEAD, not this commit alone. Each ref
-# has a group of its own, so a dispatch from another branch, which releases nothing, never takes a
-# pending main run's place.
-concurrency:
-  group: release-envoy-infra-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
+  RELEASE_SHA: ${{ inputs.release_sha }}
   # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
   # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
   # proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
@@ -48,28 +35,16 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # A release is cut only from a main commit whose tree a passing CI run tested.
-  # why: .github/scripts/release-tree-check.sh
-  tree_tested:
-    uses: ./.github/workflows/release-tree-tested.yaml
-    permissions:
-      actions: read
-      checks: read
-
-  # Says whether the run is on main, for build's `if:`, which cannot test that itself: GitHub
-  # compares `github.ref` with a string ignoring case, so a branch named `Main` would release.
-  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
-    outputs:
-      main: ${{ steps.ref.outputs.main }}
     steps:
-      - id: ref
+      - name: Match the release pin to the run's source
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
-          echo "main=$main" >> "$GITHUB_OUTPUT"
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
 
   # Versions, vets, tests, builds and smoke-tests the plugin and the command, and hands their
   # archives to publish as an artifact. It runs the module's code and every third-party module it
@@ -77,10 +52,7 @@ jobs:
   # binary on the path, an environment variable for later steps, the runner's memory) never meets
   # the deploy key, the write token or the OIDC token, which publish holds on a VM of its own.
   build:
-    # Only main releases them: a workflow_dispatch from another branch skips this job, and publish
-    # with it.
-    needs: [ref, tree_tested]
-    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
+    needs: ref
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -91,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - id: setup-go
@@ -282,9 +255,7 @@ jobs:
   # code build runs.
   publish:
     needs: build
-    # build carries an `if:` (main only), so this condition runs on `always()` and tests build's
-    # result, else GitHub's implicit `success()` would skip it with build whatever the skip output
-    # says; a skipped build gives `result == 'skipped'`, false.
+    # No archive is expected where the version check found nothing to release.
     if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -308,6 +279,7 @@ jobs:
       # No credential is left in the checkout: the deploy key reaches the "Tag release" step alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -406,6 +378,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - id: identity
@@ -427,7 +400,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # On a branch's workflow_dispatch this build and its checks are the whole of the AWS provider's run.
+  # Builds and checks the plugin where aws-provider found a release to build or finish.
   aws-provider-build:
     needs: aws-provider
     if: needs.aws-provider.outputs.action == 'build' || needs.aws-provider.outputs.action == 'finish'
@@ -438,12 +411,11 @@ jobs:
   # Checks what aws-provider-build hands over, tags the commit with the provider's tag, and releases
   # the files, or uploads only those a published release lacks, attesting each file it uploads.
   aws-provider-publish:
-    needs: [ref, tree_tested, aws-provider, aws-provider-build]
+    needs: [ref, aws-provider, aws-provider-build]
     # aws-provider-build carries an `if:`, so this condition runs on `always()` and tests each
-    # result it relies on.
+    # result it relies on; ref fails off main or where the release pin is not the run's source.
     if: >-
-      always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
-      needs.tree_tested.result == 'success' && needs.tree_tested.outputs.tested == 'true' &&
+      always() && needs.ref.result == 'success' &&
       needs.aws-provider.result == 'success' && needs.aws-provider-build.result == 'success'
     runs-on: ubuntu-24.04
     # Five archives of the plugin and its source, together about a gigabyte to download, attest and upload.
@@ -461,6 +433,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

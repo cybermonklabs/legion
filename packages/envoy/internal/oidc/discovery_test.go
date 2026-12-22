@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -382,25 +383,48 @@ func waitingOnAFlight(id uint64) bool {
 
 // Concurrent calls share one discovery read.
 func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
-	issuer := oidctest.New(t)
-	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
-	issuer.DelayDiscovery(300 * time.Millisecond)
-	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
-	var wg sync.WaitGroup
-	errs := make(chan error, 16)
-	for range 16 {
-		wg.Go(func() { errs <- flow.Discover(context.Background()) })
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent Discover: %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		const callers = 16
+		const document = "the document"
+		release := make(chan struct{})
+		var reads atomic.Int32
+		d := newDiscovery("https://issuer.example", func(ctx context.Context) (string, error) {
+			reads.Add(1)
+			select {
+			case <-release:
+				return document, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}, lazyOptionsOf(nil))
+
+		type result struct {
+			value string
+			err   error
 		}
-	}
-	if got := issuer.DiscoveryRequests(); got != 1 {
-		t.Fatalf("16 concurrent Discover calls read the discovery document %d times, want once", got)
-	}
+		answers := make(chan result, callers)
+		for range callers {
+			go func() {
+				value, err := d.discover(t.Context())
+				answers <- result{value, err}
+			}()
+		}
+		synctest.Wait()
+		started := reads.Load()
+		close(release)
+		if started != 1 {
+			t.Errorf("%d discovery reads began before the response, want 1", started)
+		}
+		for range callers {
+			got := <-answers
+			if got.err != nil || got.value != document {
+				t.Errorf("Discover() = %q, %v; want %q, nil", got.value, got.err, document)
+			}
+		}
+		if got := reads.Load(); got != 1 {
+			t.Errorf("%d discovery reads in total, want 1", got)
+		}
+	})
 }
 
 // A caller whose own context ends while a discovery read is in flight stops waiting with
@@ -432,7 +456,7 @@ func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 		t.Fatalf("Discover returned err = %v and caller deadline = %v, want ErrIssuerUnavailable from a deadline passed at return", got.err, got.deadlineErr)
 	}
 	release()
-	if err := flow.Discover(context.Background()); err != nil {
+	if err := flow.Discover(testwait.Context(t)); err != nil {
 		t.Fatalf("Discover after the impatient caller left: %v", err)
 	}
 	if got := issuer.DiscoveryRequests(); got != 1 {

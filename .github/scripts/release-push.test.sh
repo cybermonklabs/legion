@@ -15,9 +15,7 @@
 # published release and never over an asset it holds; for
 # `release-push.sh release-section`, which writes one section into
 # a release's body, replacing the one that heading already holds and editing
-# nothing when the body already holds it; for `release-push.sh restart`, which
-# leaves a lost version's commit to a later unfinished run or starts a run for
-# it, bounded, against a stub gh;
+# nothing when the body already holds it;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
 # key;
 # for `release-push.sh check-built`, which refuses a build no release may
@@ -775,6 +773,12 @@ check "the tag on another commit: the tag still names the commit it named" \
   "$(is "$(git -C "$clone" rev-list -n 1 pkg-v1.0.1)" "$run")"
 check "the tag on another commit: nothing else is tagged and nothing is committed" \
   "$(is "$(git -C "$clone" tag -l)|$(state "$clone")" "pkg-v1.0.1|$before")"
+set +e
+out=$(cd "$clone" && env RELEASE_SHA="$run" GITHUB_SHA="$later" "$release_push" tag 1.0.2 pkg-v1.0.2 2>&1)
+rc=$?
+set -e
+check "a checked pin different from the source claim cannot create a tag" \
+  "$(is "$rc|$(contains "$out" 'RELEASE_SHA does not match GITHUB_SHA')|$(git -C "$clone" tag -l)" '1|true|pkg-v1.0.1')"
 for v in 1.0 1.0.1-rc.1 01.0.0; do
   tag_run "$clone" "$v" "pkg-v$v"
   check "a version that is not X.Y.Z ($v): exits 1" "$(is "$rc" 1)"
@@ -2380,7 +2384,7 @@ run_verify_step() {
   : > "$work/calls"
   set +e
   out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
-    GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
+    RELEASE_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
     DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -c "$verify_step" 2>&1)
   rc=$?
   set -e
@@ -2397,141 +2401,6 @@ done
 run_verify_step refused
 check "no attestation that verifies: the step fails, so the steps after it name no version" \
   "$(is "$rc|$(contains "$out" 'no attestations found')" "1|true")"
-
-echo
-echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
-# The stub gh, first on PATH in a directory of its own. It logs each call to $GH_TEST_DIR/calls
-# as one line, each argument in brackets. `gh run list` prints $GH_TEST_RUNS, as `gh run list
-# --json databaseId,number,headSha,status` does; with $GH_TEST_LAND naming a clone, it first
-# lands a merge on origin's main from that clone, as a merge landing while the runs are listed
-# does, and lists that merge's queued run, number 101. `gh workflow run` prints a run URL, as gh
-# 2.102.0 does (nothing when $GH_TEST_QUIET is set). Either fails when $GH_TEST_FAIL names it
-# (list or run). Any other call fails as unexpected; gh-read.sh's read of the rate_limit route
-# after a call that exits 1 is answered apart, as in the stub above.
-mkdir -p "$work/restart-bin"
-cat > "$work/restart-bin/gh" <<'GH'
-#!/usr/bin/env bash
-[ "$1 $2" != "api rate_limit" ] || { echo 0; exit 0; }
-{ printf '[%s]' "$@"; printf '\n'; } >> "$GH_TEST_DIR/calls"
-case "$1 $2" in
-  "run list")
-    [ "$GH_TEST_FAIL" != list ] || { echo "HTTP 502: the test failed this list" >&2; exit 1; }
-    if [ -n "$GH_TEST_LAND" ]; then
-      git -C "$GH_TEST_LAND" commit -q --allow-empty -m "fix: a merge landing while the runs are listed"
-      git -C "$GH_TEST_LAND" push -q origin HEAD:main
-      printf '[{"databaseId":9101,"number":101,"headSha":"%s","status":"queued"}]\n' "$(git -C "$GH_TEST_LAND" rev-parse HEAD)"
-    else
-      printf '%s\n' "$GH_TEST_RUNS"
-    fi ;;
-  "workflow run")
-    [ "$GH_TEST_FAIL" != run ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
-    [ -n "$GH_TEST_QUIET" ] || echo "https://github.com/example/repo/actions/runs/7" ;;
-  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
-esac
-GH
-chmod +x "$work/restart-bin/gh"
-# The commits: x1, the run's own checkout, and x2 on main from clone a, both pushed; then x3 on
-# main from clone b, pushed after clone a last fetched, so clone a holds it only once restart's
-# fetch has run. Clone a stands at x1, detached, as a publish job's checkout does.
-setup "$work/rs"
-ra="$work/rs/a"
-rseed=$(git -C "$ra" rev-parse HEAD)
-change "$ra" packages/pkg/index.js "fix: the first bug"
-x1=$(git -C "$ra" rev-parse HEAD)
-change "$ra" packages/pkg/index.js "fix: the second bug"
-x2=$(git -C "$ra" rev-parse HEAD)
-git -C "$ra" push -q origin HEAD:main
-git -C "$work/rs/b" pull -q --ff-only origin main
-change "$work/rs/b" packages/pkg/index.js "fix: the third bug"
-x3=$(git -C "$work/rs/b" rev-parse HEAD)
-git -C "$work/rs/b" push -q origin HEAD:main
-git -C "$ra" checkout -q --detach "$x1"
-# runs <number> <status> <commit>...: what `gh run list --json databaseId,number,headSha,status`
-# prints for those runs, the run numbered N having the id 9000+N.
-runs() {
-  local json='' sep=''
-  while [ $# -gt 0 ]; do
-    json+="$sep{\"databaseId\":$((9000 + $1)),\"number\":$1,\"headSha\":\"$3\",\"status\":\"$2\"}"
-    sep=,
-    shift 3
-  done
-  printf '[%s]' "$json"
-}
-restart_run() {
-  local lost=$1
-  shift
-  : > "$work/calls"
-  set +e
-  out=$(cd "$ra" && env GITHUB_REPOSITORY=example/repo GITHUB_REF_NAME=main GITHUB_RUN_NUMBER=100 \
-    GITHUB_SERVER_URL=https://github.com GH_TEST_DIR="$work" GH_TEST_RUNS='[]' GH_TEST_FAIL='' \
-    GH_TEST_QUIET='' GH_TEST_LAND='' PATH="$work/restart-bin:$PATH" "$@" "$release_push" restart release.yaml "$lost" 2>&1)
-  rc=$?
-  set -e
-  calls=$(<"$work/calls")
-}
-list=$(argv run list --repo example/repo --workflow release.yaml --branch main --limit 50 --json databaseId,number,headSha,status)
-dispatch() { argv workflow run release.yaml --repo example/repo --ref main -f "lost_races=$1"; }
-by_hand='gh workflow run release\.yaml --repo example/repo --ref main'
-check "clone a does not hold the third fix yet" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo false || echo true)"
-restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 101 in_progress "$x3")"
-check "a later unfinished run on a commit only origin holds: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
-check "a later unfinished run on a commit only origin holds: the notice names the run and its commit" \
-  "$(contains "$out" "^::notice title=No release run started::another run took this run.s version first; run https://github\.com/example/repo/actions/runs/9101, started later and not finished, is on main at $x3, which holds this commit: it releases this commit, or fails where a person sees it$")"
-check "a later unfinished run on a commit only origin holds: restart fetched it" "$(git -C "$ra" cat-file -e "$x3^{commit}" 2>/dev/null && echo true || echo false)"
-restart_run 0 GH_TEST_RUNS="$(runs 100 in_progress "$x1" 99 in_progress "$x2")"
-check "only this run and an older one unfinished: starts a run with lost_races 1" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-check "only this run and an older one unfinished: the notice names the run gh printed" \
-  "$(contains "$out" '^::notice title=Release run started::another run took this run.s version first, so a new run on main, https://github\.com/example/repo/actions/runs/7, releases this commit (lost_races 1)$')"
-restart_run 2
-check "lost_races 2, no other run: starts a run with lost_races 3" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 3)")"
-restart_run 3
-check "lost_races 3, no other run: exits 1, starting nothing" "$(is "$rc|$calls" "1|$list")"
-check "lost_races 3, no other run: the error names the command a person runs" \
-  "$(contains "$out" "^::error title=No release run started::release-push\.sh restart: this run and the 3 before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand$")"
-for status in queued in_progress; do
-  restart_run 0 GH_TEST_RUNS="$(runs 101 "$status" "$x2")"
-  check "a later $status run on a descendant: exits 0, starting nothing" "$(is "$rc|$calls" "0|$list")"
-done
-restart_run 3 GH_TEST_RUNS="$(runs 101 queued "$x2")"
-check "the same at lost_races 3: left to that run, exit 0" "$(is "$rc|$calls" "0|$list")"
-restart_run 0 GH_TEST_RUNS="$(runs 102 in_progress "$x1")"
-check "a later unfinished run on this very commit: exits 0, starting nothing, naming it" \
-  "$(is "$rc|$calls|$(contains "$out" 'actions/runs/9102, started later')" "0|$list|true")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 completed "$x2" 99 in_progress "$x2")"
-check "a later finished run and an older unfinished one on a descendant: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress "$rseed")"
-check "a later unfinished run on an ancestor: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress 0123456789abcdef0123456789abcdef01234567)"
-check "a later unfinished run on a commit neither side holds: starts a run" "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_RUNS="$(runs 101 in_progress HEAD)"
-check "a later run whose commit is a ref name, not a sha: not read as git would read it, a run is started" \
-  "$(is "$rc|$calls" "0|$list"$'\n'"$(dispatch 1)")"
-restart_run 0 GH_TEST_QUIET=1
-check "gh prints no URL: the notice says where to look" "$(contains "$out" 'so a new run on main, the newest run of release\.yaml, releases this commit (lost_races 1)$')"
-restart_run 0 GH_TEST_FAIL=list
-check "gh run list fails: exits non-zero, starting nothing" "$([ "$rc" != 0 ] && [ "$calls" = "$list" ] && echo true || echo false)"
-restart_run 0 GH_TEST_FAIL=run
-check "gh workflow run fails: exits non-zero, gh's own error shown" \
-  "$(is "$([ "$rc" != 0 ] && echo failed || echo passed)|$(contains "$out" '^HTTP 403: Resource not accessible by integration$')" 'failed|true')"
-# shellcheck disable=SC2016 # literal $(…), the forged count under test
-for lost in 'a[$(touch pwned)]' 1e3 100 01 ''; do
-  restart_run "$lost"
-  printf -v shown '%q' "$lost"
-  check "lost_races $shown: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-done
-check "a forged lost_races: nothing in it ran" "$([ ! -e "$ra/pwned" ] && echo true || echo false)"
-check "a forged lost_races: the error names it and the command a person runs" \
-  "$(contains "$out" "^::error title=No release run started::release-push\.sh restart: lost_races '' is not a count from 0 to 99; start a run by hand: $by_hand$")"
-for name in GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_RUN_NUMBER; do
-  restart_run 0 "$name="
-  check "no $name: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-done
-restart_run 0 GITHUB_RUN_NUMBER=abc
-check "a GITHUB_RUN_NUMBER that is not a number: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
-restart_run 0 GH_TEST_LAND="$work/rs/b"
-landed=$(git -C "$work/rs/b" rev-parse HEAD)
-check "a merge that lands while the runs are listed: fetched after the list, so its run is waited for, not doubled" \
-  "$(is "$rc|$calls|$(contains "$out" "is on main at $landed, which holds this commit")" "0|$list|true")"
 
 echo
 echo "Case: push-tag pushes a tag with the deploy key and leaves no key behind"
