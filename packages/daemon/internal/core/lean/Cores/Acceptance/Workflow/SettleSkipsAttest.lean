@@ -17,9 +17,9 @@ namespace AccWf.SettleSkipsAttest
 
 open Workflow SettleRules SettleKeeps SettlePasses SettleAttest
 
-/-- `settle` without its first pass: no attestation settle. -/
+/-- `settle` without its attestation settle, retaining the release of verifying waits. -/
 def skipAttest (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
   let st := endOverRuns (releaseBlockingAttesters
     (returnLacking (joinCarried (releaseHeldRetro (endOverRuns st none))))) none
   (st.s, st.effects)
@@ -45,32 +45,16 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
 /-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-<<<<<<< HEAD
-      ∃ A B C D E F : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
-          skipAttest s t = (F.s, F.effects) := by
-||||||| 78952305fa53
-      ∃ A B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
-=======
-      ∃ R A B C D : Stepping,
+      ∃ R A B C D E F : Stepping,
         VerifyingReleased { s, effects := [], «at» := t } R ∧
         AttestationsSettled R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
->>>>>>> origin/main
+          JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+          skipAttest s t = (F.s, F.effects) := by
   intro h
-<<<<<<< HEAD
-  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ :=
+  obtain ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, hS⟩ :=
     h SettleFrame.soloCase.s 300 (by decide)
-||||||| 78952305fa53
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
-=======
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
   rw [show R = releaseVerifying { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
->>>>>>> origin/main
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
     chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2

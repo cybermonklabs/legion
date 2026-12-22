@@ -243,19 +243,11 @@ theorem planted_passes_rejected :
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-<<<<<<< HEAD
-    obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ :=
+    obtain ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, hS⟩ :=
       h gateBase.s gateBase.«at» (by decide +kernel)
-    rw [settleWith_patchedSettle_at gateBase out rfl] at hS
-||||||| 78952305fa53
-    obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
-    rw [settleWith_patchedSettle_at gateBase out rfl] at hS
-=======
-    obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     rw [show R = releaseVerifying { s := gateBase.s, effects := [], «at» := gateBase.«at» } from hR0,
       releaseVerifying_of_none _ (by decide +kernel)] at hA
     rw [settleWith_patchedSettle_at gateBase out rfl (releaseVerifying_of_none _ (by decide +kernel))] at hS
->>>>>>> origin/main
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
     have hAr : A.s.openRuns = [] := by rw [hA.kept.2.1]; decide +kernel

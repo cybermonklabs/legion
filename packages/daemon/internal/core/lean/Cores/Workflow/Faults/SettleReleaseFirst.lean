@@ -15,47 +15,23 @@ open Workflow SettleRules SettleKeeps SettlePasses
 
 /-- `settle` with the release before the run end. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
-<<<<<<< HEAD
-  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
   let st := endOverRuns (releaseBlockingAttesters
     (returnLacking (joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none)))) none
-||||||| 78952305fa53
-  let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none)
-=======
-  let st : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
-  let st := joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none)
->>>>>>> origin/main
   (st.s, st.effects)
 
 /-- Every `Settle` the passes give, in the rule's order, of `settleState` writes the stopped `end_step` of `a`'s
 retro run; the fault writes none. -/
 theorem refutes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-<<<<<<< HEAD
-      ∃ A B C D E F : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧ settle s t = (F.s, F.effects) := by
-||||||| 78952305fa53
-      ∃ A B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
-=======
-      ∃ R A B C D : Stepping,
+      ∃ R A B C D E F : Stepping,
         VerifyingReleased { s, effects := [], «at» := t } R ∧
         AttestationsSettled R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
->>>>>>> origin/main
+          JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧ settle s t = (F.s, F.effects) := by
   intro h
-<<<<<<< HEAD
-  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h settleState 300 (by decide)
-||||||| 78952305fa53
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
-=======
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
+  obtain ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, hS⟩ := h settleState 300 (by decide)
   rw [show R = releaseVerifying { s := settleState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
->>>>>>> origin/main
   have hA0 := hA.2.1 (Or.inl rfl)
   subst hA0
   have hB0 : B = endOverRuns { s := settleState, effects := [], «at» := 300 } none :=

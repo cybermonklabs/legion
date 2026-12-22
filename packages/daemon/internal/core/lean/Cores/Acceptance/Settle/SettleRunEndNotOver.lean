@@ -176,17 +176,10 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
 retro, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
-<<<<<<< HEAD
-  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h.at_newSettle s0 300 (by decide)
-||||||| 78952305fa53
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
-  have hK := hA.kept
-=======
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
+  obtain ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, hS⟩ := h.at_newSettle s0 300 (by decide)
   rw [show R = releaseVerifying { s := s0, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
->>>>>>> origin/main
   have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0
   have hB0 : B = endOverRuns { s := s0, effects := [], «at» := 300 } none :=

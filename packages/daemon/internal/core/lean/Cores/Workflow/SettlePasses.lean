@@ -4,35 +4,27 @@ import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.LackingRules
 
 /-!
-# The seven passes of a `Settle`, in the order doc.go gives them
+# The eight passes of a `Settle`, in the order doc.go gives them
 
-doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each open run that is over ends; then,
-where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
-retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
-each carried join is made again; then the tasks whose own head's read lacks an input return (`returnLacking`, whose
-rule `LackingRules.returnLacking_spec` states); then the attesters holding the agent a held start of a returned input
-waits for are rejoined, since their runs are stale; then each open run that is over ends again. `settle_passes`
-states that a `Settle` is these seven passes in this order, each one from the stepping the one before it left:
-`AttestationsRepeated` (the settle of the attestations: its pass, `AttestationsSettled`, what `settle_moves` states,
-keeping the time, the open runs and the settings, repeated until a pass changes nothing), `RunsEnded`, `HeldReleased`,
-`JoinedAgain`, the return pass (the copy's `returnLacking`, applied as a function), `AgentsReleased` and `RunsEnded`;
-the six relations name six steppings. A release enters the task's place as a move enters it (`Entry` of Proofs.lean),
+doc.go "A Settle at time t" (lines 671-695): the release of verifying waits; then the attestations settle; then each
+open run that is over ends; then, where the issue is in the workflow and its tree neither lingers nor waits, each task
+held for its children at its retro (or at its merge on the line of the retro beside the merge) is released; then, where
+the tree does not linger, each carried join is made again; then the tasks whose own head's read lacks an input return
+(`returnLacking`, whose rule `LackingRules.returnLacking_spec` states); then the attesters holding the agent a held
+start of a returned input waits for are rejoined unless a task verifies; then each open run that is over ends again.
+`settle_passes` states these eight passes in order: `VerifyingReleased`, `AttestationsRepeated`, `RunsEnded`,
+`HeldReleased`, `JoinedAgain`, the return pass, `AgentsReleased` and `RunsEnded`; the seven relations name seven
+steppings. A release enters the task's place as a move enters it (`Entry` of Proofs.lean),
 and a hold that still holds the task is told as a move tells it.
 
-<<<<<<< HEAD
-The settle repeats its pass, so the first pass is `AttestationsRepeated`, the chain of `AttestationsSettled` passes.
-
-`AgentsReleased` states the release of the attesters whole: every test it makes reads the stepping the pass begins
-with; each task it releases is rejoined (`LackingRules.RejoinedBy`) and every other task stays; and its output is the
-chain of those rejoins in the order the pass makes them, each exact (`SettleAttest.rejoinedFrom`).
-`agentsReleased_release` proves the copy's `releaseBlockingAttesters` meets it, and `AgentsReleased.unique` that it
-fixes the pass's output.
-||||||| 78952305fa53
-The settle repeats its pass, so the first pass is `AttestationsRepeated`, the chain of `AttestationsSettled` passes.
-=======
 The settle repeats its pass, so the attestations settle is `AttestationsRepeated`, the chain of `AttestationsSettled`
 passes, from the stepping the release of the waits for a verifying leaves (`VerifyingReleased`).
->>>>>>> origin/main
+
+`AgentsReleased` states the release of the attesters whole: every test it makes reads the stepping the pass begins
+with; each task it releases is rejoined unless a task verifies, and every other task stays; and its output is the
+chain of those steps in the order the pass makes them, each exact (`SettleAttest.rejoinedFrom`).
+`agentsReleased_release` proves the copy's `releaseBlockingAttesters` meets it, and `AgentsReleased.unique` that it
+fixes the pass's output.
 -/
 
 namespace Workflow
@@ -606,11 +598,11 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
 
 /-! ## The release of the attesters holding an agent a returned input waits for
 
-Go's `releaseBlockingAttesters` (`settle.go`), the sixth pass, read from the stepping `D` it begins with. Each test
+Go's `releaseBlockingAttesters` (`settle.go`), the seventh pass, read from the stepping `D` it begins with. Each test
 below reads `D`: the pass rejoins a task only where, in `D`, a held start passes the release's test
 (`WaiterReleases`) and the task is an attester of that start's task holding that start's agent (`BlockingAttester`).
-The copy reads the stepping its loops leave; `agentsReleased_release` shows the two readings agree, because a rejoin
-writes no field those tests read but the rejoined task, which then waits for its join and so passes neither test. -/
+The copy reads the stepping its loops leave. A rejoined task waits for its join and passes neither test; while a task
+verifies a running idle attester is unchanged, so repeated attempts change nothing. -/
 
 /-- The task the held start `w` is for in `s`: the task of the start's task id, as the release finds it
 (`taskIndex`). -/
@@ -659,16 +651,14 @@ def FirstReleaseAt (s : State) (k j : Nat) : Prop := ReleasesAt s k j ∧ ∀ i 
 /-- Some held start of `s` releases the task at index `j`. -/
 def ReleasedAttester (s : State) (j : Nat) : Prop := ∃ k < s.agentWaiters.length, ReleasesAt s k j
 
-/-- The rejoin of the task at index `j` of `X`, giving `Y` (`rejoinAttester`, doc.go lines 654-656, stated as
-`SettleAttest.rejoinedFrom`). Where the task's first attesting place is a step of its line: each task owed for it is
-mooted as entry superseded, in `owed`'s order, numbered after `X`'s last effect, and withdrawn; the task stands at that
-place, running, waiting for its join, its Pass and JoinAttempt raised (`SettleAttest.Rejoined`); each row of that
-step's role there keeps of its report the completion's time and verdict alone (`rejoinedRow`), and at a reviewer's
-step no linked pull request keeps a decision; its join is asked at that place, from where it stood, numbered after the
-moots; nothing else changes. Where that place is no step of its line, `Y` is `X`. -/
+/-- The rejoin of the task at index `j` of `X`, giving `Y` (`rejoinAttester`, doc.go lines 654-656). Where the first
+attesting place is a step of its line and no task verifies, `rejoinedFrom` states its full rejoin, including moots,
+rows, linked decisions and its join. While a task verifies it gives `waitVerifying` instead. The test is the copy's
+`aTaskVerifies` itself, the same as Go's `attest.go:199-201` (main #11141). Where the place is no step, `Y` is `X`. -/
 def AttesterRejoined (j : Nat) (X Y : Stepping) : Prop :=
   ((stepAt (X.s.tasks.getD j default) (firstAttesting (X.s.tasks.getD j default))).2 = true →
-    Y = SettleAttest.rejoinedFrom X j) ∧
+    (aTaskVerifies X.s.tasks = true → Y = waitVerifying X j) ∧
+    (aTaskVerifies X.s.tasks = false → Y = SettleAttest.rejoinedFrom X j)) ∧
   ((stepAt (X.s.tasks.getD j default) (firstAttesting (X.s.tasks.getD j default))).2 = false → Y = X)
 
 /-- The release's read of the task at index `j` while it reads the `k`-th held start of `s`: the task is rejoined
@@ -693,23 +683,20 @@ last effect id. -/
 def releaseFrame (s : State) : State :=
   { s with tasks := [], owed := [], rows := [], linked := [], lastEffect := 0 }
 
-/-- Go's `releaseBlockingAttesters` (`settle.go`), from the stepping `D` to `E`. On a plan that does not
-attest, or a tree that lingers, nothing. Else the event's time is kept, and every field of the state but its tasks,
-owed tasks, rows, linked pull requests and last effect id (`releaseFrame`: the open runs, the generation, the settings,
-the held starts and the running agents among them); there are as many tasks; each task some held start of `D` releases
-(`ReleasedAttester`: the start passes `WaiterReleases` and the task is a `BlockingAttester` of the start's task under
-the start's agent, both read in `D`) is rejoined (`LackingRules.RejoinedBy`: where its first attesting place is a step
-of its line, back there, running, waiting for its join, its Pass and JoinAttempt raised), and every other task is as
-it was; and `E` is the chain of those rejoins in the order the pass makes them (`ReleaseChain`: the held starts in
-order, the tasks in index order, each task at the first start that releases it), each rejoin whole
-(`AttesterRejoined`: its owed tasks mooted and withdrawn, its step's round cleared, its join asked). -/
+/-- Go's `releaseBlockingAttesters` (`settle.go`), from the stepping `D` to `E`. On a plan that does not attest, or a
+tree that lingers, nothing. Else it keeps the time, `releaseFrame` and task count. A released attester is rejoined
+(`LackingRules.RejoinedBy`) where no task verifies, and stays unchanged where one does: a blocking attester runs waiting
+for nothing, so `waitVerifying` leaves it. The test is the copy's `aTaskVerifies` itself, the same as Go's
+`attest.go:199-201` (main #11141). Other tasks stay. `ReleaseChain` states the steps in order, each whole. -/
 def AgentsReleased (D E : Stepping) : Prop :=
   ((D.s.attests = false ∨ D.s.lingers = true) → E = D) ∧
   (D.s.attests = true → D.s.lingers = false →
     E.«at» = D.«at» ∧ releaseFrame E.s = releaseFrame D.s ∧ E.s.tasks.length = D.s.tasks.length ∧
     (∀ j < D.s.tasks.length,
       (ReleasedAttester D.s j →
-        LackingRules.RejoinedBy (D.s.tasks.getD j default) (E.s.tasks.getD j default)) ∧
+        (aTaskVerifies D.s.tasks = true → E.s.tasks.getD j default = D.s.tasks.getD j default) ∧
+        (aTaskVerifies D.s.tasks = false →
+          LackingRules.RejoinedBy (D.s.tasks.getD j default) (E.s.tasks.getD j default))) ∧
       (¬ ReleasedAttester D.s j → E.s.tasks.getD j default = D.s.tasks.getD j default)) ∧
     ReleaseChain D E)
 
@@ -756,7 +743,9 @@ theorem attesterStep_unique (s : State) (k : Nat) :
   intro j X Y1 Y2 h1 h2
   rcases Classical.em (FirstReleaseAt s k j) with hF | hF
   · by_cases hok : (stepAt (X.s.tasks.getD j default) (firstAttesting (X.s.tasks.getD j default))).2 = true
-    · exact ((h1.1 hF).1 hok).trans ((h2.1 hF).1 hok).symm
+    · cases hv : aTaskVerifies X.s.tasks
+      · exact (((h1.1 hF).1 hok).2 hv).trans (((h2.1 hF).1 hok).2 hv).symm
+      · exact (((h1.1 hF).1 hok).1 hv).trans (((h2.1 hF).1 hok).1 hv).symm
     · have hok' := Bool.eq_false_iff.mpr hok
       exact ((h1.1 hF).2 hok').trans ((h2.1 hF).2 hok').symm
   · exact (h1.2 hF).trans (h2.2 hF).symm
@@ -1131,11 +1120,12 @@ theorem view_set_keeps {l : List Task} {i : Nat} {x : Task}
 /-- A rejoin of a running task that implements nothing keeps the time, every field `releaseFrame` keeps and the tasks'
 views. -/
 theorem rejoin_kept (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j default) = false)
-    (hs : (c.s.tasks.getD j default).state = TaskRunning) :
+    (hs : (c.s.tasks.getD j default).state = TaskRunning) (hv : aTaskVerifies c.s.tasks = false) :
     (rejoinAttester c j).«at» = c.«at» ∧ releaseFrame (rejoinAttester c j).s = releaseFrame c.s ∧
       (rejoinAttester c j).s.tasks.map SettleAttest.view = c.s.tasks.map SettleAttest.view := by
   by_cases hok : (stepAt (c.s.tasks.getD j default) (firstAttesting (c.s.tasks.getD j default))).2 = true
   · rw [SettleAttest.rejoin_full c j hi hok]
+    simp only [SettleAttest.rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte]
     refine ⟨rfl, rfl, ?_⟩
     show (c.s.tasks.set j (SettleAttest.Rejoined (c.s.tasks.getD j default))).map SettleAttest.view =
       c.s.tasks.map SettleAttest.view
@@ -1145,7 +1135,8 @@ theorem rejoin_kept (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j 
 
 theorem attesterRejoined_rejoin (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j default) = false) :
     AttesterRejoined j c (rejoinAttester c j) :=
-  ⟨fun hok => SettleAttest.rejoin_full c j hi hok, fun hok => SettleAttest.rejoin_noop c j hok⟩
+  ⟨fun hok => ⟨fun hv => SettleAttest.rejoin_verifying c j hi hok hv,
+    fun _ => SettleAttest.rejoin_full c j hi hok⟩, fun hok => SettleAttest.rejoin_noop c j hok⟩
 
 /-! ### The loops' invariant -/
 
@@ -1255,6 +1246,20 @@ theorem releaseInv_length {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) 
     c.s.tasks.length = D.s.tasks.length :=
   SettleFrame.length_of_ids (SettleAttest.ids_of_view h.2.2.1)
 
+/-- A rejoin of a running attester cannot introduce a verifying task. -/
+theorem ReleaseInv.noVerifying {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c)
+    (hv : aTaskVerifies D.s.tasks = false) : aTaskVerifies c.s.tasks = false := by
+  refine Rows.aTaskVerifies_of_each (releaseInv_length h) hv fun i hi => ?_
+  by_cases hb : ReleasedBefore D.s k j i
+  · have hr := (h.2.2.2 i hi).1 hb
+    cases hok : (stepAt (D.s.tasks.getD i default) (firstAttesting (D.s.tasks.getD i default))).2
+    · exact Or.inl (hr.2 hok)
+    · right
+      rw [hr.1 hok]
+      show TaskRunning ≠ TaskVerifying
+      decide
+  · exact Or.inl ((h.2.2.2 i hi).2 hb)
+
 theorem ReleaseInv.congr {D b : Stepping} {k j k' j' : Nat} (h : ReleaseInv D k j b)
     (hiff : ∀ i < D.s.tasks.length, ReleasedBefore D.s k' j' i ↔ ReleasedBefore D.s k j i) :
     ReleaseInv D k' j' b := by
@@ -1286,11 +1291,12 @@ theorem ReleaseInv.set {D c c' : Stepping} {k j : Nat} (h : ReleaseInv D k j c) 
 theorem ReleaseInv.rejoin {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) (hF : FirstReleaseAt D.s k j)
     (hTc : c.s.tasks.getD j default = D.s.tasks.getD j default)
     (hs : (D.s.tasks.getD j default).state = TaskRunning) (hi : implements (D.s.tasks.getD j default) = false)
-    (hjc : j < c.s.tasks.length) : ReleaseInv D k (j + 1) (rejoinAttester c j) := by
+    (hjc : j < c.s.tasks.length) (hV : aTaskVerifies D.s.tasks = false) :
+    ReleaseInv D k (j + 1) (rejoinAttester c j) := by
   have hi' : implements (c.s.tasks.getD j default) = false := by rw [hTc]; exact hi
   have hs' : (c.s.tasks.getD j default).state = TaskRunning := by rw [hTc]; exact hs
-  obtain ⟨-, hne, hrj, -⟩ := LackingRules.rejoinAttester_spec c j hjc hi'
-  obtain ⟨hat, hfr, hv⟩ := rejoin_kept c j hi' hs'
+  obtain ⟨-, hne, hrj, -⟩ := LackingRules.rejoinAttester_spec c j hjc hi' (h.noVerifying hV)
+  obtain ⟨hat, hfr, hv⟩ := rejoin_kept c j hi' hs' (h.noVerifying hV)
   rw [hTc] at hrj
   exact h.set hF hat hfr hv hne hrj
 
@@ -1348,6 +1354,7 @@ theorem ReleaseInv.waiterTask_eq {D b : Stepping} {k : Nat} (h : ReleaseInv D k 
 /-- One pass of `rejoinBlockingAttesters`' loop, at the task of index `j`, for a held start the release's test passes
 in `D`. -/
 theorem attester_step {D b c : Stepping} {k j : Nat}
+    (hV : aTaskVerifies D.s.tasks = false)
     (hW : WaiterReleases D.s (D.s.agentWaiters.getD k default)) (hj : j < D.s.tasks.length)
     (hc : PassChain (AttesterStep D.s k) b j c ∧ ReleaseInv D k j c) :
     ∃ c', attesterBody (waiterTask D.s (D.s.agentWaiters.getD k default)).id
@@ -1368,7 +1375,7 @@ theorem attester_step {D b c : Stepping} {k j : Nat}
     have hi' : implements (c.s.tasks.getD j default) = false := by rw [hTc]; exact hi
     refine ⟨rejoinAttester c j, attesterBody_go hBc,
       hch.extend ⟨fun _ => attesterRejoined_rejoin c j hi', fun hn => absurd hF hn⟩, ?_⟩
-    exact hinv.rejoin hF hTc hs hi (by rw [releaseInv_length hinv]; exact hj)
+    exact hinv.rejoin hF hTc hs hi (by rw [releaseInv_length hinv]; exact hj) hV
   · refine ⟨c, ?_, hch.extend ⟨fun h => absurd h hF, fun _ => rfl⟩, hinv.stay hF⟩
     rcases Classical.em (BlockingAttester c.s (waiterTask D.s (D.s.agentWaiters.getD k default)).id
         (waiterIdentity D.s (D.s.agentWaiters.getD k default)) (c.s.tasks.getD j default)) with hBc | hBc
@@ -1394,6 +1401,7 @@ theorem attester_step {D b c : Stepping} {k j : Nat}
 
 /-- `rejoinBlockingAttesters` for a held start the release's test passes in `D`: the start's pass of the chain. -/
 theorem attesters_released {D b : Stepping} {k : Nat}
+    (hV : aTaskVerifies D.s.tasks = false)
     (hW : WaiterReleases D.s (D.s.agentWaiters.getD k default)) (hb : ReleaseInv D k 0 b) :
     WaiterPass D.s k b (rejoinBlockingAttesters b (waiterTask D.s (D.s.agentWaiters.getD k default)).id
         (waiterIdentity D.s (D.s.agentWaiters.getD k default))) ∧
@@ -1405,11 +1413,11 @@ theorem attesters_released {D b : Stepping} {k : Nat}
     (attesterBody (waiterTask D.s (D.s.agentWaiters.getD k default)).id
       (waiterIdentity D.s (D.s.agentWaiters.getD k default)))
     (fun j c => PassChain (AttesterStep D.s k) b j c ∧ ReleaseInv D k j c) ⟨PassChain.refl b, hb⟩
-    (fun _ _ hj hc => attester_step hW hj hc)
+    (fun _ _ hj hc => attester_step hV hW hj hc)
 
 /-- One pass of `releaseBlockingAttesters`' loop, at the `k`-th held start of `D`. -/
 theorem waiter_step {D b : Stepping} {k : Nat}
-    (hb : PassChain (WaiterPass D.s) D k b ∧ ReleaseInv D k 0 b) :
+    (hV : aTaskVerifies D.s.tasks = false) (hb : PassChain (WaiterPass D.s) D k b ∧ ReleaseInv D k 0 b) :
     ∃ b', releaseBody (D.s.agentWaiters.getD k default) b = ForInStep.yield b' ∧
       (PassChain (WaiterPass D.s) D (k + 1) b' ∧ ReleaseInv D (k + 1) 0 b') := by
   obtain ⟨hch, hinv⟩ := hb
@@ -1418,7 +1426,7 @@ theorem waiter_step {D b : Stepping} {k : Nat}
   rcases Classical.em (WaiterReleases D.s (D.s.agentWaiters.getD k default)) with hW | hW
   · have ht := hinv.waiterTask_eq (Or.inl hW)
     obtain ⟨hiff, hid⟩ := waiterReleases_congr hg ho hids hkn hra (D.s.agentWaiters.getD k default) ht
-    obtain ⟨hpass, hinv'⟩ := attesters_released hW hinv
+    obtain ⟨hpass, hinv'⟩ := attesters_released hV hW hinv
     refine ⟨rejoinBlockingAttesters b (waiterTask D.s (D.s.agentWaiters.getD k default)).id
       (waiterIdentity D.s (D.s.agentWaiters.getD k default)), ?_, hch.extend hpass,
       hinv'.congr fun i hi => (before_next D.s k D.s.tasks.length i hi).symm⟩
@@ -1429,12 +1437,58 @@ theorem waiter_step {D b : Stepping} {k : Nat}
       hch.extend ⟨fun _ => b, rfl, rfl, fun j _ => ⟨fun hF => absurd hF.1.1 hW, fun _ => rfl⟩⟩,
       hinv.congr fun i _ => before_skip hW i⟩
 
-theorem release_waiters_loop (D : Stepping) :
+theorem release_waiters_loop (D : Stepping) (hV : aTaskVerifies D.s.tasks = false) :
     ReleaseChain D (Id.run (forIn D.s.agentWaiters D releaseBody)) ∧
       ReleaseInv D D.s.agentWaiters.length 0 (Id.run (forIn D.s.agentWaiters D releaseBody)) :=
   SettleFrame.forIn_pos D.s.agentWaiters D releaseBody
     (fun k b => PassChain (WaiterPass D.s) D k b ∧ ReleaseInv D k 0 b) ⟨PassChain.refl D, releaseInv_zero D⟩
-    (fun _ _ _ hb => waiter_step hb)
+    (fun _ _ _ hb => waiter_step hV hb)
+
+/-- A blocking attester is running idle, so a verifying task makes its attempted rejoin a no-op. -/
+theorem blocking_rejoin_verifying {c : Stepping} {j : Nat} {input : String} {identity : AgentIdentity}
+    (hv : aTaskVerifies c.s.tasks = true)
+    (hb : BlockingAttester c.s input identity (c.s.tasks.getD j default)) : rejoinAttester c j = c := by
+  obtain ⟨-, -, hs, hw, -⟩ := hb
+  rcases SettleAttest.rejoin_of_verifying c j hv with h | h
+  · exact h
+  · rw [h]
+    apply waitVerifying_of_not_holdable
+    left
+    simp [holdable, hs, hw, WaitAttestation]
+
+/-- All attempted blocking rejoins leave a stepping that has a verifier unchanged. -/
+theorem rejoinBlocking_verifying (D : Stepping) (input : String) (identity : AgentIdentity)
+    (hv : aTaskVerifies D.s.tasks = true) : rejoinBlockingAttesters D input identity = D := by
+  rw [rejoinBlockingAttesters_eq]
+  exact forIn_range_pos D.s.tasks.length D (attesterBody input identity) (fun _ b => b = D) rfl
+    (fun j b _ hb => by
+      subst b
+      by_cases hc : BlockingAttester D.s input identity (D.s.tasks.getD j default)
+      · exact ⟨D, by rw [attesterBody_go hc, blocking_rejoin_verifying hv hc], rfl⟩
+      · exact ⟨D, attesterBody_skip hc, rfl⟩)
+
+/-- The release leaves every field unchanged while a task verifies. -/
+theorem releaseBlocking_verifying (D : Stepping) (hv : aTaskVerifies D.s.tasks = true) :
+    releaseBlockingAttesters D = D := by
+  rw [releaseBlockingAttesters_eq]
+  split
+  · rfl
+  · exact SettleFrame.forIn_pos D.s.agentWaiters D releaseBody (fun _ b => b = D) rfl
+      (fun k _ b hb => by
+        subst b
+        by_cases hc : WaiterReleases D.s (D.s.agentWaiters.getD k default)
+        · exact ⟨D, by rw [releaseBody_go hc, rejoinBlocking_verifying D _ _ hv], rfl⟩
+        · exact ⟨D, releaseBody_skip hc, rfl⟩)
+
+/-- The release's chain is constant while a task verifies, including repeated attempts at one attester. -/
+theorem releaseChain_verifying (D : Stepping) (hv : aTaskVerifies D.s.tasks = true) : ReleaseChain D D := by
+  refine ⟨fun _ => D, rfl, rfl, fun k _ => ⟨fun _ => D, rfl, rfl, fun j _ => ⟨?_, fun _ => rfl⟩⟩⟩
+  intro hf
+  have hb := hf.1.2
+  obtain ⟨-, -, -, -, -, hi, -⟩ := hb
+  have h := attesterRejoined_rejoin D j hi
+  rw [blocking_rejoin_verifying hv hb] at h
+  exact h
 
 /-- **The copy's release meets the rule**: `releaseBlockingAttesters` is the release `AgentsReleased` states, from any
 stepping, with no assumption. -/
@@ -1443,13 +1497,24 @@ theorem agentsReleased_release (D : Stepping) : AgentsReleased D (releaseBlockin
   · have hc : (!D.s.attests || D.s.lingers) = true := by
       rcases h with h | h <;> simp [h]
     rw [releaseBlockingAttesters_eq, if_pos hc]
-  · have hc : ¬ (!D.s.attests || D.s.lingers) = true := by simp [ha, hl]
-    rw [releaseBlockingAttesters_eq, if_neg hc]
-    obtain ⟨hch, hat, hfr, hv, ht⟩ := release_waiters_loop D
-    refine ⟨hat, hfr, SettleFrame.length_of_ids (SettleAttest.ids_of_view hv), fun j hj => ⟨fun hr => ?_, fun hr => ?_⟩,
-      hch⟩
-    · exact (ht j hj).1 ((before_end D.s j).mpr hr)
-    · exact (ht j hj).2 fun hb => hr ((before_end D.s j).mp hb)
+  · cases hV : aTaskVerifies D.s.tasks
+    · have hc : ¬ (!D.s.attests || D.s.lingers) = true := by simp [ha, hl]
+      rw [releaseBlockingAttesters_eq, if_neg hc]
+      obtain ⟨hch, hat, hfr, hv, ht⟩ := release_waiters_loop D hV
+      refine ⟨hat, hfr, SettleFrame.length_of_ids (SettleAttest.ids_of_view hv), fun j hj => ⟨fun hr => ⟨?_, ?_⟩,
+        fun hr => ?_⟩, hch⟩
+      · intro he
+        rw [hV] at he
+        contradiction
+      · intro _
+        exact (ht j hj).1 ((before_end D.s j).mpr hr)
+      · exact (ht j hj).2 fun hb => hr ((before_end D.s j).mp hb)
+    · rw [releaseBlocking_verifying D hV]
+      refine ⟨rfl, rfl, rfl, fun _ _ => ⟨fun _ => ⟨fun _ => rfl, ?_⟩, fun _ => rfl⟩,
+        releaseChain_verifying D hV⟩
+      intro he
+      rw [hV] at he
+      contradiction
 
 /-! ### Fixtures -/
 
@@ -1494,40 +1559,14 @@ effects are the last one's.
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-<<<<<<< HEAD
-    ∃ A B C D E F : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
-        settle s t = (F.s, F.effects) := by
-  have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
-  have hNB : ((endOverRuns (settleAttestations { s, effects := [], «at» := t }) none).s.tasks.map (·.id)).Nodup := by
-    rw [hR]
-    show ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
-    rw [(SettleFrame.settled_settle _ hN).2.2.1]
-||||||| 78952305fa53
-    ∃ A B C D : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
-  have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
-  have hNB : ((endOverRuns (settleAttestations { s, effects := [], «at» := t }) none).s.tasks.map (·.id)).Nodup := by
-    rw [hR]
-    show ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
-    rw [(SettleFrame.settled_settle _ hN).2.2.1]
-=======
-    ∃ R A B C D : Stepping,
+    ∃ R A B C D E F : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+        settle s t = (F.s, F.effects) := by
   have hNR : ((releaseVerifying { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
     rw [releaseVerifying_ids]
->>>>>>> origin/main
     exact hN
-<<<<<<< HEAD
-  exact ⟨_, _, _, _, _, _, copy_repeated _ hN, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _,
-    agentsReleased_release _, runsEnded_endOverRuns _ none, rfl⟩
-||||||| 78952305fa53
-  exact ⟨_, _, _, _, copy_repeated _ hN, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _, rfl⟩
-=======
   have hR := runsEnded_endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t })) none
   have hNB : ((endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t }))
       none).s.tasks.map (·.id)).Nodup := by
@@ -1535,58 +1574,29 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     show ((settleAttestations (releaseVerifying { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
     rw [(SettleFrame.settled_settle _ hNR).2.2.1]
     exact hNR
-  exact ⟨_, _, _, _, _, rfl, copy_repeated _ hNR, hR, heldReleased_releaseHeldRetro _ hNB,
-    joinedAgain_joinCarried _, rfl⟩
->>>>>>> origin/main
+  exact ⟨_, _, _, _, _, _, _, rfl, copy_repeated _ hNR, hR, heldReleased_releaseHeldRetro _ hNB,
+    joinedAgain_joinCarried _, agentsReleased_release _, runsEnded_endOverRuns _ none, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-<<<<<<< HEAD
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the seven passes in their order from the
-event's time (the attestation settle, the run end, the release of the held retros, the carried joins, the return pass,
-the release of the attesters holding an agent a returned input waits for, the run end), each run end ending only the
-runs that are over. -/
-||||||| 78952305fa53
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
-event's time, the run end ending only the runs that are over. -/
-=======
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
-event's time, the run end ending only the runs that are over. -/
->>>>>>> origin/main
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the eight passes in their order from the
+event's time: the release of verifying waits, the attestation settle, the run end, the release of held retros, the
+carried joins, the return pass, the release of blocking attesters and the run end. Each run end ends only runs that
+are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
-<<<<<<< HEAD
-    ∃ A B C D E F : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧ f s e = (F.s, F.effects)
-||||||| 78952305fa53
-    ∃ A B C D : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
-=======
-    ∃ R A B C D : Stepping,
+    ∃ R A B C D E F : Stepping,
       VerifyingReleased { s, effects := [], «at» := e.«at» } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
->>>>>>> origin/main
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧ f s e = (F.s, F.effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-<<<<<<< HEAD
-    ∃ A B C D E F : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
-        f s (NewSettle t) = (F.s, F.effects) :=
-||||||| 78952305fa53
-    ∃ A B C D : Stepping,
-      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
-=======
-    ∃ R A B C D : Stepping,
+    ∃ R A B C D E F : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
->>>>>>> origin/main
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+        f s (NewSettle t) = (F.s, F.effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
@@ -1599,16 +1609,8 @@ theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : s
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
-<<<<<<< HEAD
-  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := settle_passes s e.«at» hN
-  exact ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, (step_settle_kind he).trans hS⟩
-||||||| 78952305fa53
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
-  exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
-=======
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
-  exact ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
->>>>>>> origin/main
+  obtain ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, hS⟩ := settle_passes s e.«at» hN
+  exact ⟨R, A, B, C, D, E, F, hR0, hA, hB, hC, hD, hE, hF, (step_settle_kind he).trans hS⟩
 
 /-- The return pass changes nothing where the plan does not attest. -/
 theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : returnLacking st = st := by
