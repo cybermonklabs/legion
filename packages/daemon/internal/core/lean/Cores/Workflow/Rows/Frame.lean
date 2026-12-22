@@ -335,9 +335,9 @@ theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   unfold holdRetro
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · exact ⟨{ t with state := TaskHeldForChildren, retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) },
+  · exact ⟨{ t with state := TaskHeldForChildren, wait := "", retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) },
       rfl, by tasks_kept⟩
-  · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
+  · exact ⟨{ t with state := TaskHeldForChildren, wait := "" }, rfl, by tasks_kept⟩
 
 theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) :
