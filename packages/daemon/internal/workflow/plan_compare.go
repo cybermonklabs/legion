@@ -26,11 +26,6 @@ import (
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
 // occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
 // removal never took effect. givenRows writes the resulting IDs.
-//
-// Attestation coverage is judged at the types each step will run at. Steps the version
-// carries forward keep their stored types, even if the deployment changed a role's type.
-// A replay or a later version that leaves a previously unattested task unchanged warns
-// rather than refusing it.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -53,13 +48,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
-		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
-			return intake.PlanRefused(given.unattested), nil
-		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
-		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -101,15 +92,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	stored := given.stored.StepTypes()
-	kept := make(plan.StepTypes, len(stored))
-	for task, types := range stored {
-		if !given.writesAnew(task) {
-			kept[task] = types
-		}
-	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
-	given.warned = warned
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
@@ -119,8 +101,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		running = append(running, moved...)
 	}
-	if running = append(running, unattested...); len(running) > 0 {
-		given.unattested = unattested
+	if len(running) > 0 {
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
@@ -197,8 +178,7 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	if task.State != record.TaskRunning {
 		return false
 	}
-	merging, _ := stored.MergingTask()
-	w := walkOfTask(fact.Issue, stored, task, merging)
+	w := walkOfTask(fact.Issue, stored, task, slices.Contains(stored.MergingTasks(), task.Task))
 	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
 	if !lost {
 		return false

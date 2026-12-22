@@ -25,7 +25,7 @@ func TestAnOpenRetroDoesNotKeepAnotherTaskRunAlive(t *testing.T) {
 	b := claim.Token("legion-legion-legion-208-implementer-2")
 	started := epoch.Add(-30 * time.Minute)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: roles}, contractTask{id: "b", roles: roles}); err != nil {
+		if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: roles, merges: true}, contractTask{id: "b", roles: roles, merges: true}); err != nil {
 			return err
 		}
 		if err := standTask(ctx, tx, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {

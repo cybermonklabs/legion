@@ -139,7 +139,7 @@ func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
 	if stored == nil || stored.PartsOnly || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
 		return nil, false
 	}
-	if _, merges := stored.MergingTask(); merges {
+	if len(stored.MergingTasks()) != 0 {
 		return nil, false
 	}
 	return stored.Sinks(), true

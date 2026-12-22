@@ -233,7 +233,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	for _, task := range stored.Tasks {
 		if stored.TaskMerges(task.Task) && (len(stored.Tasks) == 1 || task.Place.Started()) {
-			if err := add(scopeOfTask(stood, stored, task, task.Task)); err != nil {
+			if err := add(scopeOfTask(stood, stored, task, true)); err != nil {
 				return nil, err
 			}
 		}
@@ -555,7 +555,7 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue, 
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read retro scope of task %q of %s run %d: the plan holds no such task", task, stood.Key, stood.Generation)
 	}
-	return scopeOfTask(stood, stored, row, task), nil
+	return scopeOfTask(stood, stored, row, true), nil
 }
 
 func retroKeyOf(s TaskScope) record.TaskRetroKey {

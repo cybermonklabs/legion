@@ -146,7 +146,6 @@ const (
 	joinKey
 	needsItself
 	waitCycle
-	unattested
 	waitsAttester
 	waitsCycle
 	roleFile
@@ -184,7 +183,6 @@ var causeWords = [causes]string{
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	waitCycle:              "sets of workflow events that wait for each other",
-	unattested:             "tasks with a step of the type implementation that no step attests",
 	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
 	waitsCycle:             "cycles of plan waits",
 	roleFile:               "role files of the issue's repository that define no role",
@@ -396,17 +394,6 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 			}
 			return resolved
 		}, false, &found)
-	}
-	return found.refusals()
-}
-
-func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
-
-// UnattestedKept judges the types stored by the held plan for the steps it keeps.
-func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
-	var found reasons
-	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
-		task.add(p, &found)
 	}
 	return found.refusals()
 }

@@ -156,22 +156,18 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	if stored == nil {
 		return []Walk{todaysWalk()}
 	}
-	merging, _ := stored.MergingTask()
+	merging := stored.MergingTasks()
 	walks := make([]Walk, len(stored.Tasks))
 	for at, task := range stored.Tasks {
-		walks[at] = walkOfTask(key, stored, task, merging)
+		walks[at] = walkOfTask(key, stored, task, slices.Contains(merging, task.Task))
 	}
 	return walks
 }
 
-// walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
-// that merges is merging (record.StoredPlan.MergingTask), "" for none, on the line its run's record
-// says the run walks (record.StoredPlan.RetroBesideMerge, walkLine). Each step runs as the phase
-// of its role (plan.RunsAs), so two steps of roles the issue's plan defines both run as step, at two
-// places of the line.
-func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
+// walkOfTask builds the task's line using its merge decision and the run's retro mode.
+func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merges bool) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
 		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
 		Roles: stored.Roles}

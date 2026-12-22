@@ -568,7 +568,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Accepting:
 		return record.ReadOwnerClaim(ctx, e.store, tx, issue)
 	case phase.Merging:
-		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
+		merged, err := e.uncountedTaskMerge(ctx, tx, issue, s.taskID)
 		if err != nil || merged != nil {
 			return "", err
 		}
@@ -765,7 +765,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 // merge into another issue's branch, where the issue stays in merging and this release's move wrote
 // the record already, writes nothing.
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
-	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
+	pr, err := e.uncountedTaskMerge(ctx, tx, issue, task)
 	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
 		return err
 	}
@@ -773,11 +773,18 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
-	row, err := e.store.PullRequestRowOfTask(ctx, tx, task)
-	if err != nil {
-		return err
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", pr)
+}
+
+func (e *Engine) uncountedTaskMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID) (*record.PullRequest, error) {
+	if task == (record.TaskID{}) {
+		return phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
 	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", row)
+	pr, err := e.store.PullRequestRowOfTask(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	return mergeFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, pr)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.

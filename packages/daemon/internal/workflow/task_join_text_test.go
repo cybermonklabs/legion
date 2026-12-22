@@ -67,7 +67,7 @@ func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.
 		t.Fatalf("the plan holds no task %s", id)
 	}
 	merging, _ := stored.MergingTask()
-	w := walkOfTask(joinTextKey, stored, row, merging)
+	w := walkOfTask(joinTextKey, stored, row, row.Task == merging)
 	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
 	told, err := planToldOf(issue, stored, id)

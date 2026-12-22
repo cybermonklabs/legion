@@ -402,6 +402,9 @@ func (e *Engine) takeInManagingTree(ctx context.Context, tx pgx.Tx, issue record
 		if err != nil {
 			return "", err
 		}
+		if census.managers == nil {
+			census.managers = make(map[string]record.Manager, 1)
+		}
 		census.managers[issue.Key] = managers[issue.Key]
 	}
 	if census.managers[issue.Key].Tree == "" {

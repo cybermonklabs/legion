@@ -397,7 +397,7 @@ def signOffWaitingWords (issue : String) (t : Task) («open» : List OpenChild) 
   if «open».isEmpty then
     s!"{issue} waits in awaiting_children, holding the start of {startNamed t t.«at»}, and no Dispatch child of it is open now: at the next admission pass it {goesBackWords t}. It stands in no phase that sign_off acts on, so this sign_off changed nothing"
   else
-    s!"{issue} waits in awaiting_children on these open Dispatch children of it: {openChildNames «open»}. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, {issue} {goesBackWords t}. Act on the children: release one that should run, or move one out from under {issue} to an issue outside its tree or to no parent. " ++
+    s!"{issue} waits in awaiting_children on these open Dispatch children of it: {openChildNames «open»}. It stands in no phase that sign_off acts on, so this sign_off changed nothing; once no child under it is open, {issue} {goesBackWords t}. Release a child that should run, or ask a person or the project controller to move it out from under {issue}. " ++
       otherProjectChild ++ " " ++ endChildWords
 
 /-- The engine's `intake.TaskRequired` (`intake/facts.go:3456-3459`). -/
