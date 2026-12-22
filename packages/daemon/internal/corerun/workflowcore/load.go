@@ -331,7 +331,8 @@ func reportTask(s workflow.State, r workflow.Report) string {
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, whether a need
-// carried from an ended change did not merge there (EndedUnmerged), what its step waits for, whether
+// carried from an ended change did not merge there (EndedUnmerged), whether its work was observed on
+// main (WasOnMain, record.PlanTask.WasOnMain), what its step waits for, whether
 // a running task's join wait has no task_branch row of the issue's generation and the task's attempt
 // to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull
 // request, as pulls ranks it (record.PlanPullRequests.Ranked, the rule of
@@ -360,7 +361,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, p
 	t.AttestationTargets = l.task.Attests
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
-	t.EndedUnmerged = l.task.EndedUnmerged
+	t.EndedUnmerged, t.WasOnMain = l.task.EndedUnmerged, l.task.WasOnMain
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {

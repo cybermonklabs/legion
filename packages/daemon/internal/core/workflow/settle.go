@@ -53,6 +53,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
 // input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
 // the current generation (unreadable); or it implements and its pass went stale (passMoved).
+// It reads onMain, not neverReturns: the return reconciles t's current head, which a task whose work
+// was on main (WasOnMain) passed at after that work, so that head is not the one that was on main.
 // While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&

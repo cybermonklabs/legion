@@ -11,7 +11,10 @@ import (
 // open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
 // as every rule of merged work reads it. Each case runs with the fact and again without it, the
 // control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
-// Types.lean's passedHeadOnMain).
+// Types.lean's passedHeadOnMain). Each case runs a third time with the fact clear and the task's
+// observation that its work was on main (WasOnMain) alone: only the return rule reads it
+// (neverReturns), so a case of that rule (returnRule) answers as with the fact, and every other
+// case as its control.
 
 // onMainFact sets, or clears, the fact on each task of s named in ids.
 func onMainFact(s State, on bool, ids ...string) State {
@@ -19,6 +22,18 @@ func onMainFact(s State, on bool, ids ...string) State {
 	for i := range s.Tasks {
 		if slices.Contains(ids, s.Tasks[i].ID) {
 			s.Tasks[i].PassedHeadOnMain = on
+		}
+	}
+	return s
+}
+
+// wasOnMain is s with the fact clear and the observation that its work was on main set on each
+// task of s named in ids.
+func wasOnMain(s State, ids ...string) State {
+	s = onMainFact(s, false, ids...)
+	for i := range s.Tasks {
+		if slices.Contains(ids, s.Tasks[i].ID) {
+			s.Tasks[i].WasOnMain = true
 		}
 	}
 	return s
@@ -33,12 +48,14 @@ func TestOnMainTable(t *testing.T) {
 		start State
 		on    []string
 		event Event
-		// want is the dump with the fact, control the dump without it.
-		want    []string
-		control []string
+		// want is the dump with the fact, control the dump without it; returnRule says the case is
+		// of the return rule, which alone reads WasOnMain.
+		want       []string
+		control    []string
+		returnRule bool
 	}{
 		// Row 7: an attester fails a done input whose work a person merged to main.
-		{name: "a_failure_naming_only_work_on_main_is_refused",
+		{name: "a_failure_naming_only_work_on_main_is_refused", returnRule: true,
 			start: msNoFailed(PullRequestOpen, PullRequestOpen), on: []string{"a", "c"},
 			event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
@@ -53,7 +70,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
 		// Sites 2a and 3: a task's own tester fails it where its work is on main.
-		{name: "an_own_testers_failure_of_work_on_main_is_refused",
+		{name: "an_own_testers_failure_of_work_on_main_is_refused", returnRule: true,
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
@@ -64,7 +81,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect end_step task=m result=failed returnedTo=1"}},
 		// Row 8: a linked request for changes that names only work on main writes no fail and tells
 		// the reviewer once.
-		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
+		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer", returnRule: true,
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
 			on:    []string{"a"},
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -110,14 +127,19 @@ func TestOnMainTable(t *testing.T) {
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
-		// returnsLacking: c passed, and its read of its own head lacks its input a.
+		// returnsLacking: c passed, and its read of its own head lacks its input a. The return reconciles
+		// c's current head, which is not on main, so it reads onMain alone (CHECK 2026-12-22 16:48Z: a
+		// send-back asks whether the head it sends back is on main), and WasOnMain alone returns c as
+		// the control does, as it returns m from its merge's gate in the case above.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",
 			start: ownHeadReadPlan(ownHeadLacking, PullRequestOpen), on: []string{"c"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=0", "effect owe_task task=c place=1", "effect open"}},
-		// rejoinsUnread: t attests, passed, with no run whose read could be asked.
+		// rejoinsUnread: t attests, passed, with no run whose read could be asked. The rejoin runs t's
+		// attesting step again and t implements nothing, so no work of t goes back: it is not of the
+		// return rule, and WasOnMain alone rejoins t as the control does.
 		{name: "a_passed_attester_on_main_with_no_run_is_not_rejoined",
 			start: unreadAttester(false), on: []string{"t"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
@@ -138,7 +160,90 @@ func TestOnMainTable(t *testing.T) {
 			if dump := mergedStandsDump(got, effects); !slices.Equal(dump, c.control) {
 				t.Errorf("the control (no fact) answered\n  %s\nwant\n  %s", strings.Join(dump, "\n  "), strings.Join(c.control, "\n  "))
 			}
+			want := c.control
+			if c.returnRule {
+				want = c.want
+			}
+			got, effects = Step(wasOnMain(c.start, c.on...), c.event)
+			if dump := mergedStandsDump(got, effects); !slices.Equal(dump, want) {
+				t.Errorf("with WasOnMain alone (return rule %t) the step answered\n  %s\nwant\n  %s", c.returnRule, strings.Join(dump, "\n  "), strings.Join(want, "\n  "))
+			}
 		})
+	}
+}
+
+// The late review (tellLateReview) tells the worker of an input's last implementation step that the
+// review failed the work it took back, so it tells no input whose work no return takes back
+// (neverReturns, CHECK's ruling of 2026-12-22 16:13Z): one on main, or one whose work was on main by
+// a fact that has since fallen (WasOnMain alone), which no failure returned. c's late review fails a,
+// its own pull request open, and b, returned and running again: b is told in each case, and a only
+// where its work was never on main, the control.
+//
+// The fault it catches: the tell reading only today's on-main facts, so a's worker hears of a return
+// that never happened.
+func TestALateReviewTellsNoInputWhoseWorkWasOnMain(t *testing.T) {
+	t.Parallel()
+	report := msReviewerReport("c", "c1", "rev-1")
+	report.FailedTasks = []string{"a", "b"}
+	for _, c := range []struct {
+		name      string
+		fact, was bool
+		told      []string
+	}{
+		{name: "on main", fact: true, told: []string{"b"}},
+		{name: "WasOnMain alone", was: true, told: []string{"b"}},
+		{name: "never on main", told: []string{"a", "b"}},
+	} {
+		start := msLateTwo()
+		changeTask(t, &start, "a", func(a *Task) { a.PullState, a.PassedHeadOnMain, a.WasOnMain = PullRequestOpen, c.fact, c.was })
+		_, effects := Step(start, NewReport(200, report))
+		var told []string
+		for _, e := range effects {
+			if e.Kind == EffectLateReview {
+				told = append(told, e.Late.Task)
+			}
+		}
+		if !slices.Equal(told, c.told) {
+			t.Errorf("%s: the late review told the workers of %v, want %v; effects %v", c.name, told, c.told, effectKinds(effects))
+		}
+	}
+}
+
+// A rejection at the new head of a task whose work was on main returns the task as today (CHECK
+// 2026-12-22 16:48Z: a rejection of a new head not on main returns; only a rejection of the head
+// that was on main never returns). m stands at its review on a plan that does not attest, its own
+// pull request open at m1, its reviewer's report at m1 approved and the linked pull request #13
+// requesting changes. With the on-main fact (m1 on main) the rejection returns nothing and tells
+// the reviewer the failure is main's (rejectedAttestation and rejectionTell); with WasOnMain alone
+// m1 is the new head, not on main, and m returns to its implementation step as the control, never
+// on main, does.
+//
+// The fault it catches: the review readers reading WasOnMain, so a rejection of the new head is
+// told as main's and m waits at its review with nothing returned.
+func TestARejectionAtTheNewHeadOfATaskWhoseWorkWasOnMainReturnsIt(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{msImplStep("i"), msReviewStep, msMergeStep}
+	for _, c := range []struct {
+		name      string
+		fact, was bool
+	}{
+		{name: "on main", fact: true},
+		{name: "WasOnMain alone", was: true},
+		{name: "never on main"},
+	} {
+		start := msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), []PullRequest{msLinkedRejected}, false)
+		changeTask(t, &start, "m", func(m *Task) { m.PassedHeadOnMain, m.WasOnMain = c.fact, c.was })
+		got, effects := Step(start, NewReport(200, msReviewerReport("m", "m1", "rev-1")))
+		m := taskIn(t, got, "m")
+		toldMain := slices.ContainsFunc(got.Told, func(told Told) bool { return told.Kind == ToldFailureOnMain })
+		if c.fact && (m.At != 2 || m.Pass != 0 || !toldMain) {
+			t.Errorf("%s: m is at %d with Pass %d, told failure on main %t, effects %v; want it at its review, Pass 0, told",
+				c.name, m.At, m.Pass, toldMain, effectKinds(effects))
+		}
+		if !c.fact && (m.At != 1 || m.Pass != 1 || toldMain) {
+			t.Errorf("%s: m is at %d with Pass %d, told failure on main %t, effects %v; want it returned to 1, Pass 1, nothing told",
+				c.name, m.At, m.Pass, toldMain, effectKinds(effects))
+		}
 	}
 }
 

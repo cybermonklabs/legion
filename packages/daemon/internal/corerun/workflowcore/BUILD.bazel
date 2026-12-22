@@ -105,6 +105,7 @@ go_test(
         "sweep_error_test.go",
         "take_keeps_move_test.go",
         "wait_end_test.go",
+        "was_on_main_test.go",
         "witness_take_test.go",
         "workflowcore_test.go",
     ],

@@ -236,8 +236,9 @@ func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
 // head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
 // Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
 // pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
-// loader never read, so the fact falls. The control: the pull request closed without merging ends
-// the hold at h0, the head on main the fact was computed at, where it stays.
+// loader never read, so the fact falls, and a keeps that its work was on main (WasOnMain). The
+// control: the pull request closed without merging ends the hold at h0, the head on main the fact
+// was computed at, where it stays and nothing fell.
 func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	t.Parallel()
 	start := with(held(), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h0", true })
@@ -255,9 +256,9 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		{"closed without merging", closed, "h0", true},
 	} {
 		got, effects := Step(start, pullRequestAt(300, c.pr, true))
-		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
-			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
-				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain || a.WasOnMain == c.onMain {
+			t.Errorf("%s, task a is at %d with passed head %q, PassedHeadOnMain %v and WasOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v, WasOnMain %v",
+				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, a.WasOnMain, c.head, c.onMain, !c.onMain)
 		}
 		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
 		// record among it, to the step it moves the task to.
@@ -455,6 +456,75 @@ func TestAHeldIssueFinalTakeKeepsItsWitness(t *testing.T) {
 		if a := next.Tasks[0]; take < 0 || effects[take].Merge != s5Key7 || a.State != TaskVerifying || a.TakenMerge != s5Key7 {
 			t.Errorf("%s: the recheck after the hold cleared emitted %v and left task a %s with taken merge %+v; want the take of o/r#7, a verifying the issue, o/r#7 kept",
 				door.name, effectKinds(effects), a.State, a.TakenMerge)
+		}
+	}
+}
+
+// A task whose work was on main never returns (R7), on an attesting plan too. Task a's passed head
+// h0 is on main (PassedHeadOnMain: a person merged it outside its own pull request #42), and its held
+// implementation at h2 moves to its merge on #42 open at h2, its own-head read valid. On an
+// attesting plan the pass records h2 as a's passed head (passAttested), so the fact of h0 falls, as
+// it falls at each new head (TestAPassAtANewHeadDropsTheOnMainFact), and #42, open, is no merge, so
+// a keeps no TakenMerge; but a's work was on main, so the merger's return of a is refused and a stays
+// at its merge with its count of returns kept. Controls: the plan that does not attest, where no
+// pass records a head, keeps the fact and refuses the return; and a task whose work was never on
+// main returns to its implementation step, Pass+1.
+//
+// The fault it catches: the return rule reading only today's on-main facts, so the return moves a's
+// work that was on main back to its implementation step.
+func TestAnOnMainTaskCannotReturnAfterAnAttestedOpenPullPass(t *testing.T) {
+	t.Parallel()
+	open := heldPullRequest("h2")
+	for _, c := range []struct {
+		name            string
+		attests, onMain bool
+	}{
+		{name: "attesting, on main", attests: true, onMain: true},
+		{name: "not attesting, on main", onMain: true},
+		{name: "attesting, never on main", attests: true},
+	} {
+		start := held()
+		start.Attests = c.attests
+		a := &start.Tasks[0]
+		a.Line = append(a.Line[:2:2], a.Line[5])
+		a.AttestationTargets = []string{}
+		a.PassedHead, a.PassedHeadOnMain = "h0", c.onMain
+		// Give the gate a valid read at the held implementation's head, compared against no inputs.
+		a.JoinedHead = open.Head
+		a.JoinedInputs = []Input{{Key: "head:a", Head: open.Head}}
+		a.ReadComparedKnown = true
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull.Known = true
+		withoutAncestry := clone(start)
+		withoutAncestry.Tasks[0].PassedHeadOnMain = false
+		if ready, _ := MergeGateJudgement(withoutAncestry, a.ID); !ready {
+			t.Fatalf("%s: the fixture's recorded own-head read must satisfy the merge gate without ancestry", c.name)
+		}
+		if onMain(*a) != c.onMain || !implements(*a) {
+			t.Fatalf("%s: the fixture must start with an implementing task whose old passed head is on main %t", c.name, c.onMain)
+		}
+
+		atMerge, effects := Step(start, pullRequestAt(300, open, true))
+		a1 := atMerge.Tasks[0]
+		if a1.At != 3 || a1.State != TaskRunning || a1.Wait != "" {
+			t.Fatalf("%s: the held pass did not reach its merge: task=%+v effects=%v", c.name, a1, effectKinds(effects))
+		}
+		if c.attests && (a1.PassedHead != "h2" || a1.PassedHeadOnMain || a1.TakenMerge != (PullRequestKey{})) {
+			t.Errorf("%s: the pass at h2 left passed head %q, PassedHeadOnMain %t, TakenMerge %+v; want h2, the fact of h0 dropped, no merge taken",
+				c.name, a1.PassedHead, a1.PassedHeadOnMain, a1.TakenMerge)
+		}
+		back, effects := Step(atMerge, NewBackward(400, Backward{Task: "a", Role: Merger,
+			To: Implementing, ReturnTo: 2, By: cMerger, Reason: "redo"}))
+		a2, pass := back.Tasks[0], start.Tasks[0].Pass
+		if !c.onMain {
+			if a2.At != 2 || a2.Pass != pass+1 {
+				t.Errorf("%s: the return left a at %d with Pass %d, effects %v; want it returned to 2, Pass %d", c.name, a2.At, a2.Pass, effectKinds(effects), pass+1)
+			}
+			continue
+		}
+		if a2.At != 3 || a2.Pass != pass || len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "BACKWARD_REFUSED" {
+			t.Errorf("%s: the return of a task whose work was on main left a at %d with Pass %d, effects %+v; want it refused (BACKWARD_REFUSED), at 3 with Pass %d",
+				c.name, a2.At, a2.Pass, effects, pass)
 		}
 	}
 }

@@ -186,7 +186,8 @@ func (g *codecGen) task() workflow.Task {
 		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
 		DepartingPull: workflow.MergeEntryPull{Known: g.flag(), Key: workflow.PullRequestKey{Repo: g.text(), Number: g.num()},
 			State: g.text(), MergedIntoIssueBase: g.flag()},
-		TakenMerge: workflow.PullRequestKey{Repo: g.text(), Number: g.num()}, MergeNoticePhase: workflow.Phase(g.text())}
+		TakenMerge: workflow.PullRequestKey{Repo: g.text(), Number: g.num()}, MergeNoticePhase: workflow.Phase(g.text()),
+		WasOnMain: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
