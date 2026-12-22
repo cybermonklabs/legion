@@ -544,9 +544,9 @@ func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string,
 // goes on, so a person's todo on a held root is taken and its hold stands (releaseHeldRoot). Every
 // other error is answered. A start the engine handed the core is not read again from the record,
 // so giveStarts defers it with a line of its own, and the version that ends the hold starts each
-// task that then stands at a step with no run (endSinksHold). A notice is not read again either:
-// the merge of a task's own pull request outside its merge, which the core would tell, the merge
-// handler tells itself where the core held the issue (raiseMerge answers the hold).
+// task that then stands at a step with no run (endSinksHold). Nor is the merge of a task's own pull
+// request outside its merge, which the core would tell and keep as the task's witness: the merge
+// handler tells it and keeps it itself where the core held the issue (raiseMerge answers the hold).
 func pastTheSinksHold(err error) error {
 	if errors.Is(err, corerun.ErrSubjectHeld) {
 		return nil

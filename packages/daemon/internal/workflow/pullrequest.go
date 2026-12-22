@@ -1179,8 +1179,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// selected or holds the issue's last take, and outside it gates and tells the owner once. Only
 	// outside the merge place is the round asked again, after that notice. An issue held for its
 	// plan's unrecorded needs is one the core steps nothing of (pastTheSinksHold), so it tells
-	// nothing either: the merge outside the task's merge place is then told here, once, in the
-	// core's words (pr-merged), as this handler told it before the core decided merges.
+	// nothing and keeps nothing either: the merge outside the task's merge place is then told here,
+	// once, in the core's words (pr-merged), as this handler told it before the core decided merges,
+	// and the task keeps pr as its witness that its work is on main (keepTakenMerge), unless it
+	// keeps one already, as the core's early own merge keeps it (keepWitness), so no later fail or
+	// move back returns that work.
 	held, err := e.raiseMerge(ctx, tx, s, *pr, fact.MergedAt)
 	if err != nil {
 		return intake.Result{}, err
@@ -1189,6 +1192,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if held {
 			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: coreworkflow.NoticePullRequestMerged, Role: claim.RoleArchitect,
 				Reason: fmt.Sprintf("pull request %s of %s merged while its task %q was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, s.Task(), s.at())}); err != nil {
+				return intake.Result{}, err
+			}
+			if err := e.keepTakenMerge(ctx, tx, s, pr); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -2162,7 +2168,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	return nil, e.takeCarried(ctx, tx, s, pr, nil, true)
 }
 
-// keepTakenMerge marks pr as the merge s's task took on the issue's generation
+// keepTakenMerge marks pr as the merge s's task took on the issue's generation, or as the early
+// merge of its own pull request to main where the core held the issue (merged)
 // (record.KeepTakenMerge), unless the task keeps a witness there already that its work is on main
 // (record.TakenMergeOf: an earlier merge of its own pull request to main, the core's keepWitness),
 // which the take keeps, as the core's take keeps it: the record keeps a task's first witness and
