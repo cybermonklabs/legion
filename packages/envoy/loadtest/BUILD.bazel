@@ -186,6 +186,20 @@ go_test(
     ],
 )
 
+# Report tests use synthetic profile and delivery inputs.
+# gazelle:exclude codepaths_test.go
+# gazelle:exclude delivery_test.go
+# keep
+go_test(
+    name = "loadtest_report_test",
+    srcs = [
+        "codepaths_test.go",
+        "delivery_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_google_pprof//profile"],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
