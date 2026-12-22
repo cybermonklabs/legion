@@ -166,8 +166,9 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 // http.DefaultClient, the default its nil client stands for, which carries those two requests,
 // and answers the identity token the mint produced for the federated access token the security
 // token service answered.
+//
+//nolint:paralleltest // it writes http.DefaultClient, the default its PoolIdentity's nil HTTP stands for
 func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
-	// Not parallel: it writes http.DefaultClient, the default its PoolIdentity's nil HTTP stands for
 	securityTokenService, _ := federatedExchange(t)
 	iamCredentials, _ := federationIAM(t)
 	external := filepath.Join(t.TempDir(), "token")

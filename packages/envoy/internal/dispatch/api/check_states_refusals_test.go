@@ -78,8 +78,9 @@ func TestAHeadOfASHA256RepositoryIsStored(t *testing.T) {
 // another write marks the issue. A mark written after the round read its marks is left for the next
 // round. It fails where the settle answers the refusal as a failure and keeps the marks, so every
 // later pass computes and is refused again.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the settler's records.
 func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the settler's records.
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	settleOwed(t, rig)
 	refusedHead := strings.ToUpper(eachHeadH1)
