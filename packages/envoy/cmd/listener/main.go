@@ -1782,6 +1782,7 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	brokerTokenAuth.registerGauges(met)
 	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
 	// names and this gauge counts: no listener creates one, so it stays above 0 until
 	// `envoy-infra buckets create` makes the bucket.

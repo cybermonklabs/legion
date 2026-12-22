@@ -270,7 +270,7 @@ type createRequestResponse struct {
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
-func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
@@ -290,11 +290,11 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
 	case body.Replaces != nil:
-		req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), replaces)
+		req, err = s.deps.Machine.CreateReplacing(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), replaces)
 	default:
-		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
+		req, err = s.deps.Machine.Create(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
 		return
@@ -551,7 +551,8 @@ const requestWaitStep = 500 * time.Millisecond
 // failed`, a failed 503 (sessionCaller). One that leaves during Replay's prune of expired jtis,
 // whose error the check ignores, reaches it, and its first read fails inside the window, so it is
 // REQUEST_ENDED and counted cancelled, by the rule above.
-func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	enrollmentID := principal.Enrollment
 	ctx := r.Context()
 	id, ok := pathUUID(w, r, "id", "REQUEST_ID_INPUT", "request")
 	if !ok {
@@ -697,7 +698,8 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
 // upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
 // upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
-func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	enrollmentID := principal.Enrollment
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
 	if !ok {
 		return
