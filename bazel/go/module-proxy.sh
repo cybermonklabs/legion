@@ -19,9 +19,10 @@
 # go.sum or go.work.sum is a defect it refuses (`go mod download` in module mode still fixes an
 # inconsistent go.mod, cmd/go/internal/modcmd/download.go), and so is a kept zip no sums file
 # pins. It is released for the tree of a commit already released (dispatch_release_source), whose
-# files nobody can change now: there a module file the download writes is reported, and a zip the
+# files nobody can change now: there a module file the download writes is reported, a zip the
 # commit's sums do not pin is dropped rather than kept, since the workspace download of an old
-# tree reaches every module of that tree and its checked-in sums pin what its own builds read.
+# tree reaches every module of that tree and its checked-in sums pin what its own builds read, and
+# a module whose go line is above this download's Go is skipped and reported.
 # Either way the tree this script writes holds only modules those sums pin.
 #
 # Either way it takes the sums as the tree holds them before the download: `go mod download` in
@@ -70,8 +71,23 @@ cd "$tree"
 if [ -f go.work ]; then
   "$go" mod download
 fi
+# A released commit can hold a module of its own that requires a newer Go than this download runs
+# (a go line above the SDK's VERSION), such as a standalone test module outside its go.work. No
+# build of that commit with this Go reads it, and go refuses to download for it, so released mode
+# skips it and says so; the workspace download above still reaches every module go.work uses.
+sdk=$(head -n 1 "$GOROOT/VERSION" 2>/dev/null || true)
+sdk=${sdk#go}
 while IFS= read -r mod; do
-  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
+  dir=${mod%/go.mod}
+  if [ "$mode" = released ] && [ -n "$sdk" ]; then
+    need=$(awk '$1 == "go" { print $2; exit }' "$mod")
+    if [ -n "$need" ] && [ "$need" != "$sdk" ] &&
+      [ "$(printf '%s\n%s\n' "$need" "$sdk" | LC_ALL=C sort -V | tail -n 1)" = "$need" ]; then
+      echo "$who: skipped $dir, whose go.mod requires go $need, above this download's go $sdk" >&2
+      continue
+    fi
+  fi
+  (cd "$dir" && GOWORK=off "$go" mod download)
 done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
 
 module_files_of > "$work/files-after"

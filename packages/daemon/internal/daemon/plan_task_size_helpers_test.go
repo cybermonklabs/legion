@@ -258,8 +258,9 @@ type sizeStored struct {
 
 // sizeDocumentObservation is every read of a document and one version of it: the live text (Live),
 // /api/v2's document read (Current), GET /api/v1/artifacts/{id}/blocks (Listed), the stored version
-// (Stored), every stored version's row (StoredRows) and the daemon's plan read of the version
-// (Typed).
+// (Stored), every stored version's row with its text as artifact_version_text reads it (StoredRows),
+// since the version pass of the build that serves it can turn an older version into a delta row
+// between two reads, and the daemon's plan read of the version (Typed).
 type sizeDocumentObservation struct {
 	Live       sizeText
 	Current    sizeText
@@ -287,7 +288,8 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 			r.t.Fatal(err)
 		}
 	}
-	if err := conn.QueryRow(r.t.Context(), `select coalesce(jsonb_agg(jsonb_build_object('number', number, 'markdown', markdown,
+	if err := conn.QueryRow(r.t.Context(), `select coalesce(jsonb_agg(jsonb_build_object('number', number,
+		'markdown', case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end,
 		'document_token', document_token) order by number), '[]'::jsonb)::text from artifact_versions where artifact_id = $1`, artifact).Scan(&got.StoredRows); err != nil {
 		r.t.Fatal(err)
 	}
