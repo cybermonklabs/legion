@@ -117,11 +117,11 @@ func TestTheFirstStepOfATaskWhoseJoinConflictedIsToldToRepairIt(t *testing.T) {
 	const repair = " GitHub could not join the work of task c into the join branch legion/LEGION-208.d.join, the base of this task's pull request:" +
 		" their changes conflict. Before your own work, repair that join on legion/LEGION-208.d.join, so the pull request shows this task's own work alone:" +
 		" `jj -R /work/LEGION-208.d git fetch`, `jj -R /work/LEGION-208.d bookmark track legion/LEGION-208.d.join@origin`," +
-		" then `jj -R /work/LEGION-208.d new legion/LEGION-208.d.join@origin legion/LEGION-208.c@origin -m \"LEGION-208: join the work of task c\"`," +
+		" then `jj -R /work/LEGION-208.d new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208.d.join\", exact:\"origin\"), 1)' 'exactly(remote_bookmarks(exact:\"legion/LEGION-208.c\", exact:\"origin\"), 1)' -m \"LEGION-208: join the work of task c\"`," +
 		" repair each path that `jj -R /work/LEGION-208.d resolve --list` lists, then `jj -R /work/LEGION-208.d bookmark set legion/LEGION-208.d.join -r @`" +
 		" and `jj -R /work/LEGION-208.d git push --bookmark legion/LEGION-208.d.join`." +
 		" Then start your own work on the branch legion/LEGION-208.d from the repaired join:" +
-		" `jj -R /work/LEGION-208.d new 'heads(legion/LEGION-208.d@origin | legion/LEGION-208.d.join@origin)'`," +
+		" `jj -R /work/LEGION-208.d new 'heads(exactly(remote_bookmarks(exact:\"legion/LEGION-208.d\", exact:\"origin\"), 1) | exactly(remote_bookmarks(exact:\"legion/LEGION-208.d.join\", exact:\"origin\"), 1))'`," +
 		" and repair each path that `jj -R /work/LEGION-208.d resolve --list` lists there; your first commit on legion/LEGION-208.d is from that join."
 	holds(t, "first step of d", first, repair)
 	lacks(t, "second step of d", stepText(t, stored, "d", 2), "GitHub could not join")
@@ -144,8 +144,22 @@ func TestAConflictingAttestationHeadIsNamedAndUsedAsACommit(t *testing.T) {
 		textTask{id: "c", needs: []string{"a", "b"}, roles: []string{"tester"}, conflicts: []string{key + "=" + head}})
 	text := stepText(t, stored, "c", 1)
 	holds(t, "attestation conflict", text, key+"="+head)
-	holds(t, "attestation conflict", text, "legion/LEGION-208.c.join@origin "+head)
+	holds(t, "attestation conflict", text, "'exactly(remote_bookmarks(exact:\"legion/LEGION-208.c.join\", exact:\"origin\"), 1)' "+head)
 	lacks(t, "attestation conflict", text, head+"@origin")
+}
+
+func TestJoinRepairCombinesBranchAndAttestationConflicts(t *testing.T) {
+	t.Parallel()
+	const key = "attestation:a:b:1"
+	const head = "1111111111111111111111111111111111111111"
+	stored := textPlan(
+		textTask{id: "a", roles: []string{"implementer"}},
+		textTask{id: "b", roles: []string{"tester"}},
+		textTask{id: "c", needs: []string{"a", "b"}, roles: []string{"tester"}, conflicts: []string{"b", key + "=" + head}})
+	text := stepText(t, stored, "c", 1)
+	holds(t, "mixed conflicts", text, "task b, "+key+"="+head)
+	holds(t, "mixed conflicts", text, "'exactly(remote_bookmarks(exact:\"legion/LEGION-208.b\", exact:\"origin\"), 1)' "+head)
+	lacks(t, "mixed conflicts", text, head+"@origin")
 }
 
 // The first step of a task whose join branch GitHub could not merge into the task's branch, since
@@ -172,7 +186,7 @@ func TestTheFirstStepOfATaskWhoseJoinBranchDidNotMergeIsToldToMergeIt(t *testing
 	holds(t, "first step of h", stepText(t, stored, "h", 1),
 		" GitHub could not merge the join branch legion/LEGION-208.h.join into this branch: its changes conflict with this task's own work."+
 			" Before your own work, merge it here: `jj -R /work/LEGION-208.h git fetch`,"+
-			" then `jj -R /work/LEGION-208.h new legion/LEGION-208.h@origin legion/LEGION-208.h.join@origin -m \"LEGION-208: join the work of tasks a, c\"`,"+
+			" then `jj -R /work/LEGION-208.h new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208.h\", exact:\"origin\"), 1)' 'exactly(remote_bookmarks(exact:\"legion/LEGION-208.h.join\", exact:\"origin\"), 1)' -m \"LEGION-208: join the work of tasks a, c\"`,"+
 			" repair each path that `jj -R /work/LEGION-208.h resolve --list` lists, then `jj -R /work/LEGION-208.h bookmark set legion/LEGION-208.h -r @`"+
 			" and `jj -R /work/LEGION-208.h git push --bookmark legion/LEGION-208.h`."+
 			" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `jj -R /work/LEGION-208.h new`.")
@@ -180,7 +194,7 @@ func TestTheFirstStepOfATaskWhoseJoinBranchDidNotMergeIsToldToMergeIt(t *testing
 	k := stepText(t, stored, "k", 1)
 	holds(t, "first step of k", k, " GitHub could not join the work of task c into the join branch legion/LEGION-208.k.join, the base of this task's pull request:")
 	holds(t, "first step of k", k, " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"+
-		" `jj -R /work/LEGION-208.k new legion/LEGION-208.k@origin legion/LEGION-208.k.join@origin -m \"LEGION-208: join the work of tasks a, c\"`,")
+		" `jj -R /work/LEGION-208.k new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208.k\", exact:\"origin\"), 1)' 'exactly(remote_bookmarks(exact:\"legion/LEGION-208.k.join\", exact:\"origin\"), 1)' -m \"LEGION-208: join the work of tasks a, c\"`,")
 	holds(t, "first step of k", k, "bookmark set legion/LEGION-208.k -r @")
 	lacks(t, "first step of d", stepText(t, stored, "d", 1), "GitHub could not")
 }
