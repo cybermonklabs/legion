@@ -2012,8 +2012,8 @@ func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue,
 // default branch and its head at that merge. Status is GitHub's compare of Commit with Head (ahead,
 // behind, identical or diverged), "" where the read failed at its last attempt, and Unread why it
 // failed, "" where it was read. The workflow's handler opens the check on that merge where Status
-// is ahead or identical, and otherwise clears the wait and tells the issue's architect that
-// Legion cannot confirm the change reached the default branch (workflow's stackedCarryRead). Like
+// is ahead or identical, and otherwise leaves the wait for a later merge of Base and tells the
+// issue's architect that this merge is not shown to hold the change (workflow's stackedCarryRead). Like
 // every fact, it applies under the one fact lock (ApplyFact, SerializeFacts).
 type StackedCarryReadDone struct {
 	Issue  string

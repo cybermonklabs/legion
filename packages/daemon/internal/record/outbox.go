@@ -614,10 +614,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // above a child, or a root's own architect, what the merge means for the issue and its production
 // check. Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
 // check waited for, where the change of the issue's merge went on into a join branch and stays
-// there, so no production check opens or waits for it; and workflow's uncarriedWait, at the merge
-// of another issue's task that merges into its default branch, where that merge is not shown to
-// hold the change a done issue's production check waited for on a branch of another task of that
-// issue (StackedCarryRead), so the wait is spent and no check opens. Earlier releases decode outbox
+// there, so no production check opens or waits for it; and workflow's tellUnshownCarry, at the
+// merge of another issue's task that merges into its default branch, where that merge is not shown
+// to hold the change a done issue's production check waits for on a branch of another task of that
+// issue (StackedCarryRead), so no check opens on it and the wait stands. Earlier releases decode outbox
 // payloads strictly and refuse this kind, so the way back of migration 20261130100000 deletes its
 // unsent rows before rollback.
 //

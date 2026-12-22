@@ -91,6 +91,28 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	}
 }
 
+// The notice of a merge into the head's own join names the other join a later merge of that head
+// stranded the change on, with and without production checks, and still tells the architect not to
+// end the issue. The fault it catches is a notice that says no check opens without saying where the
+// change is.
+func TestAnOwnJoinMergeNoticeNamesTheJoinALaterMergeStrandedTheChangeOn(t *testing.T) {
+	t.Parallel()
+	const head = "legion/ACME-0.b"
+	other := "legion/ACME-7" + claim.JoinBranchSuffix
+	issue := record.Issue{Key: "ACME-1", Tree: "ACME-0", DefaultBranch: "main", Phase: phase.Merging}
+	pr := record.PullRequest{Number: 44, Repo: "acme/widgets", Branch: head, Base: head + claim.JoinBranchSuffix, MergedIntoIssueBase: true}
+	stranded := &record.PullRequest{Number: 46, Repo: "acme/widgets", Branch: head, Base: other, MergedIntoIssueBase: true}
+	for _, checks := range []bool{false, true} {
+		notice := otherIssueBaseReason(issue, &pr, stackedCheckPath{stranded: stranded}, checks)
+		if !strings.Contains(notice, "`"+other+"`") || !strings.Contains(notice, "acme/widgets#46") {
+			t.Errorf("the notice of #44's merge into its own join, checks %t = %q, want it to name %s and acme/widgets#46, where the change stays", checks, notice, other)
+		}
+		if !strings.Contains(notice, joinMergeWords) {
+			t.Errorf("the notice of #44's merge into its own join, checks %t = %q, want it to end with joinMergeWords", checks, notice)
+		}
+	}
+}
+
 // A task's own pull request merged into the join branch record.StoredPlan.BaseOf gives it, as a
 // task with two needs that is not the task that merges, re-asks the task's review round as any
 // merge of its own pull request does (reaskRound): an approval at the merged head settles the

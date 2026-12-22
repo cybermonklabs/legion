@@ -22,12 +22,15 @@ import (
 // after z's join, so z's branch does not hold it, and z's #45, at head-45, merging legion/ACME-0
 // into main carries nothing of it. #45's merge asks GitHub whether head-45 holds merge-43
 // (readStackedCarry), the compare answers diverged (answerCarryReads, nothing held), and no
-// production check of ACME-1 opens: its wait is spent and its architect is told once that Legion
-// cannot confirm the change reached main (uncarriedWait). The control: the same child merged into
-// z's own branch legion/ACME-0, which #45's merge carries with no read, opens its check on #45.
+// production check of ACME-1 opens on #45: its architect is told once that #45's merge is not shown
+// to hold the change (tellUnshownCarry), and its wait stands on b's branch. b's #46 then merges
+// legion/ACME-0.b into main and carries the wait: the check opens on #46. The control: the same
+// child merged into z's own branch legion/ACME-0, which #45's merge carries with no read, opens its
+// check on #45.
 //
-// The fault it catches is the merge of the task that merges carrying a wait on a needed task's
-// branch whose change it does not hold.
+// The faults it catches are the merge of the task that merges carrying a wait on a needed task's
+// branch whose change it does not hold, and a wait spent at that merge, which leaves #46's merge
+// nothing to carry.
 func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -66,7 +69,12 @@ func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
 				t.Errorf("the stacked carry reads after #45 merged into main = %+v, want %+v", reads, want)
 			}
-			assertUncarried(t, pool, child, 43, told, check)
+			assertNotShown(t, pool, child, 43, task, childAt, told, check)
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 46, Branch: task, Base: "main", HeadSHA: "head-46", State: record.PullRequestOpen})
+			apply("task-merged-into-main", intake.PullRequestMerged{Repo: repo, Number: 46, HeadSHA: "head-46", MergeSHA: "merge-46", Base: "main", MergedAt: childAt.Add(3 * time.Minute)})
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 46 {
+				t.Errorf("production check of %s after #46 merged %s into main = %+v, want open on #46", child, task, check)
+			}
 		})
 	}
 }
@@ -78,7 +86,7 @@ func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 // legion/ACME-0.b, which needs c on legion/ACME-0.c; ACME-1, a child of ACME-0, merges #43 into a
 // branch of that plan and closes, and z's #45, at head-45, merges into main. Each case:
 //   - transitive_need: #43 into c's branch after z's join, which z records no head of; head-45
-//     does not hold merge-43 (diverged): no check, the wait spent, one notice.
+//     does not hold merge-43 (diverged): no check, the wait stands, one notice.
 //   - legacy_plan: the plan records no task attestations (record.StoredPlan.TaskAttestations), so
 //     no passed or joined head of b; #43 into b's branch before z's join, so head-45 holds
 //     merge-43 (ahead): the check opens on #45.
@@ -86,9 +94,9 @@ func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 //     squash-45 descends from no commit of z's branch and holds merge-43 by no ancestry; head-45
 //     does (ahead), and the squash put head-45's tree on main: the check opens on #45.
 //   - failed_read: #43 into b's branch, and the read of GitHub fails at its last attempt: no
-//     check, the wait spent, one notice that names the failure.
+//     check, the wait stands, one notice that names the failure.
 //   - no_merge_commit: #43's merge into b's branch is recorded with no merge commit, so there is
-//     nothing to compare: no read, no check, the wait spent, one notice.
+//     nothing to compare: no read, no check, the wait stands, one notice.
 //
 // The fault it catches is a wait on another task's branch carried unread, or left to wait for a
 // merge of a branch that never comes.
@@ -152,9 +160,9 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 				}
 				return
 			}
-			notice := assertUncarried(t, pool, child, 43, told, check)
+			notice := assertNotShown(t, pool, child, 43, tc.base, childAt, told, check)
 			if tc.failed != "" && !strings.Contains(notice, tc.failed) {
-				t.Errorf("the notice of the spent wait = %q, want it to name the failed read %q", notice, tc.failed)
+				t.Errorf("the notice of the unshown carry = %q, want it to name the failed read %q", notice, tc.failed)
 			}
 		})
 	}
@@ -167,7 +175,7 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 // (waitingMergeCommit: the merged pull request of the wait's issue on its branch into that base),
 // not the newest merge into b at the wait's time, which that second holds twice: ACME-1's read
 // compares merge-43 and answers ahead, so its check opens on #45; ACME-2's read compares merge-46
-// and answers diverged, so no check opens, its wait is spent and its architect is told once. The
+// and answers diverged, so no check opens, its wait stands and its architect is told once. The
 // control for a single merge at a unique time is legacy_plan above.
 //
 // The fault it catches is a read that takes the newest merge into the branch for every wait on it,
@@ -215,7 +223,7 @@ func TestEachWaitOnANeededBranchIsReadByItsOwnMerge(t *testing.T) {
 	if check := productionCheck(t, pool, first); check == nil || !check.Open() || check.Number != 45 {
 		t.Errorf("production check of %s after #45 merged into main = %+v, want open on #45: head-45 holds merge-43", first, check)
 	}
-	assertUncarried(t, pool, second, 46, told, productionCheck(t, pool, second))
+	assertNotShown(t, pool, second, 46, task, childAt, told, productionCheck(t, pool, second))
 }
 
 // A change that reached a needed branch through another branch has no merge of its own pull
@@ -227,7 +235,7 @@ func TestEachWaitOnANeededBranchIsReadByItsOwnMerge(t *testing.T) {
 // ACME-1's wait to legion/ACME-0.b after 10:01 (stackedMergePath). z, the task that merges and
 // needs b, merges its #45 into main at 10:02. Each case:
 //   - tie_at_the_newest_time: ACME-3's #48 also merges into legion/ACME-0.b at 10:01, at merge-48.
-//     No read is queued, no check opens, the wait is spent, and ACME-1's architect is told once
+//     No read is queued, no check opens, the wait stands, and ACME-1's architect is told once
 //     that the record holds more than one merge into legion/ACME-0.b at 10:01.
 //   - control_one_merge_at_that_time: no #48: the read compares merge-47 with head-45, and the
 //     answer ahead opens the check on #45.
@@ -292,9 +300,9 @@ func TestATiedMergeIntoANeededBranchIsNotRead(t *testing.T) {
 			if len(reads) != 0 {
 				t.Errorf("stacked carry reads of %s = %+v, want none: %s holds two merges at %s", child, reads, task, hopAt)
 			}
-			reason := assertUncarried(t, pool, child, 43, told, check)
+			reason := assertNotShown(t, pool, child, 43, task, hopAt, told, check)
 			if !strings.Contains(reason, "`"+task+"`") || !strings.Contains(reason, hopAt.Format(time.RFC3339)) {
-				t.Errorf("the notice of %s's spent wait = %q, want it to name %s and the tied time %s", child, reason, task, hopAt.Format(time.RFC3339))
+				t.Errorf("the notice of %s's unshown carry = %q, want it to name %s and the tied time %s", child, reason, task, hopAt.Format(time.RFC3339))
 			}
 		})
 	}
@@ -309,7 +317,7 @@ func TestATiedMergeIntoANeededBranchIsNotRead(t *testing.T) {
 //     and queues one read of merge-43 against head-45; head-45 holds merge-43 (ahead), so the
 //     check opens on #45.
 //   - closes_after_the_merge_not_held: the same, and head-45 does not hold merge-43 (diverged):
-//     no check, the wait spent, one notice.
+//     no check, the wait stands, one notice.
 //   - control_closes_before_the_merge: ACME-1 closes first, the order the other tests use: the same
 //     one read at #45's merge, and the check opens on #45.
 //   - control_wait_newer_than_the_merge: ACME-1 merges #43 into b's branch a minute after #45's
@@ -389,7 +397,7 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 					t.Errorf("production check of %s = %+v, want open on #45, whose head holds merge-43", child, check)
 				}
 			case tc.read:
-				assertUncarried(t, pool, child, 43, told, check)
+				assertNotShown(t, pool, child, 43, task, childAt, told, check)
 			default:
 				if check != nil {
 					t.Errorf("production check of %s = %+v, want none: #45's merge came before its wait", child, check)
@@ -555,8 +563,8 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 //     read, so one read is answered, not two.
 //   - todo_then_triage_after_parent_repo_correction: the read still waits at the triage, and a
 //     correction of ACME-0's repository leaves the triage no merge to read again by. The waiting
-//     read stands and is answered once, and its answer spends the wait with a notice, since the
-//     record no longer holds #45 as ACME-0's.
+//     read stands and is answered once, and its answer leaves the wait standing with a notice,
+//     since the record no longer holds #45 as ACME-0's.
 func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -642,9 +650,9 @@ func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 				if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
 					t.Fatalf("stacked carry reads of %s after the repository correction = %+v, want %+v", child, reads, want)
 				}
-				notice := assertUncarried(t, pool, child, 43, told, productionCheck(t, pool, child))
+				notice := assertNotShown(t, pool, child, 43, task, childAt, told, productionCheck(t, pool, child))
 				if why := "the record no longer holds acme/widgets#45 merged at the head head-45"; !strings.Contains(notice, why) {
-					t.Errorf("the notice of %s's spent wait = %q, want it to say %q", child, notice, why)
+					t.Errorf("the notice of %s's unshown carry = %q, want it to say %q", child, notice, why)
 				}
 				return
 			}
@@ -664,7 +672,7 @@ func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 // ACME-0's #42 merges legion/ACME-0 into main under that todo. A person's triage keeps ACME-1
 // closed, and its check opens on #42. In another_pull_request_on_its_branch, #47 opens from
 // ACME-1's branch into main under the todo and ranks before the stacked #43 as ACME-1's pull
-// request, so the keep must read the merge that holds the wait by its branch, not as the run's.
+// request, so the keep must carry from the wait itself, not from the run's merge.
 func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -897,6 +905,7 @@ func TestAKeptChildIsCarriedOnlyByAMergeInItsRepository(t *testing.T) {
 // merges. Each case wants ACME-1's check open on #46:
 //   - control_close_first: ACME-1 closes first, so #46's own event carries the wait.
 //   - close_after_both: ACME-1 closes after #44 and #46.
+//   - close_after_both_in_one_second: the same, with #46 in #44's second.
 //   - todo_across_both_then_triage: ACME-1 closes, holds a person's todo across #44 and #46, and a
 //     person's triage keeps it closed.
 //
@@ -907,7 +916,7 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	for _, name := range []string{"control_close_first", "close_after_both", "todo_across_both_then_triage"} {
+	for _, name := range []string{"control_close_first", "close_after_both", "close_after_both_in_one_second", "todo_across_both_then_triage"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool, apply := stackedJoinTree(t,
@@ -926,10 +935,14 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 				apply("task-head-joined", intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44",
 					Base: task + claim.JoinBranchSuffix, MergedAt: childAt.Add(time.Minute)})
 			}
+			landAt := childAt.Add(2 * time.Minute)
+			if name == "close_after_both_in_one_second" {
+				landAt = childAt.Add(time.Minute)
+			}
 			land := func() {
 				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 46, Branch: task, Base: "main", HeadSHA: "head-46", State: record.PullRequestOpen})
 				apply("task-merged-into-main", intake.PullRequestMerged{Repo: repo, Number: 46, HeadSHA: "head-46", MergeSHA: "merge-46", Base: "main",
-					MergedAt: childAt.Add(2 * time.Minute)})
+					MergedAt: landAt})
 			}
 			closeChild := func() {
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
@@ -945,7 +958,7 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 				closeChild()
 				join()
 				land()
-			case "close_after_both":
+			case "close_after_both", "close_after_both_in_one_second":
 				join()
 				land()
 				closeChild()
@@ -974,23 +987,23 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 	}
 }
 
-// assertUncarried holds that issue's production check did not open (check is nil), that its wait
-// is spent, and that its architect was told once more than told notices before, in a
-// pr-merged-into-base notice that ends the way the no-carrier case of stackedDefaultBranchClause
-// does. It answers that notice's reason.
-func assertUncarried(t *testing.T, pool *pgxpool.Pool, issue string, number, told int, check *record.ProductionCheck) string {
+// assertNotShown holds that issue's production check did not open (check is nil), that the wait of
+// its pull request number still stands on base after after, so a later merge of base can carry it, and that its architect
+// was told once more than told notices before, in a pr-merged-into-base notice that names base. It
+// answers that notice's reason.
+func assertNotShown(t *testing.T, pool *pgxpool.Pool, issue string, number int, base string, after time.Time, told int, check *record.ProductionCheck) string {
 	t.Helper()
 	if check != nil {
 		t.Errorf("production check of %s after #45 merged into main = %+v, want none", issue, check)
 	}
-	assertWaitOfNumber(t, pool, issue, number, "", time.Time{})
+	assertWaitOfNumber(t, pool, issue, number, base, after)
 	notices := noticesOf(t, pool, issue, record.PRMergedIntoBaseNotice)
 	if len(notices) != told+1 {
 		t.Fatalf("%s's %s notices after #45 merged into main = %+v, want one more than the %d before", issue, record.PRMergedIntoBaseNotice, notices, told)
 	}
 	reason := notices[len(notices)-1].Reason
-	if clause := stackedDefaultBranchClause("main", stackedCheckPath{}, true); !strings.Contains(reason, clause) {
-		t.Errorf("the notice of %s's spent wait = %q, want it to carry %q", issue, reason, clause)
+	if !strings.Contains(reason, "is not shown to hold it") || !strings.Contains(reason, "`"+base+"`") {
+		t.Errorf("the notice of %s's wait = %q, want it to say the merge is not shown to hold the change on %s", issue, reason, base)
 	}
 	return reason
 }

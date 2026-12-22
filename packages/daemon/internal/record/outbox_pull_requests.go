@@ -647,7 +647,9 @@ func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequ
 // commit or a squash commit. The read answers whether Commit is an ancestor of Head or Head itself
 // (ahead or identical), applied as intake.StackedCarryReadDone. It is a durable row for the reason
 // MergeQueueRead is: a restart between the merge and the read loses nothing. No earlier release
-// decodes the kind, so the way back of migration 20261221003949 deletes its unsent rows.
+// decodes the kind, so a rollback deletes its unsent rows first (store's
+// stacked_carry_read_way_back.sql;
+// docs/rollbacks/sections/rolling-back-the-release-that-reads-whether-a-stacked-change-reached-the-default-branch.md).
 type StackedCarryRead struct {
 	Repo   string    `json:"repo"`
 	Branch string    `json:"branch"`
