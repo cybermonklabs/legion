@@ -81,6 +81,14 @@ type Store struct {
 	// noLongerOwed is the names WithNoLongerOwedIndexes adds to NoLongerOwedIndexes for this store;
 	// nil, as Open leaves it without that option and as in a Store literal, adds none.
 	noLongerOwed []string
+	// markedBuildBytes reads the size the step compares with the bound for a marked build's table
+	// (applyMarkedBuild). Nil, as Open leaves it and as in a Store literal, is tableBytes. A store
+	// test that applies a set to a database of a few rows sets one that answers a size above the
+	// bound for the tables it counts as large, so the step records their builds as owed.
+	markedBuildBytes func(ctx context.Context, q pgmigrate.Querier, table string) (int64, error)
+	// statementCheck judges each top-level statement the runner applies (statementCheck). Nil, as
+	// Open leaves it and as in a Store literal, applies each migration's text in one execution.
+	statementCheck statementCheck
 	// migrations is the set Migrate and MigrateThrough apply (migrationSet): the embedded set joined
 	// by WithExtraMigrations' files, which Open loaded once for the store (extendedMigrations). Nil,
 	// as Open leaves it without that option and as in a Store literal, is the embedded set
@@ -1256,6 +1264,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		// ACCESS SHARE on the table after the first locks ExecText takes from the migration's own
 		// text.
 		plan := guardPlanOf(ctx)
+		if s.statementCheck != nil {
+			return s.execChecked(ctx, locking, tx, plan, migration)
+		}
 		if err := locking.ExecText(ctx, tx, migration, plan.text(migration), s.Pool.Config().BeforeConnect); err != nil {
 			if refusal := plan.refusal(migration, err); refusal != nil {
 				return refusal
@@ -1269,6 +1280,41 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	return nil
+}
+
+// statementCheck judges each top-level statement of each migration the runner applies, where only
+// the store's test of a change's added migrations sets one (Store.statementCheck): before runs
+// right before the statement and after right after it, on the migration's transaction, or on its
+// connection for a marked migration, which is one statement, and an error of either fails the
+// migration with it. piece is the statement's place among the migration's top-level statements
+// (pgmigrate.StatementTexts).
+type statementCheck interface {
+	before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error
+	after(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error
+}
+
+// execChecked applies migration in tx as applyMigrationOnce does, one top-level statement at a
+// time with its measures (guardPlan.pieceTexts), with s.statementCheck around each, and records it.
+func (s *Store) execChecked(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx, plan guardPlan, migration pgmigrate.Migration) error {
+	texts, err := plan.pieceTexts(migration)
+	if err != nil {
+		return executeError{err}
+	}
+	for piece, text := range texts {
+		if err := s.statementCheck.before(ctx, tx, migration, piece); err != nil {
+			return err
+		}
+		if err := locking.ExecText(ctx, tx, migration, text, s.Pool.Config().BeforeConnect); err != nil {
+			if refusal := plan.refusal(migration, err); refusal != nil {
+				return refusal
+			}
+			return executeError{err}
+		}
+		if err := s.statementCheck.after(ctx, tx, migration, piece); err != nil {
+			return err
+		}
+	}
+	return pgmigrate.Record(ctx, tx, versionTable, migration)
 }
 
 // executeError renders its message when read, after RetryLockTimeouts has filled any deferred
@@ -1349,8 +1395,16 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if applied {
 		return nil
 	}
+	if s.statementCheck != nil {
+		if err := s.statementCheck.before(ctx, conn, migration, 0); err != nil {
+			return err
+		}
+	}
 	if index, ok := indexBuildOf(migration); ok {
-		return s.applyMarkedBuild(ctx, locking, conn, migrations, migration, index, deferredIndexVersion(migration.Version))
+		if err := s.applyMarkedBuild(ctx, locking, conn, migrations, migration, index, deferredIndexVersion(migration.Version)); err != nil {
+			return err
+		}
+		return s.checkAfter(ctx, conn, migration)
 	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
@@ -1358,7 +1412,18 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := s.afterStatement(ctx, conn); err != nil {
 		return err
 	}
+	if err := s.checkAfter(ctx, conn, migration); err != nil {
+		return err
+	}
 	return pgmigrate.Record(ctx, conn, versionTable, migration)
+}
+
+// checkAfter runs statementCheck's after on migration's one statement, where a test set one.
+func (s *Store) checkAfter(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
+	if s.statementCheck == nil {
+		return nil
+	}
+	return s.statementCheck.after(ctx, conn, migration, 0)
 }
 
 // afterStatement runs afterNonTransactionalStatement on conn, where a test set it.

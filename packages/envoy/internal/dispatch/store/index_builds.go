@@ -464,7 +464,11 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if exception {
 		return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
 	}
-	bytes, err := tableBytes(ctx, conn, pgx.Identifier{index.Schema, index.Table}.Sanitize())
+	read := tableBytes
+	if s.markedBuildBytes != nil {
+		read = s.markedBuildBytes
+	}
+	bytes, err := read(ctx, conn, pgx.Identifier{index.Schema, index.Table}.Sanitize())
 	if err != nil {
 		return stepReadError(locking, migration, err)
 	}

@@ -229,9 +229,26 @@ func (p guardPlan) text(m pgmigrate.Migration) string {
 	if !ok {
 		return m.SQL
 	}
-	var b strings.Builder
+	return strings.Join(p.measuredPieces(planned), "")
+}
+
+// pieceTexts is text cut at its top-level statements: each statement's text with the measures the
+// plan writes before it and into it, which joined in order are text; for a migration the plan
+// measures nothing in, its top-level statements' texts (pgmigrate.StatementTexts).
+func (p guardPlan) pieceTexts(m pgmigrate.Migration) ([]string, error) {
+	planned, ok := p.migrations[m.Version]
+	if !ok {
+		return pgmigrate.StatementTexts(m.SQL)
+	}
+	return p.measuredPieces(planned), nil
+}
+
+// measuredPieces is each piece of planned with its measures (text).
+func (p guardPlan) measuredPieces(planned measuredMigration) []string {
+	texts := make([]string, len(planned.pieces))
 	next := 0
 	for i, piece := range planned.pieces {
+		var b strings.Builder
 		var inBody []int
 		for ; next < len(planned.measures) && planned.measures[next].piece == i; next++ {
 			if planned.measures[next].at < 0 {
@@ -251,8 +268,9 @@ func (p guardPlan) text(m pgmigrate.Migration) string {
 		// The semicolon goes on a line of its own, so a line comment that ends a piece does not
 		// hold it.
 		b.WriteString(piece[from:] + "\n;\n")
+		texts[i] = b.String()
 	}
-	return b.String()
+	return texts
 }
 
 // refusal is the refusal of the statement of m whose measure raised err, or nil where err is no
