@@ -41,7 +41,8 @@ func putProvenDaemonRun(t *testing.T, pool *store.Pool, write StepWrite, at time
 func putAcceptanceRun(t *testing.T, pool *store.Pool, write StepWrite, maker model.Actor, at time.Time) Step {
 	t.Helper()
 	run, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, write, maker, at)
+		step, _, err := PutStep(ctx, tx, write, maker, at)
+		return step, err
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -178,11 +179,7 @@ func TestIsLegionPRIgnoresARunNamingAnotherPullRequest(t *testing.T) {
 func TestAnotherSessionsRecordLeavesThePullRequestOffLegionAndCountsForNothing(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	written := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
-	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "s-7f3a", Proven: true}, minute(2))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putAcceptanceRun(t, pool, written, model.Actor{Kind: "session", ID: "s-7f3a", Proven: true}, minute(2))
 	requireLegionPR(t, pool, acceptanceRepo, 12, false)
 	requirePRAcceptance(t, pool, 12, Step{})
 }
@@ -192,12 +189,7 @@ func TestIsLegionPRCountsAnyProjectsDaemon(t *testing.T) {
 	acceptancePlan(t, pool, "LEG-1", 1)
 	written := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
 	requireLegionPR(t, pool, acceptanceRepo, 12, false)
-	run, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "legion-daemon:OTHER", Proven: true}, minute(2))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := putAcceptanceRun(t, pool, written, model.Actor{Kind: "session", ID: "legion-daemon:OTHER", Proven: true}, minute(2))
 	requireLegionPR(t, pool, acceptanceRepo, 12, true)
 	requirePRAcceptance(t, pool, 12, run)
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,7 +98,7 @@ const (
 	// judged again once, so each repository stores what this build computes. A stamped build is a
 	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 18
+	verdictRules = 21
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,
@@ -116,6 +117,8 @@ type Evaluator struct {
 	GitHub *githubapp.Client
 	Worker *conflicts.Client
 	Repos  []string
+	// ClaimRepos uses explicit issue claims for decision journal rows in these repositories.
+	ClaimRepos []string
 	// QueueCaps is each repository's queue cap, applied to each snapshot Load answers before it is
 	// judged (QueueCaps.Apply): the setting's value, so a change of it changes the next pass's
 	// verdicts.
@@ -145,7 +148,12 @@ type Evaluator struct {
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
-	Bot     BotView
+	Bot BotView
+	// Events appends and publishes the merge_window.stack_lending_changed of each completed pass
+	// that changes a repository's stack lending (storeStackLending). Nil appends through a broker
+	// of the evaluator's own, which no reader in the process subscribes to: the outbox still
+	// publishes each event it appends, from the log.
+	Events  *events.Broker
 	leaseMu sync.Mutex
 
 	mu               sync.Mutex
@@ -159,6 +167,11 @@ type Evaluator struct {
 	// botInputs is the last usable input this process delivered to each bot.
 	// Another replica completing an input does not refresh this process's bot.
 	botInputs map[string]string
+	// lendingTold is each repository whose stack lending this process has appended an event of
+	// since it started, so its first completed pass appends the lending whether or not it changed.
+	lendingTold map[string]bool
+	// ownEvents is the broker of Events' nil.
+	ownEvents *events.Broker
 }
 
 func (e *Evaluator) needsInputJudgement(repo, input string) bool {
@@ -268,7 +281,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	next := e.clock().Now().Add(PassInterval)
 	// The changes Dispatch recorded since the last pass become journal rows before any repository
 	// reads its undecided rows, so this pass decides them.
-	if _, err := lease.Exec(ctx, `select merge_window_journal_dispatch_changes()`); err != nil {
+	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
@@ -723,6 +736,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	}
 	w := newWindow(s)
+	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
+	if len(carry) != 0 {
+		s.approvalCarry = carry
+		w = newWindow(s)
+	}
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		bot := *s.Bot
 		bot.Takes = takes
@@ -757,7 +775,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked, lending: w.stackLending()}
+	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending()}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}

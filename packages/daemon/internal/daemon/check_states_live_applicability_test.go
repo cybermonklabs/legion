@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const statesApplicabilityGroup = "applicability"
@@ -42,7 +43,7 @@ func (r *statesProof) appPaneTarget() statesPaneTarget {
 	w := r.windows["acme/legion"]
 	head := w.commit(w.base, fmt.Sprintf("%s .a", issue.key), map[string]string{fmt.Sprintf("%s-.a.txt", issue.key): "change\n"})
 	return statesPaneTarget{issue: issue, pull: statesPull{number: number, repo: "acme/legion", head: head,
-		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, updatedAt: time.Now()}}
+		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}}
 }
 
 func statesApplicabilityVerification(issue *statesIssue) string {
@@ -123,9 +124,9 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 	} else {
 		head := w.commit(w.base, fmt.Sprintf("%s %s", issue.key, suffix), map[string]string{fmt.Sprintf("%s-%s.txt", issue.key, suffix): "change\n"})
 		pull = statesPull{number: number, repo: repo, head: head, branch: "legion/" + issue.key + suffix,
-			title: issue.key + ": " + issue.title, updatedAt: time.Now()}
+			title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}
 	}
-	w.github.put(rankWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, ApprovedAt: pull.updatedAt})
+	w.github.put(rankWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
 	r.github.pull(pull)
 	if repo == "acme/infra" {
 		link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number)
@@ -171,7 +172,7 @@ func (r *statesProof) appPullEvent(action string, p *statesApplicablePull, merge
 
 func (r *statesProof) appLandedEvent(repo string, merge statesLandMerge) {
 	p := merge.pull
-	stored := statesPull{number: p.Number, repo: repo, head: p.Head, branch: p.HeadRef, title: p.Title,
+	stored := statesPull{number: p.Number, repo: repo, head: p.Head, branch: p.HeadRef, title: p.Title, body: p.Body,
 		updatedAt: merge.at, state: "closed", merged: true, mergedAt: merge.at, mergeCommit: merge.commit}
 	r.github.pull(stored)
 	pull := statesPullObject(stored)
@@ -215,21 +216,21 @@ func (r *statesProof) appPair(issue *statesIssue) (*statesApplicablePull, *state
 	return r.appOpen(issue, "acme/legion", ".a", 1), r.appOpen(issue, "acme/infra", ".b", 2)
 }
 
+// appWait asks read every 200 ms, through testwait.Holds, until it holds. After statesWait it
+// fails assertion with read's last detail, and the onTimeout diagnostics print after that line.
 func (r *statesProof) appWait(assertion string, read func() (bool, string), onTimeout ...func()) {
-	deadline := time.Now().Add(statesWait)
-	for {
-		ok, detail := read()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			for _, diagnostic := range onTimeout {
-				defer diagnostic()
-			}
-			r.fail(assertion, "within %s: %s", statesWait, detail)
-		}
-		time.Sleep(200 * time.Millisecond)
+	var detail string
+	if testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		var ok bool
+		ok, detail = read()
+		return ok
+	}) {
+		return
 	}
+	for _, diagnostic := range onTimeout {
+		defer diagnostic()
+	}
+	r.fail(assertion, "within %s: %s", statesWait, detail)
 }
 
 func (r *statesProof) appHeadStates(issue *statesIssue, p *statesApplicablePull) (record.HeadStates, error) {
@@ -421,6 +422,7 @@ func (r *statesProof) appRequireGroup(p *statesApplicablePull, before map[string
 }
 
 func (r *statesProof) appNamed() {
+	r.checkStandInPullLifecycle()
 	issue := r.issues["named"][0]
 	a, b := r.appPair(issue)
 	defer r.appClose(b, false)
