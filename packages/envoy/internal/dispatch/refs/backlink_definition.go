@@ -37,7 +37,7 @@ import (
 //     read finds its reader's part through the same rule, so a changed rule is counted again rather
 //     than trusted.
 //   - The catalog's part: issue_backlink_count_fingerprint_of (migration
-//     20261222060000_issue_backlink_counts) over the build's own three lists, as the catalog reads
+//     20261222140000_issue_backlink_counts) over the build's own three lists, as the catalog reads
 //     it: each listed relation's kind and listed columns, each listed view's columns and query,
 //     each listed function's definition, and the text of every issue_backlink_mark_* trigger and
 //     of the function it runs.
