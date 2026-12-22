@@ -1,8 +1,7 @@
 package api
 
 // broker_fixed_messages_test.go holds the fixed messages /api/v1 and /api/v2 answer a refusal of
-// the secrets broker with (brokerFixedMessages, decision D1 and R2 of dispatch://INFRA-7638) to
-// the codes the broker's calls declare.
+// the secrets broker with (brokerFixedMessages) to the codes the broker's calls declare.
 
 import (
 	"maps"

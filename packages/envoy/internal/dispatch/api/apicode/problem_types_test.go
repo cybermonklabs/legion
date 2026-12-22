@@ -7,6 +7,50 @@ import (
 	"testing"
 )
 
+// The conditions the routes declare for a name follow its meaning as one sentence, each condition
+// once and in order, and a name no route declares a condition for keeps its meaning alone.
+func TestTheConditionsTheRoutesDeclareFollowAMeaningAsOneSentence(t *testing.T) {
+	t.Parallel()
+	plain, err := ProblemTypes(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meaning := map[string]string{}
+	for _, item := range plain {
+		meaning[item.Code] = item.Meaning
+	}
+	declared, err := ProblemTypes([]Refusal{
+		{Condition: IssueMissing, Code: AskNotFound},
+		{Condition: AskMissing, Code: AskNotFound},
+		{Condition: AskMissing, Code: AskNotFound},
+		{Condition: IssueMissing, Code: DependencyCycle},
+		{Condition: ProjectMissing, Code: ParentCycle},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range declared {
+		want := meaning[item.Code]
+		switch item.Code {
+		case AskNotFound.Name():
+			want = joinSentences([]string{want, "Routes answer it for: ask missing; issue missing."})
+		case ParentCycle.Name():
+			want = joinSentences([]string{want, "Routes answer it for: issue missing; project missing."})
+		}
+		if item.Meaning != want {
+			t.Errorf("%s's meaning = %q, want %q", item.Code, item.Meaning, want)
+		}
+	}
+}
+
+// Meanings joined into one keep each sentence once, in the order it first appears.
+func TestJoinedMeaningsHoldEachSentenceOnce(t *testing.T) {
+	t.Parallel()
+	if got, want := joinSentences([]string{"One is. Two is.", "Two is. Three is."}), "One is. Two is. Three is."; got != want {
+		t.Errorf("joinSentences = %q, want %q", got, want)
+	}
+}
+
 // The page of problem types takes a code's meaning from the doc comment of the var that declares
 // it, from the sentence that begins with the code's identifier to the end of that paragraph: a
 // comment that describes a run of codes, a group's comment, a later paragraph and a sentence that

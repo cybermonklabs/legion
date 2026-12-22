@@ -73,7 +73,7 @@ func formatRoutePolicyViolations(violations []apirefusal.Violation) string {
 // Every /api/v2 row is held to its policy (apiRoute.refusalPolicy) by the requests that reach it,
 // on a route tour of its own: each step's own request, the refusals the tour draws of each step (a
 // query key the route does not declare, each path value naming no stored object, no credential,
-// and tourRefusals), the steps of the rows of the INFRA-979 tree, which the tour does not walk
+// and tourRefusals), the steps of the rows OfINFRA979 marks, which the tour does not walk
 // (infra979Steps), and the refusals of a handler the tour draws none of (heldRefusals). Each
 // request carries a receiver of the violations its writes make (sendHeld), so a handler that
 // writes a code its row does not declare, or a layer of a row the rules of /api/v2 bind that
@@ -121,7 +121,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 					t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 			})
-			// A row of the INFRA-979 tree reads its own query, and ignores a key it does not
+			// A row OfINFRA979 marks reads its own query, and ignores a key it does not
 			// declare.
 			if route.v2Bound() {
 				t.Run("an undeclared query key", func(t *testing.T) {
@@ -183,7 +183,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	}
 	if len(unreached) > 0 {
 		t.Errorf("no request of this test reaches %d /api/v2 rows a refusal policy holds:\n\t%s\n"+
-			"Give a row the rules of /api/v2 bind its step of the route tour, and a row of the INFRA-979 tree its step in infra979Steps.",
+			"Give a row the rules of /api/v2 bind its step of the route tour, and a row OfINFRA979 marks its step in infra979Steps.",
 			len(unreached), strings.Join(unreached, "\n\t"))
 	}
 }
@@ -218,7 +218,7 @@ func sendHeld(t *testing.T, tour *routeTour, route apiRoute, request tourRequest
 // the project's board shows empty columns and the read's failure.
 const tourLegionDaemon = "https://legion-tour.internal"
 
-// infra979Steps are this test's steps of the rows of the INFRA-979 tree, which the route tour does
+// infra979Steps are this test's steps of the rows OfINFRA979 marks, which the route tour does
 // not walk: each a request its row answers as the step names, as alice signed in at a browser.
 // heldRefusals holds each refusal their handlers write.
 func infra979Steps() []tourStep {
@@ -269,7 +269,7 @@ func infra979Steps() []tourStep {
 // heldRefusals are refusals of a handler the route tour draws none of, by the route their step
 // calls, "<method> /api/v2<pattern>", each the request of the route's first step changed as a
 // tourRefusal changes it: a person's read of an exclusion roster, which only the project's
-// read-only service reads, and each refusal the handlers of the INFRA-979 tree write
+// read-only service reads, and each refusal the handlers of the rows OfINFRA979 marks write
 // (infra979Steps).
 var heldRefusals = map[string][]tourRefusal{
 	"GET /api/v2/projects/{key}/exclusion-roster": {
@@ -373,8 +373,8 @@ func writesCode(code apicode.Code) http.HandlerFunc {
 }
 
 // A handler that writes a code its row does not declare is a violation, reported with the route,
-// the scope it wrote in and the code, on a row the rules of /api/v2 bind and on a row of the
-// INFRA-979 tree alike; and so is one that writes a code only a layer writes, one the document
+// the scope it wrote in and the code, on a row the rules of /api/v2 bind and on a row OfINFRA979
+// marks alike; and so is one that writes a code only a layer writes, one the document
 // publishes that its row's columns do not derive, or DATABASE_UNAVAILABLE written by the handler
 // itself. A layer's write outside what the document names for its row is a violation too, and a
 // declared code, the server's own fault and a missing store the layer answers are none. The writer

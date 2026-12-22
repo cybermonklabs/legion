@@ -1084,6 +1084,30 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	}
 }
 
+// No layer writes the router's guards in front of the mount, the slow-write test hook's cut-off or
+// the missing store's answer for a request a deployment serves through an operation, so no
+// operation of the committed /api/v2 document lists those codes, whatever a row declares.
+func TestNoV2OperationListsACodeNoServedRequestDraws(t *testing.T) {
+	t.Parallel()
+	var document openAPIDocumentForTest
+	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
+		t.Fatalf("read the committed /api/v2 document: %v", err)
+	}
+	left := []apicode.Code{
+		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
+		apicode.DatabaseUnavailable,
+	}
+	for _, pattern := range slices.Sorted(maps.Keys(document.Paths)) {
+		for method, operation := range document.Paths[pattern] {
+			for _, code := range left {
+				if _, listed := operation.RefusalCodes[code.Name()]; listed {
+					t.Errorf("%s %s lists %s, which no request a deployment serves through it draws", strings.ToUpper(method), pattern, code.Name())
+				}
+			}
+		}
+	}
+}
+
 // R1 of dispatch://INFRA-4071/spec: one item has one shape. The 201 answer the /api/v2 document
 // gives POST /api/v2/projects holds exactly the members of an item of GET /api/v2/projects's page,
 // each $ref followed to the schema it names, default_assignee among them, the default the create

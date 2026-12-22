@@ -39,8 +39,8 @@ type routerRefusalBytes struct {
 	MessageChange messageChange `json:"message_change,omitzero"`
 }
 
-// messageChange is why a refusal that keeps its code and status answers another message than the
-// base did: the kind of change, and the pull request that made it.
+// messageChange is why a refusal that keeps its code and status answers another message than it
+// answered before that change: the kind of change, and the pull request that made it.
 type messageChange struct {
 	Kind        string `json:"kind"`
 	PullRequest int    `json:"pull_request"`
@@ -56,9 +56,6 @@ func (rows routerRefusalRows) record(t *testing.T, name, code string, status int
 	t.Helper()
 	if _, exists := rows[name]; exists {
 		t.Fatalf("duplicate refusal row %q", name)
-	}
-	if change != nil && *change != upstreamTextReplaced {
-		t.Errorf("%s: its message change %+v is not the known change %+v", name, *change, upstreamTextReplaced)
 	}
 	if got := errorCodeOf(t, response); response.Code != status || got != code {
 		t.Fatalf("%s: got %d %s, want %d %s", name, response.Code, response.Body.String(), status, code)

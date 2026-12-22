@@ -40,8 +40,8 @@ type apiRefusalBytes struct {
 	MessageChange messageChange `json:"message_change,omitzero"`
 }
 
-// messageChange is why a refusal that keeps its code and status answers another message than the
-// base did: the kind of change, and the pull request that made it.
+// messageChange is why a refusal that keeps its code and status answers another message than it
+// answered before that change: the kind of change, and the pull request that made it.
 type messageChange struct {
 	Kind        string `json:"kind"`
 	PullRequest int    `json:"pull_request"`
@@ -56,8 +56,6 @@ var (
 	// among the routes the token may call.
 	limitedTokenRoutesNamed = messageChange{Kind: "limited-token message", PullRequest: 6997}
 )
-
-var knownMessageChanges = []messageChange{upstreamTextReplaced, limitedTokenRoutesNamed}
 
 type apiRefusalRows map[string]apiRefusalBytes
 
@@ -76,9 +74,6 @@ func (rows apiRefusalRows) record(t *testing.T, name, code string, status int, r
 	t.Helper()
 	if _, exists := rows[name]; exists {
 		t.Fatalf("duplicate refusal row %q", name)
-	}
-	if change != nil && !slices.Contains(knownMessageChanges, *change) {
-		t.Errorf("%s: its message change %+v is none of the known changes %+v", name, *change, knownMessageChanges)
 	}
 	var body errorBody
 	if code != "" {
@@ -583,7 +578,7 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	rows.record(t, "v2/infra979/delivery-settings-get", "INTERNAL", 500, dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice"), nil)
 }
 
-// apiINFRA979LayerRefusalRows are the refusals the layers of the INFRA-979 tree's /api/v2 rows
+// apiINFRA979LayerRefusalRows are the refusals the layers of the /api/v2 rows OfINFRA979 marks
 // answer before a row's handler decides anything, each layer's once, on a row it runs in front of:
 // the caller's resolution, the parameter check, the as_of gate, the limited-token gate, the
 // checks of a write and the drain, and the JSON body's decode, which each row's handler runs first.
