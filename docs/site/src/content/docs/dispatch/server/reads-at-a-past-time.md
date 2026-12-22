@@ -20,7 +20,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   The descriptions on the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) name the members each of these routes can leave out.
-  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
+  Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`, or `commentReadQuery` in `internal/dispatch/api/comment_queries.go` for `GET /api/v1/comments/{id}`), but `GET /api/v1/search`.
   A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
   `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
 

@@ -565,53 +565,85 @@ func (b cutBulk) keys() []string {
 // write writes the bulk in one transaction.
 func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the bulk write of %s: %v", b.project, err)
-	}
-	defer tx.Rollback(ctx)
-	// bulkStatement is one statement of the write with its arguments.
-	type bulkStatement struct {
-		text      string
-		arguments []any
-	}
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
 	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
 	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
 	// keys the triggers would have passed it, and writes the rows they would have written.
-	statements := []bulkStatement{
-		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`, nil},
-		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
+	statements := cutBulkInsert(cutBulkStatement{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
-			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
-		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`, nil},
-	}
+		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
+		`array(select `+key+series+`)`)
 	for index, state := range b.states {
 		kind := "issue.updated"
 		if index == 0 {
 			kind = "issue.created"
 		}
-		statements = append(statements, bulkStatement{`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		statements = append(statements, cutBulkStatement{`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			select ` + key + `, ` + fmt.Sprint(index+1) + `, '` + kind + `', $1::jsonb,
 				$2::jsonb || jsonb_build_object('key', ` + key + `, 'parent', ` + state.parent + `, 'blocked_by', ` + state.blocked + `, 'title', ` + b.title + `),
 				$3::boolean, ` + state.at + series, []any{template.actor, template.payload, template.notify}})
 	}
-	statements = append(statements, bulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
+	statements = append(statements, cutBulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
 		cross join lateral unnest(` + newest.blocked + `) target`, nil},
-		bulkStatement{`select issue_resolved_recompute(array(select ` + key + series + `), false),
+		cutBulkStatement{`select issue_resolved_recompute(array(select ` + key + series + `), false),
 			priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)`, nil})
+	runCutBulk(t, database, fmt.Sprintf("write %d issues of %s from %d", b.count, b.project, b.first), statements)
+}
+
+// cutBulkStatement is one statement of cutBulk.write with its arguments.
+type cutBulkStatement struct {
+	text      string
+	arguments []any
+}
+
+// runCutBulk runs statements in one transaction of database's, committed after the last; what names
+// the write in a failure.
+func runCutBulk(t *testing.T, database *store.Store, what string, statements []cutBulkStatement) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", what, err)
+	}
+	defer tx.Rollback(ctx)
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
-			t.Fatalf("write %d issues of %s from %d: %v\n%s", b.count, b.project, b.first, err, statement.text)
+			t.Fatalf("%s: %v\n%s", what, err, statement.text)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the bulk write of %s: %v", b.project, err)
+		t.Fatalf("commit %s: %v", what, err)
 	}
+}
+
+// cutBulkInsert is cutBulk.write's insert of a bulk's issues, insert being the statement and keys an
+// SQL text[] of the issues' keys, between its switch of three insert triggers off and on. The insert
+// trigger of meaning_vectors would queue each issue that already holds an embedded window
+// (meaning_vectors_queue_owner_if_source), which it learns by reading every issue window there is,
+// since its predicate's `or` keeps the primary key from answering it: one read of a growing table an
+// issue, thousands of them a bulk. cutBulkOwnerRepairs runs once instead, where the trigger would
+// have run, right after the insert. TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues runs
+// these same statements.
+func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
+	return []cutBulkStatement{
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+			disable trigger meaning_vectors_issue_insert`, nil},
+		insert,
+		{cutBulkOwnerRepairs(keys), nil},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+			enable trigger meaning_vectors_issue_insert`, nil},
+	}
+}
+
+// cutBulkOwnerRepairs is the statement cutBulk.write runs right after its insert, in place of the
+// meaning_vectors_issue_insert trigger it turns off, over the issues the SQL text[] keys names.
+// TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues holds it to what the trigger queues.
+func cutBulkOwnerRepairs(keys string) string {
+	return `select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
+		where e.kind = 'issue' and e.id = any(` + keys + `) and e.embedding is not null and e.model is not null`
 }
 
 // groupParent is the parent of issue n of a bulk of project from first: each run of ten issues is

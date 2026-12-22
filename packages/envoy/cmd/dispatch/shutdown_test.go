@@ -1841,7 +1841,7 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch"))
+	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home,
@@ -2009,7 +2009,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	home := t.TempDir()
 	binary := options.Binary
 	if binary == "" {
-		binary = cmdtest.Build(t, "envoy-dispatch")
+		binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	webDist := options.WebDist
 	if webDist == "" {
