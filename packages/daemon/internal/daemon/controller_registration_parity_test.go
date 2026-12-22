@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -21,10 +22,11 @@ func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, ses
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	trace := &claimsTrace{}
-	st, err := store.OpenTraced(ctx, pool.Config().ConnString(), trace)
+	st, err := store.OpenGated(ctx, pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Pool().UseProject(pool.Project())
 	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)

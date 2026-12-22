@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -209,6 +210,7 @@ type commitHooksKey struct{}
 // transaction from committing. A TransactRaw called on a context whose scope's body still runs
 // joins that transaction (join).
 type commitScope struct {
+	first             []func()
 	hooks             []func()
 	unknown           []func()
 	beforeRelease     []func()
@@ -254,6 +256,14 @@ func scopeOf(ctx context.Context) *commitScope {
 func OnCommit(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommit")
 	scope.hooks = append(scope.hooks, fn)
+}
+
+// OnCommitFirst registers fn ahead of every OnCommit hook, in registration order. A scoped
+// transaction releases its fact gate before these hooks (OnCommitReleasing). Otherwise fn follows
+// OnCommit's commit, unknown-outcome, savepoint and caller rules.
+func OnCommitFirst(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "pg.OnCommitFirst")
+	scope.first = append(scope.first, fn)
 }
 
 // OnCommitOutcomeUnknown runs fn once if the commit of ctx's TransactRaw loses its reply while the
@@ -326,6 +336,15 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
+// JoinedAccessMode reports the access mode a join on ctx must use, or "" when no transaction
+// body is active.
+func JoinedAccessMode(ctx context.Context) pgx.TxAccessMode {
+	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
+		return access(scope.options)
+	}
+	return ""
+}
+
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
 func LoggerOf(ctx context.Context) *slog.Logger {
 	if scope := scopeOf(ctx); scope != nil {
@@ -355,6 +374,11 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //     BEGIN tried again on another connection, because the one it met was closed, answers its own
 //     failure where its wait for that other connection ends, not ErrAcquireBound. A transaction of
 //     another pool, which records no hand-out, runs under the write bound counted from its begin.
+//     A write of this layer's pool opens with a batch (Pool.BeginRaw). On a gated pool, the
+//     batch takes the shared leader lock and reads the epoch before any declared statement
+//     (WithFirst). The batch reads the transaction's id last. A join or a pool outside this layer
+//     refuses declarations (ErrFirstUnsent). The body's context carries their results (Opened),
+//     not the declarations.
 //   - A rollback is deferred as soon as the transaction begins, so a panic in write, or any
 //     return below, gives the connection back to the pool and clears the caller's hold mark. It
 //     runs on the commit's context, below, so a rollback after the caller's cancel still reaches
@@ -364,11 +388,12 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //     errSavepointNotEnded, with that write's error and the savepoint statement's, even when write
 //     returned nil, and nothing commits: pgx leaves the transaction open after a failed savepoint
 //     statement, so a commit would keep the rows of a join that answered an error. No hook runs.
-//   - The transaction's id is read. No id means the transaction wrote nothing. A read-only
-//     transaction, in which PostgreSQL refuses every write to a table or a sequence (SQLSTATE
-//     25006), reads none.
-//   - A caller's context that has ended is returned as its error, and nothing commits: a context
-//     that ended inside write already fails the id read, and this refuses one that ended after it.
+//   - A write of a pool that is not this layer's (a test's pgx pool) reads its id now. No id
+//     means the transaction wrote nothing. A write of this layer's pool read its id in its opening
+//     batch, which assigns one. A read-only transaction, in which PostgreSQL refuses every write to
+//     a table or a sequence (SQLSTATE 25006), reads none.
+//   - A caller's context that has ended is returned as its error, and nothing commits: this
+//     refuses one that ended after write.
 //   - The commit runs on a context that the caller's cancel ends only commitReplyBound after that
 //     cancel. A caller whose context never ends waits for the reply as long as the server takes.
 //     The outcome read's own transaction has no such grace (readOutcome).
@@ -396,6 +421,9 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		defer stop()
 		return writeBegun(open.join(joining, pool, options, write))
 	}
+	if firstOf(ctx) != nil && layerOf(pool) == nil {
+		return ErrFirstUnsent
+	}
 	tx, err := pool.BeginTx(ctx, options)
 	if err != nil {
 		return err
@@ -409,7 +437,12 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	defer func() { _ = tx.Rollback(committing) }()
 
 	scope := &commitScope{tx: tx, pool: pool, options: options}
-	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
+	own, _ := tx.(*storeTx)
+	var opened []CommandTag
+	if own != nil {
+		opened = own.opened
+	}
+	scoped := context.WithValue(withOpened(ctx, opened), commitHooksKey{}, scope)
 	// The transaction's held barrier and keys (treelock): a new transaction starts with none, its
 	// savepoints rewind what they took (inSavepoint), and its end forgets them.
 	scoped = treelock.WithHeld(scoped, ProjectOf(pool), isolation(options))
@@ -421,7 +454,11 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		return fmt.Errorf("%w: %w", ErrSavepointNotEnded, scope.savepointNotEnded)
 	}
 	xid := ""
-	if options.AccessMode != pgx.ReadOnly {
+	switch {
+	case options.AccessMode == pgx.ReadOnly:
+	case own != nil && own.xid != "":
+		xid = own.xid
+	default:
 		var assigned *string
 		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
 			return fmt.Errorf("read the transaction's id: %w", err)
@@ -433,17 +470,26 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	hooks := scope.hooks
+	if len(scope.first) != 0 {
+		if scope.releasing {
+			// The scoped runner registered the gate release first.
+			hooks = slices.Insert(hooks, 1, scope.first...)
+		} else {
+			hooks = append(scope.first, hooks...)
+		}
+	}
 
 	err = tx.Commit(committing)
 	stop()
 	switch {
 	case err == nil:
-		runHooks(scope.hooks)
+		runHooks(hooks)
 		return nil
 	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
 		return err
 	default:
-		return settleLostReply(ctx, pool, xid, scope.hooks, scope.unknown, err)
+		return settleLostReply(ctx, pool, xid, hooks, scope.unknown, err)
 	}
 }
 
@@ -470,6 +516,9 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 // nothing of its write to commit. A join on another pool, or with another isolation level or
 // access mode than the open transaction's, runs nothing.
 func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOptions, write func(ctx context.Context, tx pgx.Tx) error) error {
+	if firstOf(ctx) != nil {
+		return ErrFirstUnsent
+	}
 	if !samePool(s.pool, pool) {
 		return ErrTransactionOnAnotherPool
 	}
@@ -504,9 +553,11 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
-	registered, uncertain, before := 0, 0, 0
+	registered, first, uncertain, before := 0, 0, 0, 0
+	releasing := false
 	if scope != nil {
-		registered, uncertain, before = len(scope.hooks), len(scope.unknown), len(scope.beforeRelease)
+		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
+		releasing = scope.releasing
 	}
 	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
 	// them too.
@@ -521,8 +572,9 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	var ended error
 	if written != nil {
 		if scope != nil {
-			scope.hooks, scope.unknown = scope.hooks[:registered], scope.unknown[:uncertain]
+			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
+			scope.releasing = releasing
 		}
 		if held != nil {
 			held.Rewind(mark)
