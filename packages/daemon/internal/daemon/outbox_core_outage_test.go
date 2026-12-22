@@ -84,7 +84,7 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 		{"control: 403 ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN",
 			`{"code":"ROLE_HOLDER_FORBIDDEN","error":"only the proven daemon of this project can write its outage"}`, true, "retries"},
 		{"403 ISSUE_CREATE_SCOPE_REQUIRED: the project's outage grant is off", http.StatusForbidden, "ISSUE_CREATE_SCOPE_REQUIRED",
-			`{"code":"ISSUE_CREATE_SCOPE_REQUIRED","error":"issue creation needs a credential that holds the person scope or the issue-create scope, and this request's holds neither"}`, true, "retries"},
+			`{"code":"ISSUE_CREATE_SCOPE_REQUIRED","error":"the Legion daemon's credential holds no issue-create scope, so it opens project LEGION's outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names LEGION, and it does not"}`, true, "retries"},
 		{"control: 503 OUTAGE_NOT_READY", http.StatusServiceUnavailable, "OUTAGE_NOT_READY",
 			`{"code":"OUTAGE_NOT_READY","error":"project LEGION already has open outage item 2; this join lands once it ends"}`, true, "retries"},
 	} {
