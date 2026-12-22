@@ -16,6 +16,7 @@ go_binary(
 
 go_test(
     name = "dispatch-readme-guard_test",
+    size = "small",  # keep
     srcs = ["main_test.go"],
     data = glob(["testdata/**"]) + [
         # The tests that judge a scratch history run it as the repository of builds does.
@@ -44,6 +45,7 @@ exports_files(
 # clone's trees read in full, and the bases it refuses.
 harness_test(
     name = "revisions_test",
+    size = "small",
     src = "revisions.test.sh",
     data = [
         "revisions.sh",
@@ -65,6 +67,7 @@ harness_test(
 # keep
 harness_test(
     name = "readme_guard",
+    size = "medium",
     src = "readme-guard.sh",
     args = [
         "$(rlocationpath :dispatch-readme-guard)",
