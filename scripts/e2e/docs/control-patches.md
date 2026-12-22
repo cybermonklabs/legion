@@ -70,13 +70,14 @@ The Dispatch holder check remains in force in these two mutants.
 
 Run each control with `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
 The driver applies both `management-fence` patches in the same run.
-The live row keeps the old architect's acceptance open at the late `register_plan`, so the ownership-read patch in `record/store.go` is what makes the named assertion fail.
+The authority patch in `record/record_claims.go` lets that architect register a plan while its acceptance remains open.
+It leaves the receiving tree's lifecycle projection unchanged.
 The claim patch in `workflow/take_over.go` leaves the old session off the settlement record, so the transfer never asks to suspend or forget it.
 
 | Control | Mutation | Assertion text that must appear |
 | --- | --- | --- |
 | `fresh-adoption` | Use the take-in settlement that creates a new generation. | `handover preservation: saved position, branch, attempt or verdict changed` |
-| `management-fence` | Read the environment tree as the managing tree and keep the old architect's claim alive. | `handover management fence: the old manager's late register_plan was not refused` |
+| `management-fence` | Let the former architect act for its physical root and keep its claim alive. | `handover management fence: the old manager's late register_plan was not refused` |
 | `skip-acknowledgement` | Treat the live architect as having acknowledged without checking its terms. | `handover acknowledgement: a live manager without acknowledgement did not prevent reservation` |
 | `forget-skipped` | Suspend the old architect and let the environment join and the next architect start proceed without forgetting the old session. | `handover fresh architect: the taken issue's next architect start resumed the old session` |
 | `inherited-repository` | Omit the repository write so that the reparented issue resolves to `acme/coordinator` instead of `acme/widgets`. | `handover inherited repository:` |
