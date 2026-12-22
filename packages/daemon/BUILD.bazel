@@ -213,7 +213,10 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
-    variants = {"darwin_arm64": ["e2e,leancopy", "e2e"]},
+    variants = {"darwin_arm64": [
+        "e2e,leancopy",
+        "e2e",
+    ]},
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
