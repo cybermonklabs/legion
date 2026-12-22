@@ -200,7 +200,7 @@ spec:
           args:
             - |
               set -euo pipefail
-              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out /scratch/bin
               exec 3>&1
               exec > >(tee /scratch/out/bootstrap.log) 2>&1
               log_pid=$!
@@ -225,7 +225,8 @@ spec:
               fi
               gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
               echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
-              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+              go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
           resources:
             requests:
               cpu: ${CPU}

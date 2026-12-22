@@ -72,11 +72,10 @@ daemon_go_nats_server() {
 # print the value the list gives, and the role must be a superuser. It reads the database's locale
 # too, which comes from the image, and sets server, the caller's variable, to what it read, for
 # run.json. A list that names nothing is refused: a read-back of no setting would pass any server.
-# It also requires an authentication error for a wrong password on the same TCP endpoint.
+# It also requires SQLSTATE 28P01 for a wrong password on the same TCP endpoint.
 daemon_go_postgres() {
   local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
-  local endpoint=${dsn##*@} login=${dsn#postgres://} refusal
-  login=${login%%:*}
+  local endpoint=${dsn##*@}
   local -a settings=() shows=() values=()
   mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
   [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
@@ -96,18 +95,7 @@ daemon_go_postgres() {
     server=$(jq -c --arg name "${setting%%=*}" --arg value "${values[$i]-}" '.settings[$name] = $value' <<<"$server")
   done
   [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $endpoint:${problems%;}" >&2; return 1; }
-  # Strip the URL password so libpq must use the wrong password from the environment.
-  if refusal=$(LC_ALL=C PGPASSWORD=wrong-preflight-password PGCONNECT_TIMEOUT=5 \
-      psql "postgres://$login@$endpoint" -XAtqw -v ON_ERROR_STOP=1 -c 'select 1' 2>&1); then
-    echo "invalid PostgreSQL settings: $endpoint accepted a wrong password" >&2
-    return 1
-  fi
-  local auth_failure="FATAL:[[:blank:]]+password authentication failed for user \"$login\""
-  if [[ ! $refusal =~ $auth_failure ]]; then
-    echo "invalid PostgreSQL settings: $endpoint did not report password authentication failure" >&2
-    return 1
-  fi
-  printf 'PostgreSQL at %s: wrong password refused\n' "$endpoint"
+  LEGION_PG_AUTH_DSN="$dsn" daemon-go-job-auth || return 1
   printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "$endpoint" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
 }
 

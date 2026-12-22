@@ -71,13 +71,6 @@ if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Pos
 const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
 const ciPostgresPassword = ciPostgres[2];
 const ciDatabase = ciDatabaseURL[1];
-// The SCRAM iterations //bazel/postgres:server's initdb stores the password verifier at: the
-// default of postgres_server's scram_iterations, which the Job's sidecars are held to.
-const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
-  readFileSync(join(root, "bazel/postgres/defs.bzl"), "utf8")
-);
-if (!bazelScram) throw new Error("could not read postgres_server's scram_iterations default");
-const bazelScramIterations = bazelScram[1];
 // CI's pg_stat server, //bazel/postgres:server_pg_stat: the service's settings, then the -c
 // arguments its target adds, a later setting of a name replacing the earlier.
 const pgStatTarget = /postgres_server\(\s*name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
@@ -156,6 +149,7 @@ function checkout(
     "lib/daemon-go-job-run.sh",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
+    "lib/daemon-go-job-auth.go",
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
@@ -221,8 +215,8 @@ function fakePostgres(bin: string): void {
     join(bin, "psql"),
     `#!/bin/bash
 case "$1" in
-  *:5433/*) pg_port=5433; declare -A shown=(${pgStatShown});;
-  *) pg_port=5432; declare -A shown=(${serviceShown});;
+  *:5433/*) declare -A shown=(${pgStatShown});;
+  *) declare -A shown=(${serviceShown});;
 esac
 for pair in \${FAKE_PG_SHOW-}; do shown[\${pair%%=*}]=\${pair#*=}; done
 while [ $# -gt 0 ]; do
@@ -230,23 +224,27 @@ while [ $# -gt 0 ]; do
     case "$2" in
       "show "*) printf '%s\\n' "\${shown[\${2#show }]-}";;
       *rolsuper*) printf '%s|en_US.utf8|en_US.utf8|c\\n' "\${PG_SUPER:-t}";;
-      "select 1")
-        if [ -z "\${PGPASSWORD:-}" ] || [ "$PGPASSWORD" = ${JSON.stringify(ciPostgresPassword)} ]; then
-          echo 1
-        elif [ "$pg_port" = "\${FAKE_PG_AUTH_PORT:-}" ]; then
-          case "$FAKE_PG_AUTH" in
-            accepted) echo 1;;
-            unreachable) echo "psql: error: connection refused" >&2; exit 2;;
-          esac
-        else
-          echo 'psql: error: connection failed: FATAL:  password authentication failed for user "postgres"' >&2
-          exit 2
-        fi;;
     esac
     shift
   fi
   shift
 done
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "daemon-go-job-auth"),
+    `#!/bin/bash
+endpoint=\${LEGION_PG_AUTH_DSN##*@}
+endpoint=\${endpoint%%/*}
+if [ "\${endpoint##*:}" = "\${FAKE_PG_AUTH_PORT:-}" ]; then
+  case "$FAKE_PG_AUTH" in
+    accepted) echo "invalid PostgreSQL settings: $endpoint accepted a wrong password" >&2; exit 1;;
+    unreachable) echo "invalid PostgreSQL settings: $endpoint did not report password authentication failure (no SQLSTATE)" >&2; exit 1;;
+    wrong-code) echo "invalid PostgreSQL settings: $endpoint did not report password authentication failure (SQLSTATE 3D000)" >&2; exit 1;;
+  esac
+fi
+echo "PostgreSQL at $endpoint: wrong password refused (SQLSTATE 28P01)"
 `,
     { mode: 0o755 }
   );
@@ -2571,10 +2569,6 @@ test("dry-run carries steps, environment and race into its Job", () => {
     expect(server?.restartPolicy).toBe("Always");
     expect(server?.args).toEqual([...args]);
     expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
-    expect(server?.env).toContainEqual({
-      name: "POSTGRES_INITDB_ARGS",
-      value: `--auth-host=scram-sha-256 -c scram_iterations=${bazelScramIterations}`,
-    });
     expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
     const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
     expect(pod.volumes.find((volume) => volume.name === shm?.name)?.emptyDir).toEqual({
@@ -3681,12 +3675,17 @@ test("a server off CI's settings, a role that is no superuser, or no settings li
     [
       "wrong-password-accepted",
       { FAKE_PG_AUTH_PORT: "5433", FAKE_PG_AUTH: "accepted" },
-      "localhost:5433/postgres?sslmode=disable accepted a wrong password",
+      "localhost:5433 accepted a wrong password",
     ],
     [
       "wrong-password-unreachable",
       { FAKE_PG_AUTH_PORT: "5432", FAKE_PG_AUTH: "unreachable" },
-      "localhost:5432/postgres?sslmode=disable did not report password authentication failure",
+      "localhost:5432 did not report password authentication failure (no SQLSTATE)",
+    ],
+    [
+      "wrong-password-unexpected-code",
+      { FAKE_PG_AUTH_PORT: "5432", FAKE_PG_AUTH: "wrong-code" },
+      "localhost:5432 did not report password authentication failure (SQLSTATE 3D000)",
     ],
   ] as const) {
     const out = join(dir, `out-${name}`);

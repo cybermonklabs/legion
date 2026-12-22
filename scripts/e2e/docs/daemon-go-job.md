@@ -9,14 +9,16 @@ CI's Bazel targets with `services = ["postgres"]`, which hold these packages' te
 The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and a one-iteration SCRAM verifier for the default login.
 It also has the service's password and a 1 GiB `/dev/shm`.
 Both servers require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
-Two differences remain:
+Three differences remain:
 
 - The image is PostgreSQL 18.6, not 18.7.
 
 - The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
-Before the first step, the Job reads each setting back, checks that the role is a superuser, and requires each server to reject a wrong password.
-A wrong setting, a successful login with a wrong password, or a failure other than password authentication stops the Job before any verdict.
+- Bazel's `postgres_bun` service runs on a separate server. The Job gives those tests a separate 4,096-iteration login on its primary server.
+
+Before the first step, the Job reads each setting back and checks that the role is a superuser.
+It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
