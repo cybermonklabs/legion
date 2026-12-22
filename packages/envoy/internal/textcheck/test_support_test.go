@@ -224,6 +224,11 @@ var envoySupportList = []supportListEntry{
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/natsd",
+		reason: "Runs the loopback NATS server of the e2e-local and e2e-refill scripts, and provisions its private-projects bucket through bustest.",
+	},
+	{
 		kind:   entryNoProgramYet,
 		entry:  "internal/dispatch/rerank",
 		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
