@@ -110,6 +110,8 @@ import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
 import Cores.Workflow.Witnesses.MergedGateUnloaded
+import Cores.Workflow.MergesOfMain
+import Cores.Workflow.Faults.MergeOfMainWaits
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
@@ -125,6 +127,7 @@ import Cores.Workflow.Faults.LackingNamesNothing
 import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.Faults.MergedInputTold
 import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.VerifyingForward
 import Cores.Workflow.Witnesses.GateUnreadable
 import Cores.Workflow.Faults.GateUnreadableWaits
 import Cores.Workflow.EntryZeroRuns

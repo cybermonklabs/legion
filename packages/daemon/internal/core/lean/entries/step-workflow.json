@@ -1072,6 +1072,61 @@
       "test": "TestLean_MergedGate_revoke_skips_merged"
     },
     {
+      "name": "Workflow.MergesOfMain.carriedTo_iff",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_carriedTo_iff"
+    },
+    {
+      "name": "Workflow.MergesOfMain.gate_reads_rule",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_gate_reads_rule"
+    },
+    {
+      "name": "Workflow.MergesOfMain.gate_carries",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_gate_carries"
+    },
+    {
+      "name": "Workflow.MergesOfMain.moved_gate_shut",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_moved_gate_shut"
+    },
+    {
+      "name": "Workflow.MergesOfMain.moved_returns",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_moved_returns"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_carried_done",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_carried_done"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_moved_returns",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_moved_returns"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_unanswered_asks",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_unanswered_asks"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_carried_moves",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_carried_moves"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_moved_rejoins",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_moved_rejoins"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_unanswered_asks",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_unanswered_asks"
+    },
+    {
       "name": "Workflow.Witnesses.MergedGate.merged_lacking_moves",
       "module": "Cores.Workflow.Witnesses.MergedGate",
       "test": "TestLean_Witnesses_MergedGate_merged_lacking_moves"
@@ -12372,6 +12427,16 @@
       "test": "TestLean_Faults_LackingNamesNothing_refutes",
       "valid": "Workflow.Faults.LackingNamesNothing.control",
       "valid_test": "TestLean_Faults_LackingNamesNothing_control"
+    },
+    {
+      "id": "merge-of-main-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeOfMainWaits",
+      "refutes": "Workflow.MergesOfMain.gate_carries",
+      "witness": "Workflow.Faults.MergeOfMainWaits.refutes",
+      "test": "TestLean_Faults_MergeOfMainWaits_refutes",
+      "valid": "Workflow.Faults.MergeOfMainWaits.control",
+      "valid_test": "TestLean_Faults_MergeOfMainWaits_control"
     },
     {
       "id": "merged-gate-reads",
