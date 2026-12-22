@@ -457,9 +457,9 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			},
 		},
 		{
-			// A post that crosses its turn's end: the claim was posted in a turn that began before
-			// the daemon started, and the turn ended and a message turn began before the machine
-			// took the post. The message turn holds no relaunch, and its end relaunches nothing.
+			// A post that crosses its turn's end: the claim was posted in a turn, and the turn
+			// ended and a message turn began before the machine took the post. The message turn
+			// holds no relaunch, and its end relaunches nothing.
 			name: "a post that crosses its turn's end into a message turn",
 			drive: func(t *testing.T) {
 				h := newHarness(t)

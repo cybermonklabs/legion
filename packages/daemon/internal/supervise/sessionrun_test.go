@@ -159,30 +159,48 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and an operator's suspension are not counted", func(t *testing.T) {
+	t.Run("e: an older plugin's registration, an operator's suspension and the relaunch work needs are not counted", func(t *testing.T) {
 		h := controllerUp(t)
 		h.deps.PluginRelaunchable = true
 		h.restart()
 		h.dies()
 		h.wantEnds(1)
 
-		// The relaunched process registers on an older plugin, and the machine relaunches it
-		// onto the current one, charging nothing.
-		resumes, spawns := h.startsSoFar()
-		h.connect()
-		if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1}); err == nil {
-			t.Fatal("the stale registration was accepted, want it refused and relaunched")
+		// The relaunched process registers on an older plugin: the registration stands (S24) and
+		// relaunches nothing.
+		older := h.deps.PluginContract - 1
+		registerOlder := func(when string) {
+			t.Helper()
+			h.connect()
+			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+				CapabilityHash: []byte("capability"), PluginContract: older})
+			h.ready()
+			if c := h.claim(); c.State != StateReady || c.PluginContract != older {
+				t.Fatalf("%s the claim is %s at contract %d, want ready at %d: an older plugin's registration stands", when, c.State, c.PluginContract, older)
+			}
 		}
-		h.wantResumedSince(resumes, spawns, session)
+		resumes, spawns := h.startsSoFar()
+		registerOlder("after the older plugin's registration")
+		if gotResumes, gotSpawns := h.startsSoFar(); gotResumes != resumes || gotSpawns != spawns {
+			t.Fatalf("the older plugin's registration started %d resumes and %d spawns, want none", gotResumes-resumes, gotSpawns-spawns)
+		}
 		h.wantEnds(1)
 
 		// An operator suspends the claim and resumes it.
-		h.relaunched()
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
 		h.wantState(StateSuspended)
 		resumes, spawns = h.startsSoFar()
 		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+
+		h.wantResumedSince(resumes, spawns, session)
+		h.wantEnds(1)
+
+		// The resumed process registers on the older plugin again, and work that needs the current
+		// plugin relaunches it onto that plugin, charging nothing.
+		h.wantState(StateLaunching)
+		registerOlder("after the resumed process's registration")
+		resumes, spawns = h.startsSoFar()
+		h.must(RequestDeliver{Claim: h.token, Task: controllerStart, MinPluginContract: h.deps.PluginContract, ID: "outbox:42", Row: 42})
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)

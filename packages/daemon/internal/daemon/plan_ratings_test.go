@@ -64,15 +64,15 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 // of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
 // one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
 // holds no row of it. Dispatch then holds what the release before wrote of the run: its step
-// records and no plan. This daemon's pass posts the relaunch of a stale claim in a turn that began
-// before the daemon started, and the claim holds that relaunch for its turn's end and is served
-// until then (refreshStalePlugins, supervise's holdStaleRelaunch, api's staleClaim). So the old plugin's
+// records and no plan. A release alone relaunches no session (R43), and the claim's work needs no
+// newer plugin, so this daemon serves the old plugin's session on its recorded contract and keeps
+// it past its turn (refreshStalePlugins, supervise's PluginRefreshWanted). So the old plugin's
 // completion of the retro, which carries no rating, is taken: the issue moves to merging, the
-// relaunch comes at the turn's end, the walk ends at done, and the read by project lists the issue
-// with no plan and no rating. The merge's record ends after the retro's completion, and a lane runs
-// an issue's records one at a time in the order they are due (outbox_lanes.go), so a plan or a
-// rating the daemon had written after the boot would have run before the read holds the seven
-// records.
+// session is not relaunched, at its turn's end or after, the walk ends at done, and the read by
+// project lists the issue with no plan and no rating. The merge's record ends after the retro's
+// completion, and a lane runs an issue's records one at a time in the order they are due
+// (outbox_lanes.go), so a plan or a rating the daemon had written after the boot would have run
+// before the read holds the seven records, and so would a relaunch of the session.
 //
 // Before the deploy, the same completion from the same claim at this release's contract is
 // refused PLAN_RATING_REQUIRED, so the contract the claim records is what decides, and the
@@ -99,17 +99,26 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 		r.deleteNode(plan)
 	})
 	implementer.waitState(supervise.StateWorking)
-	if got := r.d.claim(implementer.token).PluginContract; got != old {
-		t.Fatalf("the booted daemon reads %s at plugin contract %d, want %d: this case proves nothing", implementer.token, got, old)
+	kept := r.d.claim(implementer.token)
+	if kept.PluginContract != old || kept.Locator == nil {
+		t.Fatalf("the booted daemon reads %s at plugin contract %d with process %v, want %d on a process: this case proves nothing", implementer.token, kept.PluginContract, kept.Locator, old)
 	}
+	mark := len(r.rt.Calls())
 
 	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
-	// The stale claim's relaunch, which the boot held for the turn's end.
-	r.awaitLaunch(implementer.token)
+	if after := r.d.claim(implementer.token); after.PluginContract != old || after.Locator == nil || after.Locator.Incarnation != kept.Locator.Incarnation {
+		t.Fatalf("after its retro's turn the daemon records %s at plugin contract %d on %v, want the old plugin's session kept: contract %d on %s",
+			implementer.token, after.PluginContract, after.Locator, old, kept.Locator.Incarnation)
+	}
 	r.merge()
 	var steps stepRecordsRead
 	r.waitSteps("the seven records of the walk whose retro gave no rating", func(got stepRecordsRead) error { steps = got; return stepsHold(got, stepRecordsSeven) })
 	r.waitPlans("the finished issue whose retro gave no rating", []ratedWant{{walkIssue: r.issues[0], steps: steps, unplanned: true}})
+	for _, call := range r.rt.Calls()[mark:] {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == implementer.token {
+			t.Fatalf("the daemon relaunched the old plugin's session of %s (%s generation %d), want it kept: its work needed no newer plugin", implementer.token, call.Method, call.Spec.Generation)
+		}
+	}
 }
 
 // ratedWant is what the read by project must list of one issue: the issue, with the title Dispatch
