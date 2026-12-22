@@ -519,6 +519,23 @@ func (w *driveWorld) seed(t *testing.T) {
 	}
 	w.values["broadcast"] = idOf(t, "broadcast", broadcast)
 
+	// P's command-bar run, stopped, which the run rows read: an ended run, so its event stream
+	// sends the stop's end frame and closes, where a live one would wait for a worker this rig does
+	// not run. The rig's sign-in wraps its header identity (onePrincipalIdentity), which the run
+	// route takes as no person's grant (goingGrantOf), so P's personal token starts and stops it,
+	// as the route tour's runs do.
+	started := w.rig.serve(brokerRequest(t, http.MethodPost, "/api/v2/going-runs",
+		map[string]any{"words": "What did the drive read?"}, "Bearer "+w.personalWriter, ""))
+	if started.Code != http.StatusCreated {
+		t.Fatalf("start P's command-bar run: status=%d body=%s", started.Code, started.Body.String())
+	}
+	w.values["goingRun"] = idOf(t, "command-bar run", started)
+	stopped := w.rig.serve(brokerRequest(t, http.MethodPut, "/api/v2/going-runs/"+w.values["goingRun"]+"/state",
+		map[string]any{"state": "stopped"}, "Bearer "+w.personalWriter, ""))
+	if stopped.Code != http.StatusOK {
+		t.Fatalf("stop P's command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
+	}
+
 	// A priority the drive issue advances.
 	w.values["priority"] = createTestPriority(t, w.rig.handler, map[string]any{
 		"id": "drive-every-row", "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
