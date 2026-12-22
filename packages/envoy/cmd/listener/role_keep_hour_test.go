@@ -222,20 +222,18 @@ const hourSweepInterval = 200 * time.Millisecond
 // lane waits for such handovers first (settle).
 func (r *hourRig) sweep() {
 	r.t.Helper()
-	for i, l := range r.listeners {
-		cfg, state := l.cfg, l.sweep
-		testwait.Returns(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), func() {
-			sweepPassEnded(r.ctx, cfg, state)
-		})
+	for i := range r.listeners {
+		testwait.Receive(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), r.startPass(i))
 	}
 }
 
 // startPass starts the next pass of listener i's kept-lane sweep (hourListener.sweep,
-// sweepPassEnded) on a goroutine of its own, for a row that drives a pause the pass's handover
-// waits on the listener's fake clock (driveClock) while the pass runs, and returns the channel that
-// receives nil once the pass has ended with every handover it started. A pass that ends once the
-// test's give-up has passed (testwait.PastGiveUp) ended because r.ctx did, so it sends nothing and
-// each wait on the channel names its own give-up, as startDrain's does.
+// sweepPassEnded) on a goroutine of its own and returns the channel that receives nil once the
+// pass has ended with every handover it started: sweep waits on it at once, and a row that drives
+// a pause the pass's handover waits on the listener's fake clock (driveClock) waits on it while it
+// moves that clock. A pass that ends once the test's give-up has passed (testwait.PastGiveUp)
+// ended because r.ctx did, so it sends nothing and each wait on the channel names its own give-up,
+// as startDrain's does.
 func (r *hourRig) startPass(i int) <-chan error {
 	ended := make(chan error, 1)
 	cfg, state := r.listeners[i].cfg, r.listeners[i].sweep
@@ -495,15 +493,34 @@ func (r *hourRig) stored(subject string) []bus.StoredMessage {
 // envelopesOn is every envelope the stream holds on subject, in stream order.
 func (r *hourRig) envelopesOn(subject string) []contracts.Envelope {
 	r.t.Helper()
+	found, err := r.envelopesOnInWait(subject)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return found
+}
+
+// envelopesOnInWait is envelopesOn for a wait's read on r.ctx, which ends where the wait gives up:
+// a read that fails from that moment on answers its error, for the wait to give up on and name
+// (testwait.PastGiveUp). An earlier failure fails the test at once, as envelopesOn's does.
+func (r *hourRig) envelopesOnInWait(subject string) ([]contracts.Envelope, error) {
+	r.t.Helper()
+	messages, err := readStored(r.ctx, r.client(), subject)
+	if err != nil {
+		if testwait.PastGiveUp(r.ctx) {
+			return nil, err
+		}
+		r.t.Fatal(err)
+	}
 	var found []contracts.Envelope
-	for _, stored := range r.stored(subject) {
+	for _, stored := range messages {
 		var item contracts.Envelope
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
 			r.t.Fatalf("decode the message stored at %d on %s: %v", stored.Sequence, stored.Subject, err)
 		}
 		found = append(found, item)
 	}
-	return found
+	return found, nil
 }
 
 // laneCopies is every copy on role's kept lane.
@@ -536,8 +553,13 @@ func (r *hourRig) copyOf(role, eventID string) laneCopy {
 // source event.
 func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 	r.t.Helper()
+	return deadLettersOf(r.envelopesOn(contracts.LegacyAgentSubject(sender)), eventID)
+}
+
+// deadLettersOf is every envelope of items from Envoy that names eventID as its source event.
+func deadLettersOf(items []contracts.Envelope, eventID string) []contracts.Envelope {
 	var found []contracts.Envelope
-	for _, item := range r.envelopesOn(contracts.LegacyAgentSubject(sender)) {
+	for _, item := range items {
 		if item.Source == "envoy" && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
@@ -560,11 +582,26 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 // cursor is role's drain cursor.
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
 	r.t.Helper()
-	stored, err := r.client().ReadKeptRoleCursor(r.ctx, role)
+	cursor, err := r.cursorInWait(role)
 	if err != nil {
 		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	return stored.Cursor
+	return cursor
+}
+
+// cursorInWait is cursor for a wait's read on r.ctx, which ends where the wait gives up: a read
+// that fails from that moment on answers its error, for the wait to give up on and name
+// (testwait.PastGiveUp). An earlier failure fails the test at once, as cursor's does.
+func (r *hourRig) cursorInWait(role string) (bus.KeptRoleCursor, error) {
+	r.t.Helper()
+	stored, err := r.client().ReadKeptRoleCursor(r.ctx, role)
+	if err != nil {
+		if testwait.PastGiveUp(r.ctx) {
+			return bus.KeptRoleCursor{}, err
+		}
+		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	return stored.Cursor, nil
 }
 
 // waitPassed waits until role's cursor is past the copy stored at seq: the last cursor write a
@@ -573,8 +610,9 @@ func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
 // (sweep) it holds at once; a handover a route started is waited for here.
 func (r *hourRig) waitPassed(role string, seq uint64) {
 	r.t.Helper()
-	testwait.Eventually(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() bool {
-		return r.cursor(role).Kept >= seq
+	testwait.Until(r.t, fmt.Sprintf("role %s's cursor passing its copy at %d", role, seq), func() (bus.KeptRoleCursor, bool) {
+		cursor, gaveUp := r.cursorInWait(role)
+		return cursor, gaveUp == nil && cursor.Kept >= seq
 	})
 }
 
@@ -582,8 +620,11 @@ func (r *hourRig) waitPassed(role string, seq uint64) {
 // subject.
 func (r *hourRig) waitDeadLetter(held laneCopy) {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the dead letter of event "+held.item.EventID, func() bool {
-		return len(r.deadLetters(held.item.SourceSession, held.item.EventID)) > 0
+	subject := contracts.LegacyAgentSubject(held.item.SourceSession)
+	testwait.Until(r.t, "the dead letter of event "+held.item.EventID, func() (int, bool) {
+		items, gaveUp := r.envelopesOnInWait(subject)
+		letters := len(deadLettersOf(items, held.item.EventID))
+		return letters, gaveUp == nil && letters > 0
 	})
 }
 
@@ -1736,13 +1777,14 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			testwait.Receive(t, "the sweep's loop to return once its context ended", done)
 		})
 		// awaitArmed waits until the loop has armed its pass at at on the fake, and fails at once
-		// where the loop has returned instead.
+		// where the loop returned before the give-up instead; a loop that returned past it returned
+		// because ctx ended there, and the wait names that give-up.
 		awaitArmed := func(pass int, at time.Time) {
 			t.Helper()
 			armed := testwait.Until(t, fmt.Sprintf("the sweep's loop to arm its pass %d at %s on the listener's clock, or to return", pass, at), func() (bool, bool) {
 				select {
 				case <-done:
-					return false, true
+					return false, !testwait.PastGiveUp(ctx)
 				default:
 				}
 				return true, slices.Contains(clk.Armed(), at)
@@ -1755,8 +1797,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		firstPass := clk.Now().Add(untilPhase(clk.Now(), interval, phase))
 		awaitArmed(1, firstPass)
 		clk.Set(firstPass)
-		testwait.Eventually(t, "the first pass's wake report of role "+role+", raised after its walk of the lane", func() bool {
-			return len(rig.sweptWakes(role)) == 1
+		testwait.Until(t, "the first pass's wake report of role "+role+", raised after its walk of the lane", func() ([]string, bool) {
+			wakes, gaveUp := rig.wakesInWait()
+			swept := sweptWakes(wakes, role)
+			return swept, gaveUp == nil && len(swept) == 1
 		})
 		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the first pass counted %d drops and stored %d dead letters, want none", dropped, len(letters))
@@ -1781,7 +1825,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
-		if wakes := rig.sweptWakes(role); len(wakes) != 1 {
+		if wakes := sweptWakes(rig.wakes(), role); len(wakes) != 1 {
 			t.Fatalf("role %s's lane has raised wake reports %v, want the first pass's alone: the second found the copy past its hour", role, wakes)
 		}
 	})
@@ -2415,8 +2459,9 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		}
 
 		rig.register(rig.listeners[0], holder, "")
-		testwait.Eventually(t, "the kept copy reaching "+holder+" at its registration", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+		testwait.Until(t, "the kept copy reaching "+holder+" at its registration", func() (int, bool) {
+			items, gaveUp := rig.envelopesOnInWait(contracts.LegacyAgentSubject(holder))
+			return len(items), gaveUp == nil && len(items) > 0
 		})
 		// The registration's handover has made every forward it makes once the first listener is
 		// idle for the role; the keeper's handover waits on the row's guard.
@@ -2468,8 +2513,9 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 
 		// A new process resumes the session under the same id and registers, stating itself.
 		rig.register(first, holder, resumed)
-		testwait.Eventually(t, "the kept copy reaching "+holder+" at its resumed process's registration", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+		testwait.Until(t, "the kept copy reaching "+holder+" at its resumed process's registration", func() (int, bool) {
+			items, gaveUp := rig.envelopesOnInWait(contracts.LegacyAgentSubject(holder))
+			return len(items), gaveUp == nil && len(items) > 0
 		})
 		// The registration's handover has made every forward it makes once the first listener is
 		// idle for the role; the keeper's handover waits on the row's guard.
@@ -2549,8 +2595,9 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if refused := linesIn(logs.String(), refusal, map[string]any{"role": role, "holder_client_instance_id": stalled, "client_instance_id": resumed}); len(refused) != 1 {
 			t.Fatalf("the claim route's lines are %s, want one refusal of process %s naming process %s as the holder", logs.String(), resumed, stalled)
 		}
-		testwait.Eventually(t, "the kept copy reaching "+holder+" after its resumed process's refused claim", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+		testwait.Until(t, "the kept copy reaching "+holder+" after its resumed process's refused claim", func() (int, bool) {
+			items, gaveUp := rig.envelopesOnInWait(contracts.LegacyAgentSubject(holder))
+			return len(items), gaveUp == nil && len(items) > 0
 		})
 		// The claim route's handover has made every forward it makes once the first listener is
 		// idle for the role; the keeper's handover waits on the row's guard.
@@ -2607,12 +2654,27 @@ type hourWake struct {
 // span, so a row that reads them at each step pays for that step's reports alone.
 func (r *hourRig) wakes() []hourWake {
 	r.t.Helper()
+	wakes, err := r.wakesInWait()
+	if err != nil {
+		r.t.Fatalf("read the wake reports: %v", err)
+	}
+	return wakes
+}
+
+// wakesInWait is wakes for a wait's read on r.ctx, which ends where the wait gives up: a read that
+// fails from that moment on answers its error, for the wait to give up on and name
+// (testwait.PastGiveUp). An earlier failure fails the test at once, as wakes's does.
+func (r *hourRig) wakesInWait() ([]hourWake, error) {
+	r.t.Helper()
 	from := uint64(1)
 	if read := len(r.wakesRead); read > 0 {
 		from = r.wakesRead[read-1].sequence + 1
 	}
 	reports, err := readStoredFrom(r.ctx, r.client(), bus.LegionWakeTopic, from)
 	if err != nil {
+		if testwait.PastGiveUp(r.ctx) {
+			return nil, err
+		}
 		r.t.Fatalf("read the wake reports: %v", err)
 	}
 	for _, stored := range reports {
@@ -2629,14 +2691,13 @@ func (r *hourRig) wakes() []hourWake {
 		}
 		r.wakesRead = append(r.wakesRead, hourWake{sequence: stored.Sequence, key: item.DedupeKey, kind: report.Kind, role: report.Role})
 	}
-	return slices.Clone(r.wakesRead)
+	return slices.Clone(r.wakesRead), nil
 }
 
-// sweptWakes is the dedupe key of every report a sweep raised for role, in stream order.
-func (r *hourRig) sweptWakes(role string) []string {
-	r.t.Helper()
+// sweptWakes is the dedupe key of every report of wakes a sweep raised for role, in stream order.
+func sweptWakes(wakes []hourWake, role string) []string {
 	var keys []string
-	for _, wake := range r.wakes() {
+	for _, wake := range wakes {
 		if strings.HasPrefix(wake.key, "legion.wake.role."+role+".") {
 			keys = append(keys, wake.key)
 		}
@@ -2644,11 +2705,10 @@ func (r *hourRig) sweptWakes(role string) []string {
 	return keys
 }
 
-// keepWakes is the dedupe key of every role report for role that no sweep raised.
-func (r *hourRig) keepWakes(role string) []string {
-	r.t.Helper()
+// keepWakes is the dedupe key of every role report of wakes for role that no sweep raised.
+func keepWakes(wakes []hourWake, role string) []string {
 	var keys []string
-	for _, wake := range r.wakes() {
+	for _, wake := range wakes {
 		if wake.role == role && wake.kind == "role_message" && !strings.HasPrefix(wake.key, "legion.wake.role.") {
 			keys = append(keys, wake.key)
 		}
@@ -2691,8 +2751,9 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		waitForKeptRoleMessage(t, rig.client(), laned, item.EventID)
 		stored[laned] = rig.copyOf(laned, item.EventID)
 		stored[outbox] = rig.keep(outbox, outboxCopy(outbox, sender, "a Dispatch event routed to the role"))
-		testwait.Eventually(t, "the wake reports of the route's two keeps", func() bool {
-			return len(rig.keepWakes(routed)) == 1 && len(rig.keepWakes(taken)) == 1
+		testwait.Until(t, "the wake reports of the route's two keeps", func() ([]hourWake, bool) {
+			wakes, gaveUp := rig.wakesInWait()
+			return wakes, gaveUp == nil && len(keepWakes(wakes, routed)) == 1 && len(keepWakes(wakes, taken)) == 1
 		})
 		// The keeps' own handovers have ended, so each step's passes walk every lane: the first
 		// listener's pass raises each report a lane owes in the step's interval, and the second's
@@ -2714,7 +2775,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 					continue
 				}
 				key := wakeKey(role, at)
-				if got := rig.sweptWakes(role); !slices.Contains(got, key) {
+				if got := sweptWakes(rig.wakes(), role); !slices.Contains(got, key) {
 					t.Fatalf("step %d's passes raised no wake report %s of role %s; its lane has raised %v", step, key, role, got)
 				}
 				if stored := rig.lines(hourWakeStoredLine, map[string]any{"role": role, "dedupe_key": key}); len(stored) == 0 {
@@ -2742,7 +2803,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 				}
 			}
 			for _, role := range []string{routed, laned, taken, outbox} {
-				if got := rig.sweptWakes(role); !slices.Equal(got, expected[role]) {
+				if got := sweptWakes(rig.wakes(), role); !slices.Equal(got, expected[role]) {
 					t.Fatalf("after step %d, with the clock %s after the keep, role %s's lane has raised wake reports %v, want %v",
 						step, at.Sub(kept), role, got, expected[role])
 				}
@@ -2771,7 +2832,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			return held, held == 0
 		})
 		for role, want := range map[string]int{routed: 1, taken: 1, laned: 0, outbox: 0} {
-			if got := rig.keepWakes(role); len(got) != want {
+			if got := keepWakes(rig.wakes(), role); len(got) != want {
 				t.Fatalf("role %s has %d wake reports no sweep raised, want %d: %v", role, len(got), want, got)
 			}
 		}
