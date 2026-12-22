@@ -22,6 +22,8 @@ export type Merge = {
   mergedAt: string;
   base: string;
   paths: string[];
+  mergeCommit: string;
+  head: string;
 };
 
 // A check of the issue's Verification document: whether its pass stands, and the time of the
@@ -35,8 +37,10 @@ export type Evidence = {
   doneAt: string;
   steps: Step[];
   merges: Merge[];
-  // Whether combine's merged head holds left's merge commit; unset where it was not read.
-  combineHoldsLeft: boolean | undefined;
+  // Whether a merged head holds a merge commit, keyed `<merge commit>..<head>`: GitHub's compare of
+  // each default-branch merge of left with each default-branch merge of combine. A pair not read
+  // has no key.
+  ancestry: Record<string, boolean>;
   checks: Check[];
 };
 
@@ -86,10 +90,11 @@ export function judge(e: Evidence): string[] {
     sameFiles(combine.paths, [file("right"), file("combine")]),
     `combine's merge does not hold exactly right's and combine's work: ${combine.paths.join(", ")}`
   );
-  if (e.combineHoldsLeft === undefined)
+  const holds = e.ancestry[`${left.mergeCommit}..${combine.head}`];
+  if (holds === undefined)
     throw new Unknown("whether combine's merged head holds left's merge was not read");
   check(
-    e.combineHoldsLeft,
+    holds,
     `combine's merged head #${combine.number} does not hold left's merge #${left.number}`
   );
   for (const { task, role } of required)
@@ -197,7 +202,6 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
   for (const s of steps) if (s.pull_request) taskOf.set(s.pull_request, s.task);
   const { default_branch } = await gh<{ default_branch: string }>(`repos/${repo}`);
   const merges: Merge[] = [];
-  const mergedPull = new Map<string, Pull>();
   for (const pull of pulls) {
     if (!pull.merged_at) continue;
     const files = await gh<{ filename: string }[]>(
@@ -205,25 +209,26 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     );
     if (files.length >= 100)
       throw new Unknown(`#${pull.number} lists 100 files or more, more than one page`);
-    const task = taskOf.get(pull.number) ?? "";
-    mergedPull.set(task, pull);
     merges.push({
       number: pull.number,
-      task,
+      task: taskOf.get(pull.number) ?? "",
       mergedAt: pull.merged_at,
       base: pull.base.ref,
       paths: files.map((f) => f.filename).sort(),
+      mergeCommit: pull.merge_commit_sha ?? "",
+      head: pull.head.sha,
     });
   }
-  let combineHoldsLeft: boolean | undefined;
-  const left = mergedPull.get("left");
-  const combine = mergedPull.get("combine");
-  if (left?.merge_commit_sha && combine) {
-    const compared = await gh<{ behind_by: number }>(
-      `repos/${repo}/compare/${left.merge_commit_sha}...${combine.head.sha}`
-    );
-    combineHoldsLeft = compared.behind_by === 0;
-  }
+  // The same default-branch merges the judge counts: each of left's against each of combine's.
+  const ancestry: Record<string, boolean> = {};
+  const onDefault = merges.filter((m) => m.base === default_branch);
+  for (const left of onDefault.filter((m) => m.task === "left" && m.mergeCommit))
+    for (const combine of onDefault.filter((m) => m.task === "combine")) {
+      const compared = await gh<{ behind_by: number }>(
+        `repos/${repo}/compare/${left.mergeCommit}...${combine.head}`
+      );
+      ancestry[`${left.mergeCommit}..${combine.head}`] = compared.behind_by === 0;
+    }
   return {
     issue: stepsRead.issue,
     defaultBranch: default_branch,
@@ -231,7 +236,7 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     doneAt: issue.closed_at ?? "",
     steps,
     merges,
-    combineHoldsLeft,
+    ancestry,
     checks: checksOf(results),
   };
 }

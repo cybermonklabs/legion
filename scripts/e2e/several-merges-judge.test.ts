@@ -16,6 +16,8 @@ const step = (
   ended_at: ended,
   pull_request: pr,
 });
+const leftMerge = "a".repeat(40);
+const combineHead = "c".repeat(40);
 function run(): Evidence {
   return {
     issue,
@@ -37,6 +39,8 @@ function run(): Evidence {
         mergedAt: "2026-12-22T06:15:00Z",
         base: "main",
         paths: [`runs/${issue}/left.txt`],
+        mergeCommit: leftMerge,
+        head: "b".repeat(40),
       },
       {
         number: 13,
@@ -44,9 +48,11 @@ function run(): Evidence {
         mergedAt: "2026-12-22T06:50:00Z",
         base: "main",
         paths: [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`],
+        mergeCommit: "d".repeat(40),
+        head: combineHead,
       },
     ],
-    combineHoldsLeft: true,
+    ancestry: { [`${leftMerge}..${combineHead}`]: true },
     checks: [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" }],
   };
 }
@@ -99,11 +105,29 @@ describe("judge", () => {
 
   test("combine's merged head that does not hold left's merge fails, and an unread compare is UNKNOWN", () => {
     const apart = run();
-    apart.combineHoldsLeft = false;
+    apart.ancestry = { [`${leftMerge}..${combineHead}`]: false };
     expect(() => judge(apart)).toThrow("does not hold left's merge");
     const unread = run();
-    unread.combineHoldsLeft = undefined;
+    unread.ancestry = {};
     expect(() => judge(unread)).toThrow(Unknown);
+  });
+
+  test("the compare is of the two default-branch merges the judge counts, not of a combine merged into a task branch", () => {
+    const e = run();
+    // A second combine pull request merged into a task branch, whose head holds left's merge,
+    // while the default-branch combine's head does not.
+    const taskHead = "e".repeat(40);
+    e.merges.push({
+      number: 14,
+      task: "combine",
+      mergedAt: "2026-12-22T06:40:00Z",
+      base: `legion/${issue}.combine.join`,
+      paths: [`runs/${issue}/combine.txt`],
+      mergeCommit: "f".repeat(40),
+      head: taskHead,
+    });
+    e.ancestry = { [`${leftMerge}..${taskHead}`]: true, [`${leftMerge}..${combineHead}`]: false };
+    expect(() => judge(e)).toThrow("does not hold left's merge");
   });
 
   test("combine starting before left's merge was on main fails", () => {
