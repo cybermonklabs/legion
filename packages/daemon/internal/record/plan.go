@@ -1649,10 +1649,17 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 	return plans, nil
 }
 
+// TakenMergeSource is the source of processed_events that keeps the merge each task of an issue's
+// generation took (the workflow core's Task.TakenMerge, S5 INFRA-3570): one mark per task and
+// generation, keyed <issue>:<generation>:<task>:<repo>#<number>. It is the one durable copy of that
+// evidence: a carried run keeps its marks in the generation it is carried to (CarryPlan), and a
+// fresh generation starts with none.
+const TakenMergeSource = "workflow-taken-merge"
+
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins, the base each task started on (PlanTask.StartedBase) and the start
-// a step waiting for its join keeps; a step's wait for
+// holds, counts, branches, joins, the base each task started on (PlanTask.StartedBase), the start
+// a step waiting for its join keeps, and the merge each task took (TakenMergeSource); a step's wait for
 // its agent is the workflow core's, of the generation that opened it, and is not carried, and
 // neither is the task an earlier generation's verifying stood over (PlanTask.VerifyingOver): the new
 // generation's own entry into verifying names its own. The issue retains its own wait for children.
@@ -1704,6 +1711,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		// generation's start is handed to the core again. A join's wait is carried.
 		names = append(names, `update plan_tasks set `+endsStepWait+`
 			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
+		// The merge a task took stays its evidence that its work is on main in the carried run.
+		names = append(names, `insert into processed_events (source, event_id)
+			select source, $1::text || ':' || $3::bigint::text || substr(event_id, length($1::text || ':' || $2::bigint::text) + 1)
+			from processed_events where source = '`+TakenMergeSource+`' and starts_with(event_id, $1::text || ':' || $2::bigint::text || ':')
+			on conflict (source, event_id) do nothing`)
 	}
 	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added, needs_unrecorded)
