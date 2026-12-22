@@ -36,7 +36,7 @@ func TestARedeliveryWithinTheDuplicateWindowAddsNoCopy(t *testing.T) {
 		}
 		require.EqualValues(t, 1, intaketest.Count(served.registry, "envoy_intake_deliveries_total", map[string]string{"route": string(route), "outcome": "duplicate"}))
 		messages := intaketest.Take(t, rig.JS, route, 1)
-		require.Equal(t, delivery.MessageID(intaketest.Identity(t, route, "duplicate", messages[0].Header.Get("Envoy-Intake-Digest"))), messages[0].Header.Get(nats.MsgIdHdr))
+		require.Equal(t, string(route)+"."+bus.SenderToken("duplicate"), messages[0].Header.Get(nats.MsgIdHdr))
 	}
 	require.EqualValues(t, 2, rig.Stored(t))
 }
@@ -69,7 +69,7 @@ func TestASenderIdAbove64KiBIsStoredAndProcessed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, id, d.SenderID)
 	require.Equal(t, body, d.Body)
-	require.Equal(t, delivery.MessageID(intaketest.Identity(t, d.Route, id, d.Digest)), message.Header.Get(nats.MsgIdHdr))
+	require.Equal(t, "slack."+bus.SenderToken(id), message.Header.Get(nats.MsgIdHdr))
 }
 
 func TestAnySenderIdIsStoredUnderItsToken(t *testing.T) {
@@ -97,7 +97,7 @@ func TestAnySenderIdIsStoredUnderItsToken(t *testing.T) {
 				require.Equal(t, id, d.SenderID)
 				require.Empty(t, d.TargetType, "Slack must not store GitHub hook headers")
 				require.Equal(t, body, d.Body)
-				identity := intaketest.Identity(t, delivery.Slack, id, d.Digest)
+				identity := intaketest.Identity(t, d)
 				require.Equal(t, delivery.Subject(identity, d.Attempt), message.Subject)
 				require.LessOrEqual(t, len(message.Subject), 86)
 				require.Equal(t, delivery.MessageID(identity), message.Header.Get(nats.MsgIdHdr))
@@ -162,7 +162,8 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 				require.Zero(t, info.State.Msgs)
 				require.Empty(t, info.State.Subjects)
 			} else {
-				name := delivery.ObjectName(intaketest.Identity(t, delivery.GitHub, "same-name", strings.Repeat("a", 64)), "attempt")
+				d := delivery.Delivery{Route: delivery.GitHub, SenderID: "same-name", Digest: strings.Repeat("a", 64)}
+				name := delivery.ObjectName(intaketest.Identity(t, d), "attempt")
 				store, err := bodies.Open(rig.JS, bus.IntakeBodiesBucket)
 				require.NoError(t, err)
 				require.NoError(t, store.Put(testnats.Context(t), name, bytes.Repeat([]byte("old"), 60000)))

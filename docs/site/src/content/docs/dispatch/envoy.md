@@ -182,14 +182,29 @@ differ, it shows which top-level member differs. It is empty when a member's nam
 body is not a JSON object. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+A `check_run` or completed `check_suite` delivery that names no pull request (GitHub lists only
+open pull requests on a check run, so a run that ends or is rerun after its pull request merges
+names none) goes onto every record the listener already holds of that commit, under any spelling
+of the repository; it makes no record. Each record it changes logs one `github recorded` line with
+the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
+already holds the run changes nothing and logs no line, and a record past its bounds keeps none
+of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
+the webhook-refused alarm counts. The delivery goes on to the commit's other records and then to
+any envelope and configured CI copy. While the listener's copy of the CI records cannot be served
+(until it has read them whole after a start, or after it has stopped following them for longer
+than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
+`github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
+The redelivery sweep asks for it again.
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A stored CI copy
-makes the outcome `published` only for a `workflow_job` or `workflow_run`; for every other CI kind
-the outcome is what it is without the copy. A failed delivery
-logs no outcome, though it can have recorded or published some observations before the failure.
+number of successful stores, including zero when all observations were ignored. A check delivery
+that names no pull request is `published` if it publishes a regular envelope (such as a finished
+Actions job on the default branch). Otherwise it is `ci-recorded` with the `records` count if it
+changes any held records, or `ignored` if it changes none. A stored CI copy changes the outcome
+to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome,
+though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
@@ -393,9 +408,12 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
 | `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 
-An agent subscribes with Envoy's `envoy_subscribe` tool, which stores the subscription in the
-listener. A subscription to `<subject>.>` also covers `<subject>` itself, so subscribing to a pull
-request's `.>` gets its lifecycle events as well as its comments and checks.
+The `envoy_subscribe` and `envoy_unsubscribe` tools add `notifications.` to a short topic before
+they send it to the listener. For example, `github.acme.widgets.pr.7.>` is sent as
+`notifications.github.acme.widgets.pr.7.>`. The listener registers only `notifications.` topics;
+a topic whose first token is a wildcard is not registered. A subscription to `<subject>.>` also
+covers `<subject>` itself, so subscribing to a pull request's `.>` gets its lifecycle events as
+well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
@@ -448,8 +466,28 @@ named by its id and its `dispatch://` reference, where its event carries them, b
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. A publish that repeats a dedupe key while its first
-copy is still kept stores nothing new, and is answered with that first copy.
+`envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
+kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+A Legion daemon's role publish under its own session also asks for a receipt: once the role
+holder's session answers the message done to the listener that relays it, which is the message
+delivered into that session, the listener stores an Envoy message on the daemon's report subject,
+`notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
+naming the session that took the message, the role, the message's event id, its first line, when
+Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
+letters go to that subject too; every other sender's dead letter stays on its agent subject. A
+shared listener may publish every project's report subject and an edge listener only those of the
+projects it serves; no session may publish one, and the publish route refuses it. The
+stream storing the message for the holder is no receipt: a holder that loses the role before its
+session answers the message sends none, and on a shared listener the message goes on to the role's
+next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
+holder's session every message on its subject, at least once under one event id, and loses none.
+No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
+tells the two apart, and
+a daemon's dead letter and receipt each carry the key the daemon gave the message in
+`source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish whose forward
+the stream may hold is never answered `504`: it is answered `200`, or `503` with code
+`maybe_stored`. A publish that repeats a dedupe key while its first copy is still kept stores
+nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
@@ -656,8 +694,10 @@ only what that process received. To check one message:
 - The listener's log holds the forward of that event id, `listener role forwarded` with
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
-- The sender's session holds the dead letter that names that event id, when the publish named
-  that session and the listener did not drop the message more than an hour late.
+- The sender's session holds the dead letter that names that event id when no session took the
+  message, when the publish named that session and the listener did not drop the message more
+  than an hour late. A Legion daemon's session holds the receipt that names it once the holder's
+  session took it.
 
 ## Messages a session missed
 
