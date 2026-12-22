@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The requests test that scans every non-test .go file and every .sh file of packages/envoy for a
@@ -65,6 +66,19 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
+    ],
+)
+
+# The one-writer scan reads every shell file and every non-test Go file under packages/envoy,
+# including the infra module and testdata. It reads no other file of that tree.
+# keep
+tree_files(
+    name = "record_writer_files",
+    srcs = ["//packages/envoy:tree"],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [
+        ".go",
+        ".sh",
     ],
 )
 
@@ -148,7 +162,6 @@ go_test(
         "one_decision_test.go",
         "one_writer_test.go",
         "page_session_test.go",
-        "parallel_rule_test.go",
         "person_pod_owner_test.go",
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
@@ -272,7 +285,6 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -282,8 +294,8 @@ go_test(
     ],
 )
 
-# ONE_WRITER, on requests_test's binary (shared), with every file of packages/envoy, the .sh files
-# among them: the one requests target a change to any of them reruns. It reads no database.
+# ONE_WRITER runs on requests_test's shared binary. It reads non-test Go and shell files,
+# declared in record_writer_files, and uses no database.
 # keep
 go_test_part(
     name = "requests_one_writer_test",
@@ -292,7 +304,7 @@ go_test_part(
         "-test.run",
         anchored(ONE_WRITER),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [":record_writer_files"],
     deadline = 600,
     services = [],
     shared = True,

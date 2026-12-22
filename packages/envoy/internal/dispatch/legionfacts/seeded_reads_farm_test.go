@@ -17,8 +17,9 @@ import (
 // TestTheBoundedReadsOnTheSeededDatabase checks the consumer's actual tree and admission
 // scopes, plus the sessions/titles/retitles of the newest 1,000 events. Both custom and
 // generic plans use the production-shaped planner's own settings, including seqscans.
+//
+//nolint:paralleltest // logtest.Swap captures the real consumer and both farm tests mutate one disposable seed.
 func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
-	// Not parallel: logtest.Swap captures the real consumer and both farm tests mutate one disposable seed.
 	m := openFarmMeasurement(t)
 	pool := m.run.database.Pool
 	for _, table := range growingTables {
