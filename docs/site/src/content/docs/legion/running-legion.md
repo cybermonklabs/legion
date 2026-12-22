@@ -294,6 +294,7 @@ webhook or a separate read:
   the issue is done by then or not; a path through another issue's join branch closes none. A
   close of such a pull request after that merge, or after the merge that carried it on, tells the
   architect nothing and reads no branch, since the work it holds merged.
+  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -2721,6 +2722,40 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 `--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
+
+## Narrow a stopped daemon's GitHub consumer
+
+When a daemon is stopped, its existing GitHub consumer keeps its old filters until the daemon
+starts. Before publishing CI copies, narrow each stopped daemon's consumer in place. Do not delete
+the consumer: its delivery position must stay. Use a NATS CLI connection with the daemon's
+consumer-info and consumer-create permissions on `ENVOY_NOTIFICATIONS`.
+
+Read the consumer's configuration into a private file:
+
+```sh
+umask 077
+nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consumer-info.json &&
+  jq -e '.config | select(type == "object")' consumer-info.json > consumer.json
+```
+
+In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
+two filters per GitHub kind other than `ci`: `notifications.github.<owner>.<repo>.<kind>` and
+`notifications.github.<owner>.<repo>.<kind>.>`.
+Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`, including `stream` for cipher's GitHub Event Streams.
+Preserve watched-workflow filters and all other consumer settings.
+Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
+Apply the edited file and confirm the displayed diff:
+
+```sh
+nats consumer edit ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --config consumer.json
+nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
+```
+
+Read the final `consumer info` output.
+Check that each repository has both filters for every non-`ci` kind, including `<repo>.stream.>`, that watched-workflow filters are unchanged, and that no filter overlaps `notifications.github.*.*.ci.>`.
+A failed or unreadable info request is not a successful check.
+An older daemon can restore its broad filters when it starts, so repeat this check before enabling
+CI copies.
 
 ## Replay or discard a message the intake gave up
 
