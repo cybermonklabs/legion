@@ -8,20 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A copy subject is the GitHub lane's repository prefix, then ci, the event and the delivery's
-// action or a status's state, each name one subject token: what the listener's copy publishes on
-// (contracts.GithubCICopySubject). Mutant: the event and token joined without ci (fails).
-func TestACICopySubjectIsTheGitHubLanesCISubjectOfTheEventAndItsAction(t *testing.T) {
+// A replay's copy token is a status's state, and every other event's action: the last token of the
+// subject the listener's copy of that delivery publishes on (contracts.GithubCICopySubject).
+func TestACopyTokenIsAStatussStateAndAnotherEventsAction(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ owner, repo, event, token, want string }{
-		{"octo-org", "octo-repo", "workflow_job", "completed", "notifications.github.octo-org.octo-repo.ci.workflow_job.completed"},
-		{"octo-org", "octo-repo", "status", "success", "notifications.github.octo-org.octo-repo.ci.status.success"},
-		{"octo.org", "octo repo", "check_run", "re.requested", "notifications.github.octo_org.octo_repo.ci.check_run.re_requested"},
-	} {
-		if got := CICopySubject(row.owner, row.repo, row.event, row.token); got != row.want {
-			t.Errorf("CICopySubject(%q, %q, %q, %q) = %q, want %q", row.owner, row.repo, row.event, row.token, got, row.want)
-		}
-	}
 	for event, body := range map[string]string{
 		"check_run": `{"action":"completed","state":"ignored"}`,
 		"status":    `{"action":"ignored","state":"failure"}`,

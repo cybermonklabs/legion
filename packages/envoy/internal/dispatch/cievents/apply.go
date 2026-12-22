@@ -174,7 +174,7 @@ func Decode(raw Raw) (Message, error) {
 			msg.PublishedAt = repair.ReplayOf.PublishedAt
 			msg.Envelope = contracts.Envelope{
 				EventID: msg.Envelope.EventID, Source: "github", SourceEventID: repair.Delivery,
-				Topic: CICopySubject(owner, repo, repair.Kind, copyToken(repair.Kind, repair.Body)), DedupeKey: "github-ci." + repair.Delivery,
+				Topic: contracts.GithubCICopySubject(owner, repo, repair.Kind, copyToken(repair.Kind, repair.Body)), DedupeKey: contracts.GithubCICopyDedupeKey(repair.Delivery),
 				IssuedAt: msg.Envelope.IssuedAt, PayloadSummary: msg.Envelope.PayloadSummary,
 				Payload: string(repair.Body), TraceID: msg.Envelope.TraceID,
 			}

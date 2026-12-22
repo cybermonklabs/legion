@@ -12,9 +12,9 @@ import (
 func TestADeliveryWhoseBodyNamesNoRepositoryTakesItFromItsSubject(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]string{
-		CICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed"): "octo-org/octo-repo",
-		"notifications.github.octo-org.octo-repo.ci.repair":                           "octo-org/octo-repo",
-		"notifications.dispatch.octo-org.octo-repo.ci.check_run.completed":            "",
+		contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed"): "octo-org/octo-repo",
+		"notifications.github.octo-org.octo-repo.ci.repair":                                           "octo-org/octo-repo",
+		"notifications.dispatch.octo-org.octo-repo.ci.check_run.completed":                            "",
 	} {
 		msg := Message{Subject: subject, Envelope: contracts.Envelope{Payload: `{"action":"completed"}`}}
 		if got := deliveryRepo(msg); got != want {

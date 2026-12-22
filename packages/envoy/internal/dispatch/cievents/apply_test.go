@@ -43,7 +43,7 @@ func deliveryRaw(t *testing.T, kind string, epoch int64, seq uint64, delivery, b
 	t.Helper()
 	item := contracts.Envelope{
 		EventID: "event-" + delivery, Source: "github", SourceEventID: delivery,
-		Topic: CICopySubject("octo-org", "octo-repo", kind, "completed"), DedupeKey: "github." + delivery,
+		Topic: contracts.GithubCICopySubject("octo-org", "octo-repo", kind, "completed"), DedupeKey: "github." + delivery,
 		IssuedAt: 1, PayloadSummary: kind, Payload: body, TraceID: "trace-" + delivery,
 	}
 	return envelopeRaw(t, item, epoch, seq)
@@ -185,7 +185,7 @@ func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 func TestAnUndecodableMessageIsParkedWithItsReasonAndAcknowledged(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	notJSON := Raw{Subject: CICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed"), Data: []byte("not json"),
+	notJSON := Raw{Subject: contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed"), Data: []byte("not json"),
 		StreamEpoch: applyEpoch, StreamSeq: 1, PublishedAt: published(1)}
 	notRepair := envelopeRaw(t, contracts.Envelope{
 		Source: contracts.CIRepairSource, SourceEventID: "repair:check_suite:octo-org/octo-repo:7:1",
@@ -494,7 +494,7 @@ func TestDuplicateIdentityIsSourceEventIDNotDedupeKey(t *testing.T) {
 	makeRaw := func(seq uint64, id, key string) Raw {
 		item := contracts.Envelope{
 			EventID: fmt.Sprintf("event-%d", seq), Source: "github", SourceEventID: id,
-			Topic:     CICopySubject("octo-org", "octo-repo", fakeKind, "completed"),
+			Topic:     contracts.GithubCICopySubject("octo-org", "octo-repo", fakeKind, "completed"),
 			DedupeKey: key, Payload: `{}`,
 		}
 		return envelopeRaw(t, item, applyEpoch, seq)
@@ -532,7 +532,7 @@ func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
 			}
 			return Applied{}, nil
 		}}
-	notJSON := Raw{Subject: CICopySubject("octo-org", "octo-repo", fakeKind, "completed"), Data: []byte("not json"),
+	notJSON := Raw{Subject: contracts.GithubCICopySubject("octo-org", "octo-repo", fakeKind, "completed"), Data: []byte("not json"),
 		StreamEpoch: applyEpoch, StreamSeq: 2, PublishedAt: published(2)}
 	results := applyCommitted(t, pool, NewRegistry(handler),
 		deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-1", `{"object":"run-1"}`),
