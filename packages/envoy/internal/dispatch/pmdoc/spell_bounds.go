@@ -39,6 +39,27 @@ func (f Form) In(place Place) Form {
 // Place is the place f spells within (In), nil for none.
 func (f Form) Place() Place { return f.place }
 
+// SettlingIn is f spelling within place (In) as a settlement's version of its room: where the hold
+// path finds no rendering the reader takes, the write stores the release before's bytes for the
+// tree with no read-back (BaseBytesWithOffsets), as that release versioned a room, so it is never
+// refused for them and reads nothing more past H. Spellings compares forms without it, as without
+// their place.
+func (f Form) SettlingIn(place Place) Form {
+	if place != nil {
+		place = settlingPlace{place}
+	}
+	return f.In(place)
+}
+
+// settlingPlace is a settlement's place (Form.SettlingIn).
+type settlingPlace struct{ Place }
+
+// settles reports whether f spells a settlement's version of its room (SettlingIn).
+func (f Form) settles() bool {
+	_, settling := f.place.(settlingPlace)
+	return settling
+}
+
 // CauseWorkBound is the cause of a node the work bound stopped before it read back (Spell): it
 // takes its nearest spelling unread.
 const CauseWorkBound = "work-bound"
@@ -76,22 +97,41 @@ func firstChoice(doc *Node) (r *renderer, err error) {
 	return writeDocument(doc, maxSpanCells, false, renderSpelled, &spellRungs{})
 }
 
+// AtFirstChoices is tree with each node copied without the rung its markdown, or a stored
+// version's equal block (Seeds), wrote it at, its attributes and marks shared, so a render with no
+// search writes each node at its first choice whichever markdown, if any, it was read from.
+func AtFirstChoices(tree *Node) *Node {
+	if tree == nil {
+		return nil
+	}
+	copied := *tree
+	copied.source = sourceRungs{}
+	if tree.Children != nil {
+		copied.Children = make([]*Node, len(tree.Children))
+		for index, child := range tree.Children {
+			copied.Children[index] = AtFirstChoices(child)
+		}
+	}
+	return &copied
+}
+
 // HeldSpelling is what the hold path stored of a spelling that reached its place's deadline: the
 // top-level blocks whose stored parse differs from the written block, by block id (the block's
 // index among the document's top-level blocks, in decimal, where it carries none), and the
-// fallback passes it took (at most two).
+// fallback passes it took (at most two). Base is whether no rendering of the hold path read back
+// in both parses, so that the write took the release before's outcome for it (Form.Spell): its
+// bytes, read back as that release read them (BaseOutcome) or, for a settlement (Form.SettlingIn),
+// unread. Every top-level block is then named, since past H no reading tells which of them reads
+// otherwise, and no pass is counted.
 type HeldSpelling struct {
 	Blocks []string
 	Passes int
+	Base   bool
 }
-
-// ErrHoldUnreadable is the hold path's answer where no rendering it may store reads back in both
-// parses: the write takes the release before's outcome for it (BaseOutcome).
-var ErrHoldUnreadable = errors.New("pmdoc: no rendering of the hold path reads back")
 
 // BaseOutcome is what the release before this change stores for a write of tree, or its refusal of
 // that write, in that release's words: the write's outcome where the hold path finds no rendering
-// that reads back (ErrHoldUnreadable). That release stored its bytes (BaseBytes) and refused a
+// that reads back (HeldSpelling.Base). That release stored its bytes (BaseBytes) and refused a
 // whole document whose bytes its read-back refuses or reads as another document, as an upload's
 // parse refused it (RefuseMisreadDocument's words, ErrRenderingRefused and ErrMisreadRendering). A
 // settlement, which that release versioned with no such read-back, stores BaseBytes whatever this

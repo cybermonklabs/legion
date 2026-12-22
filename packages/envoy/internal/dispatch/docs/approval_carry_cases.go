@@ -609,14 +609,14 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 }
 
 // renderSame reports whether the trees a and b render byte for byte the same, each rendered with
-// no search at its nodes' first choices (treeAtFirstChoices), so a tree read from a stored text
+// no search at its nodes' first choices (pmdoc.AtFirstChoices), so a tree read from a stored text
 // and one written are written alike wherever they are one tree.
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, _, err := pmdoc.RenderUnsearched(treeAtFirstChoices(a))
+	aText, _, err := pmdoc.RenderUnsearched(pmdoc.AtFirstChoices(a))
 	if err != nil {
 		return false, err
 	}
-	bText, _, err := pmdoc.RenderUnsearched(treeAtFirstChoices(b))
+	bText, _, err := pmdoc.RenderUnsearched(pmdoc.AtFirstChoices(b))
 	return err == nil && aText == bText, err
 }
 

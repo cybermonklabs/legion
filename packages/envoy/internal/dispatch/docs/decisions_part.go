@@ -310,11 +310,11 @@ func askBytes(node *pmdoc.Node) (string, error) {
 // the decisions step takes out of a spec is named by (decisionStepCases.pointerLines), since a
 // paragraph's block id is minted afresh by every read of a stored version and its text is the
 // paragraph. It names and compares blocks and is stored nowhere, so it runs no search: each node
-// is written at its first choice (treeAtFirstChoices), whichever markdown it was read from.
+// is written at its first choice (pmdoc.AtFirstChoices), whichever markdown it was read from.
 //
 // kept for one release: decisions-step
 func blockMarkdown(node *pmdoc.Node) (string, error) {
-	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{treeAtFirstChoices(node)}})
+	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{pmdoc.AtFirstChoices(node)}})
 	return markdown, err
 }
 

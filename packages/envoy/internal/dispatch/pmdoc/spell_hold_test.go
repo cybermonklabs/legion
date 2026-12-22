@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -126,19 +127,36 @@ func TestAHeldSpellingTakesARefusedBlockToItsLastRungs(t *testing.T) {
 	}
 }
 
-// A block that no rendering of the hold path lets the reader take is ErrHoldUnreadable after its
-// passes, and the write takes the release before's outcome, which stores it. The block is a typed
-// block naming the id another typed block names: each writes its id on its opening line, and the
-// write's parse refuses an id two blocks name (RepeatedBlockID) whatever the candidates write.
-// The refusal names no line, so the first pass takes every candidate, and nothing is left for a
-// second.
+// heldPastDeadline is tree spelled in form within a place whose deadline has passed, every
+// spelling slowed past it (SlowSpellingsForTest), as a write's place gives it (In or SettlingIn).
+func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (DocumentSpelling, error) {
+	t.Helper()
+	restore := SlowSpellingsForTest(time.Hour)
+	defer restore()
+	return within(&testPlace{deadline: time.Now()}).Spell(tree)
+}
+
+// A block that no rendering of the hold path lets the reader take ends the hold path after its
+// passes (errHoldUnreadable), and the write takes the release before's outcome for the tree as
+// written (Form.Spell): its bytes as that release read them back (BaseOutcome), or its refusal of
+// them, and for a settlement (Form.SettlingIn) its bytes unread (BaseBytesWithOffsets). Every
+// top-level block is named held, by its id or else its index, and no pass, work, bound, stop or
+// fit is counted. The block is a typed block naming the id another typed block names: each writes
+// its id on its opening line, and the write's parse refuses an id two blocks name
+// (RepeatedBlockID) whatever the candidates write. The refusal names no line, so the first pass
+// takes every candidate, and nothing is left for a second. A title whose second line opens a
+// heading is one that release's bytes read back otherwise, and a write in the base's form keeps
+// the tree as written, the link around its image with it.
 //
 // Not parallel: SlowSpellingsForTest slows every spelling within a place in the process.
-func TestAHeldSpellingNoRenderingOfWhichReadsIsUnreadable(t *testing.T) {
+func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *testing.T) {
 	callout := func() *Node {
 		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("twice"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: []*Node{seededParagraph(seededText("x"))}}
 	}
-	tree := roundTripDoc(callout(), callout(), seededParagraph(seededLink("y", "a\nb")))
+	unreadable := func(inline ...*Node) *Node {
+		return roundTripDoc(callout(), callout(), seededParagraph(inline...))
+	}
+	tree := unreadable(seededLink("y", "a\nb"))
 	valid, err := ValidateDocument(tree, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -154,15 +172,99 @@ func TestAHeldSpellingNoRenderingOfWhichReadsIsUnreadable(t *testing.T) {
 		t.Fatalf("the write's parse of the first choice answers %v, want the refusal of the id two blocks name", err)
 	}
 	_, budget, _, _, err := heldWithin(t, tree, 0)
-	if !errors.Is(err, ErrHoldUnreadable) {
-		t.Fatalf("the hold path answered %v, want ErrHoldUnreadable", err)
+	if !errors.Is(err, errHoldUnreadable) {
+		t.Fatalf("the hold path answered %v, want errHoldUnreadable", err)
 	}
 	if budget.readings != 2 {
 		t.Fatalf("the hold path read %d times, want its reading and one more after a pass taking every candidate", budget.readings)
 	}
-	stored, err := BaseOutcome(tree)
-	if err != nil || stored == "" {
-		t.Fatalf("BaseOutcome() = %q, %v, want the release before's bytes", stored, err)
+
+	misread := unreadable(seededLink("y", "a\n# b"))
+	linked := unreadable(seededLink("y", "a\nb"), seededText(" "), seededLinkedImage("t", "https://l.test", "u"))
+	if BaseForm.Tree(linked) == linked {
+		t.Fatal("control: the base's form keeps the image's link, so the tree it spells is the tree as written")
+	}
+	for _, row := range []struct {
+		name    string
+		within  func(Place) Form
+		tree    *Node
+		settles bool
+	}{
+		{"a write", Form{}.In, tree, false},
+		{"a settlement", Form{}.SettlingIn, tree, true},
+		{"a write whose base bytes misread", Form{}.In, misread, false},
+		{"a settlement whose base bytes misread", Form{}.SettlingIn, misread, true},
+		{"a write in the base's form of a linked image", BaseForm.In, linked, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			spelling, err := heldPastDeadline(t, row.within, row.tree)
+			markdown, offsets, baseErr := BaseBytesWithOffsets(row.tree)
+			if baseErr != nil {
+				t.Fatal(baseErr)
+			}
+			if !row.settles {
+				if markdown, baseErr = BaseOutcome(row.tree); baseErr != nil {
+					if err == nil || err.Error() != baseErr.Error() {
+						t.Fatalf("Spell() = %v, want the release before's refusal %v", err, baseErr)
+					}
+					return
+				}
+				offsets = nil
+				if rendered, unsearched, err := RenderUnsearched(row.tree); err == nil && rendered == markdown {
+					offsets = unsearched
+				}
+			}
+			if err != nil {
+				t.Fatalf("Spell() = %v, want the release before's bytes", err)
+			}
+			want := DocumentSpelling{Tree: row.tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true,
+				Held: &HeldSpelling{Blocks: []string{"twice", "twice", "2"}, Base: true}}
+			if spelling.Tree != row.tree || !reflect.DeepEqual(spelling, want) {
+				t.Fatalf("Spell() = %+v (held %+v), want the release before's outcome %+v (held %+v), its tree the tree as written", spelling, spelling.Held, want, want.Held)
+			}
+		})
+	}
+}
+
+// The refusal a test plants (PlantHoldRefusalForTest) refuses the hold path's readings of a
+// document holding its paragraph. Of the first two readings, naming the paragraph's line, it forces
+// both passes, the first taking the nearest block before it that holds a candidate and the second
+// every candidate, and the third reading stores. Of every reading, it ends the hold path in the
+// release before's outcome: after both passes where it names the line, and after one pass taking
+// every candidate where it names none. A document without the paragraph is read as it would be.
+//
+// Not parallel: it plants a refusal, and SlowSpellingsForTest slows every spelling, in the process.
+func TestAPlantedHoldRefusalForcesThePassesOrTheReleaseBeforesOutcome(t *testing.T) {
+	const planted = "Planted."
+	tree := roundTripDoc(craftedParagraph(), seededParagraph(seededLink("y", "a\nb")), seededParagraph(seededText(planted)))
+	EnsureBlockIDs(tree)
+	for _, row := range []struct {
+		name                    string
+		tree                    *Node
+		readings                int
+		namesLine, unreadable   bool
+		wantPasses, wantReading int
+	}{
+		{"the first two readings refused at the planted line", tree, 2, true, false, 2, 3},
+		{"every reading refused at the planted line", tree, -1, true, true, 0, 3},
+		{"every reading refused at no line", tree, -1, false, true, 0, 2},
+		{"a document without the planted paragraph", craftedDocument(), -1, true, false, 1, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			restore := PlantHoldRefusalForTest(planted, row.readings, row.namesLine)
+			defer restore()
+			spelling, budget, _, _, err := heldWithin(t, row.tree, 0)
+			switch {
+			case row.unreadable && !errors.Is(err, errHoldUnreadable):
+				t.Fatalf("the hold path answered %v, want errHoldUnreadable", err)
+			case !row.unreadable && err != nil:
+				t.Fatalf("the hold path answered %v, want a stored rendering", err)
+			case budget.readings != row.wantReading:
+				t.Fatalf("the hold path read %d times, want %d", budget.readings, row.wantReading)
+			case !row.unreadable && (spelling.Held == nil || spelling.Held.Passes != row.wantPasses):
+				t.Fatalf("Held = %+v, want %d passes", spelling.Held, row.wantPasses)
+			}
+		})
 	}
 }
 

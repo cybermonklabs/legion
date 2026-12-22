@@ -80,11 +80,12 @@ func (s *Service) readMarkdown(ctx context.Context, artifactID string, tree *pmd
 // the query returns, before the read waits for its place. A read inside a transaction, which can
 // hold its issue's owner lock or a document's advisory lock, spells through the request's run
 // (spellInRun) instead, which spells before the lock. A spelling that reaches its place's deadline
-// takes the hold path (pmdoc.HeldSpelling) and one the work bound stops leaves the nodes it did
-// not read in their nearest spelling: each is logged as a write's is, and counted
-// (SpellingEventsMetric). The tree is not changed: the seeds go on a copy.
+// takes the hold path (pmdoc.HeldSpelling), or where the hold path finds no rendering the reader
+// takes, the release before's outcome for the tree, as a write's does, and one the work bound
+// stops leaves the nodes it did not read in their nearest spelling: each is logged as a write's is,
+// and counted (logBounds). The tree is not changed: the seeds go on a copy.
 func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	seeded := treeCopy(tree)
+	seeded := withBlockIDs(tree, nil)
 	if _, inTransaction := txFromContext(ctx); inTransaction {
 		if err := writeSeeds(ctx, artifactID).seed(seeded); err != nil {
 			return pmdoc.DocumentSpelling{}, err
@@ -109,29 +110,8 @@ func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, documentSchemaError(err)
 	}
-	s.logReadSpellingStops(artifactID, issue, spelling)
+	s.logBounds(issue, artifactID, readSpellingPath, spelling)
 	return spelling, nil
-}
-
-// logReadSpellingStops logs and counts where a read's spelling stopped: at the hold bound once,
-// naming each top-level block whose stored parse differs, and at the work bound once for each
-// node the stop left in its nearest spelling, counted once, through the functions that write the
-// lines the alert reads (logHoldBoundStop, logWorkBoundStop). issue is the document's issue key,
-// "" for a project document.
-func (s *Service) logReadSpellingStops(artifactID, issue string, spelling pmdoc.DocumentSpelling) {
-	if held := spelling.Held; held != nil {
-		logHoldBoundStop(s.log(), artifactID, issue, readSpellingPath, held.Blocks, held.Passes)
-		s.countSpellingEvent(spellingEventHoldBound)
-	}
-	if !spelling.Stopped {
-		return
-	}
-	for _, loss := range spelling.Losses {
-		if loss.Cause == pmdoc.CauseWorkBound {
-			logWorkBoundStop(s.log(), artifactID, issue, readSpellingPath, loss.Writer, loss.Shape, loss.BlockID)
-		}
-	}
-	s.countSpellingEvent(spellingEventWorkBound)
 }
 
 // readSpellingSource is what a read's spelling of artifactID reads before it takes its place, in
@@ -168,21 +148,4 @@ func treeCopy(tree *pmdoc.Node) *pmdoc.Node {
 		}
 	}
 	return &copied
-}
-
-// treeAtFirstChoices is tree with each node copied without the rung its markdown wrote it at
-// (pmdoc's source), its attributes and marks shared, so a render with no search writes each node
-// at its first choice whichever markdown, if any, it was read from.
-func treeAtFirstChoices(tree *pmdoc.Node) *pmdoc.Node {
-	if tree == nil {
-		return nil
-	}
-	copied := &pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs, Text: tree.Text, Marks: tree.Marks}
-	if tree.Children != nil {
-		copied.Children = make([]*pmdoc.Node, len(tree.Children))
-		for index, child := range tree.Children {
-			copied.Children[index] = treeAtFirstChoices(child)
-		}
-	}
-	return copied
 }

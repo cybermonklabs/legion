@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,8 +96,9 @@ type runSpelling struct {
 	tree             *pmdoc.Node
 	memo             pmdoc.Spellings
 	spelling         pmdoc.DocumentSpelling
-	// base says the spelling is the release before's outcome for tree, taken where the hold path
-	// found no rendering the reader takes (baseOutcomeSpelling): memo holds nothing of it.
+	// base says the spelling is the release before's outcome for tree, which the hold path took
+	// where it found no rendering the reader takes (pmdoc.HeldSpelling.Base): memo holds nothing of
+	// it.
 	base bool
 }
 
@@ -186,49 +186,31 @@ func (s *Service) spellInRun(ctx context.Context, artifactID, path string, form 
 	return spelling, err
 }
 
-// spellWithin is form's spelling of tree, written on path, within place. Where the hold path finds
-// no rendering the reader takes (pmdoc.ErrHoldUnreadable), the write takes what the release before
-// stores for it (baseOutcomeSpelling), as a spelling the hold path held.
+// spellWithin is form's spelling of tree, written on path, within place (placed). Past place's
+// deadline, where the hold path finds no rendering the reader takes, the write takes what the
+// release before stores for it (pmdoc.HeldSpelling.Base), which counts as no spelling.
 func (s *Service) spellWithin(place *spellPlace, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	spelling, err := form.In(place).Spell(tree)
-	if errors.Is(err, pmdoc.ErrHoldUnreadable) {
-		return baseOutcomeSpelling(path, tree)
-	}
-	if err == nil && spelling.Rendered {
+	spelling, err := placed(path, form, place).Spell(tree)
+	if err == nil && spelling.Rendered && !heldAsBase(spelling) {
 		countDocumentSpelling(spelling.Markdown)
 	}
 	return spelling, err
 }
 
-// baseOutcomeSpelling is the spelling a write on path takes where the hold path found no rendering
-// the reader takes: what the release before stores for tree. That release versioned a settlement's
-// room in its bytes, reading nothing back (pmdoc.BaseBytesWithOffsets), so a settlement is never
-// refused for them and reads nothing more past H; it stored another write's bytes or refused them
-// (pmdoc.BaseOutcome). Its tree is the tree as written, which that release keeps, and every
-// top-level block is named held, since past H no reading tells which of them reads otherwise.
-func baseOutcomeSpelling(path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	var err error
+// placed is form spelling within place for a write on path: a settlement's as a settlement's
+// (pmdoc.Form.SettlingIn), which where the hold path finds no rendering the reader takes stores
+// the release before's bytes with no read-back, as that release versioned a room.
+func placed(path string, form pmdoc.Form, place *spellPlace) pmdoc.Form {
 	if path == pathSettlement {
-		markdown, offsets, err = pmdoc.BaseBytesWithOffsets(tree)
-	} else if markdown, err = pmdoc.BaseOutcome(tree); err == nil {
-		if rendered, unsearched, renderErr := pmdoc.RenderUnsearched(tree); renderErr == nil && rendered == markdown {
-			offsets = unsearched
-		}
+		return form.SettlingIn(place)
 	}
-	if err != nil {
-		return pmdoc.DocumentSpelling{}, err
-	}
-	spelling := pmdoc.DocumentSpelling{Tree: tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true, Held: &pmdoc.HeldSpelling{}}
-	for index, block := range tree.Children {
-		id := block.ID()
-		if id == "" {
-			id = strconv.Itoa(index)
-		}
-		spelling.Held.Blocks = append(spelling.Held.Blocks, id)
-	}
-	return spelling, nil
+	return form.In(place)
+}
+
+// heldAsBase reports whether spelling is the release before's outcome, which the hold path took
+// where it found no rendering the reader takes (pmdoc.HeldSpelling.Base).
+func heldAsBase(spelling pmdoc.DocumentSpelling) bool {
+	return spelling.Held != nil && spelling.Held.Base
 }
 
 // spell is spellInRun under r (spellInRun).
@@ -318,17 +300,12 @@ func (r *spellRun) spellLocked(ctx context.Context, artifactID, path string, for
 	}
 	spelled := runSpelling{artifactID: artifactID, path: path, form: form.In(nil), tree: tree}
 	var err error
-	if spelled.spelling, err = spelled.memo.Spell(form.In(r.place), tree); errors.Is(err, pmdoc.ErrHoldUnreadable) {
-		if spelled.spelling, err = baseOutcomeSpelling(path, tree); err != nil {
-			return pmdoc.DocumentSpelling{}, 0, err
-		}
-		spelled.memo, spelled.base = pmdoc.Spellings{}, true
-		return spelled.spelling, r.keep(spelled), nil
-	}
-	if err != nil {
+	if spelled.spelling, err = spelled.memo.Spell(placed(path, form, r.place), tree); err != nil {
 		return pmdoc.DocumentSpelling{}, 0, err
 	}
-	if spelled.spelling.Rendered {
+	if heldAsBase(spelled.spelling) {
+		spelled.memo, spelled.base = pmdoc.Spellings{}, true
+	} else if spelled.spelling.Rendered {
 		countDocumentSpelling(spelled.spelling.Markdown)
 	}
 	return spelled.spelling, r.keep(spelled), nil

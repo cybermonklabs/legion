@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -348,27 +349,69 @@ func TestJobRowTheHoldPathAnswersAsTheReleaseBeforeForAnUnreadableBlock(t *testi
 	}
 }
 
+// plantedText is the text of the planted paragraph a near-bound row's document holds
+// (plantedNearBound), whose readings pmdoc.PlantHoldRefusalForTest refuses.
+const plantedText = "Planted."
+
+// plantedNearBound is the near-bound crafted document of crafted paragraphs
+// (pmdoctest.NearBoundDocument) with the planted paragraph after its last block, its block ids
+// stamped: a plain paragraph, which no write's spelling reads otherwise until a test plants its
+// refusal.
+func plantedNearBound(t *testing.T, crafted int) *pmdoc.Node {
+	t.Helper()
+	doc := pmdoctest.NearBoundDocument(t, crafted)
+	doc.Children = append(doc.Children, plainParagraph(plantedText))
+	pmdoc.EnsureBlockIDs(doc)
+	return doc
+}
+
+// plantedUpload is doc's seedless upload (seedlessUpload), holding its planted paragraph.
+func plantedUpload(t *testing.T, doc *pmdoc.Node) string {
+	t.Helper()
+	markdown := seedlessUpload(t, doc)
+	if !strings.HasSuffix(markdown, "\n\n"+plantedText+"\n") {
+		t.Fatal("the upload leaves out the planted paragraph")
+	}
+	return markdown
+}
+
+// withPlantedRefusal is write with the hold path's readings of a document holding the planted
+// paragraph refused (pmdoc.PlantHoldRefusalForTest): its first readings, or every one where
+// readings is negative, at that paragraph's line where namesLine says, and at none otherwise.
+func withPlantedRefusal(write func() time.Duration, readings int, namesLine bool) func() time.Duration {
+	return func() time.Duration {
+		defer pmdoc.PlantHoldRefusalForTest(plantedText, readings, namesLine)()
+		return write()
+	}
+}
+
 // The near-bound crafted documents of 25 and 40 paragraphs, each with a blank empty code block,
 // slowed past H through an upload and a room edit, once on the normal path and once with both of
 // the hold path's passes forced. Each document is first written unslowed into a room under the
 // raised H (referenceRoomWrite), and each slowed write of it is stored after H with at most its
 // document's ratio (slowedRatios) times that reference write's time after H, logs cause=hold-bound,
 // and is counted. Both passes run where the first choice and the first pass's rendering are
-// refused: the 300-node paragraph's first choice is, and a planted unreadable block
-// (plantZeroSizedTask) keeps every rendering refused, so a document holding one forces both. The
-// documents are near the byte bound at any size, so the row runs at its full size in the pod too.
+// refused: each document holds a planted paragraph (plantedNearBound), and the forced write's
+// first two readings are refused at its line (withPlantedRefusal), on the upload path as through
+// the room, so the first pass takes the nearest block before it that holds a candidate, the second
+// every candidate, and the third reading stores. The documents are near the byte bound at any
+// size, so the row runs at its full size in the pod too.
 func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
+	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to, and
+	// plants a refusal of the process's hold path (pmdoc.PlantHoldRefusalForTest).
 	record := recordJob(t)
-	// held runs setUp's write slowed past H and holds its work after H to ratio times reference.
-	// before is the write's work before its place.
-	held := func(t *testing.T, name, path string, ratio float64, reference, before time.Duration, setUp func() (artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, write func() time.Duration)) {
+	// held runs setUp's write slowed past H, its passes forced where forced says, and holds its work
+	// after H to ratio times reference. before is the write's work before its place.
+	held := func(t *testing.T, name, path string, forced bool, ratio float64, reference, before time.Duration, setUp func() (artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, write func() time.Duration)) {
 		t.Helper()
 		if reference == 0 {
 			t.Fatal("the document has no reference write to judge the slowed write by")
 		}
 		artifactID, logs, registry, write := setUp()
+		if forced {
+			write = withPlantedRefusal(write, 2, true)
+		}
 		record.take()
 		took, counts := heldWrite(t, write, registry)
 		holds, spellings := record.take()
@@ -378,9 +421,12 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 			fmt.Sprintf("before_ms=%d passes=%s %s after_h_ms=%d ratio=%.3f ratio_bound=%.3f bound_ms=%d", before.Milliseconds(), passes,
 				referenceFields(reference), afterH.Milliseconds(), float64(afterH)/float64(reference), ratio, bound.Milliseconds()), countsField(counts))
 		requireHeld(t, took, before, bound, counts)
+		if forced && passes != "2" {
+			t.Fatalf("the forced write took %s passes, want both", passes)
+		}
 	}
 	for _, crafted := range []int{25, 40} {
-		doc := pmdoctest.NearBoundDocument(t, crafted)
+		doc := plantedNearBound(t, crafted)
 		ratio := slowedRatios[crafted]
 		var reference time.Duration
 		t.Run(fmt.Sprintf("crafted=%d reference", crafted), func(t *testing.T) {
@@ -394,12 +440,9 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 		for _, forced := range []bool{false, true} {
 			name := fmt.Sprintf("crafted=%d forced=%t", crafted, forced)
 			t.Run(name+"/room", func(t *testing.T) {
-				held(t, name, "room", ratio, reference, 0, func() (string, *storetest.LockedLog, *metrics.Registry, func() time.Duration) {
+				held(t, name, "room", forced, ratio, reference, 0, func() (string, *storetest.LockedLog, *metrics.Registry, func() time.Duration) {
 					service, artifactID, logs, registry := craftedService(t)
 					seedRoom(t, service, artifactID, "Start.\n", doc)
-					if forced {
-						plantZeroSizedTask(t, service, artifactID)
-					}
 					return artifactID, logs, registry, func() time.Duration {
 						started := time.Now()
 						settleBrowserWrite(t, service, artifactID)
@@ -407,12 +450,9 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 					}
 				})
 			})
-			if forced {
-				continue
-			}
 			t.Run(name+"/upload", func(t *testing.T) {
-				markdown := seedlessUpload(t, doc)
-				held(t, name, "upload", ratio, reference, parseTime(t, markdown), func() (string, *storetest.LockedLog, *metrics.Registry, func() time.Duration) {
+				markdown := plantedUpload(t, doc)
+				held(t, name, "upload", forced, ratio, reference, parseTime(t, markdown), func() (string, *storetest.LockedLog, *metrics.Registry, func() time.Duration) {
 					service, artifactID, logs, registry := craftedService(t)
 					seedRoom(t, service, artifactID, "Start.\n", nil)
 					return artifactID, logs, registry, func() time.Duration {
@@ -421,6 +461,179 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 						return time.Since(started)
 					}
 				})
+			})
+		}
+	}
+}
+
+// uploadAnswer is uploadRequest's upload of markdown, answering the refusal its last try met
+// rather than failing on it.
+func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (string, error) {
+	t.Helper()
+	var answer string
+	var tryErr error
+	err := service.SpellingTries(context.Background(), func(ctx context.Context) {
+		service.SpellUploadBeforeLock(ctx, artifactID, markdown, false)
+	}, func(ctx context.Context) {
+		tryErr = func() error {
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if answer, err = service.ReplaceText(joined, artifactID, markdown, spellRunAuthor, nil); err != nil {
+				return err
+			}
+			return ledger.Commit(ctx)
+		}()
+	})
+	if err != nil {
+		t.Fatalf("the upload request ended with %v, want its tries run", err)
+	}
+	return answer, tryErr
+}
+
+// The near-bound crafted documents of 25 and 40 paragraphs, each holding a planted paragraph that
+// no rendering of the hold path lets the reader take (every reading refused, withPlantedRefusal),
+// slowed past H through a room edit and an upload: once on the normal path, the refusal naming no
+// line, as the refusal of an id two blocks name does, so one pass takes every candidate before the
+// hold path ends, and once with both passes forced, the refusal naming the paragraph's line. The
+// hold path ends in the release before's outcome (pmdoc.HeldSpelling.Base), and each line prints
+// its work after H, the same Job's unslowed reference room write of the document under the raised
+// H (referenceRoomWrite), their ratio, and the document's ratio (slowedRatios) it is judged by.
+// The room's settlement stores the release before's bytes with no read-back (pmdoc.BaseBytes),
+// names every top-level block held, logs cause=hold-bound once and is counted. The upload is
+// answered as the release before answers it (pmdoc.BaseOutcome): stored in its bytes, named and
+// counted as the room's, or refused in its words, which stores, logs and counts nothing.
+func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.T) {
+	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
+	// SpellingsForTest, OwnerLockHoldsForTest), slows every spelling of it and plants a refusal of
+	// its hold path (pmdoc.PlantHoldRefusalForTest).
+	record := recordJob(t)
+	// fields are the line's fields of a write that took took, before of it before its place,
+	// judged by ratio times reference.
+	fields := func(outcome string, took, before, reference time.Duration, ratio float64, blocks int) string {
+		afterH, bound := took-before-holdBound, time.Duration(ratio*float64(reference))
+		return fmt.Sprintf("outcome=%s before_ms=%d %s after_h_ms=%d ratio=%.3f ratio_bound=%.3f bound_ms=%d held_blocks=%d", outcome, before.Milliseconds(),
+			referenceFields(reference), afterH.Milliseconds(), float64(afterH)/float64(reference), ratio, bound.Milliseconds(), blocks)
+	}
+	// requireAsBase fails unless each spelling the hold path held of the write's kept spellings is
+	// the release before's outcome, and one is.
+	requireAsBase := func(t *testing.T, spellings []jobSpelling) {
+		t.Helper()
+		based := 0
+		for _, s := range spellings {
+			switch held := s.spelling.Held; {
+			case held != nil && !held.Base:
+				t.Fatalf("the write kept a spelling held as %+v, want the release before's outcome", held)
+			case held != nil:
+				based++
+			}
+		}
+		if based == 0 {
+			t.Fatal("the write kept no spelling the hold path held as the release before's outcome")
+		}
+	}
+	for _, crafted := range []int{25, 40} {
+		doc := plantedNearBound(t, crafted)
+		ratio := slowedRatios[crafted]
+		var reference time.Duration
+		t.Run(fmt.Sprintf("crafted=%d reference", crafted), func(t *testing.T) {
+			record.take()
+			took := referenceRoomWrite(t, doc)
+			holds, spellings := record.take()
+			printRow("hold-path/unreadable-near-bound-reference", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
+				fmt.Sprintf("crafted=%d %s", crafted, referenceFields(took)))
+			reference = took
+		})
+		for _, forced := range []bool{false, true} {
+			name := fmt.Sprintf("crafted=%d forced=%t", crafted, forced)
+			t.Run(name+"/room", func(t *testing.T) {
+				if reference == 0 {
+					t.Fatal("the document has no reference write to judge the slowed write by")
+				}
+				service, artifactID, logs, registry := craftedService(t)
+				seedRoom(t, service, artifactID, "Start.\n", doc)
+				written := liveTree(t, service, artifactID)
+				base, err := pmdoc.BaseBytes(written)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.take()
+				took, counts := heldWrite(t, withPlantedRefusal(func() time.Duration {
+					started := time.Now()
+					settleBrowserWrite(t, service, artifactID)
+					return time.Since(started)
+				}, -1, forced), registry)
+				holds, spellings := record.take()
+				blocks, _ := heldLine(t, logs, artifactID)
+				printRow("hold-path/unreadable-near-bound", jobWrite{path: "room", took: took, holds: holds, spellings: spellings}, name,
+					fields("base-bytes", took, 0, reference, ratio, len(blocks)), countsField(counts))
+				requireHeld(t, took, 0, time.Duration(ratio*float64(reference)), counts)
+				requireAsBase(t, spellings)
+				if stored := latestVersionMarkdown(t, service, artifactID); stored != base {
+					t.Fatalf("the settlement versioned %d bytes, want the release before's bytes, %d", len(stored), len(base))
+				}
+				if len(blocks) != len(written.Children) {
+					t.Fatalf("the hold-bound line names %d blocks, want every top-level block, %d", len(blocks), len(written.Children))
+				}
+			})
+			t.Run(name+"/upload", func(t *testing.T) {
+				if reference == 0 {
+					t.Fatal("the document has no reference write to judge the slowed write by")
+				}
+				markdown := plantedUpload(t, doc)
+				written, err := pmdoc.ParseForWrite(markdown, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base, baseErr := pmdoc.BaseOutcome(written)
+				before := parseTime(t, markdown)
+				service, artifactID, logs, registry := craftedService(t)
+				seedRoom(t, service, artifactID, "Start.\n", nil)
+				number := latestVersionNumber(t, service, artifactID)
+				record.take()
+				var answer string
+				var refusal error
+				took, counts := heldWrite(t, withPlantedRefusal(func() time.Duration {
+					started := time.Now()
+					answer, refusal = uploadAnswer(t, service, artifactID, markdown)
+					return time.Since(started)
+				}, -1, forced), registry)
+				holds, spellings := record.take()
+				bound := time.Duration(ratio * float64(reference))
+				if baseErr != nil {
+					printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
+						fields("base-refusal", took, before, reference, ratio, 0), countsField(counts))
+					for _, kind := range []error{pmdoc.ErrMisreadRendering, pmdoc.ErrRenderingRefused} {
+						if errors.Is(refusal, kind) != errors.Is(baseErr, kind) {
+							t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
+						}
+					}
+					if refusal == nil || took < holdBound || took > before+holdBound+bound {
+						t.Fatalf("the upload took %s, %s of it before its place, and answered %v, want the release before's refusal within %s after H (%s)", took, before, refusal, bound, holdBound)
+					}
+					if lines := jobLines(logs, holdBoundStopMessage, artifactID); len(lines) != 0 || counts[spellingEventHoldBound] != 0 || latestVersionNumber(t, service, artifactID) != number {
+						t.Fatalf("the refused upload logged %q, counted %v and left version %d, want nothing stored, logged or counted", lines, counts, latestVersionNumber(t, service, artifactID))
+					}
+					return
+				}
+				blocks, _ := heldLine(t, logs, artifactID)
+				printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
+					fields("base-bytes", took, before, reference, ratio, len(blocks)), countsField(counts))
+				if refusal != nil {
+					t.Fatalf("the upload answered %v, want the release before's bytes stored", refusal)
+				}
+				requireHeld(t, took, before, bound, counts)
+				requireAsBase(t, spellings)
+				if answer != base {
+					t.Fatalf("the upload answered %d bytes, want the release before's bytes, %d", len(answer), len(base))
+				}
+				if len(blocks) != len(written.Children) {
+					t.Fatalf("the hold-bound line names %d blocks, want every top-level block, %d", len(blocks), len(written.Children))
+				}
 			})
 		}
 	}

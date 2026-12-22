@@ -46,10 +46,11 @@ var writerRungRows = []struct{ name, stored, first string }{
 }
 
 // Each writer's node that markdown writes at a faithful rung past its first choice is spelled
-// again at that rung: an upload of those bytes stores them as they stand. The same tree with no
-// rung read from markdown, as a room's edit holds it, is spelled from its first choice and writes
-// first: a title raw where its lines read on, and a title after a code span whose first choice
-// opens a fence at the paragraph's start stepped to its references with that code span.
+// again at that rung: an upload of those bytes stores them as they stand. The same tree at its
+// first choices (AtFirstChoices), as a room's edit holds it, is spelled from its first choice and
+// writes first: a title raw where its lines read on, and a title after a code span whose first
+// choice opens a fence at the paragraph's start stepped to its references with that code span.
+// The copy is the same tree, and the parse it was copied from keeps its rungs.
 func TestEachWriterIsSpelledAgainAtTheRungItsMarkdownWrites(t *testing.T) {
 	t.Parallel()
 	for _, row := range writerRungRows {
@@ -62,12 +63,15 @@ func TestEachWriterIsSpelledAgainAtTheRungItsMarkdownWrites(t *testing.T) {
 			if spelling := spelledLossless(t, parsed); spelling.Markdown != row.stored {
 				t.Fatalf("Spell(ParseForWrite(%q)) writes %q, want the bytes uploaded", row.stored, spelling.Markdown)
 			}
-			Walk(parsed, func(node *Node) bool {
-				node.source = sourceRungs{}
-				return true
-			})
-			if spelling := spelledLossless(t, parsed); spelling.Markdown != row.first {
+			atFirst := AtFirstChoices(parsed)
+			if !atFirst.EqualWithBlockIDs(parsed) {
+				t.Fatalf("AtFirstChoices(ParseForWrite(%q)) is another tree", row.stored)
+			}
+			if spelling := spelledLossless(t, atFirst); spelling.Markdown != row.first {
 				t.Fatalf("Spell() of ParseForWrite(%q)'s tree from its first choice writes %q, want %q", row.stored, spelling.Markdown, row.first)
+			}
+			if spelling := spelledLossless(t, parsed); spelling.Markdown != row.stored {
+				t.Fatalf("Spell(ParseForWrite(%q)) after its copy at its first choices writes %q, want the bytes uploaded", row.stored, spelling.Markdown)
 			}
 		})
 	}
