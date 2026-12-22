@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gcpCert is the fake's certificate, for 127.0.0.1. TestMain makes it a root the whole test process
@@ -65,5 +67,5 @@ func runTrustingTheFake(m *testing.M) int {
 		return 1
 	}
 	gcpCert = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
-	return m.Run()
+	return testwait.Run(m)
 }

@@ -6,7 +6,7 @@ set -euo pipefail
 # case prints a `PASS:` line, and each group ends with a line of its own, once the bound of every
 # database client container its cases ran is checked.
 group_names=(env-spellings-1 env-spellings-2 env-reads env-writer-1 env-writer-2 rollback-1 rollback-2
-  schema-key url-refused-1 url-refused-2 url-accepted)
+  schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
   printf '%s\n' "${group_names[@]}"
   exit 0
@@ -125,11 +125,22 @@ EOF
   : >"$argv"
 }
 
+# AUTODEPLOY_TEST_COMMITS: the commits jj lists for the 30 ancestors of origin main's default tip,
+# newest first. Default: new-image (the one commit the existing cases use).
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  *" git fetch"*) ;;
-  *"ancestors(main@origin, 30)"*) printf 'new-image\n' ;;
+  # Like jj's, this fetch writes to standard error when nothing changed, and names a failure there.
+  *" git fetch"*)
+    if [[ "${AUTODEPLOY_TEST_ORIGIN:-}" == fetch-failed ]]; then
+      printf 'Error: fake fetch refused\n' >&2
+      exit 1
+    fi
+    printf 'Nothing changed.\n' >&2
+    ;;
+  *" bookmark list "*) printf '%s' "${AUTODEPLOY_TEST_ORIGIN_TIP-1111111111111111111111111111111111111111}" ;;
+  *'ancestors(commit_id("1111111111111111111111111111111111111111"), 30)'*) printf '%s\n' ${AUTODEPLOY_TEST_COMMITS:-new-image} ;;
+  *'ancestors('*) printf 'unpinned-image\n' ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
@@ -147,8 +158,52 @@ held_migration_commits() {
     touch "$AUTODEPLOY_TEST_SCHEMA.held"
   fi
 }
+# Both ways of reading an image are recorded, so a case can show the deployer read none.
+if [[ -n "${AUTODEPLOY_TEST_MANIFEST_MARKER:-}" && ("$1" == buildx || "$1" == manifest) ]]; then
+  printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_MANIFEST_MARKER"
+fi
 case "$1" in
+  buildx)
+    if [[ $# != 6 || "$2 $3 $4" != 'imagetools inspect --format' ]]; then
+      exit 1
+    fi
+    if [[ -n "${AUTODEPLOY_TEST_REGISTRY_LOG:-}" ]]; then
+      printf 'inspect %s\n' "$6" >>"$AUTODEPLOY_TEST_REGISTRY_LOG"
+    fi
+    mf="${AUTODEPLOY_TEST_MANIFESTS:-}/${6##*:}"
+    if [[ -z "${AUTODEPLOY_TEST_MANIFESTS:-}" || ! -f "$mf" ]]; then
+      exit 1
+    fi
+    # Buildx's template can print the annotation alone (the regression control) or both fields.
+    revision=$(jq -j '(.annotations // {})["org.opencontainers.image.revision"] |
+      if . == null then "" elif type == "string" then . else error("invalid revision annotation") end' "$mf") || exit 1
+    case "$5" in
+      '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}')
+        printf '%s' "$revision"
+        ;;
+      '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}@{{.Manifest.Digest}}')
+        digest=$(jq -r '.digest // ""' "$mf") || exit 1
+        printf '%s@%s' "$revision" "$digest"
+        ;;
+      '{{.Manifest'*)
+        # Older Buildx emits its text report, not template values, for this prefix.
+        digest=$(jq -r '.digest // ""' "$mf") || exit 1
+        printf 'Name: %s\nMediaType: application/vnd.oci.image.index.v1+json\nDigest: %s\n\nManifests:\n' "$6" "$digest"
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
   manifest)
+    # Serve manifests from $AUTODEPLOY_TEST_MANIFESTS/<tag> when that directory is set;
+    # otherwise exit 0 with no output, as the old stub did.
+    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" ]]; then
+      shift  # manifest
+      shift  # inspect
+      tag="${1##*:}"
+      mf="$AUTODEPLOY_TEST_MANIFESTS/$tag"
+      if [[ -f "$mf" ]]; then cat "$mf"; exit 0; fi
+      exit 1
+    fi
     exit 0
     ;;
   run)
@@ -185,6 +240,23 @@ case "$1" in
       "compose version"* | *" config "*) exec "$AUTODEPLOY_TEST_REAL_DOCKER" "$@" ;;
     esac
     printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_LOG"
+    if [[ -n "${AUTODEPLOY_TEST_REGISTRY_LOG:-}" && (" $* " == *" pull "* || " $* " == *" up "*) ]]; then
+      if ! { [[ $# == 8 && "$6" == pull && "$7" == -q && "$8" == dispatch ]] ||
+             [[ $# == 9 && "$6" == up && "$7" == -d && "$8" == --no-deps && "$9" == dispatch ]]; }; then
+        printf 'unexpected Dispatch pull or start: %s\n' "$*" >&2
+        exit 1
+      fi
+      # Ask real Compose which image this command selects, then resolve that reference in the
+      # fake registry: the mutable SHA tag and the promoted digest select different manifests.
+      image_config=$("$AUTODEPLOY_TEST_REAL_DOCKER" "${@:1:5}" config --format json) || exit 1
+      image=$(jq -er '.services.dispatch.image' <<<"$image_config") || exit 1
+      case "$image" in
+        *@*) selector=${image##*@} ;;
+        *) selector=${image##*:} ;;
+      esac
+      resolved_digest=$(jq -er .digest "$AUTODEPLOY_TEST_MANIFESTS/$selector") || exit 1
+      printf '%s %s -> %s\n' "$6" "$image" "$resolved_digest" >>"$AUTODEPLOY_TEST_REGISTRY_LOG"
+    fi
     case "$*" in
       *" pull "*)
         if [[ "${AUTODEPLOY_TEST_PULL_FAIL:-}" == 1 ]]; then
@@ -192,7 +264,8 @@ case "$1" in
         fi
         ;;
       *" up "*)
-        if [[ "${ENVOY_IMAGE_TAG:-}" == new-image ]]; then
+        tag=${ENVOY_IMAGE_TAG:-}
+        if [[ "${tag%@*}" == new-image ]]; then
           touch "$AUTODEPLOY_TEST_SCHEMA.up" "$AUTODEPLOY_TEST_SCHEMA.candidate"
           if [[ -n "${AUTODEPLOY_TEST_MIGRATE_TO:-}" ]]; then
             printf '%s\n' "$AUTODEPLOY_TEST_MIGRATE_TO" >>"$AUTODEPLOY_TEST_SCHEMA"
@@ -225,6 +298,16 @@ case "$1" in
     ;;
 esac
 EOF
+# Default latest index: deploys new-image, the one commit the fake jj lists by default.
+# Groups that need a different fixture set AUTODEPLOY_TEST_MANIFESTS to a directory of their own.
+default_manifests="$root/default-manifests"
+mkdir -p "$default_manifests"
+default_digest=sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+default_ref="new-image@$default_digest"
+jq -n --arg d "$default_digest" '{digest:$d, mediaType:"application/vnd.oci.image.index.v1+json",
+  annotations:{"org.opencontainers.image.revision":"new-image"}}' >"$default_manifests/latest"
+export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
+
 # curl answers on Dispatch's port alone, AUTODEPLOY_TEST_PORT (default 8766): a check that dials
 # another, a quoted port among them, gets nothing, as from a port no process listens on. /healthz
 # answers 200 with NATS connected, but for new-image with AUTODEPLOY_TEST_CANDIDATE_NATS set, which
@@ -644,6 +727,29 @@ done
 # This file's groups: each is a function whose body is its cases as they stood at the top level,
 # unindented.
 group_rollback_1() {
+for fault in fetch-failed no-unconflicted-bookmark; do
+  fresh_env
+  marker="$root/manifest-$fault"
+  if [[ "$fault" == fetch-failed ]]; then
+    tip=1111111111111111111111111111111111111111
+    reason="could not fetch origin: Error: fake fetch refused"
+  else
+    tip=
+    reason="origin's main bookmark has no single unconflicted tip"
+  fi
+  # Standard error goes to a file of its own: the stop reason belongs on standard output, the
+  # deployer's log, beside every other line it writes.
+  output=$(AUTODEPLOY_TEST_ORIGIN="$fault" AUTODEPLOY_TEST_ORIGIN_TIP="$tip" \
+    AUTODEPLOY_TEST_MANIFEST_MARKER="$marker" test_stderr_fd=4 deploy_once 4>"$root/stderr-$fault") || true
+  if [[ -e "$marker" || -s "$log" ]]; then
+    fail "deployer looked for or started an image with origin state $fault"
+  fi
+  if [[ "$output" != *"$reason; not deploying"* || "$(<"$root/stderr-$fault")" == *"$reason"* ]]; then
+    fail "deployer did not report on its standard output why origin state $fault stopped it; its standard error held: $(<"$root/stderr-$fault")"
+  fi
+  printf 'PASS: %s stops before any image inspection\n' "$fault"
+done
+
 # A deploy that fails its origin check with the schema where it was stops the candidate, confirms
 # it stopped, reads the schema, and rolls back. Every database client gets the URL without its
 # password and the password as PGPASSWORD.
@@ -676,7 +782,10 @@ fi
 if [[ $(grep -c '^docker run ' "$argv") -ne 3 || $(grep -c '^docker run --init ' "$argv") -ne 3 ]]; then
   fail 'deployer ran a database client container without --init, which a timeout could not stop'
 fi
-printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument'
+if [[ "$output" == *"Nothing changed."* ]]; then
+  fail "deployer printed what jj's fetch wrote on a fetch that succeeded"
+fi
+printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
 
 # A new image that serves with its NATS connection failing (`nats` false) fails the health check
 # and is rolled back, as when Dispatch exited at boot without NATS; one with NATS turned off
@@ -1046,6 +1155,154 @@ if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
   fail 'deployer persisted the failed image tag after a pull failure'
 fi
 printf 'PASS: %s\n' 'a failed pull changes nothing, and the next --once pass tries the pull again'
+}
+
+latest_refused() {
+  local case_name=$1 diagnostic=$2
+  fresh_env
+  output=$(test_stderr_fd=2 deploy_once 2>"$root/latest.stderr") ||
+    fail "$case_name: deployer exited $?"
+  if [[ -s "$log" || -s "$argv" ]] || ! grep -qx 'ENVOY_IMAGE_TAG=old-image' "$compose/.env"; then
+    fail "$case_name: deployment attempted"
+  fi
+  [[ ! -s "$root/latest.stderr" ]] ||
+    fail "$case_name: unexpected stderr: $(<"$root/latest.stderr")"
+  [[ "${output#* }" == "$diagnostic" ]] ||
+    fail "$case_name: expected only '$diagnostic' on stdout"
+  printf 'PASS: %s leaves the deployed tag unchanged and logs on stdout\n' "$case_name"
+}
+
+group_latest_selector() {
+# The deployer selects the main commit whose image `latest` names (its revision annotation),
+# not the newest commit with any published image.
+manifests="$root/manifests"
+mkdir -p "$manifests"
+export AUTODEPLOY_TEST_MANIFESTS="$manifests"
+export AUTODEPLOY_TEST_COMMITS="newer-image new-image"
+
+# An off-main build overwrote the SHA tag for new-image. latest promotes different bytes.
+promoted_digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+candidate_digest=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+printf '%s\n' '{"digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}' >"$manifests/newer-image"
+jq -n --arg d "$candidate_digest" '{digest:$d}' >"$manifests/new-image"
+jq -n --arg d "$promoted_digest" '{digest:$d, mediaType:"application/vnd.oci.image.index.v1+json",
+  annotations:{"org.opencontainers.image.revision":"new-image"}}' >"$manifests/latest"
+cp "$manifests/latest" "$manifests/$promoted_digest"
+registry_log="$root/registry.log"
+
+fresh_env
+output=$(AUTODEPLOY_TEST_REGISTRY_LOG="$registry_log" AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) ||
+  fail "deployer exited $? for a readable latest; registry requests: $(<"$registry_log")"
+promoted_image="ghcr.io/cybermonklabs/legion/envoy:new-image@$promoted_digest"
+expected=$(printf 'inspect example.test/dispatch:latest\npull %s -> %s\nup %s -> %s' \
+  "$promoted_image" "$promoted_digest" "$promoted_image" "$promoted_digest")
+[[ $(<"$registry_log") == "$expected" ]] ||
+  fail "expected one latest inspection and pull/up of $promoted_image; registry requests: $(<"$registry_log")"
+if [[ "$output" == *"deployed new-image ("* ]]; then
+  printf 'PASS: %s\n' 'deployer selects the commit latest names (new-image), not the newest published (newer-image)'
+else
+  fail "deployer did not deploy new-image; output: $output"
+fi
+[[ $(compose_dispatch_image) == "$promoted_image" ]] ||
+  fail 'Compose did not select the exact promoted image from the persisted reference'
+printf 'PASS: pull, up, and Compose reading the persisted ref select %s\n' "$promoted_image"
+# The deployer must not have tried newer-image at all.
+if [[ "$output" == *"newer-image"* ]]; then
+  fail "deployer mentioned newer-image, which it should never consider"
+fi
+printf 'PASS: %s\n' 'deployer did not consider the newer published commit'
+
+: >"$registry_log"
+: >"$log"
+: >"$argv"
+output=$(AUTODEPLOY_TEST_REGISTRY_LOG="$registry_log" deploy_once) ||
+  fail "deployer exited $? when already serving the promoted image"
+[[ $(<"$registry_log") == 'inspect example.test/dispatch:latest' && ! -s "$log" && ! -s "$argv" ]] ||
+  fail 'the same promoted image was not a no-op'
+printf 'PASS: the persisted promotion is not deployed again\n'
+
+fresh_env
+with_line ENVOY_IMAGE_TAG 'ENVOY_IMAGE_TAG=new-image'
+[[ $(compose_dispatch_image) == ghcr.io/cybermonklabs/legion/envoy:new-image ]] ||
+  fail 'Compose did not select the operator-supplied ordinary tag'
+output=$(deploy_once) || fail "deployer exited $? for a matching legacy tag"
+if [[ -s "$log" || -s "$argv" ]] || ! grep -qx 'ENVOY_IMAGE_TAG=new-image' "$compose/.env"; then
+  fail 'a deployed tag already matching the promoted revision was not a no-op'
+fi
+printf 'PASS: an ordinary deployed tag matching the promoted revision is left as-is\n'
+
+fresh_env
+with_line ENVOY_IMAGE_TAG "ENVOY_IMAGE_TAG=new-image@$candidate_digest"
+: >"$registry_log"
+output=$(AUTODEPLOY_TEST_REGISTRY_LOG="$registry_log" AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) ||
+  fail "deployer exited $? with the same revision but a different digest"
+[[ $(<"$registry_log") == "$expected" && $(compose_dispatch_image) == "$promoted_image" ]] ||
+  fail 'deployer did not replace the different digest for the same revision'
+printf 'PASS: the same revision with a different pinned digest is replaced by the promoted image\n'
+
+previous_digest=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+previous_ref="old-image@$previous_digest"
+previous_image="ghcr.io/cybermonklabs/legion/envoy:$previous_ref"
+jq -n --arg d "$previous_digest" '{digest:$d}' >"$manifests/$previous_digest"
+cp "$manifests/new-image" "$manifests/old-image"
+fresh_env
+with_line ENVOY_IMAGE_TAG "ENVOY_IMAGE_TAG=$previous_ref"
+baseline="$previous_ref:$(schema_value)"
+: >"$registry_log"
+if output=$(AUTODEPLOY_TEST_REGISTRY_LOG="$registry_log" deploy_once); then
+  fail 'deployer did not fail after the origin check rejected the promotion'
+fi
+[[ $(<"$registry_log") == "$expected"$'\n'"up $previous_image -> $previous_digest" ]] ||
+  fail "rollback did not use the last healthy reference; registry requests: $(<"$registry_log")"
+[[ $(compose_dispatch_image) == "$previous_image" &&
+   $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$baseline" ]] ||
+  fail 'rollback did not preserve the last healthy reference or record its schema'
+printf 'PASS: failed promotion restarts the persisted previous digest, not its mutable tag\n'
+
+# The digest's colon must not make the next retry lose the previous reference's recorded schema.
+if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+  fail 'deployer kept a failed image that changed the schema'
+fi
+if output=$(deploy_once); then
+  fail 'deployer kept the failed image on retry'
+fi
+[[ "$output" == *"refusing to roll back to $previous_ref"*"schema 112 (112 applied)"*"113 (113 applied)"* &&
+   $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$baseline" ]] ||
+  fail 'retry did not retain the previous digest-qualified schema record'
+printf 'PASS: a retry after a schema change keeps the digest-qualified schema baseline and refuses rollback\n'
+
+jq '.annotations["org.opencontainers.image.revision"] = "off-main"' \
+  "$manifests/$promoted_digest" >"$manifests/latest"
+latest_refused 'revision outside the selected main history' 'latest image revision does not match any of the last 30 main commits'
+
+jq 'del(.digest)' "$manifests/$promoted_digest" >"$manifests/latest"
+latest_refused 'missing latest manifest digest' 'latest image has no valid sha256 manifest digest'
+
+jq '.digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag"' \
+  "$manifests/$promoted_digest" >"$manifests/latest"
+latest_refused 'malformed latest manifest digest' 'latest image has no valid sha256 manifest digest'
+
+rm -f "$manifests/latest"
+latest_refused 'missing latest' 'could not read latest image'
+
+printf '%s\n' '{' >"$manifests/latest"
+latest_refused 'malformed latest index' 'could not read latest image'
+
+printf '%s\n' '{}' >"$manifests/latest"
+latest_refused 'missing annotations' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":null}' >"$manifests/latest"
+latest_refused 'null annotations' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":null}}' >"$manifests/latest"
+latest_refused 'null revision' 'latest image has no readable revision annotation'
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":123}}' >"$manifests/latest"
+latest_refused 'non-string revision' 'could not read latest image'
+
+# Restore defaults.
+export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
+unset AUTODEPLOY_TEST_COMMITS
 }
 
 # Each group runs as the function group_ and its name with each - as _. A group_ function the list
