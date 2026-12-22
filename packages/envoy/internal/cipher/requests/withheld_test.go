@@ -404,7 +404,7 @@ func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) 
 	if err != nil || len(listed) != 1 || listed[0].GrantID != *auto.GrantID {
 		t.Fatalf("GrantsForApprover(%s) = %+v, %v; want the automatic grant", operator, listed, err)
 	}
-	if err := m.RevokeGrant(ctx, *auto.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant by its session: %v", err)
 	}
 	for range 2 {

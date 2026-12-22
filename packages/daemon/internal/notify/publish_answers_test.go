@@ -40,8 +40,8 @@ const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 // it never changes the listener a fixture of capturedAnswersDir is held to.
 const capturedListenerRevisionVariable = "LEGION_TEST_PUBLISH_LISTENER_REVISION"
 
-// The listeners the answers were captured from: every answer of the listener at
-// capturedListener, which confirms a role message before it answers, and the receipt_timeout of
+// The listeners the answers were captured from: the confirming listener at capturedListener;
+// the physical and relay-room size refusals at capturedSizeListener; and the receipt_timeout of
 // the older listener at capturedReceiptListener, which waited for its holder's receipt and which
 // Publish still reads (the 504 with ReasonReceiptTimeout), and the two 200s and the two
 // lapsed-holder 404s of the listener at capturedEpochListener, which answers a role publish's first
@@ -50,6 +50,7 @@ const capturedListenerRevisionVariable = "LEGION_TEST_PUBLISH_LISTENER_REVISION"
 // that claim (claimed_at).
 const (
 	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedSizeListener    = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
 	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
 	capturedEpochListener   = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
 )
@@ -84,12 +85,12 @@ type capturedAnswerRule struct {
 
 // capturedAnswerRules are the answers of the publish route to a role publish request, by id: each
 // answer the route's code can give that request, so that the daemon's reading of every one is
-// tested against an answer a listener wrote, each as the listener at capturedListener writes it
-// (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
-// refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
-// confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),
-// and the 504 receipt_timeout of the listener at capturedReceiptListener. A change of the route's
-// answers to this request is a change of this list and of its fixtures.
+// tested against an answer a listener wrote (packages/envoy/cmd/listener: apiauth.go's apiAuth and
+// refuseIdentityToken, starting_gate.go's refuse, body_limit.go's readAPIBody, api.go's
+// publishHandler and writeBusUnavailable, confirmed.go's roleSend, role_holder.go's
+// writeRoleHolderError and writeRoleClaimUnreadable). Each rule pins its answering listener,
+// including the older 504 receipt_timeout. A change of the route's answers to this request is a
+// change of this list and of its fixtures.
 //
 // The list holds no 400-forward-refused, the 400 that roleSend answers to a forward whose holder's
 // agent subject NATS does not accept (bus.ErrInvalidSubject). No session can hold an id whose
@@ -124,8 +125,10 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
 		status: 403, errorHas: listenerwire.PublishDeniedPrefix},
-	"413-forward-too-large": {listener: capturedListener, reading: readMessageRefused,
-		status: 413, errorHas: "max payload"},
+	"413-forward-too-large": {listener: capturedSizeListener, reading: readMessageRefused,
+		status: 413, errorHas: "bytes, its headers included, against the server's max payload of"},
+	"413-forward-relay-room": {listener: capturedSizeListener, reading: readMessageRefused,
+		status: 413, errorHas: "bytes, which reaches a session in a relay frame of"},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 500, errorHas: "malformed role claim"},
 	"503-bus-unanswered": {listener: capturedListener, reading: readRetried,
@@ -391,8 +394,41 @@ func TestAGzippedBodyNoFixtureNamesIsUnlisted(t *testing.T) {
 	}
 }
 
+// Both size refusals have status 413 and name max_payload, but a physical refusal is not evidence
+// of a forward that fits physically and exceeds only the relay room. Each rule must reject the
+// other listener-written response, with its Content-Length and body kept together.
+func TestTheSizeAnswerFixturesCannotStandInForEachOther(t *testing.T) {
+	t.Parallel()
+	ids := []string{"413-forward-too-large", "413-forward-relay-room"}
+	for i, id := range ids {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, _, err := publishfixture.Read(capturedAnswersDir, ids[1-i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.Response = other.Response
+			dir := t.TempDir()
+			if err := publishfixture.Write(dir, fixture, body); err != nil {
+				t.Fatal(err)
+			}
+			want := capturedAnswerRules[id].errorHas
+			problems := capturedFixtureProblems(capturedFixtures{dir: dir}, id)
+			if !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, "which does not hold") && strings.Contains(problem, want)
+			}) {
+				t.Errorf("%s accepted %s's size diagnostic: %q", id, other.Answer, problems)
+			}
+		})
+	}
+}
+
 // capturedLaterListener stands for the listener commit of a capture made after the committed
-// fixtures were: a full commit that neither pin names.
+// fixtures were: a full commit that no pin names.
 const capturedLaterListener = "0123456789abcdef0123456789abcdef01234567"
 
 // capturedRewritten writes the committed fixture of id, as change leaves it, with the bytes of its
@@ -415,7 +451,7 @@ func capturedRewritten(t *testing.T, id string, change func(*publishfixture.Fixt
 // The committed fixtures stay held to the listener each one's rule pins, whatever revision a run
 // names. A revision named without a directory of captures is refused, not read as their listener.
 // Judged as the committed fixtures are, a copy of 200-holder or of 504-receipt-timeout that names
-// another commit, a later capture's or the other answer's pin, as its listener or in its command
+// another commit, a later capture's or another answer's pin, as its listener or in its command
 // is refused for that alone. The control: each copy as it was captured, of its own pin, passes.
 func TestThePinnedFixturesRefuseAnotherListenerRevision(t *testing.T) {
 	t.Parallel()
@@ -442,7 +478,7 @@ func TestThePinnedFixturesRefuseAnotherListenerRevision(t *testing.T) {
 			if got, _ := judged(t, id, func(*publishfixture.Fixture) {}); len(got) != 0 {
 				t.Errorf("the fixture as captured, of %s: problems %q, want none", pin, got)
 			}
-			for _, other := range []string{capturedLaterListener, capturedListener, capturedReceiptListener} {
+			for _, other := range []string{capturedLaterListener, capturedListener, capturedSizeListener, capturedReceiptListener} {
 				if other == pin {
 					continue
 				}

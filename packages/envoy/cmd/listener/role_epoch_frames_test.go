@@ -114,8 +114,8 @@ func requireForwardedWithEpoch(t *testing.T, rig *crashRig, frames []relayedFram
 	}
 	for _, frame := range forwarded {
 		what := fmt.Sprintf("the frame of %s the relay handed %s from stream sequence %d", eventID, holder, frame.seq)
-		if got := frame.msg.Header.Values(relayHeaderSubject); !slices.Equal(got, []string{subject}) {
-			t.Fatalf("%s carries %s %q, want the holder's own agent subject %s", what, relayHeaderSubject, got, subject)
+		if got := frame.msg.Header.Values(bus.RelayHeaderSubject); !slices.Equal(got, []string{subject}) {
+			t.Fatalf("%s carries %s %q, want the holder's own agent subject %s", what, bus.RelayHeaderSubject, got, subject)
 		}
 		stored, err := readStoredAt(testwait.Context(t), rig.harness.client, subject, frame.seq)
 		if err != nil {

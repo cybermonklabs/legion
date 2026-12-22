@@ -131,10 +131,6 @@ func TestMergeBotRedGroupAnIncompleteCauseIsNotRetried(t *testing.T) {
 	t.Parallel()
 	incompleteStagingCause(t)
 }
-func TestMergeBotRedGroupAnIncompleteCauseWithConfirmedKeysIsNotRetried(t *testing.T) {
-	t.Parallel()
-	incompleteStagingCause(t)
-}
 func incompleteStagingCause(t *testing.T) {
 	t.Helper()
 	r, _ := retryRig(t)
