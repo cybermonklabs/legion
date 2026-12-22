@@ -10,6 +10,7 @@ A success must answer `201`, add only the requested issue to its project, and at
 The [production kind launcher](issue-create-production-kind.md) runs the real Legion daemon, Kubernetes API, broker, listener and Dispatch.
 Both projects start their own listener processes from the same listener binary.
 Project A's architect and implementer launch in the same issue pod; the two controllers launch in their own pods, under their respective project's worker account.
+The two repository caches request 250 millicores each so the pods can run together on the hosted runner's single node.
 The real broker registers and trades the launched sessions' pod credentials.
 `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names only each project's controller pod for that project's account.
 This fixture drives creates (1)–(6), then both launches of (9).

@@ -45,11 +45,12 @@ import (
 
 const issueCreateProductionScript = "scripts/e2e/issue-create-production-kind.sh"
 
-// issueCreateResources sizes both pods below the defaults, so the controller's pod and the issue
-// pod are scheduled together on a hosted runner's one kind node.
+// issueCreateResources lets the issue pod, both controllers and their repository caches fit on
+// the same hosted kind node. Each cache serves only the small proof repository.
 const issueCreateResources = `    resources:
       issue: {cpu: 2, cpu_request: 500m, memory: 6Gi, memory_request: 2Gi, ephemeral_storage: 20Gi, ephemeral_storage_request: 2Gi}
       controller: {cpu: 1, cpu_request: 250m, memory: 3Gi, memory_request: 1Gi, ephemeral_storage: 10Gi, ephemeral_storage_request: 1Gi}
+    repository_cache: {resources: {cpu_request: 250m}}
 `
 
 // issueCreateInputs is what the script hands the driver.

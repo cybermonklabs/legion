@@ -30,7 +30,8 @@ import (
 )
 
 var (
-	projectKeyForm    = regexp.MustCompile(contracts.ProjectKeyPattern)
+	// All Dispatch boot settings that name projects use the same whole-key pattern.
+	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
@@ -39,7 +40,7 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 	readers := make(map[string]string)
 	for i, entry := range strings.Fields(value) {
 		project, service, found := strings.Cut(entry, "=")
-		if !found || !projectKeyForm.MatchString(project) || !rosterServiceName.MatchString(service) {
+		if !found || !projectKeyPattern.MatchString(project) || !rosterServiceName.MatchString(service) {
 			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
 		}
 		if readers[project] != "" {
@@ -57,7 +58,7 @@ func outageIssueProjects(value string) ([]string, error) {
 	const setting = "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"
 	projects := strings.Fields(value)
 	for i, project := range projects {
-		if !projectKeyForm.MatchString(project) {
+		if !projectKeyPattern.MatchString(project) {
 			return nil, fmt.Errorf("%s entry %d (%q) is no project key", setting, i+1, project)
 		}
 		if slices.Contains(projects[:i], project) {
@@ -137,7 +138,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, err
 		}
 	}
-	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
+	if boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env); err != nil {
 		return bootConfig{}, err
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
@@ -396,6 +397,30 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 // issue keys of the roots of The Spec, trimmed, which api.NewSpecForm parses.
 func specRootsSetting(env settingValues) string {
 	return strings.TrimSpace(env.get("DISPATCH_SPEC_ROOTS"))
+}
+
+// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: project keys separated by
+// commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
+// off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
+// database here: the boot refuses a key that no project has once it can read them
+// (api.NewParentStatusRule).
+func parentStatusRuleProjects(env settingValues) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
+	if raw == "" {
+		return nil, nil
+	}
+	var projects []string
+	for item := range strings.SplitSeq(raw, ",") {
+		key := strings.TrimSpace(item)
+		if !projectKeyPattern.MatchString(key) {
+			return nil, fmt.Errorf("invalid DISPATCH_PARENT_STATUS_RULE_PROJECTS %q (expected project keys separated by commas): %q is not a project key: %s",
+				raw, key, contracts.ProjectKeyRule)
+		}
+		if !slices.Contains(projects, key) {
+			projects = append(projects, key)
+		}
+	}
+	return projects, nil
 }
 
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what
