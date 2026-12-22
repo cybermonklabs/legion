@@ -295,7 +295,7 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 	r.t.Helper()
 	var state struct {
 		Words  string
-		Fields map[string]json.RawMessage
+		Fields map[string]json.RawMessage `json:"selected_fields"`
 	}
 	if err := json.Unmarshal(req.State, &state); err != nil || state.Words != r.input.Words {
 		r.t.Fatalf("typed request lost the person's words: %s (%v)", req.State, err)
