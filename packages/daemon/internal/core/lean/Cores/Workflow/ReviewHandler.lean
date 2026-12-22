@@ -193,11 +193,16 @@ def reviewRoundStands (t : Task) : Bool :=
 def reviewRoundOpen (t : Task) : Bool :=
   engineStanding t == Reviewing || engineReviewerRunsAt t (engineStanding t)
 
-/-- The pre-completion engine could reject on the stored decision before a completion existed
-(`Review.lean:162–165` at `e3ffe20c`). This applies only to the historical engine model. -/
+/-- The pre-completion engine judged a stored rejection and recognized a completed row by its
+commit or record (`Review.lean:162–165,185–188` at `e3ffe20c`). These rules apply only here. -/
 private def enginePreCompletionPullRound («at» : Core.Time) (row : Row) (own : Option PullRequest) : Round :=
   if row.decision.state == DecisionChangesRequested then
     { (default : Round) with outcome := .roundRejected, body := row.decision.body }
+  else if row.decision.state == "" && (row.commit != "" || row.record != "") then
+    match own with
+    | some pr => { (default : Round) with outcome := .roundStuck, cause := .stuckUndecided,
+                    head := pr.head, reason := undecidedWords pr }
+    | none => default
   else pullRound «at» row row.decision own true
 
 /-- The engine's `reviewRound` (`review.go:1502-1530`) at `roundAt`: the task's own pull request, then each open linked
