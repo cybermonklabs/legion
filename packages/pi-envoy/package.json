@@ -35,7 +35,7 @@
     "test": "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
     "test:main": "bun test --timeout 266000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
     "test:answers-omp": "bun test --timeout 266000 --parallel=4 extensions/session-answers-omp.test.ts extensions/session-answers-compaction-omp.test.ts extensions/session-answers-copies-omp.test.ts extensions/session-answers-deadline-omp.test.ts extensions/session-answers-prefix-omp.test.ts extensions/session-answers-private-turns-omp.test.ts extensions/session-answers-resume-omp.test.ts extensions/stale-asks-omp.test.ts extensions/stale-asks-lifecycle-omp.test.ts extensions/ask-nudge-omp.test.ts extensions/dispatch-first-omp.test.ts extensions/worker-thread-session-omp.test.ts",
-    "test:delivery-omp": "bun test --timeout 266000 --parallel=4 extensions/card-answer-lists-omp.test.ts extensions/card-delivery-omp.test.ts extensions/card-subagent-replies-omp.test.ts extensions/session-surface-omp.test.ts extensions/session-surface-context-omp.test.ts extensions/live-stop-omp.test.ts extensions/tmux-place-omp.test.ts",
+    "test:delivery-omp": "bun test --timeout 266000 --parallel=5 --timings test/delivery-omp-timings.json extensions/card-answer-lists-omp.test.ts extensions/card-delivery-omp.test.ts extensions/card-subagent-replies-omp.test.ts extensions/session-surface-omp.test.ts extensions/session-surface-context-omp.test.ts extensions/live-stop-omp.test.ts extensions/tmux-place-omp.test.ts",
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {

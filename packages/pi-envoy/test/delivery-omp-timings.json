@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "files": {
+    "extensions/card-answer-lists-omp.test.ts": 47357,
+    "extensions/card-delivery-omp.test.ts": 40932,
+    "extensions/card-subagent-replies-omp.test.ts": 30993,
+    "extensions/live-stop-omp.test.ts": 18140,
+    "extensions/session-surface-context-omp.test.ts": 28615,
+    "extensions/session-surface-omp.test.ts": 55095,
+    "extensions/tmux-place-omp.test.ts": 10546
+  }
+}
