@@ -863,7 +863,8 @@ func TestAProcessCreatesTaskPullRequestsOnlyWhenEnabled(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	dsn := database.Pool.Config().ConnString()
-	off := startDispatchProcessWith(t, dsn, dispatchOptions{})
+	const signingKey = "task-pull-request-test-signing-key"
+	off := startDispatchProcessWith(t, dsn, dispatchOptions{SigningKey: signingKey})
 	off.waitHealthy(t)
 	off.createProject(t, "ACME", "Acme")
 	key, _ := off.createIssueIn(t, "ACME", "Run an existing pull request", "Review it.")
@@ -887,7 +888,10 @@ func TestAProcessCreatesTaskPullRequestsOnlyWhenEnabled(t *testing.T) {
 	})
 	checkOff()
 
-	on := startDispatchProcessWith(t, dsn, dispatchOptions{Env: map[string]string{"DISPATCH_CREATE_TASK_PULL_REQUEST": "on"}})
+	on := startDispatchProcessWith(t, dsn, dispatchOptions{
+		SigningKey: signingKey,
+		Env:        map[string]string{"DISPATCH_CREATE_TASK_PULL_REQUEST": "on"},
+	})
 	on.waitHealthy(t)
 	written := on.send(t, http.MethodPost, path, plan, login)
 	var created struct {
