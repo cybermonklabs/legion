@@ -65,3 +65,25 @@ GitHub's signature covers the body alone, not `X-GitHub-Delivery`, `X-GitHub-Eve
 
 `../tools/mkevents.sh` copied the bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
 That check shows only that each body file is the one its signature was made over.
+
+## The non-CI kinds whose body the listener carries (`e2e/github-bodies.multiprocess.e2e.ts`)
+
+The signed rows of `e2e/github-bodies.multiprocess.e2e.ts` post a delivery of each kind whose envelope carries GitHub's body (`github_body`, behind `ENVOY_GITHUB_BODIES`). Their bodies are of two sources:
+
+- octokit's examples at the same pin, `aa80c24a`, as `packages/envoy/scripts/fixtures/github/recorded/` holds them: each put through the scrub command its `SOURCES.md` names, which replaces logins with `scrubbed-login-<n>`. The rows read them there, so one copy serves the Go tests and these rows: `pull_request-opened`, `pull_request-synchronize`, `pull_request-closed`, `pull_request_review-submitted`, `pull_request_review_comment-created`, `issue_comment-created`, `issues-opened`, `push` and `merge_group-checks_requested`.
+- where octokit holds no example of what a row needs, a `jq` edit of one of those, kept here as `*.mutated.json`, made from `packages` with `R=envoy/scripts/fixtures/github/recorded` and the session id `S=01a0c3d4-5e6f-7a8b-9c0d-1e2f3a4b5c6d`:
+
+| File | Command |
+| --- | --- |
+| `pull_request.edited.mutated.json` | `jq '.action = "edited" \| .changes = {"title": {"from": "An earlier title"}}' $R/pull_request-opened.json` |
+| `pull_request.dequeued.mutated.json` | `jq '.action = "dequeued" \| .reason = "MERGE_CONFLICT"' $R/pull_request-opened.json` |
+| `pull_request_review.submitted.head-moved.mutated.json` | `jq '.pull_request.head.sha = "9999999999999999999999999999999999999999"' $R/pull_request_review-submitted.json`: octokit's `review.commit_id` equals `pull_request.head.sha`, so a marker that took one for the other would pass on the example |
+| `push.commits.mutated.json` | `$R/push.json` (a tag deleted: a zero `after`, no `head_commit`, no commits) as a push to `refs/heads/main` of three commits, after `5555…`, its third the `head_commit`, whose message's subject is on its second line, and a numeric `repository.pushed_at` (`1766199600`), as GitHub sends a push's |
+| `issue_comment.created.session-id.mutated.json` | `jq --arg s "$S" '.comment.body = ("Please look, session " + $s + ".")' $R/issue_comment-created.json` |
+| `issue_comment.created.session-after-lt.mutated.json` | `jq --arg s "$S" '.comment.body = ("Handed to <" + $s + "> for review.")' $R/issue_comment-created.json` |
+| `issue_comment.created.session-past-cut.mutated.json` | `jq --arg s "$S" '.comment.body = (("x" * 2100) + " session " + $s)' $R/issue_comment-created.json`: the id lies past rune 2,048, where the payload's capped body ends |
+| `issue_comment.created.emoji.mutated.json` | `jq --arg s "$S" '.comment.body = ((([128578] \| implode) * 1000) + " session " + $s)' $R/issue_comment-created.json`: a thousand astral characters (U+1F642) before rune 2,048 |
+
+The large push of row EB-C2, past the hub's 1 MiB max payload, is not a file: `largePush` in `e2e/github-events.ts` makes it from `push.commits.mutated.json`, its commits repeated to 1.2 MiB, so the repository holds no megabyte of repeated JSON.
+
+Each row writes its own repository over the body (`githubDelivery`), so rows of one stack read their own subjects, and signs the bytes it posts with the stack's throwaway secret.

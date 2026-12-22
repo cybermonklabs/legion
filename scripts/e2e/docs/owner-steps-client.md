@@ -31,7 +31,7 @@ The implementer's and tester's reports name the commit read from `@-` as their `
 The release before's direct `handoffComplete` call sends that commit with the record its worker wrote to Dispatch, by id and version, where its contract is below the one-call completion (`api.DaemonAPIOneCallCompletion`), and with the report from that entry on.
 The phase runtime's branch-head lookup is the real `findPushedBranchHead`.
 
-`@owner_client_archive` pins the last main commit before contract 381. The test extracts the prior client and its schemas into a private directory and publishes the declared Bun install there. The pin and this build used the same lockfile and package manifests. Check those inputs before moving the pin.
+`@owner_client_archive` pins the commit immediately before the newest contract entry. The test reads that client's own contract, and its version must be exactly one less than the daemon's. Before updating the pin, compare `bun.lock` and all workspace manifests. The old client must resolve its own modules and schemas against the same frozen install.
 
 `owner_order.txt` in `packages/daemon/internal/daemon` records the contract IDs in first-parent order. Refresh it with `bash scripts/daemon-contract-order.sh HEAD` on main when moving the pin. The repository rule retains the IDs in this checkout and appends new ones in ID order. Only this driver links that order; an unstamped driver fails the check.
 
