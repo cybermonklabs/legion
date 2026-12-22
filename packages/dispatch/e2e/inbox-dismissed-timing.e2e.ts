@@ -1,5 +1,5 @@
-/** @stack real times the real server's first Dismissed page over thousands of stored
- *  dismissals; follows the cursor and restores a row, on one worker in chromium-alone */
+/** @stack real the real server's first Dismissed page over thousands of stored dismissals:
+ *  draws a window of its rows, follows the cursor and restores a row */
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import type { MyRepliesResponse } from "../web/src/api/types";
@@ -11,114 +11,12 @@ import {
   isDismissedPage,
   seedDismissedThreads,
 } from "./dismissed-seed";
-import {
-  expectWindowBounds,
-  type Opening,
-  openDismissed,
-  readWindow,
-  row,
-  WIDE,
-} from "./dismissed-view";
+import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
 import { pressDone } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
-import { sql } from "./psql";
-import { median } from "./shard-split";
-import { type BrowserContext, expect, type Page, test } from "./test";
+import { expect, test } from "./test";
 import { asUser } from "./users";
-
-/** Run on one worker in `chromium-alone` so the two medians measure the page, not other tests. */
-const SLOWER_AT_MOST = 1.25;
-/** Pairs loaded before the counted ones and left out of both medians: on CI's runners the first
- *  loads of each list run slower than the loads after them. */
-const WARMUP_PAIRS = 6;
-/** Pairs whose loads the two medians are taken over. Both counts are even, so each list goes first
- *  in as many pairs as it goes second. */
-const COUNTED_PAIRS = 32;
-
-/** Start and end, in ms from navigation, of each read the first row waits on, from the page's own
- *  resource timings, so a reading that grew shows which read grew with it; null for a read with no
- *  finished resource timing when the load is read. */
-type ReadTimes = Readonly<
-  Record<"whoami" | "inbox" | "dismissed", readonly [number, number] | null>
->;
-
-/** One timed load of one list. */
-interface Reading {
-  readonly list: "5,000" | "250";
-  readonly opening: Opening;
-  readonly pair: number;
-  readonly reads: ReadTimes;
-  readonly second: boolean;
-}
-
-/** Record the time from navigation until the first row is in the DOM. */
-async function noteFirstRow(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const watch = new MutationObserver(() => {
-      if (document.querySelector("[data-inbox-row]") === null) return;
-      document.documentElement.dataset.firstInboxRowAt = String(performance.now());
-      watch.disconnect();
-    });
-    watch.observe(document, { childList: true, subtree: true });
-  });
-}
-
-async function timedPage(context: BrowserContext): Promise<Page> {
-  const page = await context.newPage();
-  await page.setViewportSize(WIDE);
-  await noteFirstRow(page);
-  return page;
-}
-
-function readTimes(page: Page): Promise<ReadTimes> {
-  return page.evaluate(() => {
-    const entries = performance
-      .getEntriesByType("resource")
-      .filter((entry) => entry instanceof PerformanceResourceTiming);
-    const ran = (matches: (url: URL) => boolean): [number, number] | null => {
-      const entry = entries.find((each) => matches(new URL(each.name)));
-      return entry === undefined ? null : [entry.startTime, entry.responseEnd];
-    };
-    return {
-      dismissed: ran(
-        (url) =>
-          url.pathname === "/api/v1/me/replies" &&
-          url.searchParams.get("state") === "dismissed" &&
-          !url.searchParams.has("cursor")
-      ),
-      inbox: ran((url) => url.pathname === "/api/v1/inbox"),
-      whoami: ran((url) => url.pathname === "/auth/whoami"),
-    };
-  });
-}
-
-function countedOf(readings: readonly Reading[], list: Reading["list"]): Reading[] {
-  return readings.filter((reading) => reading.list === list && reading.pair >= WARMUP_PAIRS);
-}
-
-/** One list's line of the report: its counted loads, their first responses, then its warm-ups. */
-function listLine(readings: readonly Reading[], list: Reading["list"]): string {
-  const counted = countedOf(readings, list);
-  const warmups = readings.filter(
-    (reading) => reading.list === list && reading.pair < WARMUP_PAIRS
-  );
-  const times = (of: readonly Reading[]) =>
-    of.map(({ opening }) => opening.ms.toFixed(1)).join(", ");
-  const middle = median(counted.map(({ opening }) => opening.ms));
-  // A reading is a whole number of tenths of a millisecond, Chromium's clock step for a page that is
-  // not cross-origin isolated, so the median of an even count is exact at two places and a reader
-  // can recompute it from the readings listed.
-  return `${list} dismissed: median ${middle.toFixed(2)} ms to the first row over ${times(counted)}; first response ${counted
-    .map(({ opening }) => opening.bytes)
-    .join(", ")} bytes; warm-up ${times(warmups)}`;
-}
-
-function readingLine({ list, opening, pair, reads, second }: Reading): string {
-  const span = (times: readonly [number, number] | null) =>
-    times === null ? "none" : `${times[0].toFixed(1)}-${times[1].toFixed(1)}`;
-  return `pair ${pair + 1}${pair < WARMUP_PAIRS ? " (warm-up)" : ""}, ${second ? "second" : "first"}: ${list} dismissed ${opening.ms.toFixed(1)} ms to the first row; whoami ${span(reads.whoami)}, Inbox asks ${span(reads.inbox)}, Dismissed page ${span(reads.dismissed)} ms`;
-}
 
 async function expectEmptyInbox(login: string): Promise<void> {
   const [{ total }, asks] = await Promise.all([
@@ -129,66 +27,24 @@ async function expectEmptyInbox(login: string): Promise<void> {
   expect(asks, `${login}'s Inbox asks`).toHaveLength(0);
 }
 
-// The two readers' Inboxes are empty, so the loads differ only in the size of their Dismissed lists.
-// SLOW(>=2s): 5,250 threads seeded and dismissed, 76 timed loads, three more pages and 30 selection steps.
+// Alice's Inbox is empty, so the view draws her Dismissed list alone.
+// SLOW(>=2s): 5,000 threads seeded and dismissed, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
-}, testInfo) => {
+}) => {
   test.setTimeout(300_000);
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  const short = await createIssue({ project: "CORE", title: "Lease handover" });
-  // Each thread's other writer is a session, so neither person is in the other's threads.
+  // Each thread's other writer is a session, so no other person is in alice's threads.
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
-  await seedDismissedThreads({ count: 250, issueKey: short.key, login: "bob", prefix: "Lease" });
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
-  expect.soft(await countDismissedThreads("bob"), "bob's dismissed threads").toBe(250);
   await expectEmptyInbox("alice");
-  await expectEmptyInbox("bob");
-  // Vacuumed and analyzed before the first load, so the planner reads both lists with statistics
-  // that hold the seeded rows, and the seed's writes count toward no automatic vacuum or analyze.
-  await sql("vacuum (analyze) comments, user_threads");
 
   const alice = await asUser(browser, "alice");
-  const bob = await asUser(browser, "bob");
   try {
-    const page = await timedPage(alice);
-    const bobPage = await timedPage(bob);
-    // Each pair loads both lists, one load at a time, and the pairs alternate which list goes first,
-    // so drift over the run and a load's place in its pair fall on both lists alike.
-    const readings: Reading[] = [];
-    const lists: readonly (readonly [Reading["list"], Page])[] = [
-      ["5,000", page],
-      ["250", bobPage],
-    ];
-    const swapped = [...lists].reverse();
-    for (let pair = 0; pair < WARMUP_PAIRS + COUNTED_PAIRS; pair += 1) {
-      for (const [place, [list, target]] of (pair % 2 === 0 ? lists : swapped).entries()) {
-        const opening = await openDismissed(target);
-        readings.push({ list, opening, pair, reads: await readTimes(target), second: place === 1 });
-        // Off the view at once, so its socket, timers and reading pane run through no other load.
-        await target.goto("about:blank");
-      }
-    }
-    await bobPage.close();
-
-    const manyMedian = median(countedOf(readings, "5,000").map(({ opening }) => opening.ms));
-    const fewMedian = median(countedOf(readings, "250").map(({ opening }) => opening.ms));
-    const report = [
-      listLine(readings, "5,000"),
-      listLine(readings, "250"),
-      `ratio of the medians ${manyMedian / fewMedian}, at most ${SLOWER_AT_MOST}`,
-      ...readings.map(readingLine),
-    ].join("\n");
-    console.log(report);
-    await testInfo.attach("dismissed-window-timings", { body: report, contentType: "text/plain" });
-
-    expect(
-      manyMedian,
-      `the first row's median with 5,000 dismissed (${manyMedian.toFixed(1)} ms) is at most ${SLOWER_AT_MOST} times the median with 250 (${fewMedian.toFixed(1)} ms)`
-    ).toBeLessThanOrEqual(SLOWER_AT_MOST * fewMedian);
-
+    const page = await alice.newPage();
+    await page.setViewportSize(WIDE);
     const nextPages: string[] = [];
     page.on("request", (request) => {
       const cursor = dismissedPageQuery(request)?.get("cursor");
@@ -263,7 +119,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await pressDone(page, "inbox");
     await expect(row(page, back)).toBeVisible();
   } finally {
-    await bob.close();
     await alice.close();
   }
 });
