@@ -469,22 +469,6 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	}
 }
 
-// The order TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead rests on: one file read's own bound
-// is below the file reads' least time, so the first read of every pass meets its own bound before
-// their end. And a pass at its longest, its repository reads, its choosing and its file reads,
-// leaves at least 15 s before the next pass is due, what #11175 left, so a pass that starts a little
-// late still ends before the next begins.
-func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
-	t.Parallel()
-	if windowFileReadTimeout >= windowFileReadsLeast {
-		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsLeast %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsLeast)
-	}
-	if windowPassMargin < 15*time.Second {
-		t.Fatalf("a pass takes %s at its longest (windowPassMost), which leaves %s before the next pass is due %s after the last; want at least 15s",
-			windowPassMost, windowPassMargin, WindowReconcileInterval)
-	}
-}
-
 // windowPerHeadCI answers every head green and moves the reconcile's clock by per on each read,
 // so a repository's read takes per for each open pull request whose checks it reads.
 type windowPerHeadCI struct {

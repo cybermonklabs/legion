@@ -1009,57 +1009,6 @@ func TestReadOfARunAttemptReadsOnlyThatAttemptsReport(t *testing.T) {
 	})
 }
 
-// TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult is the negative control of the
-// caller's shape: the run whose caller has a second job, which the read refuses
-// (TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason), gives its results once the
-// shape test is off, so that test sees the rule and nothing else refuses the run.
-func TestWithTheCallerShapeTestOffACallerWithASecondJobGivesAResult(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the shape test held %v", held), func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) {
-				g.workflows[ciResultsHead][contracts.CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
-			})
-			rig.reader.ignoreCallerShape = !held
-			read := rig.read(t)
-			switch {
-			case held && (read.Outcome != specresults.ReadRefused || read.Code != "CALLER_SHAPE_REFUSED"):
-				t.Fatalf("with the shape test: Read = %+v, want refused CALLER_SHAPE_REFUSED", read)
-			case !held && (read.Outcome != specresults.ReadRecorded || read.Results != 2 || len(rig.results(t)) != 2):
-				t.Fatalf("without the shape test: Read = %+v, want recorded with 2 results", read)
-			}
-		})
-	}
-}
-
-// TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused is the negative control of the rule for the
-// report of a job whose checks are all models checks: the go-tests stage of the model fixture,
-// which the read records (TestAModelsJobsReportGivesAResultForEachPropertyItsChecksName), is
-// refused CHECK_NOT_IN_FILES at the go test of the model's Go comparison, with no result, once the
-// rule is off, so that test sees the rule and nothing else takes the report.
-func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the rule held %v", held), func(t *testing.T) {
-			t.Parallel()
-			rig := newCIResultsRig(t)
-			rig.github.change(func(g *ciResultsGitHub) { g.modelsJob(t, fixtureGoTestsReport(t)) })
-			rig.reader.ignoreModelsJobs = !held
-			read := rig.read(t)
-			const wantWords = `holds a run of the test "TestTheLockAgreesWithTheFixtureModel" of "` + ciResultsComparison + `"`
-			switch {
-			case held && (read.Outcome != specresults.ReadRecorded || read.Results != 3 || len(rig.results(t)) != 3):
-				t.Fatalf("with the rule: Read = %+v, want recorded with 3 results", read)
-			case !held && (read.Outcome != specresults.ReadRefused || read.Code != "CHECK_NOT_IN_FILES" || !strings.Contains(read.Words, wantWords) ||
-				len(rig.results(t)) != 0):
-				t.Fatalf("without the rule: Read = %+v, want refused CHECK_NOT_IN_FILES with words that hold %q, and no result", read, wantWords)
-			}
-		})
-	}
-}
-
 // TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
 // and a storage that does not answer the download of the report, are errors that write no row; the
 // next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after

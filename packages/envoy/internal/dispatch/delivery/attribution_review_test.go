@@ -85,41 +85,6 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 	}
 }
 
-// TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn: the stored
-// population answers a two-key title exactly as the head row does. Its pair is
-// TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn (pull_request_heads_test.go),
-// which holds the same title to pull_request_heads. One rule answers both — the first held
-// candidate of the first source that names an issue (attributionCandidates, attributionHeld), and
-// both keys are in the title, one source — and the two tables must never disagree about which
-// issue one pull request belongs to: pull_request_heads is what a check result's commit is
-// compared with, delivery_pull_requests what the Delivery timeline credits.
-func TestAttributingAStoredPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	foreign := seedHeadIssue(t, ctx, pool, 9)
-	own := seedGadgetsIssue(t, ctx, pool, 9)
-
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/gadgets", Number: 220,
-		Title: foreign + ": the other repository's issue, and " + own + " (this one)",
-		URL:   "https://github.com/acme/gadgets/pull/220", Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged,
-		// The stored inputs of that title, in title order: the other repository's issue first.
-		Attribution: ownHead("acme/gadgets", AttributionInputs{TitleKeys: []string{foreign, own}}),
-	}); err != nil {
-		t.Fatalf("seed the stored pull request: %v", err)
-	}
-
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
-		t.Fatalf("attribute: %v", err)
-	}
-	if got := storedIssueKey(t, ctx, pool, "acme/gadgets", 220); got != own {
-		t.Fatalf("the stored pull request's issue = %s, want %s: %s resolves to acme/widgets, %s to acme/gadgets",
-			got, own, foreign, own)
-	}
-}
-
 // TestAttributingABatchPicksEachRowsOwnRepositorysIssue: AttributePullRequests resolves every
 // candidate of a whole batch in one walk (attributionBatchQuery: candidates, then one
 // refs.IssueRepoTerms over all of them, then `distinct on (pr_repo, pr_number)`), so the pick

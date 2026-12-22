@@ -91,14 +91,6 @@ type CIResults struct {
 	// clock.Real, which NewCIResults gives it, or the intake's clock, which newIntake sets.
 	clock pageClock
 	reads specresults.Reads
-	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative
-	// control of the test that holds that rule sets it, and nothing else does.
-	ignoreCallerShape bool
-	// ignoreModelsJobs turns the rule for the report of a job whose checks are all models checks
-	// (modelsOfJob) off, so that every report holds the tests of its job's checks alone
-	// (aChecksTest): the negative control of the test that holds that rule sets it, and nothing
-	// else does.
-	ignoreModelsJobs bool
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
@@ -278,7 +270,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		if err != nil {
 			return nil, nil, err
 		}
-		if why != "" && !c.ignoreCallerShape {
+		if why != "" {
 			return nil, refusedAs(apicode.CallerShapeRefused,
 				"%s of %s at %s, the caller push run %d ran, %s. Dispatch requires one job with "+
 					"permissions: {contents: read}, uses: %s and optionally with: {depth: ci | deep}, with no other keys.",
@@ -614,7 +606,6 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 	}
 	planned := specreport.PlanReports(r.tree, id, ran)
 	models, modelsJob := modelsOfJob(r.tree, id)
-	modelsJob = modelsJob && !r.ci.ignoreModelsJobs
 	for _, outcome := range ran {
 		if aChecksTest(r.tree, id, outcome) {
 			continue

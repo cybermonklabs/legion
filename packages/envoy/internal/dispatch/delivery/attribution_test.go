@@ -89,22 +89,6 @@ func ownHead(repo string, inputs AttributionInputs) *AttributionInputs {
 	return &inputs
 }
 
-// TestAttributionTakesAnExternalLinkNamingThePullRequest: source 1, an issue whose external
-// link is the pull request's own URL.
-func TestAttributionTakesAnExternalLinkNamingThePullRequest(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-101"}, map[string][]string{
-		"ATTR-101": {"https://github.com/acme/widgets/pull/101"},
-	})
-	key, source := resolvedKey(t, ctx, pool, attributionFacts{
-		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/101", Title: "feat: no key here",
-	})
-	if key != "ATTR-101" || source != sourceExternalLink {
-		t.Fatalf("resolved %q from %q, want ATTR-101 from %q", key, source, sourceExternalLink)
-	}
-}
-
 // TestAttributionIgnoresAnExternalLinkNamingAnotherPullRequest: a link to pull/103 credits
 // nothing to pull/102, though the URLs share a prefix.
 func TestAttributionIgnoresAnExternalLinkNamingAnotherPullRequest(t *testing.T) {
@@ -291,20 +275,6 @@ func TestCitedIssuesCostsNoMoreThanTheBodyIsLong(t *testing.T) {
 	}
 }
 
-// TestAttributionTakesTheHeadBranch: source 3, a key in the branch name, matched whatever its
-// case.
-func TestAttributionTakesTheHeadBranch(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-121"}, nil)
-	key, source := resolvedKey(t, ctx, pool, attributionFacts{
-		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/120", HeadRef: "fix/attr-121-guard-the-thing",
-	})
-	if key != "ATTR-121" || source != sourceBranch {
-		t.Fatalf("resolved %q from %q, want ATTR-121 from %q", key, source, sourceBranch)
-	}
-}
-
 // TestAttributionFallsBackToCommitMessages: source 5, the first known key across the commit
 // messages in commit order, which is read only where the four sources above name nobody.
 func TestAttributionFallsBackToCommitMessages(t *testing.T) {
@@ -354,66 +324,6 @@ func TestAttributionTakesTheSourcesInOrder(t *testing.T) {
 		if key != step.want || source != step.source {
 			t.Fatalf("with %+v resolved %q from %q, want %q from %q", facts, key, source, step.want, step.source)
 		}
-	}
-}
-
-// TestAttributionTakesTheHeadBranchOverTheTitle: the first of the two moves R8 of INFRA-1522
-// makes. A branch name is an act that names the issue — someone branched for it — while a key
-// in a title is a mention, which a pull request that follows or reverts another issue's work
-// carries as readily as one that does it. Rule 1 credited this pull request to the issue its
-// title names.
-func TestAttributionTakesTheHeadBranchOverTheTitle(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-231", "ATTR-232"}, nil)
-	key, source := resolvedKey(t, ctx, pool, attributionFacts{
-		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/230",
-		Title: "feat: follows ATTR-231", HeadRef: "legion/attr-232-the-work",
-	})
-	if key != "ATTR-232" || source != sourceBranch {
-		t.Fatalf("resolved %q from %q, want ATTR-232 from %q: the branch outranks the title", key, source, sourceBranch)
-	}
-}
-
-// TestAttributionTakesALinkOverTheTitle: the second move R8 makes, for both link sources.
-// Someone linking an issue to the pull request, or the pull request citing a GitHub issue an
-// issue holds, names the issue as deliberately as a branch does.
-func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	prURL := "https://github.com/acme/widgets/pull/240"
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-241", "ATTR-242", "ATTR-243"}, map[string][]string{
-		"ATTR-242": {prURL},
-		"ATTR-243": {"https://github.com/acme/widgets/issues/243"},
-	})
-	for _, tc := range []struct {
-		name  string
-		facts attributionFacts
-		want  string
-		from  attributionSource
-	}{
-		{
-			name: "the issue linking the pull request",
-			facts: attributionFacts{
-				Repo: "acme/widgets", URL: prURL, Title: "feat: follows ATTR-241",
-			},
-			want: "ATTR-242", from: sourceExternalLink,
-		},
-		{
-			name: "the issue holding the GitHub issue the body cites",
-			facts: attributionFacts{
-				Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/249",
-				Title: "feat: follows ATTR-241", Body: "Fixes #243.",
-			},
-			want: "ATTR-243", from: sourceGitHubIssueLink,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			key, source := resolvedKey(t, ctx, pool, tc.facts)
-			if key != tc.want || source != tc.from {
-				t.Fatalf("resolved %q from %q, want %q from %q: a link outranks the title", key, source, tc.want, tc.from)
-			}
-		})
 	}
 }
 

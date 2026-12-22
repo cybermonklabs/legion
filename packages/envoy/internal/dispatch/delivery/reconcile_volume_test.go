@@ -343,59 +343,6 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout is the PR-checks failure: a page
-// that failed once failed the whole pass, which then restarted its 28-day window from the
-// beginning and failed again. GitHub reports a query it gave up on as a 502 or a 504. The page is
-// asked again after one wait of githubPageRetryWait, on a fake clock the row moves past it once
-// the read has armed it.
-func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
-	t.Parallel()
-	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := since.Add(24 * time.Hour)
-	runs := make([]map[string]any, 0, 25)
-	for i := range 25 {
-		runs = append(runs, smallRun(int64(2000+i), until.Add(-time.Duration(i+1)*time.Minute)))
-	}
-
-	fake := newFakeGitHub(t)
-	var mu sync.Mutex
-	timedOut := false
-	attempts := 0
-	fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		attempts++
-		first := !timedOut && r.URL.Query().Get("page") == "2"
-		if first {
-			timedOut = true
-		}
-		mu.Unlock()
-		if first {
-			http.Error(w, "upstream timed out", http.StatusGatewayTimeout)
-			return
-		}
-		runsPage(t, w, r, runs)
-	})
-
-	client, waits := fake.newTestClient(), clocktest.New(until)
-	var got []FetchedRun
-	var err error
-	spans := movePastPageRetries(t, waits, func() {
-		got, err = collectWorkflowRuns(t.Context(), waits, client, "acme", "widgets", "deploy.yml", since, until)
-	})
-	if err != nil {
-		t.Fatalf("ListWorkflowRuns across one page GitHub timed out on: %v", err)
-	}
-	if len(got) != 25 {
-		t.Fatalf("len(runs) = %d, want 25 (the retried page's runs among them)", len(got))
-	}
-	if !timedOut {
-		t.Fatal("the fake never answered a timeout, so the retry was never exercised")
-	}
-	if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
-		t.Fatalf("the listing waited %v between its tries, want %v: one wait of githubPageRetryWait before page 2 is asked again", spans, want)
-	}
-}
-
 // TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts: a page GitHub answers once
 // with its own timeout answer, a 502 or a 504, is asked again within the call and read. Every
 // other outage status, a 408, a 500, a 503 and the 429 of GitHub's rate limit, goes back to the

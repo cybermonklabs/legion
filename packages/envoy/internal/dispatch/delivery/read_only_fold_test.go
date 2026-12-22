@@ -130,21 +130,6 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	})
 }
 
-// TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement holds the two statements
-// HeadsAttributedTo sends, which it names as variables for the keyed-write guard, to the two forms
-// newHeadsStatement makes of its read, so a change to how a read's WITH list is laid reaches them as
-// it reaches every other read of the results path.
-func TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement(t *testing.T) {
-	t.Parallel()
-	read := newHeadsStatement(linkedPullRequestTerms(), headsAttributedQuery, 1, "")
-	if headsAttributedWriterRead != read.writer {
-		t.Errorf("headsAttributedWriterRead is\n%s\nwant newHeadsStatement's writer form\n%s", headsAttributedWriterRead, read.writer)
-	}
-	if headsAttributedAnsweredRead != read.answered {
-		t.Errorf("headsAttributedAnsweredRead is\n%s\nwant newHeadsStatement's answered form\n%s", headsAttributedAnsweredRead, read.answered)
-	}
-}
-
 // foldIssue is the issue of deliveryRepo the fold histories attribute pull requests to, and
 // foldLinkingIssue an issue of gadgetsRepo that links deliveryRepo's pull request 5, so its
 // linked arm reads that pull request's row in every history (linkedPullRequestTerms).

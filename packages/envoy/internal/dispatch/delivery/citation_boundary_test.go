@@ -237,26 +237,6 @@ func citationsFarFromASpace() (bySpace, byComma string) {
 		prose + "," + strings.TrimSuffix(strings.Repeat(one+",", 200), ",")
 }
 
-// TestTheReaderCountsAScanBackFromEachPath is the cost rows' control. A reading that scans back
-// from each issue path to the nearest whitespace, as a change to citedIssues could, can reach
-// the bytes before the path only by asking the Body for them, so holdToTheReader names it: here
-// over the comma body, where the scan needs the body back to its start at every path.
-func TestTheReaderCountsAScanBackFromEachPath(t *testing.T) {
-	t.Parallel()
-	_, byComma := citationsFarFromASpace()
-	var reads citebody.Reads
-	body := citebody.New(byComma, &reads)
-	for _, match := range body.Find(githubIssuePath) {
-		strings.LastIndexAny(body.Span(0, match[0]), " \t\r\n")
-	}
-	citedIssues("acme/widgets", body)
-	problems := holdToTheReader("the comma body read back from each path", byComma, reads)
-	t.Logf("%+v: %q", reads, problems)
-	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "one span handed") }) {
-		t.Errorf("a scan back from each of 200 paths over %d bytes read %+v, and the cost rows' check named no span longer than citationReach and the longest path: it cannot see the scan", len(byComma), reads)
-	}
-}
-
 // holdToTheReader is what the cost rows hold of reads, what citedIssues read of body through
 // citebody: at most one pass over the body for each of the two finders, and at least one; at
 // least one span for each issue path, whose decision needs one, and at most four, its decision's

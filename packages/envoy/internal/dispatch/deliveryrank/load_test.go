@@ -441,19 +441,23 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	}
 }
 
-func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
+func TestLoadDependencyClosureBeyondLimit(t *testing.T) {
+	// One root has 5,001 unfinished dependents, one past the public limit.
+	// A binary tree reaches that count in 13 rounds. The separate chain test
+	// checks rank inheritance and cycle detection over 40 links.
+	const dependents = 5001
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
 	seed(t, db, `
 		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'CORE-' || n, 'CORE', n, 'Chain ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, $1::int) n
-	`, MaxClosure+2)
+		select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, $1::int + 1) n
+	`, dependents)
 	seed(t, db, `
 		insert into issue_links (issue_key, kind, target_key)
-		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
-		from generate_series(1, $1::int) n
-	`, MaxClosure+1)
+		select 'CORE-' || n, 'blocked_by', 'CORE-' || (n / 2)
+		from generate_series(2, $1::int + 1) n
+	`, dependents)
 
 	starting := []string{"CORE-1"}
 	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, Readable{projects: []string{"CORE"}})
