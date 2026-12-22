@@ -1798,6 +1798,8 @@ type MergeSnapshotRead struct {
 	Merged     bool
 	Branch     string
 	Merge      record.Merge
+	// EarlierTask completes an older actual task merge's pull row, not the issue snapshot.
+	EarlierTask bool
 }
 
 func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
