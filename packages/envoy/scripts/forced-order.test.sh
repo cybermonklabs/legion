@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: nineteen cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
-# refusal. A stand-in that fails earlier must fail each refusal case. The summary and
-# interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# refusal. A stand-in that fails earlier must fail each refusal case. The summary, interleaved
+# and -split-bus cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -247,5 +247,131 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+# -split-bus: a stand-in go writes a stand-in bus test binary for `go test -c`, which lists three
+# tests and, under FORCED_ORDER_SPLIT, leaves one out, ends one twice, skips them all, fails one or
+# hangs in the last one; go tool test2json is Go's own. The census must refuse each wrong set and
+# name the test.
+mkdir -p "$out/split-bin" "$fixture/internal/bus"
+cat >"$out/split-bin/go" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = test ]; then
+  for arg in "${@:2}"; do
+    [ "$arg" = -list ] || continue
+    printf '%s\n' TestForcedOrderA TestForcedOrderB TestForcedOrderC
+    printf 'ok  \texample.com/summary/internal/bus\t0.001s\n'
+    exit 0
+  done
+  for at in $(seq 2 "$#"); do
+    [ "${!at}" = -c ] || continue
+    for out in $(seq 2 "$#"); do
+      [ "${!out}" = -o ] || continue
+      next=$((out + 1))
+      cat >"${!next}" <<'BINARY'
+#!/usr/bin/env bash
+names=(TestForcedOrderA TestForcedOrderB TestForcedOrderC)
+run=
+for arg; do
+  case $arg in
+    -test.list) printf '%s\n' "${names[@]}"; exit 0 ;;
+    -test.run=*) run=${arg#-test.run=} ;;
+  esac
+done
+status=0
+for name in "${names[@]}"; do
+  [[ $name =~ $run ]] || continue
+  case ${FORCED_ORDER_SPLIT:-}:$name in
+    missing:TestForcedOrderC) continue ;;
+  esac
+  printf '=== RUN   %s\n' "$name"
+  case ${FORCED_ORDER_SPLIT:-}:$name in
+    skip:*) printf -- '--- SKIP: %s (0.00s)\n' "$name" ;;
+    fail:TestForcedOrderB) printf -- '--- FAIL: %s (0.00s)\n' "$name"; status=1 ;;
+    hang:TestForcedOrderC) exec sleep 300 ;;
+    duplicate:TestForcedOrderA) printf -- '--- PASS: %s (0.00s)\n=== RUN   %s\n--- PASS: %s (0.00s)\n' "$name" "$name" "$name" ;;
+    *) printf -- '--- PASS: %s (0.00s)\n' "$name" ;;
+  esac
+done
+if [ "$status" -eq 0 ]; then echo PASS; else echo FAIL; fi
+exit "$status"
+BINARY
+      chmod +x "${!next}"
+      exit 0
+    done
+  done
+fi
+exec "$REAL_GO" "$@"
+EOF
+chmod +x "$out/split-bin/go"
+
+# split_case <name> <mode> <want status> <message>...: forced-order.sh -split-bus on the stand-in,
+# with FORCED_ORDER_SPLIT=<mode> and ./internal/bus/ and $split_extra as its packages, exits <want
+# status> (any non-zero for "fail") and prints each message (a fixed string).
+split_case() {
+  local name=$1 mode=$2 want=$3 status=0 message
+  shift 3
+  # shellcheck disable=SC2086 # split_extra is a list of package words
+  env RUNNER_TEMP="$out/$name.runner" GOWORK=off REAL_GO="$(type -P go)" PATH="$out/split-bin:$PATH" FORCED_ORDER_SPLIT="$mode" \
+    TEST_UNDECLARED_OUTPUTS_DIR="$out/$name.outputs" \
+    "$here/forced-order.sh" -C "$fixture" -split-bus ./internal/bus/ ${split_extra:-} >"$out/$name.log" 2>&1 || status=$?
+  if { [ "$want" = fail ] && [ "$status" -eq 0 ]; } || { [ "$want" != fail ] && [ "$status" -ne "$want" ]; }; then
+    echo "FAIL $name: exit $status, want $want"
+    cat "$out/$name.log"
+    failed=$((failed + 1))
+    return
+  fi
+  for message; do
+    if ! grep -qF -- "$message" "$out/$name.log"; then
+      echo "FAIL $name: exit $status without \"$message\""
+      cat "$out/$name.log"
+      failed=$((failed + 1))
+      return
+    fi
+  done
+  echo "PASS $name: exit $status"
+}
+split_case split-complete '' 0 'bus process 1/3: run TestForcedOrderA' 'bus process 1/3: pass TestForcedOrderA' \
+  'bus process 1/3: 1 ended, 1 passed, 0 skipped: TestForcedOrderA' \
+  'bus process 3/3: 1 ended, 1 passed, 0 skipped: TestForcedOrderC'
+# The summaries are output events of the bus package, after every process's events.
+events=("$out/split-complete.runner/go-test-events"/forced-order-*.jsonl)
+if [ "${#events[@]}" -eq 1 ] && [ -f "${events[0]}" ] &&
+  [ "$(tail -n 3 "${events[0]}" | jq -r 'select(.Action == "output" and .Package == "github.com/sjawhar/envoy/internal/bus") | .Output' |
+    grep -c '^forced-order\.sh: bus process [123]/3: 1 ended, 1 passed, 0 skipped: TestForcedOrder[ABC]$')" -eq 3 ]; then
+  echo "PASS split-events: the three summaries end the events file"
+else
+  echo "FAIL split-events: the events file does not end with the three summaries"
+  cat "${events[@]}"
+  failed=$((failed + 1))
+fi
+split_case split-missing missing fail '-split-bus: of the 3 listed bus tests: TestForcedOrderC never ended'
+split_case split-duplicate duplicate fail '-split-bus: of the 3 listed bus tests: TestForcedOrderA ended 2 times'
+split_case split-all-skipped skip fail '-split-bus: of the 3 listed bus tests: none passed'
+split_case split-failure fail 1 '--- FAIL: TestForcedOrderB' 'bus process 2/3 failed'
+# A package beside the bus processes fails the run too: ./mixed holds a failing test.
+split_extra=./mixed split_case split-other-failure '' 1 '--- FAIL: TestForcedOrderFails'
+
+# A deadline's TERM to the process group, as bazel/sh/deadline.sh's timeout sends it, must leave the
+# running bus test named in the log and its process's events in the test's outputs.
+status=0
+env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/split-bin:$PATH" FORCED_ORDER_SPLIT=hang \
+  TEST_UNDECLARED_OUTPUTS_DIR="$out/split-deadline.outputs" \
+  timeout --signal=TERM --kill-after=10s 120 "$here/forced-order.sh" -C "$fixture" -split-bus ./internal/bus/ \
+  >"$out/split-deadline.log" 2>&1 &
+deadline=$!
+for _ in $(seq 600); do
+  grep -qF 'bus process 3/3: run TestForcedOrderC' "$out/split-deadline.log" && break
+  sleep 0.1
+done
+kill -TERM "$deadline" 2>/dev/null
+wait "$deadline" || status=$?
+if [ "$status" -ne 0 ] && grep -qF 'bus process 3/3: run TestForcedOrderC' "$out/split-deadline.log" &&
+  grep -qF '"Test":"TestForcedOrderC"' "$out/split-deadline.outputs/forced-order-bus-3.jsonl"; then
+  echo "PASS split-deadline: exit $status, the running test named and its process's events kept"
+else
+  echo "FAIL split-deadline: exit $status"
+  cat "$out/split-deadline.log"
+  failed=$((failed + 1))
+fi
+
+echo "forced-order.test.sh: $failed failed of 19"
 [ "$failed" -eq 0 ]

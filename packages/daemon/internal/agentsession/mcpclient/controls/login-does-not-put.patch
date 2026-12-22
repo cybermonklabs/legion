@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/oauth.go
++++ b/packages/daemon/internal/agentsession/mcpclient/oauth.go
+@@ -340,7 +340,7 @@
+ 	if got == nil {
+ 		return TokenKey{}, fmt.Errorf("%s took the connection without asking for authorization", s.Name)
+ 	}
+-	if err := tokens.Put(ctx, server.key, got); err != nil {
++	if err := error(nil); err != nil {
+ 		return TokenKey{}, err
+ 	}
+ 	return server.key, nil

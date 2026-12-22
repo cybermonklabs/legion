@@ -22,12 +22,9 @@ import (
 // executor's credential, or why it cannot read it.
 const identityScript = `id -u; printf '%s\n' "$LEGION_SESSION_TOKEN"; cat "$CREDENTIAL" 2>&1 || true`
 
-// A tool process runs as the configured tool user: it sees the session's
-// identity and token, but cannot read the executor's credential file. The
-// control runs the same tool as the executor's own user and must read that
-// file, so a failed read alone cannot make the test pass. The executor runs
-// as root in the test's container, which creates the tool user.
-func TestToolIdentity(t *testing.T) {
+// credentialToolIdentity resolves the non-root user the container launcher created.
+func credentialToolIdentity(t *testing.T) *toolwrap.Identity {
+	t.Helper()
 	name := os.Getenv("LEGION_TEST_TOOL_USER")
 	if name == "" {
 		t.Skip("run via the executor_test container launcher")
@@ -44,7 +41,13 @@ func TestToolIdentity(t *testing.T) {
 	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
 		t.Fatalf("the tool user requires a non-root UID and GID, got %q and %q", account.Uid, account.Gid)
 	}
-	toolUID, toolGID := uint32(uid), uint32(gid)
+	return &toolwrap.Identity{UID: uint32(uid), GID: uint32(gid)}
+}
+
+// A tool process sees its session token, but only the executor's own user can read the
+// executor's credential file. The readable case rules out a failure unrelated to credentials.
+func TestToolIdentity(t *testing.T) {
+	identity := credentialToolIdentity(t)
 	// Straight under the temporary root, which every user may cross: the directories t.TempDir
 	// makes are 0700, and the tool user enters this one as its working directory.
 	open, err := os.MkdirTemp("", "tool-identity-")
@@ -64,7 +67,7 @@ func TestToolIdentity(t *testing.T) {
 		user      *toolwrap.Identity
 		readable  bool
 	}{
-		{"the tool user", account.Uid, &toolwrap.Identity{UID: toolUID, GID: toolGID}, false},
+		{"the tool user", strconv.FormatUint(uint64(identity.UID), 10), identity, false},
 		{"control: the executor's own user", "0", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,10 +93,10 @@ func TestToolIdentity(t *testing.T) {
 		if err := os.Mkdir(workspace, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chown(workspace, int(toolUID), int(toolGID)); err != nil {
+		if err := os.Chown(workspace, int(identity.UID), int(identity.GID)); err != nil {
 			t.Fatal(err)
 		}
-		r := newRigIn(t, workspace, &toolwrap.Identity{UID: toolUID, GID: toolGID})
+		r := newRigIn(t, workspace, identity)
 		run := func(name, call string, args map[string]string) {
 			t.Helper()
 			raw, err := json.Marshal(args)
@@ -101,7 +104,7 @@ func TestToolIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.log.plan(t, r.sid, call)
-			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Args: raw}); err != nil {
+			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Workdir: workspace, Call: call, Name: name, Args: raw}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -119,8 +122,8 @@ func TestToolIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != toolUID {
-			t.Fatalf("file owner = %d; want %d", uid, toolUID)
+		if uid := info.Sys().(*syscall.Stat_t).Uid; uid != identity.UID {
+			t.Fatalf("file owner = %d; want %d", uid, identity.UID)
 		}
 	})
 	t.Run("a held child refuses capabilities", func(t *testing.T) {

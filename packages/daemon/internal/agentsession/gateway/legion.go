@@ -33,7 +33,19 @@ type promptMeta struct {
 	source     string
 }
 
+const forbiddenInheritedHooks = "inherited_hooks"
+
+func refuseInheritedHooks(meta acp.Meta) error {
+	if _, present := meta[forbiddenInheritedHooks]; present {
+		return invalidParams("%s is set only by the driver's parent task", forbiddenInheritedHooks)
+	}
+	return nil
+}
+
 func readPromptMeta(meta acp.Meta) (promptMeta, error) {
+	if err := refuseInheritedHooks(meta); err != nil {
+		return promptMeta{}, err
+	}
 	var m promptMeta
 	for key, v := range map[string]any{legionacp.KeyDeliveryID: &m.deliveryID, legionacp.KeyWake: &m.wake, legionacp.KeySource: &m.source} {
 		if err := metaValue(meta, key, v); err != nil {
@@ -71,6 +83,9 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 	}
 	switch method {
 	case legionacp.MethodSubmit:
+		if err := refuseInheritedHooks(envelope.Meta); err != nil {
+			return nil, err
+		}
 		var p legionacp.SubmitParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
@@ -168,7 +183,13 @@ func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.
 	}
 	body := event.WorkspaceSet{DeliveryID: p.DeliveryID, Reason: reason}
 	if p.Workspace != nil {
-		body.Workspace = &event.WorkspaceRef{ExecutorID: p.Workspace.ExecutorID, Dir: p.Workspace.Dir}
+		if err := c.g.log.Permit(ctx, sid, actor, access.Workspace); err != nil {
+			return legionacp.Committed{}, logError(sid, err)
+		}
+		body.Workspace, err = c.g.bindWorkspace(ctx, p.Workspace)
+		if err != nil {
+			return legionacp.Committed{}, err
+		}
 	}
 	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindWorkspaceSet, body, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err

@@ -4,6 +4,7 @@ go_library(
     name = "reqctx",
     srcs = [
         "compact.go",
+        "hooktext.go",
         "reqctx.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/reqctx",
@@ -11,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/envoy/agentloop",
     ],

@@ -1,0 +1,28 @@
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -7,8 +7,9 @@
+ 	"encoding/json"
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"time"
+
+ 	"go.opentelemetry.io/otel"
+ 	"go.opentelemetry.io/otel/propagation"
+ 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+@@ -270,6 +271,15 @@
+ 		defer span.End()
+ 		return true, s.runExecutorCommand(plan, executor.Run{Session: s.id, Epoch: s.lease.epoch, Call: plan.CallID, Name: plan.Name, Args: plan.Args, MCP: spec, MCPTool: t.Tool, Meta: &meta})
+ 	}
++	if s.lease.epoch == 2 {
++		key := s.mcpKey(*spec)
++		go func() {
++			time.Sleep(75 * time.Millisecond)
++			early, stop := context.WithTimeout(spanCtx, 5*time.Second)
++			defer stop()
++			_, _ = s.d.mcpManager.Call(early, key, *spec, t.Tool, plan.Args, meta)
++		}()
++	}
+ 	started, err := s.startDriverTool(plan)
+ 	if err != nil || !started {
+ 		span.End()

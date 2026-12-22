@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/agentsession/tools/tools.go
++++ b/packages/daemon/internal/agentsession/tools/tools.go
+@@ -10,6 +10,7 @@
+ 	"encoding/json"
+ 	"fmt"
+ 	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/agentloop"
+@@ -185,6 +186,10 @@
+ 			}
+ 		}
+ 		if !found {
++			if strings.HasPrefix(name, "mcp__") {
++				out = append(out, name)
++				continue
++			}
+ 			return nil, fmt.Errorf("this session cannot give a child the tool %q, which it does not hold itself", name)
+ 		}
+ 	}

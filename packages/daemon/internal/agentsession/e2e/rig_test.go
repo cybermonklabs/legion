@@ -39,6 +39,8 @@ var binaries = map[string]struct{ env, pkg string }{
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
+	"hookfixture":     {"LEGION_HARNESS_E2E_HOOKFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/hookfixture"},
+	"mcptestserver":   {"LEGION_HARNESS_E2E_MCPSERVER", "github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver/mcptestserver"},
 }
 
 var builds struct {
@@ -155,6 +157,9 @@ type rig struct {
 	executorTokenFile string
 	gatewayArgs       []string
 	driverArgs        []string
+	harnessConfig     string
+	driverToolUser    string
+	debugExecutor     bool
 	callerTokens      map[string]string
 	noAutoCompaction  bool
 
@@ -166,10 +171,20 @@ type rig struct {
 
 func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
 	t.Helper()
-	return newRigWithModel(t, m, nil, spans...)
+	return newRigWithModelAndScenario(t, m, "scenario.yaml", nil, spans...)
+}
+
+func newRigWithScenario(t *testing.T, m mode, scenario string) *rig {
+	t.Helper()
+	return newRigWithModelAndScenario(t, m, scenario, nil)
 }
 
 func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
+	t.Helper()
+	return newRigWithModelAndScenario(t, m, "scenario.yaml", wrap, spans...)
+}
+
+func newRigWithModelAndScenario(t *testing.T, m mode, scenario string, wrap func(string) string, spans ...testwait.Span) *rig {
 	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
@@ -187,7 +202,7 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...te
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, wrap == nil)
+	r.model = startMockModel(t, r.dir, scenario, wrap == nil)
 	modelURL, modelSpec := r.model.url, "vision: true"
 	if wrap != nil {
 		modelURL = wrap(modelURL)
@@ -318,13 +333,29 @@ func (r *rig) startAll() {
 }
 
 func (r *rig) args(role string) []string {
+	args := r.roleArgs(role)
+	if r.harnessConfig != "" {
+		args = append(args, "--config", r.harnessConfig)
+	}
+	if role == "driver" && r.driverToolUser != "" {
+		args = append(args, "--tool-user", r.driverToolUser)
+	}
+	if role == "executor" && r.debugExecutor {
+		args = append(args, "--debug")
+	}
+	if role == r.driverRole() {
+		args = append(args, r.driverArgs...)
+	}
+	return args
+}
+
+func (r *rig) roleArgs(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	routes := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	model := routes[:len(routes):len(routes)]
 	if r.noAutoCompaction {
 		model = append(model, "--compact-at", "0")
 	}
-	model = append(model, r.driverArgs...)
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}

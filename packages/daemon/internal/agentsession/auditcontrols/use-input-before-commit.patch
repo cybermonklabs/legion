@@ -1,34 +1,23 @@
-diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages/daemon/internal/agentsession/driver/children.go
-index 09d13010eb8..c4b3cb6941b 100644
 --- a/packages/daemon/internal/agentsession/driver/children.go
 +++ b/packages/daemon/internal/agentsession/driver/children.go
-@@ -8,9 +8,11 @@ import (
+@@ -8,8 +8,10 @@ import (
  	"strings"
  
  	"github.com/google/uuid"
 +	"github.com/sjawhar/envoy/agentloop"
  
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 +	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
  	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
-@@ -32,8 +34,9 @@ func (r *refusal) Error() string { return r.err.Error() }
- // child as its first input, which wakes it.
- func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
- 	body, path, err := s.d.cfg.Agents(c.Agent)
-+	var def agentdef.Definition
- 	if err == nil {
--		_, err = agentdef.Parse(body)
-+		def, err = agentdef.Parse(body)
- 	}
- 	if err != nil {
- 		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
-@@ -63,6 +66,17 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
+@@ -81,6 +83,20 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
  	if err != nil {
  		return uuid.Nil, err
  	}
++	if len(models) != 0 {
++		def.Models = models
++	}
 +	if routes, err := modelcall.Routes(s.d.cfg.Deployment, def); err == nil && len(routes) != 0 {
 +		caller := s.d.cfg.Model
 +		if caller == nil {
@@ -40,6 +29,6 @@ index 09d13010eb8..c4b3cb6941b 100644
 +			OutputTokens: s.d.cfg.OutputTokens, Time: s.d.cfg.ModelTime,
 +		})
 +	}
- 	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{}); err != nil {
+ 	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{ParentTask: true}); err != nil {
  		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
  	}

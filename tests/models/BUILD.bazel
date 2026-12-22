@@ -1,6 +1,6 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The row of .github/ci-tools.yaml the models command's validation reads: where an input family's
 # generator is the pinned quint, it takes Quint's version from the quint row
@@ -149,11 +149,11 @@ step_test(
 # The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
 # fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
 # not, and when it cannot read a list.
-deadline_test(
+harness_test(
     name = "agentsession_steps",
     size = "small",
     src = "agentsession/steps-agree.sh",
-    args = ["$(rootpath agentsession/protocol.qnt)"],
+    args = ["tests/models/agentsession/protocol.qnt"],
     data = ["agentsession/protocol.qnt"],
 )
 

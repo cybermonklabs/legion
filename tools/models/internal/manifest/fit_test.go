@@ -59,14 +59,51 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial sum of this entry's deep bounds is 534 minutes, above a 350-minute serial cap; the
-// runner's schedule ends them within 228 minutes on the hosted runner's 4 CPUs.
+func TestFitChargesEachWitnessShardASeparateSlot(t *testing.T) {
+	m := agentsessionDeep(t, nil)
+	m.Faults = nil
+	m.Properties = []Property{{Name: "seen", Kind: "witness"}}
+	depth := m.Depths["ci"]
+	if got := depth.Simulate.WitnessShards; got != 4 {
+		t.Fatalf("agentsession CI witness shards = %d, want 4", got)
+	}
+	depth.Simulate.SimulateTimeout = time.Minute
+	for jobs, want := range map[int]time.Duration{
+		1: 4 * time.Minute, 2: 2 * time.Minute, 4: time.Minute,
+	} {
+		if got := WorstCase(m, "ci", []string{"simulate"}, jobs); got != want {
+			t.Errorf("witness shards with %d jobs cost %s, want %s", jobs, got, want)
+		}
+	}
+}
+
+func TestWitnessShardSeedSpacingAndBounds(t *testing.T) {
+	for i, want := range []uint64{0x51a7, 0x100000051a7, 0x200000051a7, 0x300000051a7} {
+		if got, ok := WitnessShardSeed(0x51a7, uint64(i)); !ok || got != want {
+			t.Errorf("shard %d seed = %#x, %t; want %#x", i, got, ok, want)
+		}
+	}
+	const last = ^uint64(0)
+	if got, ok := WitnessShardSeed(last-(1<<40), 1); !ok || got != last {
+		t.Fatalf("largest valid result = %#x, %t; want %#x", got, ok, last)
+	}
+	if _, ok := WitnessShardSeed(last-(1<<40)+1, 1); ok {
+		t.Fatal("witness shard seed overflow was accepted")
+	}
+	f := newFixture(t)
+	sim := f.depth("ci")["simulate"].(fields)
+	sim["samples"], sim["witness_shards"], sim["seed"] = 10000, 4, "0xffffffffffffffff"
+	f.refused("depths.ci.simulate.seed", "would overflow uint64")
+}
+
+// With A16's turn-ending property and scripted faults (5e6ab02bc5c), the serial
+// schedule takes 642 minutes; four slots fit in 273 minutes plus setup.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := agentsessionDeep(t, nil)
-	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 534 {
-		t.Fatalf("W(1), the serial sum = %v minutes, want 534", serial.WorstMinutes)
+	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 642 {
+		t.Fatalf("W(1), the serial sum = %v minutes, want 642", serial.WorstMinutes)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 228, HeapGiB: 10.5, Fits: true}); got != want {
+	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 273, HeapGiB: 10.5, Fits: true}); got != want {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
@@ -80,15 +117,16 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	}
 }
 
-// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 286 and 286 + 15 > 288.
+// A16's turn-ending property and scripted faults (5e6ab02bc5c) change the worst schedule
+// at 30 minutes per simulation to 370 minutes; with 15 minutes of setup it still cannot fit.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "simulate")["timeout"] = "30m" })
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 286 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 286 and no fit", at)
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 370 || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 370 and no fit", at)
 	}
 	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 301 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 301 of 288 minutes", got)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 385 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 385 of 288 minutes", got)
 	}
 	for _, jobs := range []int{3, 2, 1} {
 		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {

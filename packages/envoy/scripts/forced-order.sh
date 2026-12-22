@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-split-bus] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -38,6 +38,15 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -split-bus       runs ./internal/bus/, which must be named once, as three processes of one
+#                    race-instrumented test binary (go test -c), each with every third test name
+#                    the binary lists: its tests each install the server's process-wide hook, so
+#                    one process runs them one at a time. The other packages run in one go test
+#                    beside them. Each bus test's start and result are printed as they happen, and
+#                    each process's events are kept in $TEST_UNDECLARED_OUTPUTS_DIR when Bazel sets
+#                    it. It fails when a process fails, and unless the tests that ended, passed or
+#                    skipped, are the listed names, each once, and one of them passed; its message
+#                    names each test that never ended, ended more than once or is not listed.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -47,7 +56,8 @@
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
+# The log shows Go's verbose output. The script keeps the test events, go test -json's stdout and,
+# under -split-bus, the bus processes' test2json events and its own lines about them, in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
 set -euo pipefail
@@ -63,13 +73,14 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-split-bus] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+split_bus=false
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -94,6 +105,10 @@ while [ $# -gt 0 ]; do
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
       shift 2
+      ;;
+    -split-bus)
+      split_bus=true
+      shift
       ;;
     -h | --help) usage ;;
     -*)
@@ -258,7 +273,104 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 fi
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  if ! $split_bus; then
+    "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+    return
+  fi
+
+  local bus=./internal/bus/ bus_pkg=github.com/sjawhar/envoy/internal/bus
+  local -a other=() tests=() patterns=("" "" "") pids=() logs=()
+  local pkg name slot=0 found=false failed=0 log
+  for pkg in "$@"; do
+    if [[ $pkg == "$bus" ]]; then
+      if $found; then die "-split-bus: $bus was named twice"; fi
+      found=true
+    else
+      other+=("$pkg")
+    fi
+  done
+  $found || die "-split-bus requires $bus in the package list"
+  "${go_cmd[@]}" test -c "${flags[@]}" -o "$work/bus.test" "$bus" || return
+  (cd "$module/internal/bus" && "$work/bus.test" -test.list '^TestForcedOrder') >"$work/bus-list" || return
+  mapfile -t tests <"$work/bus-list"
+  if (( ${#tests[@]} < ${#patterns[@]} )); then
+    die "-split-bus: expected at least ${#patterns[@]} bus tests, found ${#tests[@]}"
+  fi
+  for name in "${tests[@]}"; do
+    [[ $name =~ ^TestForcedOrder[[:alnum:]_]+$ ]] || die "-split-bus: invalid test name $name"
+    patterns[slot]+="${patterns[slot]:+|}$name"
+    slot=$(((slot+1)%${#patterns[@]}))
+  done
+
+  # The server hook is process-wide. Run separate copies of one race-instrumented binary,
+  # rather than parallel tests in one process; each process still has one hook at a time.
+  # Their events reach the log once every process has ended; each test's start and result also
+  # go to stderr as it happens, so a run the target's deadline stops still names its tests, and
+  # each process's events stay in the test's outputs where Bazel sets TEST_UNDECLARED_OUTPUTS_DIR.
+  local logs_dir="${TEST_UNDECLARED_OUTPUTS_DIR:-$work}"
+  mkdir -p "$logs_dir" || return
+  for slot in "${!patterns[@]}"; do
+    log="$logs_dir/forced-order-bus-$((slot + 1)).jsonl"
+    logs+=("$log")
+    (cd "$module/internal/bus" && go tool test2json -t -p "$bus_pkg" "$work/bus.test" \
+      -test.v=test2json -test.count=1 -test.timeout="${GO_TEST_TIMEOUT:-10m}" \
+      "-test.run=^(${patterns[slot]})$") |
+      tee "$log" |
+      jq --unbuffered -j --arg process "$((slot + 1))/${#patterns[@]}" '
+        select(.Test != null and (.Action == "run" or .Action == "pass" or .Action == "fail" or .Action == "skip"))
+        | "forced-order.sh: bus process \($process): \(.Action) \(.Test)\n"' >&2 &
+    pids+=("$!")
+  done
+  # The other packages stream through the pipeline as they run, as without -split-bus.
+  if (( ${#other[@]} )); then
+    "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" \
+      -run '^TestForcedOrder' "${other[@]}" || failed=1
+  fi
+  local -a lines=()
+  for slot in "${!pids[@]}"; do
+    wait "${pids[slot]}" || { lines+=("bus process $((slot + 1))/${#pids[@]} failed (exit $?)"); failed=1; }
+  done
+  cat "${logs[@]}" || return
+  # With every bus process passed, each one's summary, then the census of the tests that ended.
+  # The lines are output events of the package after every process's events, so the log prints
+  # them in order and the events file keeps them.
+  if (( ${#lines[@]} == 0 )); then
+    local summary mismatch
+    for slot in "${!logs[@]}"; do
+      if summary=$(jq -rs --arg pkg "$bus_pkg" --arg process "$((slot + 1))/${#logs[@]}" '
+        [ .[] | select(.Package == $pkg and (.Test // "" | test("^TestForcedOrder[^/]*$"))
+          and (.Action == "pass" or .Action == "skip")) ]
+        | "bus process \($process): \(length) ended, \(map(select(.Action == "pass")) | length) passed, \(map(select(.Action == "skip")) | length) skipped: \(map(.Test) | join(" "))"
+      ' "${logs[slot]}"); then
+        lines+=("$summary")
+      else
+        lines+=("-split-bus: jq could not read ${logs[slot]}")
+        failed=1
+      fi
+    done
+    # Compare terminal events (including intentional skips) with what the same binary listed.
+    # Duplicate, missing, or entirely skipped test execution must not read as a pass.
+    if ! mismatch=$(jq -rs --arg pkg "$bus_pkg" --rawfile names "$work/bus-list" '
+      ($names | split("\n")[:-1]) as $listed
+      | [ .[] | select(.Package == $pkg and (.Test // "" | test("^TestForcedOrder[^/]*$"))
+          and (.Action == "pass" or .Action == "skip")) ] as $rows
+      | ($rows | map(.Test)) as $ended
+      | [ ($listed - $ended | map("\(.) never ended")),
+          ($ended | group_by(.) | map(select(length > 1) | "\(.[0]) ended \(length) times")),
+          ($ended - $listed | map("\(.) is not listed")),
+          (if any($rows[]; .Action == "pass") then empty else "none passed" end) ]
+      | flatten | join("; ")
+    ' "${logs[@]}"); then
+      mismatch="jq could not read the bus test events"
+    fi
+    if [ -n "$mismatch" ]; then
+      lines+=("-split-bus: of the ${#tests[@]} listed bus tests: $mismatch")
+      failed=1
+    fi
+  fi
+  printf 'forced-order.sh: %s\n' "${lines[@]}" |
+    jq -cR --arg pkg "$bus_pkg" '{Action: "output", Package: $pkg, Output: (. + "\n")}' || return
+  (( failed == 0 ))
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.

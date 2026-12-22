@@ -2,6 +2,9 @@ load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
+# Run this live proof only through prove-devbox-guards.sh.
+# gazelle:exclude devbox_guards_test.go
+
 # The long tests, each a part of its own with a deadline of its own.
 # keep
 STEP_TESTS = [
@@ -16,13 +19,18 @@ MEMORY_TESTS = ["TestDriverMemory"]
 # keep
 TOOLUSER_TESTS = [
     "TestCredentialFilesUnreadableOnOneHost",
+    "TestDriverHostStdioCredential",
+    "TestMCPCredentialFaults",
+    "TestMCPServersCannotReadCredentials",
     "TestToolUserCannotReadRunCredentials",
 ]
 
 # keep
 E2E_ENV = {
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+    "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
     "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    "LEGION_HARNESS_E2E_MCPSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
 }
@@ -32,7 +40,9 @@ E2E_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/cmd/legion",
     "//packages/daemon/cmd/legion-toolwrap",
     "//packages/daemon/internal/agentsession/e2e/historyfixture",
+    "//packages/daemon/internal/agentsession/e2e/hookfixture",
     "//packages/daemon/internal/agentsession/e2e/mockmodel",
+    "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",
 ]
 
 # keep
@@ -55,6 +65,10 @@ go_test(
         "acp_test.go",
         "actors_test.go",
         "footprint_test.go",
+        "hooks_test.go",
+        "interceptor_test.go",
+        "mcp_test.go",
+        "mcp_tooluser_test.go",
         "model_test.go",
         "recovery_test.go",
         "rig_test.go",
@@ -81,6 +95,8 @@ go_test(
         "//packages/daemon/internal/agentsession/e2e/credfixture",
         "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient/testserver",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/leakguard/leakguardtest",
@@ -108,7 +124,10 @@ filegroup(
 go_test(
     name = "e2e_tooluser_test",
     size = "large",
-    srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
+    srcs = [
+        "//packages/daemon/internal/agentsession/credentialtest:mcp_e2e_test.go",
+        "//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go",
+    ],
     args = [
         "-test.run",
         anchored(TOOLUSER_TESTS),
@@ -253,6 +272,86 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_driver_drops_inherited_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-drops-inherited-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_resends_mcp_driver",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-resends-mcp-driver.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_hook_deny",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-hook-deny.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_bash_interceptor_allows_denials",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/hooks/bashintercept",
+    patch = "controls/bash-interceptor-allows-denials.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_bash_interceptor_checks_piped_stdin",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/hooks/bashintercept",
+    patch = "controls/bash-interceptor-checks-piped-stdin.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_resends_mcp_executor",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-resends-mcp-executor.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_loads_workspace_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-loads-workspace-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_repeats_stop_hook",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-repeats-stop-hook.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_reruns_hook",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-reruns-hook.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_gateway_ignores_forged_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-forged-hooks.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_accept_oversized_prompt",
     size = "small",
     driver = "controls.sh",
@@ -262,11 +361,27 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_gateway_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-workspace.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_ignore_route_image_limits",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-route-image-limits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_request_prepends_hook_text",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/reqctx",
+    patch = "controls/request-prepends-hook-text.patch",
 )
 
 # keep
@@ -307,11 +422,27 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_executor_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-ignores-workspace.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_ignore_provider_image_budgets",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-provider-image-budgets.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_executor_accepts_mcp_resend",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-accepts-mcp-resend.patch",
 )
 
 # keep
@@ -325,11 +456,35 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_child_mcp_ignores_subset",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/tools",
+    patch = "controls/child-mcp-ignores-subset.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_child_mcp_offers_unnarrowed_tools",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/child-mcp-offers-unnarrowed-tools.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_fail_when_no_compaction_fits",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/fail-when-no-compaction-fits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_mcp_refreshes_tools_mid_window",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/mcp-refreshes-tools-mid-window.patch",
 )
 
 # keep
@@ -352,11 +507,43 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_mcp_result_skips_chunking",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/mcp-result-skips-chunking.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_ignore_fallback_image_tokens",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-fallback-image-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_tool_user_skips_start_check",
+    driver = "controls.sh",
+    library = "//packages/daemon/cmd/legion:legion_lib",
+    patch = "controls/driver-tool-user-skips-start-check.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_mcp_ends_turn_wildcard",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-mcp-ends-turn-wildcard.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_sends_http_mcp_to_executor",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-sends-http-mcp-to-executor.patch",
 )
 
 # keep

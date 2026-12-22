@@ -3,8 +3,8 @@
 // driver, with fake tools, a fake model and fake clocks, checked against the agent-session model
 // of tests/models/agentsession.
 //
-// TestSimulation/quint replays runs Quint generates from the model. The model's choices are played
-// as they come: its clients' sends through the real gateway over ACP, its drivers' decisions through
+// TestSimulation/quint replays the core process schedules Quint generates. The choices are
+// played as they come: clients' sends through the real gateway over ACP, drivers' decisions through
 // the drivers' own interfaces (the log's Acquire, Load, Write and Renew; the executor's Run, Kill and
 // Reconcile), its executor's steps by the real executor, and its crashes and lease losses on those
 // parts. After every step the log, the lease row, the executor's records, the clients'
@@ -14,6 +14,12 @@
 // driver is deterministic, so this replay does not check the order in which the driver carries out
 // the core's effects: the saved, sweep and random schedules do, and so does the Lean comparison of
 // the core (internal/core/agentsession/leancopy).
+//
+// TestSimulation/extensions replays scripted extension traces through the real driver. The Go
+// hook, fenced starts, and local MCP server let the replay compare the ordered tool decisions
+// with the model before and after execution, cancellation, response loss and lease takeover.
+// Driver and executor starts also have separate recovery checks: only an unfinished executor
+// start is sent to Reconcile. The driver-side resend control observes requests at the server.
 //
 // TestSimulation/saved, /sweep and /random run two real drivers on one session, each with a fake
 // clock the schedule moves at the pace of real time and a lease Postgres judges by its own clock,

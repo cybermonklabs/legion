@@ -32,8 +32,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -47,7 +49,7 @@ import (
 const (
 	DefaultRenew = 5 * time.Second
 	DefaultStop  = 20 * time.Second
-	// DefaultExecutorCallTimeout bounds one HTTP request to an executor.
+	// DefaultExecutorCallTimeout bounds an ordinary HTTP request to an executor.
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
@@ -62,7 +64,7 @@ const (
 	windowShare     = 0.85
 )
 
-// NewExecutorDirectory bounds each request without changing the client's connection pool.
+// NewExecutorDirectory sets the ordinary request timeout without changing the connection pool.
 func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
 	if timeout <= 0 {
 		timeout = DefaultExecutorCallTimeout
@@ -86,13 +88,16 @@ type Config struct {
 	Clock clock.Clock
 	// Owner names this driver on each lease it takes.
 	Owner string
-	// Agents reads the definition file held under name and returns its bytes and path.
-	Agents func(name string) (body []byte, path string, err error)
+	// Agents reads the agent definition file the driver's deployment holds under name, for a
+	// session whose row names no definition digest and for each task call.
+	Agents func(name string) (agentdef.Definition, error)
 	// Deployment resolves a definition's models; SkillDirs hold the skills a definition names;
 	// Rules are the rules every request carries after the role prompt.
 	Deployment agentdef.Deployment
 	SkillDirs  []string
 	Rules      []string
+	Extensions bundle.Config
+	Bundles    []bundle.Bundle
 	// ToolEnv is the environment of every tool process, under the session's own Env. The
 	// driver's own environment never reaches a tool.
 	ToolEnv map[string]string
@@ -175,11 +180,14 @@ func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil
 
 // Driver holds the leases of the sessions that have work and drives each one.
 type Driver struct {
-	cfg       Config
-	live      LiveSink
-	publisher ChildEndPublisher
-	extra     []tools.Tool
-	tools     *tools.Registry
+	cfg        Config
+	live       LiveSink
+	publisher  ChildEndPublisher
+	mcpManager *mcpclient.Manager
+	extra      []tools.Tool
+	tools      *tools.Registry
+	hooks      hookPoints
+	mcp        mcpPoints
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
@@ -229,7 +237,8 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{},
+		hooks: registeredHooks, mcp: registeredMCP}
 	for _, opt := range opts {
 		opt(d)
 	}

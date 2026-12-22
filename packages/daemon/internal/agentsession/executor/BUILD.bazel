@@ -8,17 +8,22 @@ go_library(
         "directory.go",
         "executor.go",
         "http.go",
+        "mcp.go",
         "record.go",
+        "runhook.go",
         "watch.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
         "@com_github_google_uuid//:uuid",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -43,7 +48,10 @@ go_test(
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
-        anchored(["TestToolIdentity"]),
+        anchored([
+            "TestHookCredential",
+            "TestToolIdentity",
+        ]),
     ],
     data = [
         ":executor_credential_guest",
@@ -69,11 +77,16 @@ go_test(
         "executor_test.go",
         "identity_test.go",
         "main_test.go",
+        "mcp_test.go",
         "pglog_test.go",
+        "runhook_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(["TestToolIdentity"]),
+        anchored([
+            "TestHookCredential",
+            "TestToolIdentity",
+        ]),
     ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = [TOOLWRAP],  # keep
@@ -83,6 +96,8 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
@@ -97,6 +112,14 @@ go_test(
 
 # TestSimulation's control start-without-fenced-write (internal/agentsession/sim/controls), applied
 # to a copy of this package and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_simulation_executor_sends_before_start",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":executor",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/executor-sends-before-start.patch",
+)
+
 # keep
 go_control_test(
     name = "control_simulation_start_without_fenced_write",

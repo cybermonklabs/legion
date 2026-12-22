@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/bundle/resolve.go
++++ b/packages/daemon/internal/agentsession/bundle/resolve.go
+@@ -115,9 +115,6 @@
+ 		src.Kind = mcpclient.SourceClient
+ 	}
+ 	var h []hooks.Spec
+-	if clientSupplied && def.Bundles != nil {
+-		problem.add("bundles", "not allowed in a client definition")
+-	}
+ 	if clientSupplied && def.Hooks != nil {
+ 		problem.add("hooks", "not allowed in a client definition")
+ 	} else {

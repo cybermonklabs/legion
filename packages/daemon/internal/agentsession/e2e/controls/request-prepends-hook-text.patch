@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/agentsession/reqctx/reqctx.go
++++ b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+@@ -285,9 +285,5 @@
+ 		case event.KindHookRan:
+ 			if item, ok := hookItem(ev.Seq, *b.hook); ok {
+-				if len(pending) != 0 {
+-					deferred = append(deferred, item)
+-				} else {
+-					out = append(out, item)
+-				}
++				out = append([]event.Item{item}, out...)
+ 			}
+ 		}

@@ -1,0 +1,33 @@
+--- a/packages/daemon/internal/agentsession/driver/incarnation.go
++++ b/packages/daemon/internal/agentsession/driver/incarnation.go
+@@ -47,6 +47,13 @@
+ 			s.d.cfg.Logger.Warn("driver: reconcile on renewal failed; trying again", "session", s.id, "executor", id, "error", err)
+ 			continue
+ 		}
++		for _, missing := range rec.Missing {
++			plan := s.planned[core.CallID(missing)]
++			if s.mcpTool(plan.Name) != nil {
++				_, err := runMCP(s, plan)
++				if err != nil { return err }
++			}
++		}
+ 		if err := s.settle(rec); err != nil {
+ 			return err
+ 		}
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -302,6 +302,14 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	for _, missing := range rec.Missing {
++		plan := s.planned[core.CallID(missing)]
++		if plan.Placement == event.PlacementExecutor && s.mcpTool(plan.Name) != nil {
++			if _, err := runMCP(s, plan); err != nil {
++				return err
++			}
++		}
++	}
+ 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+ 	if s.fed < s.hookHistory.writtenThrough {
+ 		if err := s.catchUp(); err != nil {

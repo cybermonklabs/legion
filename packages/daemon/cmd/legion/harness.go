@@ -169,7 +169,7 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.register(cmd)
 	var routes routeFlags
 	routes.register(cmd)
-	registerHarnessConfig(cmd, &routes.models, &flags)
+	registerHarnessConfig(cmd, &routes, &flags)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
@@ -207,7 +207,7 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	defer cancel()
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
-		Agents: definitionsIn(routes.agentsDir), Deployment: deployment, SkillDirs: routes.skillDirs,
+		Agents: definitionSources(definitionsIn(routes.agentsDir)), Deployment: deployment, SkillDirs: routes.skillDirs,
 	})
 	if err != nil {
 		return err

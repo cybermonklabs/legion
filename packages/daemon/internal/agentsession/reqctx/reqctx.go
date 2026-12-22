@@ -66,6 +66,7 @@ type body struct {
 	input  *event.Input
 	reply  *event.ModelReply
 	result *event.ToolResult
+	hook   *event.HookRan
 	err    error
 }
 
@@ -89,6 +90,10 @@ func decodeBody(ev event.Event) body {
 		decodes.Add(1)
 		result, err := event.Decode[event.ToolResult](ev.Body)
 		b.result, b.err = &result, err
+	case event.KindHookRan:
+		decodes.Add(1)
+		fact, err := event.Decode[event.HookRan](ev.Body)
+		b.hook, b.err = &fact, err
 	}
 	return b
 }
@@ -156,13 +161,17 @@ func WindowHead(h Head, tools []agentloop.ToolSpec) event.WindowHead {
 	for i, t := range tools {
 		head.Tools[i] = event.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
+	SetWindowHeadDigest(&head)
+	return head
+}
+
+func SetWindowHeadDigest(head *event.WindowHead) {
 	data, _ := json.Marshal(struct {
 		SystemPrompt string           `json:"system_prompt"`
 		Tools        []event.ToolSpec `json:"tools"`
 	}{head.SystemPrompt, head.Tools})
 	sum := sha256.Sum256(data)
 	head.Digest = hex.EncodeToString(sum[:])
-	return head
 }
 
 // Build is the request a model call of the window sends to target. Its system prompt and tools are
@@ -276,6 +285,14 @@ func Items(w Window, target Target) ([]event.Item, error) {
 			out = append(out, item)
 			if len(pending) == 0 {
 				settle()
+			}
+		case event.KindHookRan:
+			if item, ok := hookItem(ev.Seq, *b.hook); ok {
+				if len(pending) != 0 {
+					deferred = append(deferred, item)
+				} else {
+					out = append(out, item)
+				}
 			}
 		}
 	}

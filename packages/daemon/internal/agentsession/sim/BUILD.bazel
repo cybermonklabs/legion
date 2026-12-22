@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "sim",
@@ -7,6 +7,18 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
+# keep
+SIM_RUN = anchored(["TestSimulation"]) + "/"
+
+# keep
+MODEL_TESTS = [
+    "quint",
+    "extensions",
+]
+
+# keep
+SWEEP_TESTS = ["sweep"]
+
 # TestSimulation replays the agent-session model's runs with the declared Quint (bazel/tools/defs.bzl's
 # quint tool: with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME), and runs the
 # harness's own driver under faults on a Postgres server of the target's own. block-network: Quint
@@ -14,35 +26,40 @@ go_library(
 # toolwrap is this test binary itself, which the linux-sandbox lets it start.
 go_test(
     name = "sim_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "check_test.go",
+        "extensions_test.go",
         "model_test.go",
         "random_test.go",
         "replay_test.go",
         "sim_test.go",
         "world_test.go",
     ],
-    data = [
-        "//tests/models:agentsession/agentsession.qnt",  # keep
-        "//tests/models:agentsession/protocol.qnt",  # keep
-    ],
-    deadline = 285,  # keep
+    args = [
+        "-test.skip",
+        SIM_RUN + anchored(MODEL_TESTS + SWEEP_TESTS),
+    ],  # keep
+    deadline = 59,  # keep
     embed = [":sim"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = [
         "block-network",  # keep
         "x86_64",  # keep
     ],
-    tools = ["quint"],  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "//packages/daemon/internal/agentsession/mcpclient/testserver",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/clock/clocktest",
@@ -58,6 +75,39 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# Replay of 200 generated traces and seven live extension schedules: 279 s combined on the pod.
+# keep
+go_test_part(
+    name = "sim_model_replay_test",
+    size = "medium",
+    of = "sim_test",
+    args = [
+        "-test.run",
+        SIM_RUN + anchored(MODEL_TESTS),
+    ],
+    data = [
+        "//tests/models:agentsession/agentsession.qnt",
+        "//tests/models:agentsession/protocol.qnt",
+    ],
+    deadline = 295,
+    shared = True,
+    tools = ["quint"],
+)
+
+# The fault sweep starts a fresh run before and after each fenced write.
+# keep
+go_test_part(
+    name = "sim_sweep_test",
+    size = "medium",
+    of = "sim_test",
+    args = [
+        "-test.run",
+        SIM_RUN + anchored(SWEEP_TESTS),
+    ],
+    deadline = 240,
+    shared = True,
 )
 
 # TestSimulation's controls (doc.go), each a go_control_test beside the package its patch mutates.

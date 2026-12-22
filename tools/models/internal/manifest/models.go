@@ -207,6 +207,7 @@ func (d Depth) Leg(name string) (Leg, bool) {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
+	WitnessShards                                         int
 	// SimulateTimeout bounds each simulator command; zero leaves the runner's default.
 	SimulateTimeout time.Duration
 	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
@@ -305,6 +306,8 @@ func runnerDepth(o object) Depth {
 		switch stage {
 		case "simulate":
 			bounds.SimulateTimeout = duration(s.get("timeout"))
+			shards, _ := number(s, "witness_shards").Int64()
+			bounds.WitnessShards = int(shards)
 		case "exhaustive":
 			bounds.View = s.text("view")
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))

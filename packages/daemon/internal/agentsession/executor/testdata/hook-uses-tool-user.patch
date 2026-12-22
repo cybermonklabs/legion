@@ -1,0 +1,19 @@
+--- a/packages/daemon/internal/agentsession/executor/runhook.go
++++ b/packages/daemon/internal/agentsession/executor/runhook.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"fmt"
+ 	"net/http"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/google/uuid"
+@@ -43,3 +44,7 @@
+ 	cmd.Env.ProjectDir = e.cfg.Workdir
+-	return hooks.Run(ctx, cmd.Hook, cmd.Input, cmd.Env, e.cfg.Workdir, nil), nil
++	var cred *syscall.Credential
++	if e.cfg.User != nil {
++		cred = &syscall.Credential{Uid: e.cfg.User.UID, Gid: e.cfg.User.GID, Groups: e.cfg.User.Groups}
++	}
++	return hooks.Run(ctx, cmd.Hook, cmd.Input, cmd.Env, e.cfg.Workdir, cred), nil
+ }

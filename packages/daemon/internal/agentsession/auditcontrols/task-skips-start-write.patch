@@ -1,14 +1,14 @@
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -227,6 +227,10 @@
- // tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
- // call started with no result, which the next driver shows as may-have-run rather than run again.
+@@ -282,6 +282,10 @@
+ // runDriverTool starts a validated built-in or compiled-in call. A fenced start with no result
+ // tells the next driver the call may have run and must not be sent again.
  func (s *session) runDriverTool(plan event.ToolPlanned) error {
 +	if plan.Name == tools.Task {
-+		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
++		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth, MCPAliases: s.mcpAliases()}, plan.CallID, plan.Name, plan.Args)
 +		return err
 +	}
- 	var outcome tools.DriverResult
- 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
- 		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
+ 	started, err := s.startDriverTool(plan)
+ 	if err != nil || !started {
+ 		return err

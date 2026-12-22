@@ -1,0 +1,11 @@
+# start-before-allow: the driver queues a run without a committed allow fact, breaking NoStartWithoutAllow.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -483,7 +483,6 @@
+     drvPhase.get(d) == "active",
+     planned(c),
+     not(mcp.contains(c)),
+-    hookAllows(c),
+     not(startedIn(c)),
+     not(finished(c)),
+     not(cancelled(turnOf(c))),

@@ -61,9 +61,10 @@ const GoLine = "go\n"
 
 // Modes of the held child. FlagUnprivileged asks the child to refuse to run with capabilities.
 const (
-	ModeExec         = "exec"
-	ModeFile         = "file"
-	FlagUnprivileged = "-u"
+	ModeExec           = "exec"
+	ModeFile           = "file"
+	FlagUnprivileged   = "-u"
+	ModeInspectScripts = "inspect-scripts"
 )
 
 // KillBound is how long a stop waits for the group to go after its SIGKILL.

@@ -1162,7 +1162,12 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+`-split-bus` runs `./internal/bus/`, which must be named once, as three processes of one race-instrumented test binary built by `go test -c`, each with every third test name the binary lists: each of its tests installs the server's process-wide hook, so one process runs them one at a time.
+The other packages run in one `go test` beside them.
+Each bus test's start and result are printed as they happen, each process's events are kept in `$TEST_UNDECLARED_OUTPUTS_DIR` when Bazel sets it, and one summary line per process follows the processes' events.
+It fails when a process fails, and unless the tests that ended, passed or skipped, are the listed names, each once, and one of them passed; the message names each test that never ended, ended more than once or is not listed.
+The linked-server target passes it.
+`forced-order.test.sh` checks nineteen cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, a failing package whose `--- FAIL` event follows another package's output chunk with no newline, and eight `-split-bus` cases on a stand-in test binary: a complete run with its progress and summary lines, its summaries at the end of the events file, a missing test, a duplicated test, every test skipped, a failing bus test, a failing package beside the bus processes, and a TERM to the process group that leaves the running test named.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
@@ -1182,7 +1187,7 @@ When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy'
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
-The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
+The log shows Go's verbose output. The events file holds `go test -json`'s stdout and, under `-split-bus`, the bus processes' test2json events and the script's lines about them; stderr never goes into it.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.
 

@@ -1,0 +1,8 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/migrations/20261220163316_mcp_tokens.up.sql
++++ b/packages/daemon/internal/agentsession/sessionlog/migrations/20261220163316_mcp_tokens.up.sql
+@@ -11,5 +11,4 @@
+     primary key (issuer, client_id, resource)
+ );
+ 
+-revoke all on mcp_tokens from agentsession_reader, agentsession_gateway, agentsession_executor;
+ grant select, insert, update on mcp_tokens to agentsession_driver;

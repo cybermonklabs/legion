@@ -406,11 +406,12 @@ harness_test(
 
 # Job test-arm64: forced-order.sh's refusal harness. Its summary case runs go test -race in a
 # module of its own against the hooked nats-server, which forced-order.sh copies out of a module
-# cache of the test's own and patches with internal/testnats/testdata/hooked. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages. Like the other forced-order targets, it
-# runs the declared Go and jq tools, with the declared module proxy as go's one module source, on a
-# copy of its declared sources (the source_tree tool), so it reaches no network, reads no file it
-# does not declare, and Bazel can reuse its result.
+# cache of the test's own and patches with internal/testnats/testdata/hooked. Its interleaved and
+# -split-bus cases use that temporary module with a stand-in go, its two replace cases use their
+# own modules, and its other cases run on packages/envoy's hooktest packages. Like the other
+# forced-order targets, it runs the declared Go and jq tools, with the declared module proxy as
+# go's one module source, on a copy of its declared sources (the source_tree tool), so it reaches
+# no network, reads no file it does not declare, and Bazel can reuse its result.
 # keep
 with_tools_test(
     name = "forced_order_test",
@@ -694,7 +695,8 @@ exports_files(
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
 # (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
 # 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
-# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
+# consumernames', run on one copy, an R1 cluster and R3. With -split-bus, internal/bus runs in
+# three processes of one race-instrumented binary. Each package's timeout runs from that
 # package's own start. Bazel's deadline also includes compilation, so it can stop a late-starting
 # package before Go prints a timeout dump; .github/ci-notes/forced-order.md records the timing.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
@@ -759,11 +761,13 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "forced_order_linked_test",
+    size = "large",
     timeout = "long",
     args = [
         "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/envoy",
+        "-split-bus",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./internal/forcedorder/",
@@ -786,7 +790,7 @@ with_tools_test(
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
     ],
-    deadline = 900,
+    deadline = 840,
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
     tags = [
@@ -850,7 +854,7 @@ go_srcs(
     ],
 )
 
-# The linked-server run also compiles the Legion and topology forced-order tests.
+# The linked-server run also compiles the Legion, rig and topology forced-order tests.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",

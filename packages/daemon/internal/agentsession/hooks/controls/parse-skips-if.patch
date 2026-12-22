@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -219,9 +219,6 @@
+ 			s.Timeout = max(time.Duration(*h.Timeout*float64(time.Second)), time.Nanosecond)
+ 		}
+ 	}
+-	if present(h.If) {
+-		refused = append(refused, "if")
+-	}
+ 	if h.Async {
+ 		refused = append(refused, "async")
+ 	}

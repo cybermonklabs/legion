@@ -12,7 +12,7 @@ diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/
 -	flags.register(cmd)
 -	var routes routeFlags
 -	routes.register(cmd)
--	registerHarnessConfig(cmd, &routes.models, &flags)
+-	registerHarnessConfig(cmd, &routes, &flags)
 -	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
 -		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
@@ -28,12 +28,12 @@ diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/
 diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/legion/harness_driver.go
 --- a/packages/daemon/cmd/legion/harness_driver.go
 +++ b/packages/daemon/cmd/legion/harness_driver.go
-@@ -462,11 +462,7 @@
- 	df.register(cmd)
- 	registerHarnessConfig(cmd, &df.models, nil)
+@@ -507,11 +507,7 @@
+ 	cmd.Flags().StringVar(&df.toolUser, "tool-user", "", "the Unix user for stdio MCP servers on the driver host (harness.driver.tool_user); empty uses the driver's user")
+ 	registerHarnessConfig(cmd, &df.routeFlags, nil)
  	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
--		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
+-		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil && ctx.Err() == nil {
 -			fmt.Fprintf(stderr, "legion harness driver: %v\n", err)
 -			return 1
 -		}
@@ -41,11 +41,15 @@ diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/
  		return 0
  	})
  	return cmd
-@@ -520,11 +516,7 @@
+@@ -570,15 +566,7 @@
  	ef.register(cmd)
  	registerHarnessConfig(cmd, nil, nil)
  	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
--		logger := slog.New(slog.NewTextHandler(stderr, nil))
+-		level := slog.LevelInfo
+-		if debug {
+-			level = slog.LevelDebug
+-		}
+-		logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 -		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
 -			fmt.Fprintf(stderr, "legion harness executor: %v\n", err)
 -			return 1

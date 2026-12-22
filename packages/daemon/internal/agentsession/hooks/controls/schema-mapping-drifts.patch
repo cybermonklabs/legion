@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/hooks/toolnames.go
++++ b/packages/daemon/internal/agentsession/hooks/toolnames.go
+@@ -31,7 +31,8 @@
+ var builtinTools = map[string]hookTool{
+ 	"bash":        {name: "Bash", msTimeout: true, fields: []string{"command", "timeout"}},
+ 	"read":        {name: "Read", rename: map[string]string{"path": "file_path"}, fields: []string{"file_path", "offset", "limit"}},
+-	"write":       {name: "Write", rename: map[string]string{"path": "file_path"}, fields: []string{"file_path", "content"}},
++	"write":       {name: "Write", fields: []string{"file_path", "content"}},
++	"stale_tool":  {name: "Removed"},
+ 	"edit":        {name: "Edit", rename: map[string]string{"path": "file_path"}, fields: []string{"file_path", "old_string", "new_string", "replace_all"}},
+ 	"apply_patch": {name: "apply_patch", aliases: []string{"Edit", "Write"}, rename: map[string]string{"input": "patch"}, fields: []string{"patch"}},
+ 	"task":        {name: "Agent", rename: map[string]string{"agent": "subagent_type", "task": "prompt"}, fields: []string{"description", "prompt", "subagent_type"}},

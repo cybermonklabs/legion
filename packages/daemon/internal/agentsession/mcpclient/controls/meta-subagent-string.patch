@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/meta.go
++++ b/packages/daemon/internal/agentsession/mcpclient/meta.go
+@@ -28,7 +28,7 @@
+ 	out := map[string]any{
+ 		legionacp.KeySessionID:     m.Session.String(),
+ 		legionacp.KeyRootSessionID: m.Root.String(),
+-		legionacp.KeySubagent:      m.Subagent,
++		legionacp.KeySubagent:      map[bool]string{true: "true", false: "false"}[m.Subagent],
+ 	}
+ 	if m.Parent != nil {
+ 		out[legionacp.KeyParentSessionID] = m.Parent.String()

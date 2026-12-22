@@ -1,19 +1,17 @@
 """Build and test the live proofs' control patches (scripts/e2e/docs/control-patches.md).
 
-go_control_test: one control patch of a driver, applied to a copy of the Go package it mutates and
-compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
+go_control_test: one control patch of a driver, applied to a copy of the Go packages it mutates
+and compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
 compile in the build graph, so a merge group whose change touches the patch, its driver, the
 package or anything the package's compile reads runs it, and fails, naming the control.
 
-The patch applies to a copy of the package's sources and embedded files, each at its path from the
-repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
-controls, and no reversal of a patch the package already holds. A patch that names a file the
-package does not hold, or that adds or removes a file, fails. The copy then compiles as the package
-does: the library's own GoInfo with the copied files in place of its own, against the archives of
-its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
-binary the driver links.
+The patch applies to a copy of the libraries' sources and embedded files, each at its path from the
+repository root, with `patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1`. A patch that
+names a file outside those libraries, or that adds or removes a file, fails. Each copy then compiles
+with its library's own GoInfo and the dependency archives already in the graph, not as a linked
+binary.
 
 go_control_run_test: link a patched library into a test and its data binaries in a separate
 configuration, then require the named test to run and fail with its expected assertion.
@@ -38,32 +36,37 @@ ControlPatchInfo = provider(
 )
 
 def _go_control_test_impl(ctx):
-    info = ctx.attr.library[GoInfo]
+    libraries = [ctx.attr.library] + ctx.attr.additional_libraries
     control = ctx.file.patch.basename.removesuffix(".patch")
-    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs)
-    fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
-    fields.update(
-        label = ctx.label,
-        name = ctx.label.name,
-        srcs = [patched[f] for f in info.srcs],
-        embedsrcs = [patched[f] for f in info.embedsrcs],
-        cover = depset(),
-    )
-    go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
-    archive = go.archive(go, GoInfo(**fields))
+    files = depset([f for lib in libraries for f in lib[GoInfo].srcs + lib[GoInfo].embedsrcs]).to_list()
+    patched = apply_control(ctx, ctx.file.patch, files)
+    archives = []
+    for i, lib in enumerate(libraries):
+        info = lib[GoInfo]
+        fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
+        fields.update(
+            label = ctx.label,
+            name = "%s_%d" % (ctx.label.name, i) if i else ctx.label.name,
+            srcs = [patched[f] for f in info.srcs],
+            embedsrcs = [patched[f] for f in info.embedsrcs],
+            cover = depset(),
+        )
+        go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
+        archives.append(go.archive(go, GoInfo(**fields)).data.file)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         script,
-        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s: %s applies to %s and the mutant compiles" % (control, ctx.file.patch.short_path, ctx.attr.library.label)),
+        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s: %s applies to %s and the mutant compiles" % (control, ctx.file.patch.short_path, ", ".join([str(lib.label) for lib in libraries]))),
         is_executable = True,
     )
-    runfiles = ctx.runfiles(files = [archive.data.file, ctx.file.patch] + ctx.files.driver + ctx.files.data)
+    runfiles = ctx.runfiles(files = archives + [ctx.file.patch] + ctx.files.driver + ctx.files.data)
     return [DefaultInfo(executable = script, runfiles = runfiles), ControlPatchInfo(patch = ctx.file.patch)]
 
 _go_control_test = go_rule(
     _go_control_test_impl,
     attrs = {
         "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The go_library the patch mutates."),
+        "additional_libraries": attr.label_list(providers = [GoInfo], doc = "Other Go packages the same patch also mutates."),
         "patch": attr.label(
             mandatory = True,
             allow_single_file = [".patch"],
@@ -81,7 +84,7 @@ _go_control_test = go_rule(
         "_go_context_data": attr.label(default = Label("@rules_go//:go_context_data")),
     },
     test = True,
-    doc = "A control patch applied to a copy of the Go package it mutates, and the copy compiled.",
+    doc = "A control patch applied to a copy of the Go packages it mutates, and each copy compiled.",
 )
 
 def go_control_test(name, library, patch, driver, size = "small", **kwargs):

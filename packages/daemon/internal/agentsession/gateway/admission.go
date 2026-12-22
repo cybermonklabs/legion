@@ -48,9 +48,16 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 			return err
 		}
 	}
-	def, err := agentdef.Parse(body)
+	parse := agentdef.Parse
+	if len(spec.AgentModels) != 0 {
+		parse = agentdef.ParseBundleAgent
+	}
+	def, err := parse(body)
 	if err != nil {
 		return err
+	}
+	if len(spec.AgentModels) != 0 {
+		def.Models = spec.AgentModels
 	}
 	routes, err := g.opts.Deployment.Resolve(def)
 	if err != nil {

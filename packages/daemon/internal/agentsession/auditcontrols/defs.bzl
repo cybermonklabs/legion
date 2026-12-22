@@ -2,8 +2,8 @@
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 load("//bazel/tools:defs.bzl", "image_attributes")
-load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 load("//packages/daemon/cmd/legion:cli-test-env.bzl", "LEGION_TEST_ENV")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -11,7 +11,9 @@ _LEGION_TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 _TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP}
 _E2E_ENV = {
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
+    "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath %se2e/hookfixture)" % _HARNESS,
     "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath %s)" % _LEGION,
+    "LEGION_HARNESS_E2E_MCPSERVER": "$(rlocationpath %smcpclient/testserver/mcptestserver)" % _HARNESS,
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }
@@ -43,7 +45,7 @@ _TESTS = {
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
-    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
+    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 59, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
 }
 
 def audit_control(name, library, test, filter, message, patch = None, **kwargs):
@@ -56,6 +58,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         image = image_attributes(target.images)
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
+
     # Controls run one witness, not the full baseline. The two memory witnesses
     # take 307/336 seconds; other service-backed witnesses use medium.
     if test.startswith("e2e_memory_turns_"):

@@ -1,15 +1,15 @@
 --- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
 +++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
-@@ -161,8 +161,5 @@
- 		def.Tools = dedupe(tools)
+@@ -193,8 +193,5 @@
+ 		def.Tools = toolNames(*fm.Tools)
  	}
--	if len(def.Models) == 0 {
+-	if len(def.Models) == 0 && !inheritModels {
 -		return Definition{}, errors.New("the definition names no model: the harness uses only a model its definition lists")
 -	}
  	for _, sel := range def.Models {
  		if _, err := ParseSelector(sel); err != nil {
  			return Definition{}, fmt.Errorf("model %q: %w", sel, err)
-@@ -298,7 +295,7 @@
+@@ -341,7 +338,7 @@
  // route comes from anywhere else.
  func (d Deployment) Resolve(def Definition) ([]Route, error) {
  	if len(def.Models) == 0 {

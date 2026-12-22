@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -199,7 +199,7 @@
+ 	if !json.Valid(args) {
+ 		return event.ToolPlanned{}, false
+ 	}
+-	ends := slices.Contains(s.def.EndsTurn, item.Name) || slices.Contains(s.def.EndsTurn, tools.MCPSelector(t.Server))
++	ends := slices.Contains(s.def.EndsTurn, item.Name)
+ 	return event.ToolPlanned{CallID: item.CallID, Name: item.Name, Args: args, Placement: t.Placement, EndsTurn: ends}, true
+ }
+ 

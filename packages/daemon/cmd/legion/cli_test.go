@@ -115,6 +115,9 @@ var legionCommands = [][]string{
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
 	{"harness"}, {"harness", "run"}, {"harness", "gateway"}, {"harness", "driver"}, {"harness", "executor"}, {"harness", "migrate"}, {"harness", "client"},
+	{"harness", "bundles"}, {"harness", "bundles", "check"},
+	{"harness", "hooks"}, {"harness", "hooks", "run"},
+	{"harness", "mcp"}, {"harness", "mcp", "list"}, {"harness", "mcp", "login"},
 	{"working-copy"},
 }
 

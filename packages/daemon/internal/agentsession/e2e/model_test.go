@@ -16,16 +16,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// mockModel is the mockmodel command serving testdata/scenario.yaml on a loopback port, recording
-// each request it answers.
+// mockModel serves a scenario and can record the requests it answers.
 type mockModel struct {
 	url    string
 	record string
 }
 
-func startMockModel(t *testing.T, dir string, record bool) *mockModel {
+func startMockModel(t *testing.T, dir, scenarioFile string, record bool) *mockModel {
 	t.Helper()
-	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
+	scenario, err := filepath.Abs(filepath.Join("testdata", scenarioFile))
 	if err != nil {
 		t.Fatal(err)
 	}

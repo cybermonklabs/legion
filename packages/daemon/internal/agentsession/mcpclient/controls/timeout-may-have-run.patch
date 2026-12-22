@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -469,7 +469,7 @@
+ 		return Outcome{Status: StatusError, Raw: errorBody}, err
+ 	case !sent:
+ 		return Outcome{Status: StatusError}, c.oauth.named(cp, fmt.Errorf("not sent: %w", err))
+-	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
++	case errors.Is(callCtx.Err(), context.Canceled):
+ 		return Outcome{Status: StatusTimeout}, fmt.Errorf("%s gave no answer to %s within its deadline; the call was cancelled: %w", s.Name, tool, err)
+ 	default:
+ 		return Outcome{Status: StatusMayHaveRun}, fmt.Errorf("%s may have run %s, and no answer came: %w", s.Name, tool, err)

@@ -67,6 +67,16 @@ func (l *testLog) Write(p []byte) (int, error) {
 const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == simMCPServer {
+		if len(os.Args) != 2 {
+			os.Exit(2)
+		}
+		if err := runSimMCPServer(os.Args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if filepath.Base(os.Args[0]) == executor.ToolwrapName {
 		if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
 			os.Exit(code)
@@ -675,10 +685,10 @@ type front struct {
 
 var simOwner = event.Person("test-owner@example.com")
 
-func newFront(t *testing.T, log *gatewayLog, executorName string) *front {
+func newFront(t *testing.T, log *gatewayLog, executorName, workdir string) *front {
 	t.Helper()
 	ctx := testwait.Context(t)
-	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, Version: "sim", Logger: testLogger(t), StdioActor: simOwner})
+	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, LocalWorkdir: workdir, Version: "sim", Logger: testLogger(t), StdioActor: simOwner})
 	if err != nil {
 		t.Fatal(err)
 	}
