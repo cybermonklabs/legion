@@ -55,6 +55,27 @@ rules:
           - name: mcp__dispatch__a
             input: {}
       - text: dispatch done
+  - name: mcp-child-identical
+    match: e2e-mcp-child-identical
+    steps:
+      - calls:
+          - name: task
+            input: {agent: peer, task: e2e-mcp-stdio, tools: ["mcp__stdio__*"]}
+      - text: child checked
+  - name: mcp-child-repointed
+    match: e2e-mcp-child-repointed
+    steps:
+      - calls:
+          - name: task
+            input: {agent: other, task: e2e-mcp-stdio, tools: ["mcp__stdio__*"]}
+      - text: child checked
+  - name: mcp-child-missing
+    match: e2e-mcp-child-missing
+    steps:
+      - calls:
+          - name: task
+            input: {agent: missing, task: e2e-mcp-stdio, tools: ["mcp__stdio__*"]}
+      - text: child checked
   - name: mcp-task
     match: e2e-mcp-task
     steps:

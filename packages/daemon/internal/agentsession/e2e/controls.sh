@@ -44,14 +44,14 @@ declare -A messages=(
 	[driver-ignores-record]="want the tool's own result"
 	[driver-keeps-history]='an idle session must cost it nothing'
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
-	[driver-resends-mcp-driver]='the server got 2 requests for one call'
-	[driver-resends-mcp-executor]='the server got 2 requests for one call'
+	[driver-resends-mcp-driver]='the server got 2 requests for one call (TestMCPCallMayHaveRun/driver_side/run)|the server got 2 requests for one call (TestMCPCallMayHaveRun/driver_side/split)'
+	[driver-resends-mcp-executor]='the server got 2 requests for one call (TestMCPCallMayHaveRun/executor_side/run)|the server got 2 requests for one call (TestMCPCallMayHaveRun/executor_side/split)'
 	[driver-sends-http-mcp-to-executor]="executor received the driver's HTTP server"
-	[driver-tool-user-skips-start-check]='before opening the log'
+	[driver-tool-user-skips-start-check]='opened the log before the tool-user check'
 	[executor-ignores-lost-records]='the executor kept running without its records'
 	[log-permits-every-actor]="the peer must not read the owner's session"
 	[mcp-refreshes-tools-mid-window]='the tool list changed inside the same window'
-	[mcp-result-skips-chunking]='large MCP result has'
+	[mcp-result-skips-chunking]='model-visible bytes'
 )
 
 controls=("$@")

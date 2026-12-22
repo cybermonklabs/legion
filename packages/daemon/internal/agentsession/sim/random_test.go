@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -446,6 +447,19 @@ func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (execut
 		return err
 	})
 	return rec, err
+}
+
+func (e driverExec) ListTools(ctx context.Context, l executor.ListTools) ([]mcpclient.ServerTools, error) {
+	if err := e.s.enter(); err != nil {
+		return nil, err
+	}
+	var servers []mcpclient.ServerTools
+	err := e.s.w.m.serve(func(ex *executor.Executor) error {
+		var err error
+		servers, err = ex.ListTools(ctx, l)
+		return err
+	})
+	return servers, err
 }
 
 // stepRun is one run of a driver's core from an acquire: the state it started from and each event

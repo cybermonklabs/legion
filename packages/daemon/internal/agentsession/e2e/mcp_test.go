@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -323,8 +324,11 @@ func TestMCPToolListAtWindowBoundary(t *testing.T) {
 		reqs := mcpRequests(t, r, "mcp-add", 2)
 		first, names := modelTools(t, reqs[0])
 		second, _ := modelTools(t, reqs[1])
-		if !slices.Contains(names, "mcp__stdio__add_tool") || !bytes.Equal(first, second) {
-			t.Fatal("the tool list changed inside the same window or omitted add_tool")
+		if !slices.Contains(names, "mcp__stdio__add_tool") {
+			t.Fatal("the first window omitted add_tool")
+		}
+		if !bytes.Equal(first, second) {
+			t.Fatal("the tool list changed inside the same window")
 		}
 		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
 		ck := r.waitEvent(sid, "a new checkpoint", event.KindCheckpoint, func(e event.Event) bool { return decode[event.Checkpoint](t, e).Method != event.MethodOpen })
@@ -355,8 +359,14 @@ func TestMCPLargeResult(t *testing.T) {
 			call := mcpPlan(t, evs, "mcp__"+name+"__big")
 			shown := r.shownResult(t, "mcp-big", call)
 			ev, res, ok := resultOf(t, evs, call)
-			if !ok || len(shown.text) >= 33<<10 || !strings.Contains(shown.text, fmt.Sprintf("event %d", ev.Seq)) {
-				t.Fatalf("large MCP result has %d model-visible bytes or no event reference", len(shown.text))
+			if !ok {
+				t.Fatal("the MCP result is absent from the log")
+			}
+			if len(shown.text) >= 33<<10 {
+				t.Fatalf("large MCP result has %d model-visible bytes", len(shown.text))
+			}
+			if !strings.Contains(shown.text, fmt.Sprintf("event %d", ev.Seq)) {
+				t.Fatalf("large MCP result does not refer to event %d", ev.Seq)
 			}
 			if res.OutputRef == nil {
 				t.Fatal("large MCP result has no chunk reference")
@@ -379,57 +389,90 @@ func TestMCPLargeResult(t *testing.T) {
 func TestMCPCallMayHaveRun(t *testing.T) {
 	for role, name := range map[string]string{"executor": "stdio", "driver": "http"} {
 		t.Run(role+"_side", func(t *testing.T) {
-			r := newRig(t, apart)
-			srv, url, remote := r.mcpHTTP(testserver.Block)
-			stdio := r.mcpConfig("block", r.mcpBearer(url))
-			record := stdio
-			if name == "http" {
-				record = remote
-			}
-			r.startAll()
-			c := r.dial()
-			sid := r.session(c)
-			rule := "mcp-block-" + name
-			pending := c.prompt(sid, "e2e-"+rule, "")
-			call := testwait.Until(t, "the MCP server to receive the call", func() (testserver.Line, bool) {
-				lines := mcpLines(t, record, testserver.KindCall)
-				if len(lines) == 0 {
-					return testserver.Line{}, false
+			forEachMode(t, func(t *testing.T, m mode) {
+				r := newRig(t, m)
+				crashed := role
+				if m == together {
+					crashed = "run"
 				}
-				return lines[0], true
-			})
-			id := mcpPlan(t, r.events(sid), "mcp__"+name+"__block")
-			started := ofKind(r.events(sid), event.KindToolStarted)
-			if len(started) != 1 || decode[event.ToolStarted](t, started[0]).CallID != id || call.Meta[legionacp.KeyToolCallID] != id {
-				t.Fatal("server received MCP call without tool_started")
-			}
-			if role == "driver" && !strings.HasPrefix(decode[event.ToolStarted](t, started[0]).ExecutorID, "driver:") {
-				t.Fatal("driver-side MCP call has no driver start")
-			}
-			r.kill9(role)
-			srv.Release()
-			r.start(role)
-			waitMCP := func() {
-				testwait.Eventually(t, "the lost MCP call to settle without a resend", func() bool {
+				srv, url, remote := r.mcpHTTP(testserver.Block)
+				stdio := r.mcpConfig("block", r.mcpBearer(url))
+				record := stdio
+				if name == "http" {
+					record = remote
+				}
+				r.startAll()
+				c := r.dial()
+				sid := r.session(c)
+				rule := "mcp-block-" + name
+				pending := c.prompt(sid, "e2e-"+rule, "")
+				call := testwait.Until(t, "the MCP server to receive the call", func() (testserver.Line, bool) {
 					lines := mcpLines(t, record, testserver.KindCall)
-					if len(lines) > 1 {
-						t.Fatalf("the server got %d requests for one call", len(lines))
+					if len(lines) == 0 {
+						return testserver.Line{}, false
 					}
-					_, _, ok := resultOf(t, r.events(sid), id)
-					return ok
+					return lines[0], true
 				})
-			}
-			waitMCP()
-			pending.wait(t, 15*time.Second)
-			_, res, _ := resultOf(t, r.events(sid), id)
-			if res.Status != event.StatusMayHaveRun || !strings.Contains(r.shownResult(t, rule, id).text, "may have run") {
-				t.Fatalf("lost call = %s; want may_have_run", res.Status)
-			}
-			r.kill9(role)
-			r.start(role)
-			c.prompt(sid, "e2e-resume", "").wait(t, 15*time.Second)
-			waitMCP()
+				id := mcpPlan(t, r.events(sid), "mcp__"+name+"__block")
+				started := ofKind(r.events(sid), event.KindToolStarted)
+				if len(started) != 1 || decode[event.ToolStarted](t, started[0]).CallID != id || call.Meta[legionacp.KeyToolCallID] != id {
+					t.Fatal("server received MCP call without tool_started")
+				}
+				if role == "driver" && !strings.HasPrefix(decode[event.ToolStarted](t, started[0]).ExecutorID, "driver:") {
+					t.Fatal("driver-side MCP call has no driver start")
+				}
+				r.kill9(crashed)
+				srv.Release()
+				r.start(crashed)
+				waitMCP := func() {
+					testwait.Eventually(t, "the lost MCP call to settle without a resend", func() bool {
+						lines := mcpLines(t, record, testserver.KindCall)
+						if len(lines) > 1 {
+							t.Fatalf("the server got %d requests for one call (%s)", len(lines), t.Name())
+						}
+						_, _, ok := resultOf(t, r.events(sid), id)
+						return ok
+					})
+				}
+				waitMCP()
+				if m == apart {
+					pending.wait(t, 15*time.Second)
+				} else {
+					r.waitTurnEnd(sid, 1)
+				}
+				mcpNoResend(t, record)
+				_, res, _ := resultOf(t, r.events(sid), id)
+				if res.Status != event.StatusMayHaveRun || !strings.Contains(r.shownResult(t, rule, id).text, "may have run") {
+					t.Fatalf("lost call = %s; want may_have_run", res.Status)
+				}
+				r.kill9(crashed)
+				r.start(crashed)
+				if m == together {
+					c = r.dial()
+				}
+				c.prompt(sid, "e2e-resume", "").wait(t, 15*time.Second)
+				waitMCP()
+				mcpNoResend(t, record)
+			})
 		})
+	}
+}
+
+func mcpNoResend(t *testing.T, record string) {
+	t.Helper()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	ticks := time.NewTicker(20 * time.Millisecond)
+	defer ticks.Stop()
+	for {
+		if lines := mcpLines(t, record, testserver.KindCall); len(lines) > 1 {
+			t.Fatalf("the server got %d requests for one call (%s)", len(lines), t.Name())
+		}
+		select {
+		case <-timer.C:
+			return
+		case <-ticks.C:
+		}
 	}
 }
 
@@ -517,7 +560,144 @@ func checkMCPServerGrants(t *testing.T, r *rig, sid uuid.UUID) {
 		t.Fatal(err)
 	}
 	var got string
-	if err := conn.QueryRow(r.ctx, `select servers->0->'Headers'->>'X-Test-Session' from session_mcp_servers where session = $1`, sid).Scan(&got); err != nil || got != "client-session" {
+	if err := conn.QueryRow(r.ctx, `select servers->0->'headers'->>'X-Test-Session' from session_mcp_servers where session = $1`, sid).Scan(&got); err != nil || got != "client-session" {
 		t.Fatalf("driver could not read the ACP session's stored header: %v", err)
+	}
+}
+
+func writeMCPDefinition(r *rig, agent, command, record, toolList string) {
+	r.t.Helper()
+	def := fmt.Sprintf(`---
+name: %s
+model: mock/mock-model
+mcpServers:
+  stdio:
+    command: %q
+    args: ["--record", %q, "--tools", %q]
+---
+Run the scenario.
+`, agent, command, record, toolList)
+	r.file("agents/"+agent+".md", def)
+}
+
+func TestMCPConnectionsBySettings(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		t.Run(fmt.Sprint(same), func(t *testing.T) {
+			r := newRig(t, apart)
+			server := binary(t, "mcptestserver")
+			firstLog := filepath.Join(r.workDir, "first.jsonl")
+			laterLog := firstLog
+			if !same {
+				laterLog = filepath.Join(r.workDir, "later.jsonl")
+			}
+			writeMCPDefinition(r, "worker", server, firstLog, "block,echo")
+			writeMCPDefinition(r, "peer", server, laterLog, "block,echo")
+			r.startAll()
+			c := r.dial()
+			sid := r.session(c)
+			pending := c.prompt(sid, "e2e-mcp-block-stdio", "")
+			start := testwait.Until(t, "the first stdio server to receive its blocked call", func() (testserver.Line, bool) {
+				if len(mcpLines(t, firstLog, testserver.KindCall)) == 0 {
+					return testserver.Line{}, false
+				}
+				return mcpLines(t, firstLog, testserver.KindStarted)[0], true
+			})
+			req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+			if err := req.Meta.Set(legionacp.KeyAgent, "peer"); err != nil {
+				t.Fatal(err)
+			}
+			opened, err := c.conn.NewSession(c.ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer := uuid.MustParse(string(opened.SessionId))
+			c.prompt(peer, "e2e-mcp-stdio", "").wait(t, 15*time.Second)
+			peerEvents := r.events(peer)
+			_, peerResult, peerOK := resultOf(t, peerEvents, mcpPlan(t, peerEvents, "mcp__stdio__echo"))
+			if !peerOK || peerResult.Status != event.StatusOK || resultText(peerResult) != "stdio-answer" {
+				t.Fatalf("the second definition did not call its MCP tool: %s", peerResult.Status)
+			}
+			if err := syscall.Kill(start.PID, syscall.SIGUSR1); err != nil && err != syscall.ESRCH {
+				t.Fatal(err)
+			}
+			pending.wait(t, 15*time.Second)
+			events := r.events(sid)
+			_, result, ok := resultOf(t, events, mcpPlan(t, events, "mcp__stdio__block"))
+			if !ok || result.Status != event.StatusOK || resultText(result) != "released" {
+				t.Fatalf("opening a second definition interrupted the first call: %s", result.Status)
+			}
+			c.prompt(sid, "e2e-mcp-stdio", "").wait(t, 15*time.Second)
+			if starts := mcpLines(t, firstLog, testserver.KindStarted); len(starts) != 1 {
+				t.Fatalf("the first configuration started %d processes, want one", len(starts))
+			}
+			if !same {
+				if starts := mcpLines(t, laterLog, testserver.KindStarted); len(starts) != 1 {
+					t.Fatalf("the distinct configuration started %d processes, want one", len(starts))
+				}
+			}
+		})
+	}
+}
+
+func TestChildMCPServerSettings(t *testing.T) {
+	for _, tc := range []struct{ rule, agent, want string }{
+		{"mcp-child-identical", "peer", ""},
+		{"mcp-child-repointed", "other", "different MCP server"},
+		{"mcp-child-missing", "missing", "no MCP server"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			r := newRig(t, together)
+			server := binary(t, "mcptestserver")
+			record := filepath.Join(r.workDir, "parent.jsonl")
+			writeMCPDefinition(r, "worker", server, record, "echo")
+			writeMCPDefinition(r, "peer", server, record, "echo")
+			writeMCPDefinition(r, "other", "/bin/false", record, "echo")
+			r.file("agents/missing.md", "---\nname: missing\nmodel: mock/mock-model\n---\nRun the scenario.\n")
+			r.startAll()
+			c := r.dial()
+			sid := r.session(c)
+			c.prompt(sid, "e2e-"+tc.rule, "").wait(t, 15*time.Second)
+			children, err := r.log.Children(r.ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" {
+				events := r.events(sid)
+				_, result, ok := resultOf(t, events, mcpPlan(t, events, "task"))
+				if len(children) != 0 || !ok || result.Status != event.StatusError || !strings.Contains(resultText(result), tc.want) {
+					t.Fatalf("child %s was not refused for its MCP configuration: children=%v, %s", tc.agent, children, resultText(result))
+				}
+				return
+			}
+			if len(children) != 1 {
+				t.Fatalf("identical MCP settings did not grant the child its tool: %v", children)
+			}
+			r.waitTurnEnd(children[0], 1)
+			calls := mcpLines(t, record, testserver.KindCall)
+			if len(calls) != 1 || calls[0].Meta[legionacp.KeySessionID] != children[0].String() {
+				t.Fatalf("the child did not call its MCP tool: %+v", calls)
+			}
+		})
+	}
+}
+
+func TestACPClientMCPConnectionErrorKeepsURLPrivate(t *testing.T) {
+	r := newRig(t, together)
+	remote := httptest.NewServer(nil)
+	remote.Close()
+	r.startAll()
+	c := r.dial()
+	const marker = "private-query-marker"
+	sid := openMCP(t, r, c, "", acp.McpServer{Http: &acp.McpServerHttpInline{
+		Name: "dispatch", Type: "http", Url: remote.URL + "/mcp?key=" + marker,
+	}})
+	c.prompt(sid, "e2e-resume", "").wait(t, 15*time.Second)
+	ev := r.waitEvent(sid, "the first checkpoint", event.KindCheckpoint, nil)
+	cp := decode[event.Checkpoint](t, ev)
+	if cp.WindowHead == nil || len(cp.WindowHead.MCPServers) != 1 || cp.WindowHead.MCPServers[0].Error == "" {
+		t.Fatal("the checkpoint did not report the unavailable MCP server")
+	}
+	if bytes.Contains(ev.Body, []byte(marker)) {
+		t.Fatal("the session checkpoint disclosed the client's MCP query credential")
 	}
 }

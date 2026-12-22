@@ -163,14 +163,7 @@ func newManager(t *testing.T, o Options) *Manager {
 		o.Logger = slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))
 	}
 	m := NewManager(o)
-	t.Cleanup(func() {
-		m.mu.Lock()
-		keys := slices.Collect(maps.Keys(m.conns))
-		m.mu.Unlock()
-		for _, k := range keys {
-			_ = m.Close(k)
-		}
-	})
+	t.Cleanup(m.Shutdown)
 	return m
 }
 
@@ -1160,7 +1153,7 @@ func TestFailedConnectIsTriedAgain(t *testing.T) {
 	releaseOnce.Do(func() { close(release) })
 	testwait.Eventually(t, "the abandoned connect fails", func() bool {
 		m.mu.Lock()
-		c := m.conns[k]
+		c := m.conns[connKey{k, specDigest(s)}]
 		m.mu.Unlock()
 		if c == nil {
 			return true

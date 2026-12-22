@@ -33,6 +33,7 @@ go_test(
         "executor_test.go",
         "identity_test.go",
         "main_test.go",
+        "mcp_test.go",
         "pglog_test.go",
     ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.
@@ -45,6 +46,7 @@ go_test(
     tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",

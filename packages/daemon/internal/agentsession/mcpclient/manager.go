@@ -3,7 +3,6 @@ package mcpclient
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,8 +87,8 @@ type Options struct {
 	Logger      *slog.Logger
 }
 
-// Manager holds MCP connections by ConnKey: it connects on the first List or Call of a key, keeps
-// the connection while it is used, and closes it after idleTimeout unused, or when its spec changes.
+// Manager keeps each server configuration's connection separate, even when its name is shared.
+// Unused connections close after idleTimeout.
 type Manager struct {
 	o      Options
 	log    *slog.Logger
@@ -98,7 +97,7 @@ type Manager struct {
 	idle   time.Duration
 
 	mu      sync.Mutex
-	conns   map[ConnKey]*conn
+	conns   map[connKey]*conn
 	oauth   map[string]*oauthServer
 	stopped bool
 }
@@ -121,16 +120,20 @@ func NewManager(o Options) *Manager {
 			&mcp.ClientOptions{Logger: log, Capabilities: &mcp.ClientCapabilities{}}),
 		base:  base,
 		idle:  idleTimeout,
-		conns: map[ConnKey]*conn{},
+		conns: map[connKey]*conn{},
 		oauth: map[string]*oauthServer{},
 	}
 }
 
+type connKey struct {
+	ConnKey
+	digest [sha256.Size]byte
+}
+
 // conn is one connection, open or opening.
 type conn struct {
-	key    ConnKey
-	digest string
-	ready  chan struct{}
+	key   connKey
+	ready chan struct{}
 
 	// Set before ready closes.
 	err      error
@@ -156,14 +159,17 @@ type unavailableError struct {
 func (e *unavailableError) Error() string { return e.err.Error() }
 func (e *unavailableError) Unwrap() error { return e.err }
 
-func specDigest(s ServerSpec) string {
+func specDigest(s ServerSpec) [sha256.Size]byte {
+	s.Source = hooks.Source{}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		panic(err)
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return sha256.Sum256(raw)
 }
+
+// SameServer reports whether two sources describe the same server configuration.
+func SameServer(a, b ServerSpec) bool { return specDigest(a) == specDigest(b) }
 
 // acquire is the open connection of k for s, one more use of it. Every user releases it.
 func (m *Manager) acquire(ctx context.Context, k ConnKey, s ServerSpec) (*conn, error) {
@@ -173,20 +179,20 @@ func (m *Manager) acquire(ctx context.Context, k ConnKey, s ServerSpec) (*conn, 
 	if err := m.preflight(ctx, k, s); err != nil {
 		return nil, &unavailableError{err: err}
 	}
-	digest := specDigest(s)
+	key := connKey{k, specDigest(s)}
 	m.mu.Lock()
 	if m.stopped {
 		m.mu.Unlock()
 		return nil, errors.New("MCP manager is stopped")
 	}
-	c := m.conns[k]
-	if c != nil && (c.digest != digest || c.gone.Load() || c.failed()) {
+	c := m.conns[key]
+	if c != nil && (c.gone.Load() || c.failed()) {
 		m.dropLocked(c)
 		c = nil
 	}
 	if c == nil {
-		c = &conn{key: k, digest: digest, ready: make(chan struct{})}
-		m.conns[k] = c
+		c = &conn{key: key, ready: make(chan struct{})}
+		m.conns[key] = c
 		go m.connect(c, s)
 	}
 	c.users++
@@ -251,37 +257,38 @@ func (m *Manager) dropLocked(c *conn) {
 	}()
 }
 
-// Close closes k's connection and stops its stdio server, if it has one.
+// Close closes every configuration of k's connection.
 func (m *Manager) Close(k ConnKey) error {
-	m.mu.Lock()
-	c := m.conns[k]
-	if c == nil {
-		m.mu.Unlock()
-		return nil
-	}
-	delete(m.conns, k)
-	alreadyClosed := c.closed
-	c.closed = true
-	if c.idle != nil {
-		c.idle.Stop()
-	}
-	m.mu.Unlock()
-	if alreadyClosed {
-		return nil
-	}
-	<-c.ready
-	return c.shut()
+	return m.closeConnections(&k)
 }
 
 // Shutdown closes every connection when its host stops.
-func (m *Manager) Shutdown() {
+func (m *Manager) Shutdown() { _ = m.closeConnections(nil) }
+
+func (m *Manager) closeConnections(k *ConnKey) error {
 	m.mu.Lock()
-	m.stopped = true
-	keys := slices.Collect(maps.Keys(m.conns))
-	m.mu.Unlock()
-	for _, key := range keys {
-		_ = m.Close(key)
+	if k == nil {
+		m.stopped = true
 	}
+	var closing []*conn
+	for key, c := range m.conns {
+		if k != nil && key.ConnKey != *k {
+			continue
+		}
+		delete(m.conns, key)
+		c.closed = true
+		if c.idle != nil {
+			c.idle.Stop()
+		}
+		closing = append(closing, c)
+	}
+	m.mu.Unlock()
+	var err error
+	for _, c := range closing {
+		<-c.ready
+		err = errors.Join(err, c.shut())
+	}
+	return err
 }
 
 // failed reports whether c finished opening with an error: a connect whose first caller gave up
@@ -362,7 +369,7 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 	var transport mcp.Transport
 	switch s.Type {
 	case TypeStdio:
-		p, err := m.start(c.key, s)
+		p, err := m.start(c.key.ConnKey, s)
 		if err != nil {
 			c.err = err
 			return
@@ -370,7 +377,7 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 		c.proc = p
 		transport = p
 	case TypeHTTP:
-		t, st, err := m.httpTransport(ctx, c.key, s)
+		t, st, err := m.httpTransport(ctx, c.key.ConnKey, s)
 		if err != nil {
 			c.err = err
 			return

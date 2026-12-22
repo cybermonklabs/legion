@@ -5,9 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -87,15 +85,10 @@ func (s *session) listMCP() []mcpclient.ServerTools {
 	}
 	ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 	if err == nil {
-		lister, ok := ex.(executor.ToolLister)
-		if !ok {
-			err = errors.New("executor has no MCP ListTools handler")
-		} else {
-			var listed []mcpclient.ServerTools
-			listed, err = lister.ListTools(s.ctx(), executor.ListTools{Session: s.id, Epoch: s.lease.epoch, Workspace: s.workspace.Dir, Servers: remote})
-			if err == nil {
-				return append(out, listed...)
-			}
+		var listed []mcpclient.ServerTools
+		listed, err = ex.ListTools(s.ctx(), executor.ListTools{Session: s.id, Epoch: s.lease.epoch, Workspace: s.workspace.Dir, Servers: remote})
+		if err == nil {
+			return append(out, listed...)
 		}
 	}
 	for _, spec := range remote {
@@ -130,6 +123,9 @@ func withMCPHead(s *session, head event.WindowHead, defined []string) event.Wind
 		source := s.mcpServer(srv.Server)
 		if source == nil {
 			continue
+		}
+		if source.Source.Kind == mcpclient.SourceClient && status.Error != "" {
+			status.Error = "the client-supplied server could not be reached or listed"
 		}
 		for _, t := range srv.Tools {
 			name := mcpclient.ModelName(srv.Server, t.Name)
@@ -222,10 +218,18 @@ func (s *session) checkChildMCPServers(def agentdef.Definition, names []string) 
 			continue
 		}
 		parent := s.mcpServer(tool.Server)
+		found := false
 		for _, child := range servers {
-			if strings.HasPrefix(name, mcpclient.ModelName(child.Name, "")) && (parent == nil || !reflect.DeepEqual(*parent, child)) {
+			if !strings.HasPrefix(name, mcpclient.ModelName(child.Name, "")) {
+				continue
+			}
+			if parent == nil || !mcpclient.SameServer(*parent, child) {
 				return fmt.Errorf("the child definition would give %q a different MCP server (%q)", name, child.Name)
 			}
+			found = true
+		}
+		if !found {
+			return fmt.Errorf("the child definition has no MCP server %q for tool %q", tool.Server, name)
 		}
 	}
 	return nil
@@ -282,9 +286,6 @@ func runMCP(s *session, plan event.ToolPlanned) (bool, error) {
 		defer span.End()
 		defer cancel()
 		out, callErr := s.d.mcpManager.Call(ctx, key, server, tool, plan.Args, meta)
-		if ctx.Err() != nil && leaseCtx.Err() == nil && out.Status == mcpclient.StatusMayHaveRun {
-			out.Status = string(event.StatusCancelled)
-		}
 		ev, chunks, err := executor.MCPResult(event.AuthorDriver, plan.CallID, out, callErr)
 		select {
 		case done <- mcpCallResult{core.CallID(plan.CallID), ev, chunks, err}:

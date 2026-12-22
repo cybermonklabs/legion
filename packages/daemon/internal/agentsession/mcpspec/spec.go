@@ -16,19 +16,20 @@ const (
 // from Command, TypeHTTP for one at URL. A stdio server gets exactly Env as its environment.
 // Auth applies to an http server only.
 type ServerSpec struct {
-	Name, Type      string
-	Command         string
-	Args            []string
-	Env             map[string]string
-	URL             string
-	Headers         map[string]string
-	Auth            string
-	BearerTokenFile string
-	OAuth           *OAuthSpec
-	Placement       hooks.Placement
-	Source          hooks.Source
-	StartupTimeout  time.Duration
-	CallTimeout     time.Duration
+	Name            string            `json:"name"`
+	Type            string            `json:"type"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	URL             string            `json:"url,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Auth            string            `json:"auth,omitempty"`
+	BearerTokenFile string            `json:"bearer_token_file,omitempty"`
+	OAuth           *OAuthSpec        `json:"oauth,omitempty"`
+	Placement       hooks.Placement   `json:"placement,omitempty"`
+	Source          hooks.Source      `json:"source,omitzero"`
+	StartupTimeout  time.Duration     `json:"startup_timeout,omitempty"`
+	CallTimeout     time.Duration     `json:"call_timeout,omitempty"`
 }
 
 // OAuthSpec is the pre-registered client an http server's OAuth authorization uses: the
@@ -38,9 +39,9 @@ type ServerSpec struct {
 // resource metadata names, so a token is never obtained for another one. CallbackPort is the
 // loopback port `legion harness mcp login` waits on, 0 for any free port.
 type OAuthSpec struct {
-	ClientID         string
-	ClientSecretFile string
-	Scopes           []string
-	Resource         string
-	CallbackPort     int
+	ClientID         string   `json:"client_id"`
+	ClientSecretFile string   `json:"client_secret_file,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
+	Resource         string   `json:"resource,omitempty"`
+	CallbackPort     int      `json:"callback_port,omitempty"`
 }

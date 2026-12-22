@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,16 +25,6 @@ type ListTools struct {
 	Epoch     int64                  `json:"epoch"`
 	Workspace string                 `json:"workspace"`
 	Servers   []mcpclient.ServerSpec `json:"servers"`
-}
-
-type ToolLister interface {
-	ListTools(context.Context, ListTools) ([]mcpclient.ServerTools, error)
-}
-
-func addListToolsRoute(mux *http.ServeMux, c Commander) {
-	if lister, ok := c.(ToolLister); ok {
-		mux.HandleFunc("POST /list-tools", serve(func(ctx context.Context, l ListTools) (any, error) { return lister.ListTools(ctx, l) }))
-	}
 }
 
 func (c *Client) ListTools(ctx context.Context, l ListTools) ([]mcpclient.ServerTools, error) {
@@ -141,9 +130,6 @@ func (e *Executor) runMCP(ctx context.Context, s *session, r Run, path string) e
 		defer e.wg.Done()
 		defer cancel()
 		out, err := e.mcp.Call(callCtx, mcpclient.ConnKey{Server: r.MCP.Name, Workspace: e.cfg.Workdir}, *r.MCP, r.MCPTool, r.Args, *r.Meta)
-		if callCtx.Err() != nil && out.Status == mcpclient.StatusMayHaveRun && e.ctx.Err() == nil {
-			out.Status = string(event.StatusCancelled)
-		}
 		result, chunks, buildErr := MCPResult(event.AuthorExecutor, r.Call, out, err)
 		if buildErr == nil {
 			for start := 0; start < len(chunks) && buildErr == nil; start += chunkBatch {
@@ -186,8 +172,21 @@ func MCPResult(author event.Author, call string, out mcpclient.Outcome, callErr 
 	var chunks [][]byte
 	switch {
 	case out.Result == nil:
-		body.Result = event.TextResult(callErr.Error(), true)
-		ev, err = event.New(event.KindToolResult, author, body)
+		text := callErr.Error()
+		if len(text) > 2*HeadTail || len(out.Raw) > 2*HeadTail {
+			output := out.Raw
+			if len(output) == 0 {
+				output = []byte(text)
+			}
+			chunks = mcpChunks(output)
+			body.OutputRef = &event.OutputRef{To: len(chunks)}
+			body.Result = event.TextResult("", true)
+			ev, err = event.New(event.KindToolResult, author, body)
+			ev.OutputPreview = mcpTextPreview([]mcp.Content{&mcp.TextContent{Text: text}})
+		} else {
+			body.Result = event.TextResult(text, true)
+			ev, err = event.New(event.KindToolResult, author, body)
+		}
 	case len(out.Raw) <= 2*HeadTail:
 		// Preserve MCP block members that the harness does not interpret, not just those in Content.
 		ev, err = event.New(event.KindToolResult, author, struct {
@@ -195,17 +194,22 @@ func MCPResult(author event.Author, call string, out mcpclient.Outcome, callErr 
 			Result json.RawMessage `json:"result"`
 		}{body, out.Raw})
 	default:
-		chunks = make([][]byte, 0, (len(out.Raw)+ChunkSize-1)/ChunkSize)
-		for part := range slices.Chunk(out.Raw, ChunkSize) {
-			chunks = append(chunks, part)
-		}
-		body.OutputRef = &event.OutputRef{From: 0, To: len(chunks)}
+		chunks = mcpChunks(out.Raw)
+		body.OutputRef = &event.OutputRef{To: len(chunks)}
 		body.Result = event.TextResult("", out.Result.IsError)
 		ev, err = event.New(event.KindToolResult, author, body)
 		ev.OutputPreview = mcpTextPreview(out.Result.Content)
 	}
 	ev.Raw = out.Raw
 	return ev, chunks, err
+}
+
+func mcpChunks(output []byte) [][]byte {
+	chunks := make([][]byte, 0, (len(output)+ChunkSize-1)/ChunkSize)
+	for part := range slices.Chunk(output, ChunkSize) {
+		chunks = append(chunks, part)
+	}
+	return chunks
 }
 
 func mcpTextPreview(content []mcp.Content) *event.OutputPreview {

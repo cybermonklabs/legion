@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -268,6 +269,10 @@ func (*unreachableExecutor) Kill(context.Context, executor.Kill) error {
 
 func (*unreachableExecutor) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
 	return executor.Reconciliation{}, fmt.Errorf("reconcile: %w", executor.ErrUnreachable)
+}
+
+func (*unreachableExecutor) ListTools(context.Context, executor.ListTools) ([]mcpclient.ServerTools, error) {
+	return nil, executor.ErrUnreachable
 }
 
 func rotatingDirectory(t *testing.T, c executor.Commander) (*executor.Directory, *atomic.Bool, *atomic.Int32) {
@@ -939,6 +944,10 @@ func (notStarting) Kill(context.Context, executor.Kill) error { return nil }
 
 func (notStarting) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
 	return executor.Reconciliation{}, nil
+}
+
+func (notStarting) ListTools(context.Context, executor.ListTools) ([]mcpclient.ServerTools, error) {
+	return nil, errors.New("notStarting has no MCP servers")
 }
 
 // A call its executor killed while it was starting ends not_started: the core closes the call, the

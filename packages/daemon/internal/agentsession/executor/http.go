@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
@@ -21,6 +22,7 @@ type Commander interface {
 	Run(ctx context.Context, r Run) error
 	Kill(ctx context.Context, k Kill) error
 	Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error)
+	ListTools(context.Context, ListTools) ([]mcpclient.ServerTools, error)
 }
 
 var (
@@ -65,7 +67,7 @@ func Handler(c Commander, token string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /run", serve(func(ctx context.Context, r Run) (any, error) { return nil, c.Run(ctx, r) }))
 	mux.HandleFunc("POST /kill", serve(func(ctx context.Context, k Kill) (any, error) { return nil, c.Kill(ctx, k) }))
-	addListToolsRoute(mux, c)
+	mux.HandleFunc("POST /list-tools", serve(func(ctx context.Context, l ListTools) (any, error) { return c.ListTools(ctx, l) }))
 	mux.HandleFunc("POST /reconcile", serve(func(ctx context.Context, r Reconcile) (any, error) { return c.Reconcile(ctx, r) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		bearer, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")

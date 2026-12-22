@@ -1,9 +1,9 @@
 --- a/packages/daemon/internal/agentsession/executor/mcp.go
 +++ b/packages/daemon/internal/agentsession/executor/mcp.go
-@@ -169,7 +169,7 @@
- 	case out.Result == nil:
- 		body.Result = event.TextResult(callErr.Error(), true)
- 		ev, err = event.New(event.KindToolResult, author, body)
+@@ -188,7 +188,7 @@
+ 			body.Result = event.TextResult(text, true)
+ 			ev, err = event.New(event.KindToolResult, author, body)
+ 		}
 -	case len(out.Raw) <= 2*HeadTail:
 +	case json.Valid(out.Raw):
  		// Preserve MCP block members that the harness does not interpret, not just those in Content.

@@ -14,3 +14,20 @@
  		if err := s.settle(rec); err != nil {
  			return err
  		}
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -276,6 +276,14 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	for _, missing := range rec.Missing {
++		plan := s.planned[core.CallID(missing)]
++		if plan.Placement == event.PlacementExecutor && s.mcpTool(plan.Name) != nil {
++			if _, err := runMCP(s, plan); err != nil {
++				return err
++			}
++		}
++	}
+ 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+ 	if loaded.Checkpoint == nil {
+ 		// The session's first decision: the checkpoint that opens its first window with the head
