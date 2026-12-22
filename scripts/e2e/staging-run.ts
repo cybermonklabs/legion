@@ -463,9 +463,13 @@ async function capture(
   }
   const index = { issue: run.issue, at: new Date().toISOString(), files, errors };
   await save(out, "index.json", index);
-  run.captured ||= ["issue.json", "events.json", "steps.json"].every((name) =>
-    files.includes(name)
-  );
+  const core = ["issue.json", "events.json", "steps.json"];
+  if (target.mode === "staging") {
+    core.push("controller-receipts.json", ...explicitSessions.map((id) => `sessions/${id}.json`));
+    run.captured = core.every((name) => files.includes(name));
+  } else {
+    run.captured ||= core.every((name) => files.includes(name));
+  }
   return index;
 }
 
@@ -768,6 +772,10 @@ async function main() {
           "capture needs --label and valid session IDs"
         );
         result = await capture(target, dir, run, v.label, v.session ?? []);
+        if (target.mode === "staging" && !run.captured) {
+          await save(dir, "manifest.json", run);
+          throw new Error(`staging capture incomplete; see snapshots/${v.label}/index.json`);
+        }
         break;
       }
       case "cleanup": {

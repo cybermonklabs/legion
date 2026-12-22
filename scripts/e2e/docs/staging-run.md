@@ -61,6 +61,8 @@ The corresponding transcript read must retain original agent events, including `
 Each reader emits exactly one JSON object.
 The runner validates it and writes the original text, preserving large integer IDs and native event formatting.
 A missing reader, unavailable transcript or refused read is recorded as missing evidence.
+In staging, `capture` fails if the controller receipt or any explicitly requested transcript is missing, but it still writes `index.json`.
+An incomplete staging capture does not permit `cleanup` without `--abort`.
 Keep these records private; attach only reviewed excerpts to shared work records.
 
 Run `bun test scripts/e2e/staging-run.test.ts` to check the target guard.

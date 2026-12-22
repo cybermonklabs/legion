@@ -84,6 +84,83 @@ printf 'Created STAGERUN-1: fixture\\n'
   expect(JSON.parse(got.stdout).issue).toBe("STAGERUN-1");
 });
 
+test("missing staging readers leave a diagnostic index but cannot authorize cleanup", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "staging-run-"));
+  roots.push(dir);
+  const title = "[staging-run evidence control]";
+  const issue = "STAGERUN-1";
+  const repo = "example/fixture-staging-sandbox";
+  const manifest = {
+    target: {
+      mode: "staging",
+      dispatch: "https://dispatch.staging.example",
+      project: "STAGERUN",
+      repo,
+      github: "https://api.github.com",
+    },
+    issue,
+    title,
+    branches: [`legion/${issue}`],
+    pulls: [7],
+    captured: false,
+  };
+  await Bun.write(join(dir, "manifest.json"), JSON.stringify(manifest));
+  const read = join(dir, "dispatch");
+  await Bun.write(
+    read,
+    `#!/bin/sh
+case "\${3:-}" in
+  /api/v1/issues/STAGERUN-1) printf '%s\\n' '${JSON.stringify({ key: issue, title, project: "STAGERUN", repo, status: "backlog", last_seq: 1 })}';;
+  /api/v1/issues/STAGERUN-1/steps) printf '{"issue":"STAGERUN-1","tasks":[]}\\n';;
+  *) printf '[]\\n';;
+esac
+`
+  );
+  const gh = join(dir, "gh");
+  const mutations = join(dir, "mutations");
+  await Bun.write(
+    gh,
+    `#!/bin/sh
+case "$*" in
+  *" --method PATCH "*|*" --method DELETE "*) printf '%s\\n' "$*" >> "$GH_MUTATIONS";;
+esac
+case "$*" in
+  *'/pulls/7') printf '%s\\n' '${JSON.stringify({ number: 7, state: "open", head: { ref: "legion/STAGERUN-1", repo: { full_name: repo } }, base: { repo: { full_name: repo } } })}';;
+  *) printf '[]\\n';;
+esac
+`
+  );
+  await chmod(read, 0o700);
+  await chmod(gh, 0o700);
+  const setting = {
+    STAGING_RUN_TARGET: "staging",
+    STAGING_RUN_DISPATCH_URL: manifest.target.dispatch,
+    STAGING_RUN_PROJECT: manifest.target.project,
+    STAGING_RUN_REPOSITORY: repo,
+    STAGING_RUN_BROKER_URL: "https://broker.staging.example",
+    STAGING_RUN_DISPATCH_BIN: read,
+    STAGING_RUN_TRANSCRIPT_READER: "",
+    STAGING_RUN_CONTROLLER_READER: "",
+    GH_MUTATIONS: mutations,
+    PATH: `${dir}:${Bun.env.PATH ?? ""}`,
+  };
+  const capture = await launch(
+    ["capture", "--run-dir", dir, "--label", "readers", "--session", "expected-session"],
+    setting
+  );
+  expect(capture.code).toBe(1);
+  const index = JSON.parse(await Bun.file(join(dir, "snapshots/readers/index.json")).text());
+  expect(index.files).toContain("issue.json");
+  expect(index.errors["controller-receipts.json"]).toContain("no authorized");
+  expect(index.errors["sessions/expected-session.json"]).toContain("no authorized");
+  const cleanup = await launch(["cleanup", "--run-dir", dir], setting);
+  expect(cleanup.code).toBe(2);
+  expect(await Bun.file(mutations).exists()).toBe(false);
+  const tracked = JSON.parse(await Bun.file(join(dir, "manifest.json")).text());
+  expect(tracked.branches).toEqual(manifest.branches);
+  expect(tracked.pulls).toEqual([7]);
+});
+
 test.skipIf(!status)(
   "native scratch Dispatch and a test GitHub lifecycle: create, capture, and cleanup",
   async () => {
