@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -113,6 +115,20 @@ func (w *workflowRuntime) recordReadMerge(ctx context.Context, pr record.PullReq
 		intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA,
 			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, w.handlers...)
 	return err
+}
+
+func (w *workflowRuntime) confirmReportedMerge(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error) {
+	read, cancel := context.WithTimeout(githubrate.WithCaller(ctx, callerPullRequestReads), issueRead)
+	defer cancel()
+	_, pull, err := w.readPullRequest(read, pr)
+	if err != nil {
+		return false, err
+	}
+	if pull.Number != pr.Number || !pull.Merged || pull.Head.SHA != head || pull.MergeCommitSHA != mergeCommit ||
+		pull.Base.Ref == "" || pull.MergedAt.IsZero() {
+		return false, nil
+	}
+	return true, w.recordReadMerge(ctx, pr, pull, readEventID("merge-report", w.dispatchProject, pr.Repo, pr.Number, pull.MergeCommitSHA))
 }
 
 // recordReadEnd applies a merge or an unmerged close GitHub answered, as its webhook would, and

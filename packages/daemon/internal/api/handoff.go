@@ -44,8 +44,8 @@ import (
 // reviewer the head their report names, the commit their work was done against, which the `legion`
 // tool reads out of the report and, for the implementer, holds to be its pushed @- on its task's
 // branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
-// commit the implementer stands on for retro; and the commit the merger's own completion stands
-// on. The workflow core's entry rule reads it against the head the record holds. The
+// commit the implementer stands on for retro; and the head GitHub merged for a merger's report.
+// The workflow core's entry rule reads the completion's commit against the head the record holds. The
 // implementer's completion of implementing is also held to an open pull request on its branch at
 // its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
 // the task's base is a need's branch or its join branch, the open pull request must be against
@@ -105,6 +105,8 @@ type HandoffCompleteRequest struct {
 	ReturnTo   *int    `json:"returnTo,omitempty"`
 	// FailedTasks identifies each failed implementation input of an attesting step.
 	FailedTasks []string `json:"failedTasks,omitempty"`
+	// MergedPullRequest carries the GitHub merge the merger reports after it happened.
+	MergedPullRequest *MergedPullRequestReport `json:"mergedPullRequest,omitempty"`
 	// Ready is read only so that the body of a plugin below contract 86 is read: such a plugin
 	// sends `ready` on every call, and readBody refuses a member no field names. What each value
 	// means is the sentence of the field's row in requests.go's AcceptedByName.
@@ -125,8 +127,8 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
-// HandoffCompleteResponse confirms that the completion fact committed. It carries nothing: the
-// daemon merges nothing and reads no head, so no completion has anything to answer with.
+// HandoffCompleteResponse confirms the completion or the verified merge observation.
+// It carries nothing: the request names the work the daemon records.
 type HandoffCompleteResponse struct{}
 
 // handoffComplete is the completion route: it answers the call (answerCompletion) and writes one
@@ -266,6 +268,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	if req.HandoffID != nil || req.HandoffVersion != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED", handoffRecordRetired)
+		return
+	}
+	if req.MergedPullRequest != nil && (req.CheckOpenedAt != nil || req.LookID != "" || req.WakeAt != nil ||
+		req.Verdict != "" || req.Report != "" || req.PlanRating != nil || req.PlanReason != nil || req.ReturnTo != nil || len(req.FailedTasks) != 0) {
+		s.writeFailure(w, r, http.StatusBadRequest, "MERGE_REPORT_FIELDS", "a merge report names the pull request, its head and its merge commit alone")
 		return
 	}
 	if s.pool == nil || s.records == nil {
@@ -478,6 +485,22 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 	}
+	if req.MergedPullRequest != nil {
+		if grant.Role != claim.RoleMerger || role != claim.RoleMerger || !works || position.lingers ||
+			of != phase.Merging || (stands != phase.Merging && stands != phase.Verifying) ||
+			record.EntriesDiffer(entry, completing.Entry.Entry) {
+			s.writeFailure(w, r, http.StatusConflict, "MERGE_REPORT_NOT_CURRENT", "only the merger on its current merge run can report a merge")
+			return
+		}
+		complete, recorded := s.takeReportedMerge(w, r, position, req.Commit, *req.MergedPullRequest)
+		if !recorded {
+			return
+		}
+		if !complete {
+			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+			return
+		}
+	}
 	treeGeneration, pass := position.treeGeneration, position.pass
 	// One phase's completion is identified by the phase it is of (of: the phase of the run its claim
 	// runs or last ran, else the phase its task stands in), the issue's generation and the pass
@@ -557,6 +580,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answered as received. Any other answer of that write leaves the answer as received: the
 	// completion stands whatever Dispatch says now.
 	if applied[eventID] {
+		if req.MergedPullRequest != nil {
+			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+			return
+		}
 		if recordBacked {
 			if _, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID); refusal != nil && refusal.Code == retryChangedCode {
 				s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -621,6 +648,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	if result.Duplicate || result.Refusal != nil && result.Refusal.Code == workflowcore.AlreadyRecordedCode {
+		if req.MergedPullRequest != nil {
+			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+			return
+		}
 		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
 		return
 	}
@@ -632,7 +663,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The completion is recorded and its transaction committed, so the daemon's read of the pull
 	// request of the task whose step completed judges what this phase left; the hook only queues
 	// that read, which runs on the daemon's own goroutine, so this answer waits for no GitHub call.
-	if s.handoffCompleted != nil {
+	if s.handoffCompleted != nil && req.MergedPullRequest == nil {
 		s.handoffCompleted(grant.Issue, position.task)
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})

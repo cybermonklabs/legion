@@ -324,6 +324,17 @@
       "jj": true
     },
     {
+      "script": "missed-merge-report.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "MISSED_MERGE_REPORT_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The proof boots a real daemon, a scratch Dispatch on the runner's PostgreSQL, and a stand-in for GitHub. It needs no outside service.",
+      "jj": true
+    },
+    {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],

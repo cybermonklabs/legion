@@ -23,6 +23,7 @@ go_library(
         "admit.go",
         "adopt.go",
         "architect_stall.go",
+        "controller_merge_watch.go",
         "handlers.go",
         "judgement.go",
         "merged_new_work.go",
