@@ -34,11 +34,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// routeRunnerTables are the workflow core runner's own rows: a subject's clock and minted effect
-// id (core_subjects) and a project's obligation table (core_obligation_tables). Every apply moves
-// them, a refusal's included, so refusedUnspent reports their changes field by field rather than as
-// a fact recorded.
-var routeRunnerTables = []string{`"public"."core_subjects"`, `"public"."core_obligation_tables"`}
+// routeRunnerTables are the workflow core runner's own rows that every apply moves, a refusal's
+// included: a subject's clock and minted effect id (core_subjects) and its issue's obligation table
+// with its clock (core_issue_tables). So refusedUnspent reports their changes field by field rather
+// than as a fact recorded. The project's outage row (core_obligation_tables) is none of them: only
+// an outage step writes it, so a refusal that changes it is a fact recorded.
+var routeRunnerTables = []string{`"public"."core_subjects"`, `"public"."core_issue_tables"`}
 
 type routeStep struct{ role, agent string }
 
@@ -303,38 +304,18 @@ func (f *routeFlow) digest() map[string]string {
 	return out
 }
 
-// obligations is the workflow state of every project's obligation table (core_obligation_tables):
-// each open obligation of its Table, element by element, each highest episode, and the outage
-// state. A refused apply leaves every one of them as it was. The table's own clock and effect
-// counter, and a subject's clock and minted id (core_subjects), are not here: those a refused
-// apply moves, and `unwritten` logs their digest instead. A field of its zero value is left out,
-// so a project whose row the apply first writes, with no obligation in it, adds no key.
+// obligations is the workflow state of every issue's obligation table (core_issue_tables), each
+// open obligation and each highest episode, element by element, and of every project's outage row
+// (core_obligation_tables), its open item, last item and members. A refused apply leaves every one
+// of them as it was. The table's own clock and effect counter, and a subject's clock and minted id
+// (core_subjects), are not here: those a refused apply moves, and `unwritten` logs their digest
+// instead. A field of its zero value is left out, so an issue whose table the apply first writes,
+// with no obligation in it, adds no key.
 func (f *routeFlow) obligations() map[string]string {
 	f.t.Helper()
 	out := map[string]string{}
-	rows, err := f.h.store.Pool().Query(f.t.Context(), `select core, project, state::text from core_obligation_tables`)
-	if err != nil {
-		f.t.Fatalf("read core_obligation_tables: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var core, project, state string
-		if err := rows.Scan(&core, &project, &state); err != nil {
-			f.t.Fatalf("read core_obligation_tables: %v", err)
-		}
-		prefix := "obligations " + core + "/" + project
-		var fields struct {
-			Table struct {
-				Entries    []json.RawMessage
-				Highest    []json.RawMessage
-				Outage     int64
-				LastOutage int64
-			}
-		}
-		if err := json.Unmarshal([]byte(state), &fields); err != nil {
-			f.t.Fatalf("decode the obligation table of %s: %v", project, err)
-		}
-		for name, items := range map[string][]json.RawMessage{"entry": fields.Table.Entries, "highest": fields.Table.Highest} {
+	add := func(prefix string, lists map[string][]json.RawMessage, values map[string]int64) {
+		for name, items := range lists {
 			if len(items) == 0 {
 				continue
 			}
@@ -343,15 +324,50 @@ func (f *routeFlow) obligations() map[string]string {
 				out[fmt.Sprintf("%s %s[%d]", prefix, name, i)] = string(item)
 			}
 		}
-		for name, value := range map[string]int64{"outage": fields.Table.Outage, "lastOutage": fields.Table.LastOutage} {
+		for name, value := range values {
 			if value != 0 {
 				out[prefix+" "+name] = fmt.Sprint(value)
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		f.t.Fatalf("read core_obligation_tables: %v", err)
+	read := func(query string, decode func(key, state string) error) {
+		rows, err := f.h.store.Pool().Query(f.t.Context(), query)
+		if err != nil {
+			f.t.Fatalf("read the obligation tables: %v", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, state string
+			if err := rows.Scan(&key, &state); err != nil {
+				f.t.Fatalf("read the obligation tables: %v", err)
+			}
+			if err := decode(key, state); err != nil {
+				f.t.Fatalf("decode the obligation table %s: %v", key, err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			f.t.Fatalf("read the obligation tables: %v", err)
+		}
 	}
+	read(`select core || '/' || project || '/' || issue, state::text from core_issue_tables`, func(key, state string) error {
+		var table struct{ Entries, Highest []json.RawMessage }
+		if err := json.Unmarshal([]byte(state), &table); err != nil {
+			return err
+		}
+		add("obligations "+key, map[string][]json.RawMessage{"entry": table.Entries, "highest": table.Highest}, nil)
+		return nil
+	})
+	read(`select core || '/' || project, state::text from core_obligation_tables`, func(key, state string) error {
+		var row struct {
+			Item, LastItem int64
+			Members        []json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(state), &row); err != nil {
+			return err
+		}
+		add("outage "+key, map[string][]json.RawMessage{"member": row.Members}, map[string]int64{"item": row.Item, "lastItem": row.LastItem})
+		return nil
+	})
 	return out
 }
 
@@ -394,8 +410,8 @@ func routeDiff(before, after map[string]string, keys []string) string {
 
 // routeRecord splits the digested tables a send wrote into the two rows of the workflow core
 // runner, whose clock and effect counter a refused apply legitimately moves (routeRunnerTables),
-// and every other table, which a refusal leaves alone. The obligations those two rows hold are
-// read field by field beside this, by obligations().
+// and every other table, which a refusal leaves alone. The obligations the issue's table holds, and
+// the project's outage row, are read field by field beside this, by obligations().
 func routeRecord(changed []string) (others []string, clockMoved bool) {
 	for _, c := range changed {
 		if slices.Contains(routeRunnerTables, c) {
@@ -632,7 +648,7 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 }
 
 // The control of the comparison the refusals above rest on: `obligations` reads each open
-// obligation of a project's table, so a change of one obligation is a change the comparison names.
+// obligation of an issue's table, so a change of one obligation is a change the comparison names.
 // It takes the obligations of a built flow, moves one obligation's deadline in the database, and
 // asks the comparison what changed.
 func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
@@ -641,24 +657,22 @@ func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
 	if len(before) == 0 {
 		t.Fatal("the flow left no open obligation to change: the comparison would see nothing either way")
 	}
-	var project, state string
-	if err := f.h.store.Pool().QueryRow(t.Context(),
-		`select project, state::text from core_obligation_tables order by project limit 1`).Scan(&project, &state); err != nil {
-		t.Fatalf("read the obligation table: %v", err)
+	var project, issue, state string
+	if err := f.h.store.Pool().QueryRow(t.Context(), `select project, issue, state::text from core_issue_tables
+		where jsonb_array_length(coalesce(nullif(state->'Entries', 'null'), '[]')) > 0 order by project, issue limit 1`).Scan(&project, &issue, &state); err != nil {
+		t.Fatalf("read an obligation table that holds an entry: %v", err)
 	}
-	var fields map[string]json.RawMessage
 	var table map[string]json.RawMessage
 	var entries []json.RawMessage
-	if err := json.Unmarshal([]byte(state), &fields); err != nil || json.Unmarshal(fields["Table"], &table) != nil ||
-		json.Unmarshal(table["Entries"], &entries) != nil || len(entries) == 0 {
-		t.Fatalf("the obligation table of %s holds no entry to change: %s", project, state)
+	if err := json.Unmarshal([]byte(state), &table); err != nil || json.Unmarshal(table["Entries"], &entries) != nil || len(entries) == 0 {
+		t.Fatalf("the obligation table of %s holds no entry to change: %s", issue, state)
 	}
 	var entry map[string]json.RawMessage
 	if err := json.Unmarshal(entries[0], &entry); err != nil {
-		t.Fatalf("read the first obligation of %s: %v", project, err)
+		t.Fatalf("read the first obligation of %s: %v", issue, err)
 	}
 	if _, held := entry["Deadline"]; !held {
-		t.Fatalf("the first obligation of %s holds no Deadline: %s", project, entries[0])
+		t.Fatalf("the first obligation of %s holds no Deadline: %s", issue, entries[0])
 	}
 	entry["Deadline"] = json.RawMessage("987654321")
 	changedEntry, err := json.Marshal(entry)
@@ -669,22 +683,19 @@ func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
 	if table["Entries"], err = json.Marshal(entries); err != nil {
 		t.Fatal(err)
 	}
-	if fields["Table"], err = json.Marshal(table); err != nil {
-		t.Fatal(err)
-	}
-	changed, err := json.Marshal(fields)
+	changed, err := json.Marshal(table)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.h.store.Pool().Exec(t.Context(),
-		`update core_obligation_tables set state = $2 where project = $1`, project, string(changed)); err != nil {
-		t.Fatalf("change the first obligation of %s: %v", project, err)
+		`update core_issue_tables set state = $3 where project = $1 and issue = $2`, project, issue, string(changed)); err != nil {
+		t.Fatalf("change the first obligation of %s: %v", issue, err)
 	}
 
 	after := f.obligations()
 	named := routeChanged(before, after)
 	if len(named) == 0 {
-		t.Fatalf("the comparison named no change of the first obligation of %s; it read %d fields", project, len(after))
+		t.Fatalf("the comparison named no change of the first obligation of %s; it read %d fields", issue, len(after))
 	}
 	t.Logf("the comparison named %d field(s): %s", len(named), routeDiff(before, after, named))
 }
