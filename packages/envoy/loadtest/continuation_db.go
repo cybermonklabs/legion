@@ -152,7 +152,6 @@ type costDatabase interface {
 	sizes(ctx context.Context, sent int) (continuationSizes, error)
 	largest(ctx context.Context) (continuationSize, error)
 	vacuum(ctx context.Context) error
-	tablesAutovacuum(ctx context.Context, enabled bool) error
 	boundary(ctx context.Context) (int64, error)
 	counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error)
 	issuesPages(ctx context.Context) (relationVisibility, error)
@@ -203,18 +202,6 @@ func (d continuationDB) vacuum(ctx context.Context) error {
 		return fmt.Errorf("vacuum (analyze) %s, %s: %w", headerTable, keysTable, err)
 	}
 	return nil
-}
-
-// tablesAutovacuum runs continuationTablesAutovacuumResetStatement where enabled, else
-// continuationTablesAutovacuumOffStatement, on the simple query protocol, which runs its two
-// statements in one implicit transaction.
-func (d continuationDB) tablesAutovacuum(ctx context.Context, enabled bool) error {
-	statement := continuationTablesAutovacuumOffStatement
-	if enabled {
-		statement = continuationTablesAutovacuumResetStatement
-	}
-	_, err := d.conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
-	return err
 }
 
 // issuesPages reads continuationIssuesPagesStatement: the pages of issues and those of them
@@ -274,9 +261,11 @@ func (d continuationDB) filterValues(ctx context.Context) (continuationFilterVal
 	return v, nil
 }
 
-// execIssues runs statement, one of the cost run's statements on issues (the constants above that
-// alter, update or analyze it), outside any transaction block on the simple query protocol, as
-// vacuum runs its statement, and answers the rows it affected.
+// execIssues runs statement, one of the cost run's statements that alter, update or analyze issues
+// or turn autovacuum off and on for the continuation tables (the constants above), outside any
+// transaction block on the simple query protocol, as vacuum runs its statement, and answers the
+// rows it affected. A statement of two commands, as each continuation-tables statement is, runs as
+// one implicit transaction.
 func (d continuationDB) execIssues(ctx context.Context, statement string) (int64, error) {
 	tag, err := d.conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
