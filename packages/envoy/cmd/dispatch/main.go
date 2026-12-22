@@ -45,6 +45,8 @@ func runDispatch(startup *startupState) {
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
+	closePrivateProjects := startup.startPrivateProjects()
+	defer closePrivateProjects()
 	startup.startGitHubLoops()
 	// Stop the rate publisher once serving has stopped, after the HTTP drain and the intakes' stop
 	// (deferred below, so run before this), and join it before closing its NATS connection. Its

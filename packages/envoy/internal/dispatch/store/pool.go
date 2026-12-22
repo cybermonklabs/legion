@@ -384,10 +384,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the two delivery intakes' and the Legion state intake's) and the keyword fill's hold
-// are taken on, and the keyword fill's batches run on. The requirement is one connection per
-// caller that can be using one at the same moment, and it is a caller and not a lease or a hold
-// that needs one.
+// (duty.Hold: the two delivery intakes', the Legion state intake's and the CI intake's) and the
+// keyword fill's hold are taken on, and the keyword fill's batches run on. The requirement is one
+// connection per caller that can be using one at the same moment, and it is a caller and not a
+// lease or a hold that needs one.
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
@@ -454,12 +454,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // of the process's hub that settles a mark whose notification no process received among them, so
 // one connection serves it.
 //
-// Each of the three intakes also holds its durable's hold, whose every statement is one statement
-// on a connection of this pool for that statement alone. Two can be in flight per intake at once:
-// the hold's renewal goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval),
-// and the intake's own goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time),
-// whose SetToken runs inside the take-over and so needs a connection beside the one its lease is
-// held on. That is six more callers.
+// Each of the three take-over intakes holds its durable's hold, every statement of which runs alone
+// on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
+// goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
+// goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
+// inside the take-over beside its lease's connection. That is six more callers, and the CI intake's
+// hold two more: its renewal and its goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -481,12 +481,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more and the HNSW freeze one more. The startup parent status repair uses issue owner locks
-// instead of a lease. HNSW freeze also opens one direct work connection (HNSWFreezeConnections),
-// so a serving process opens at most 127 connections (ConnectionsPerProcess). With three reserved
-// slots, a tier with max_connections=500 admits three processes, not four (508 of 497);
-// a tier with 800 admits six (762 of 797), not seven. Count serving, surge and terminating pods
-// and other clients together, and read SHOW max_connections before changing replica or roll limits.
+// one more, the HNSW freeze one more and the CI intake's hold two more. The startup parent status
+// repair uses issue owner locks instead of a lease. HNSW freeze also opens one direct work
+// connection (HNSWFreezeConnections), so a serving process opens at most 129 connections
+// (ConnectionsPerProcess). With three reserved slots, a tier with max_connections=500 admits three
+// processes, not four (516 of 497); a tier with 800 admits six (774 of 797), not seven. Count
+// serving, surge and terminating pods and other clients together, and read SHOW max_connections
+// before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -500,7 +501,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 35
+const LeasePoolSize = 37
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -757,7 +758,7 @@ var productionPoolSizes = PoolSizes{
 //     takes a second (LeasePoolSize), and the three intakes - the two delivery intakes and the
 //     Legion state intake, which runs with or without the GitHub App - take their durables over
 //     independently, so three connections can be held while all three take-overs wait for a
-//     fourth. Every other caller holds one at a time.
+//     fourth. Every other caller, the CI intake's hold among them, holds one at a time.
 //   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
@@ -1431,7 +1432,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if err != nil {
 		return nil, err
 	}
-	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	beforeCommit := beforeCommitOf(ctx)
 	if poolguard.Tracked(ctx) || beforeCommit != nil {
 		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
 	}
@@ -1441,24 +1442,65 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	return tx, nil
 }
 
-// BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
-// that transaction, so what it writes commits with the request's own write or not at all. An
-// error from it rolls the transaction back, and Commit returns that error.
+// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
+// An error rolls the transaction back, and Commit returns that error.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
+type beforeRequestWriteCommitKey struct{}
+
+// beforeCommitOf is the step begin installs on a transaction opened under ctx: its request-write
+// steps, in installation order, then its ordinary steps, in installation order.
+func beforeCommitOf(ctx context.Context) BeforeCommit {
+	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return chainBeforeCommit(requestWrite, ordinary)
+}
+
+func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
+	if first == nil {
+		return then
+	}
+	if then == nil {
+		return first
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := first(ctx, tx); err != nil {
+			return err
+		}
+		return then(ctx, tx)
+	}
+}
+
+// WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
+// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
+// independent side effect must use WithoutRequestWriteCommit to omit them without removing
+// ordinary steps.
+func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+}
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
 // or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
 // Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A transaction already failed when its caller commits it skips the step: pgx answers that commit
-// with its own rollback error, as it would without one.
+// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
+// a layer that installs its step inside another's keeps both. A transaction already failed when
+// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
+// it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	step = chainBeforeCommit(earlier, step)
 	return context.WithValue(ctx, beforeCommitKey{}, step)
 }
 
-// WithoutBeforeCommit returns ctx with the step taken off, for a transaction of a request's that
-// writes none of the request's own work: the document rooms' conditional-edit queue takes its
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
 // than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
@@ -1466,7 +1508,7 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's

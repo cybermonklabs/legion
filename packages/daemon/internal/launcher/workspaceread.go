@@ -251,17 +251,19 @@ type workspaceReadAnswer struct {
 // launcher's own Config.MicroVM, which decides the read's namespaces as it decides a role-init's.
 // allHeads is the scope the daemon asked for, which the read's own process is told on its command
 // line and affirms in its answer: an answer that does not affirm it is no read, so a binary that
-// makes the ordinary read in place of the all-head read of a disk a pause holds unused keeps the
-// pod rather than passing for that read (the daemon's unusedDiskRefusal). mergedHeads, the final
-// heads of the issue's merged pull requests that the read leaves out, cross on the same command
-// line (workspaceReadLaunch). The process is bounded by the budget and the setup's own margin
-// (workspaceReadSetup). In a gVisor pod its end ends every process of its PID namespace, so a jj or
-// a program jj started goes with it. A microVM pod's read has no PID namespace of its own, so the
-// launcher holds its user namespace from the start, as it holds a microVM role-init's, and once the
-// read has ended kills every process left in that namespace or one nested under it
-// (sweepUserNamespace) before it answers: a read whose namespace cannot be held is ended with what
-// it started and refused, and one whose processes cannot all be ended is refused, which keeps the
-// pod as any read that cannot be made does.
+// makes the ordinary read in place of the all-head read keeps the pod rather than passing for that
+// read. The daemon asks for the all-head read of a disk a pause holds unused, or of a pod in which
+// a project's pause stopped a role, and refuses to replace such a pod over anything but that read's
+// clean answer (the daemon's allHeadsRefusal). mergedHeads, the final heads of the issue's merged
+// pull requests that the read leaves out, cross on the same command line (workspaceReadLaunch).
+// The process is bounded by the budget and the setup's own margin (workspaceReadSetup). In a
+// gVisor pod its end ends every process of its PID namespace, so a jj or a program jj started goes
+// with it. A microVM pod's read has no PID namespace of its own, so the launcher holds its user
+// namespace from the start, as it holds a microVM role-init's, and once the read has ended kills
+// every process left in that namespace or one nested under it (sweepUserNamespace) before it
+// answers: a read whose namespace cannot be held is ended with what it started and refused, and
+// one whose processes cannot all be ended is refused, which keeps the pod as any read that cannot
+// be made does.
 func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {

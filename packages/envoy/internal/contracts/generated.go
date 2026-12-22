@@ -567,6 +567,13 @@ var DispatchSignInScopes = []string{
 	"issue-create",
 }
 
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
+	"issue-create",
+}
+
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
 // request to the secrets broker may carry. Generated from BROKER_REQUEST_REASON_MAX in
 // packages/contracts, so the broker's refusal (record.MaxReasonRunes) and each client's check
@@ -642,6 +649,14 @@ const (
 	StepInputCode      = "STEP_INPUT"
 	StepWriterCode     = "STEP_WRITER"
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
+)
+
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that

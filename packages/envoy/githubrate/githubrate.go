@@ -415,7 +415,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
 		if counted && !span.free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, nil, took, span, true, NoLimit, digestBearer(request.Header))
+			t.counter.count(request, nil, took, span, true, digestBearer(request.Header))
 		}
 		return response, err
 	}
@@ -436,13 +436,12 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		}
 		digest = span.quotaDigest
 	}
-	var kind LimitKind
 	if refusal && digest.present {
 		// The hold uses the registration before the body peek; count resolves it again.
-		kind = t.counter.noteSecondary(digest.sum, response, span.quota != nil)
+		t.counter.noteSecondary(digest.sum, response)
 	}
-	if counted && (!span.free || (span.quota != nil && kind != NoLimit)) {
-		t.counter.count(request, response, took, span, paid, kind, digest)
+	if counted && (!span.free || span.quota != nil && refusal) {
+		t.counter.count(request, response, took, span, paid, digest)
 	}
 	return response, nil
 }
@@ -507,23 +506,19 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 // read.
 const limitPeek = 64 << 10
 
-// noteSecondary records the latest secondary limit answered to a registered token, leaving
-// the body available for the caller, and answers GitHub's class of the refusal for quota
-// telemetry: with observe, it classifies a refusal to a token of no known installation too,
-// without creating a hold. Where the counter's accumulator takes holds, it reports a limit that
-// extends the installation's held end as a hold of cause secondary_limit.
-func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response, observe bool) LimitKind {
+// noteSecondary records the latest secondary limit answered to a registered installation token,
+// leaving the body available for the caller. Where the counter's accumulator takes holds, it
+// reports a limit that extends the installation's held end as a hold of cause secondary_limit.
+func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	live := registered && held.installationAt(at)
-	if !live && !observe {
-		return NoLimit
+	if !registered || !held.installationAt(at) {
+		return
 	}
-	kind, wait := classifyRefusal(response, at)
-	if live && kind == SecondaryLimit {
-		until := at.Add(wait)
+	if classifyRefusal(response) == SecondaryLimit {
+		until := at.Add(LimitWait(response.Header, at))
 		c.mu.Lock()
 		extends := until.After(c.secondary[held.installation])
 		if extends {
@@ -540,14 +535,14 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response,
 			})
 		}
 	}
-	return kind
 }
 
 // peekBody uses the answer already buffered by a transport when available. Otherwise it
 // reads the first limitPeek bytes and puts them and any read error back for the caller.
 func peekBody(response *http.Response) []byte {
-	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
-		return body.Bytes()
+	if body, ok := response.Body.(quotaBodySnapshotter); ok {
+		head, _ := body.QuotaBodySnapshot()
+		return head
 	}
 	if response.Body == nil {
 		return nil
@@ -559,15 +554,24 @@ func peekBody(response *http.Response) []byte {
 		// received and their price beside that same error.
 		rest = peekReadError{err}
 	}
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
+	response.Body = &peekedRefusalBody{
+		Reader: io.MultiReader(bytes.NewReader(head), rest), Closer: response.Body,
+		head: head, complete: err == nil && len(head) < limitPeek,
+	}
 	if err != nil {
 		return nil
 	}
 	return head
 }
+
+type peekedRefusalBody struct {
+	io.Reader
+	io.Closer
+	head     []byte
+	complete bool
+}
+
+func (b *peekedRefusalBody) QuotaBodySnapshot() ([]byte, bool) { return b.head, b.complete }
 
 type peekReadError struct{ err error }
 
@@ -595,9 +599,9 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 // no other call's count. An answer of 304 Not Modified, which GitHub charges nothing for, is not
 // paid: it moves no window, counts among no App's calls and is told to no recorder: only the
 // accumulator takes it (SetAccumulator). Where span carries a quota observer, a paid answer's
-// window and a refusal of class kind are observed; a refusal on a free path (GET /rate_limit) is
-// counted for that observer alone.
-func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind, digest bearerDigest) {
+// window and a refusal are observed; a refusal on a free path (GET /rate_limit) is counted for
+// that observer alone.
+func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, digest bearerDigest) {
 	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var headers http.Header
@@ -651,7 +655,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	if observe {
-		span.quota.observeCounterRefusal(request, response, source, kind, span.quotaAt)
+		span.quota.observeCounterRefusal(request, response, source, span.quotaAt)
 	}
 	// A refusal on a free path, counted for the quota observer alone, is no call the accumulator
 	// takes: GET /rate_limit is taken no more than it is counted.
@@ -851,11 +855,10 @@ func (c *Counter) established(installation, counter string) *counted {
 
 // OwnWithPoints is Own, the GraphQL points installation's own calls measured in its established
 // GraphQL window by caller kind, and the point bound of those it could not measure (Transport),
-// all four read under one lock, so the points are those of the calls the GraphQL counts hold. The
-// points and the bound are each empty, never nil, where none was counted, and where the window's
-// reset has passed with none counted since. Only a registered installation token's answers hold a
-// window, so the App's installation, app-<id>, and None always answer empty.
-func (c *Counter) OwnWithPoints(installation string) (core, graphql, points, bound map[string]int) {
+// all read under one lock, so the points are those of the calls the GraphQL counts hold.
+// If includeCore is false, core is nil because the reading refers to a different window.
+// The GraphQL maps are never nil. Only a registered installation token's answers hold a window.
+func (c *Counter) OwnWithPoints(installation string, includeCore bool) (core, graphql, points, bound map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	points, bound = map[string]int{}, map[string]int{}
@@ -863,7 +866,10 @@ func (c *Counter) OwnWithPoints(installation string) (core, graphql, points, bou
 		maps.Copy(points, counts.points)
 		maps.Copy(bound, counts.bound)
 	}
-	return c.own(installation, Core), c.own(installation, GraphQL), points, bound
+	if includeCore {
+		core = c.own(installation, Core)
+	}
+	return core, c.own(installation, GraphQL), points, bound
 }
 
 // AppJWT is the answered calls the App's JWT signed (WithApp) since the Counter was made, by
@@ -876,7 +882,7 @@ func (c *Counter) AppJWT() map[string]int {
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and
-// reset, and the program's own calls on it by caller kind (Counter.Own).
+// reset, and the program's own calls on it by caller kind (nil when unknown).
 type Bucket struct {
 	Used, Limit int
 	Reset       time.Time
@@ -1024,16 +1030,15 @@ func errorText(value string) string {
 }
 
 func bucketAttrs(counter string, b Bucket) []slog.Attr {
-	own := b.Own
-	if own == nil {
-		own = map[string]int{}
-	}
-	return []slog.Attr{
+	attrs := []slog.Attr{
 		slog.Int(counter+"_used", b.Used),
 		slog.Int(counter+"_limit", b.Limit),
 		slog.String(counter+"_reset", b.Reset.UTC().Format(time.RFC3339)),
-		slog.Any(counter+"_own", own),
 	}
+	if b.Own != nil {
+		attrs = append(attrs, slog.Any(counter+"_own", b.Own))
+	}
+	return attrs
 }
 
 // Next is NextWithin with the default BeforeReset lead.

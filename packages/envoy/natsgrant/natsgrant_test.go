@@ -158,7 +158,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withClickHouseDurableInfo(t, withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withClickHouseDurableInfo(t, withDispatchCIDurable(t, withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))))))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -169,6 +169,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, withGithubRateLane(base.Daemon), natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "dispatch-ci", "merge-bot-runner-events"), natsgrant.DispatchReservedDurables())
 }
 
 // Only a listener retires merge-state records, so only the listener sets hold the purge of that
@@ -238,6 +239,22 @@ func withClickHouseDurableInfo(t *testing.T, dispatch set) set {
 	require.GreaterOrEqual(t, before, 0, "the fixture's Dispatch set holds no agent stream control subject")
 	return set{
 		Publish:   slices.Insert(slices.Clone(dispatch.Publish), before, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withDispatchCIDurable adds the CI intake's four calls after the Legion state durable.
+func withDispatchCIDurable(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0, "the Dispatch set holds no legion-state-events acknowledgement")
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
+		),
 		Subscribe: dispatch.Subscribe,
 	}
 }
@@ -1561,7 +1578,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 var copiedBuckets = []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
 
 // operatorReleased is Operator(OperatorPhaseReleased)'s publish list: reads only, no snapshot and
-// no stream create, each of which writes a subject its requester chooses.
+// no stream create, each of which writes a subject its requester chooses, and no purge.
 func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
@@ -1590,7 +1607,8 @@ func operatorPrepare() []string {
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before.
+// snapshot and the create of ENVOY_MEASURE, which released held before, and the notification
+// stream's stored-message get and purge, which envoy-dispatch ci-purge sends under a writer hold.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1630,6 +1648,8 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS",
 	)
 	for _, s := range []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery"} {
 		publish = append(publish,

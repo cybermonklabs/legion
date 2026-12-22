@@ -128,19 +128,33 @@
 #               documents at the merge base of HEAD and WRITER_REFUSALS_MAIN_REF (default
 #               origin/main) lack it too; each difference is printed as a DIFF: line:
 #                 openapi-compare                       exactly R4's and R13's units lose their
-#                                                       scopes (R6's document delete may), none gains
-#                                                       one, and no operation main still has is gone
+#                                                       scopes (R6's document delete may), exactly
+#                                                       the settings writes of
+#                                                       openapi_settings_gains gain settings and
+#                                                       the units of openapi_settings_losses lose
+#                                                       person, no other unit gains or loses one,
+#                                                       and no operation main still has is gone
 #                 kept-openapi-more                     control: a head that also takes the scopes
 #                                                       off POST /api/v1/asks/{id}/answer fails it
 #                 kept-openapi-fewer                    control: a head that keeps the person scope
 #                                                       on PATCH /api/v1/artifacts/{id} fails it
+#                 kept-openapi-gain                     control: a head that also gives
+#                                                       POST /api/v1/asks/{id}/answer the settings
+#                                                       scope fails it
+#                 kept-openapi-no-gain                  control: a head that takes settings off
+#                                                       PUT /api/v1/settings/delivery fails it
+#                 kept-openapi-person-kept              control: a head that keeps the person scope
+#                                                       beside settings on
+#                                                       PUT /api/v1/projects/{key}/default-assignee
+#                                                       fails it
 #               then one row a pair: the refused request answers its code, and the same request
 #               from the writer the rule admits succeeds and reads back:
 #                 ask-answer                            POST /api/v1/asks/{id}/answer: the shared
 #                                                       bearer 403 OAUTH_SCOPE_REQUIRED (person);
 #                                                       alice's cookie
 #                 proven-sessions-off                   DELETE /api/v1/projects/{key}/proven-sessions:
-#                                                       the shared bearer 403 (person); alice's cookie
+#                                                       the shared bearer 403 OAUTH_SCOPE_REQUIRED
+#                                                       (settings); alice's cookie
 #                 p0-priority                           PATCH /api/v1/issues/{key} priority 0: the
 #                                                       shared bearer 403 OAUTH_SCOPE_REQUIRED (p0);
 #                                                       alice's cookie
@@ -268,7 +282,7 @@ sections:
   own-post      own edits and deletes of comments and issue messages under three credentials,
                 and NOT_AUTHOR naming both writers
   reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
-  kept          the OpenAPI scope comparison and its two controls, then each refusal that stays,
+  kept          the OpenAPI scope comparison and its five controls, then each refusal that stays,
                 refused and then admitted
   setting       the removed status-scope setting refuses the server's boot, and a daemon's
                 publication writes no role-holder mark
@@ -2452,6 +2466,40 @@ readonly -a openapi_optional_losers=(
   'DELETE /api/v2/artifacts/{id}'
 )
 
+# The settings writes, each "<scope>|<unit>": every write of a setting needs the settings scope at
+# the head, where it needed person or no scope at the base, so each listed unit must gain the
+# scope named, and no other unit of an operation at both the base and the head may gain one. An
+# operation only at the head is listed, not compared.
+readonly -a openapi_settings_gains=(
+  'settings|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|PUT /api/v1/projects/{key}/legion/daemon'
+  'settings|DELETE /api/v1/projects/{key}/legion/daemon'
+  'settings|PUT /api/v2/projects/{key}/legion/daemon'
+  'settings|DELETE /api/v2/projects/{key}/legion/daemon'
+  'settings|PUT /api/v1/projects/{key}/proven-sessions'
+  'settings|DELETE /api/v1/projects/{key}/proven-sessions'
+  'settings|PUT /api/v1/projects/{key}/default-assignee'
+  'settings|PUT /api/v1/projects/{key}/default-repository'
+  'settings|PUT /api/v1/settings/delivery'
+  'settings|PUT /api/v2/settings/delivery'
+  'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
+  'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
+  'settings|PATCH /api/v2/projects/{key} authority body:proven_sessions=null'
+)
+
+# The person scope the settings scope replaces, each "<scope>|<unit>": each listed unit must lose
+# the scope named. The v2 project PATCH's proven_sessions=false rule is gone at the head, where its
+# proven_sessions=null rule needs settings.
+readonly -a openapi_settings_losses=(
+  'person|DELETE /api/v1/projects/{key}/proven-sessions'
+  'person|PUT /api/v1/projects/{key}/default-assignee'
+  'person|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
+  'person|PATCH /api/v2/projects/{key} authority body:proven_sessions=false'
+)
+
 # openapi_units_filter: the scope units of one OpenAPI document, each {op, unit, scopes} with its
 # scopes sorted once each: one per operation, unit "<METHOD> <path>", with its x-oauth-scopes, and
 # one per rule of its x-authorities, unit "<METHOD> <path> authority <in>:<name>=<value>", with that
@@ -2468,27 +2516,47 @@ readonly openapi_units_filter='[.paths | to_entries[] | .key as $path | .value |
 # comparison refuses it and "ok<TAB>text" where it takes it: an operation only at the base (FAIL
 # where main's documents ($main, one array a document, at commit $main_at) still have it; ok, not
 # compared, where they lack it too), or only at the head (ok: listed, not compared); for each
-# operation of both, each unit's scopes lost (ok for one of $expected or $optional, FAIL for any
-# other) and gained (FAIL); and each unit of $expected that lost none (FAIL).
+# operation of both, each unit's scopes lost (ok for one of $expected or $optional, or a scope
+# $losses lists for that unit; FAIL for any other) and gained (ok for a scope $gains lists for that
+# unit; FAIL for any other); each unit of $expected that lost none (FAIL); and each scope $gains or
+# $losses lists that its unit did not gain or lose (FAIL).
 readonly openapi_compare_filter='
   def byunit: map({key: .unit, value: .scopes}) | from_entries;
   def ops: map({key: .op, value: true}) | from_entries;
   def set: map({key: ., value: true}) | from_entries;
+  def listed: map(index("|") as $i | {unit: .[$i + 1:], scope: .[:$i]})
+    | group_by(.unit) | map({key: .[0].unit, value: map(.scope)}) | from_entries;
   ($base | add) as $b | ($head | add) as $h | ($main | add | ops) as $mo
   | ($b | byunit) as $bu | ($h | byunit) as $hu | ($b | ops) as $bo | ($h | ops) as $ho
   | ($expected | set) as $want | ($optional | set) as $may
+  | ($gains | listed) as $mayGain | ($losses | listed) as $mayLose
   | [($bo | keys[] | select($ho[.] | not)
        | if $mo[.] then {fail: true, text: "only at the base: \(.)"}
          else {fail: false, text: "gone on main at \($main_at), not compared: \(.)"} end),
      ($ho | keys[] | select($bo[.] | not) | {fail: false, text: "only at the head, not compared: \(.)"}),
      ($b[] | select($ho[.op]) | . as $u | ($u.scopes - ($hu[$u.unit] // [])) as $lost | select($lost != [])
-       | {lost: $u.unit, fail: (($want[$u.unit] // $may[$u.unit] // false) | not),
+       | ($lost - ($mayLose[$u.unit] // [])) as $unlisted
+       | {lost: $u.unit, scopes: $lost,
+          fail: ((($want[$u.unit] // $may[$u.unit] // false) or ($unlisted == [])) | not),
           text: "lost \($lost | join(",")) at \($u.unit): \(if $want[$u.unit] then "an expected loser"
-            elif $may[$u.unit] then "it may lose it or keep it" else "not an expected loser" end)"}),
+            elif $may[$u.unit] then "it may lose it or keep it" elif $unlisted == [] then "a listed loss"
+            else "not an expected loser" end)"}),
      ($h[] | select($bo[.op]) | . as $u | ($u.scopes - ($bu[$u.unit] // [])) as $gained | select($gained != [])
-       | {fail: true, text: "gained \($gained | join(",")) at \($u.unit)"})] as $differences
+       | ($gained - ($mayGain[$u.unit] // [])) as $unlisted
+       | {gained: $u.unit, scopes: $gained, fail: ($unlisted != []),
+          text: "gained \($gained | join(",")) at \($u.unit)\(if $unlisted == [] then ": a listed gain" else "" end)"})]
+    as $differences
   | ($differences | map(.lost // empty) | set) as $lost
-  | $differences + [$expected[] | select($lost[.] | not) | {fail: true, text: "kept its scopes at \(.): an expected loser"}]
+  | ($differences | map(select(.lost) | {key: .lost, value: .scopes}) | from_entries) as $lostAt
+  | ($differences | map(select(.gained) | {key: .gained, value: .scopes}) | from_entries) as $gainedAt
+  | $differences
+    + [$expected[] | select($lost[.] | not) | {fail: true, text: "kept its scopes at \(.): an expected loser"}]
+    + [$mayGain | to_entries[] | .key as $unit | .value[] as $s
+       | select(($gainedAt[$unit] // []) | any(.[]; . == $s) | not)
+       | {fail: true, text: "did not gain \($s) at \($unit): a listed gain"}]
+    + [$mayLose | to_entries[] | .key as $unit | .value[] as $s
+       | select(($lostAt[$unit] // []) | any(.[]; . == $s) | not)
+       | {fail: true, text: "kept \($s) at \($unit): a listed loss"}]
   | .[] | "\(if .fail then "FAIL" else "ok" end)\t\(.text)"'
 
 # The merge base of HEAD and $main_ref in $head_tree, its first 8 hex digits, whose documents'
@@ -2516,6 +2584,8 @@ openapi_compare() {
     --slurpfile main "$work/openapi-main.units" --arg main_at "$openapi_main_commit" \
     --argjson expected "$(jq -cn '$ARGS.positional' --args "${openapi_expected_losers[@]}")" \
     --argjson optional "$(jq -cn '$ARGS.positional' --args "${openapi_optional_losers[@]}")" \
+    --argjson gains "$(jq -cn '$ARGS.positional' --args "${openapi_settings_gains[@]}")" \
+    --argjson losses "$(jq -cn '$ARGS.positional' --args "${openapi_settings_losses[@]}")" \
     "$openapi_compare_filter" >"$work/openapi-$1.diff" 2>"$work/jq" ||
     fixture_fail "compare the OpenAPI documents (${1})" "$(<"$work/jq")"
   ! grep -q '^FAIL' "$work/openapi-$1.diff"
@@ -2545,7 +2615,7 @@ openapi_control() {
 # kept_openapi: the row openapi-compare, the base's snapshots at 51af16d8 in $head_tree against
 # the snapshots committed in $head_tree, main's snapshots at the merge base of HEAD and $main_ref
 # naming the operations main still has. Each snapshot may use either layout. Each difference is
-# printed as a DIFF: line before the row's own; then its two controls change one head scope each.
+# printed as a DIFF: line before the row's own; then its five controls change one head scope each.
 kept_openapi() {
   local document verdict text main_commit
   local -a base_documents=() head_documents=() main_documents=()
@@ -2582,6 +2652,13 @@ kept_openapi() {
     'lost person at POST /api/v1/asks/{id}/answer: not an expected loser'
   openapi_control kept-openapi-fewer '.paths["/api/v1/artifacts/{id}"].patch["x-oauth-scopes"] = ["person"]' \
     'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
+  openapi_control kept-openapi-gain '.paths["/api/v1/asks/{id}/answer"].post["x-oauth-scopes"] += ["settings"]' \
+    'gained settings at POST /api/v1/asks/{id}/answer'
+  openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
+    'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
+  openapi_control kept-openapi-person-kept \
+    '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
+    'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
 }
 
 readonly live_session="ses-live"
@@ -2662,8 +2739,9 @@ kept_post() {
   kept_post_id="$(jq -er '.id' "$work/body")" || fixture_fail "read the $1's id" "$(body)"
 }
 
-# The person scope's pairs: the shared bearer naming ses-other is refused 403 OAUTH_SCOPE_REQUIRED
-# naming the person scope, and alice's cookie is admitted.
+# The scope pairs: the shared bearer naming ses-other is refused 403 OAUTH_SCOPE_REQUIRED naming
+# the scope the route needs (person; settings for proven-sessions-off), and alice's cookie, which
+# holds both, is admitted.
 
 kept_ask_answer() {
   local row="ask-answer" ask
@@ -2690,7 +2768,7 @@ kept_proven_sessions_off() {
   person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send DELETE "/api/v1/projects/${side_project}/proven-sessions"
-  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
   person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
   kept_admitted "$row" 200 || return 0

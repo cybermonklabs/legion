@@ -4,6 +4,145 @@ import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-cons
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
+type SettingBase = {
+  readonly scope: "project" | "deployment";
+  readonly read: string;
+  readonly projectField?: string;
+};
+type WritableSetting = SettingBase & {
+  readonly write: string;
+  readonly sessionQuery?: "always" | "delete";
+  readonly noContentOnDelete?: boolean;
+};
+export type DispatchSetting =
+  | (SettingBase & { readonly shape: "readonly"; readonly readOnlyReason: string })
+  | (WritableSetting & { readonly shape: "source"; readonly field: string })
+  | (WritableSetting & { readonly shape: "boolean"; readonly unset: "delete" })
+  | (WritableSetting & {
+      readonly shape: "string";
+      readonly field: string;
+      readonly unset: "delete" | "null" | "unsupported";
+    })
+  | (WritableSetting & {
+      readonly shape: "object";
+      readonly fields: readonly string[];
+      readonly readOnlyFields: readonly string[];
+      readonly requiredStringFields?: readonly string[];
+      readonly unset: "delete" | "unsupported";
+    });
+
+/** Methods a setting writes through. Read-only settings have none. */
+export function dispatchSettingWriteMethods(
+  setting: DispatchSetting
+): readonly ("PUT" | "DELETE")[] {
+  if (setting.shape === "readonly") return [];
+  if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
+  return ["PUT"];
+}
+
+/** Settings exposed by `dispatch config`; paths are relative to `/api/v1`. */
+export const DISPATCH_SETTINGS = {
+  "legion-daemon": {
+    scope: "project",
+    read: "/projects/{key}/legion/daemon",
+    write: "/projects/{key}/legion/daemon",
+    shape: "string",
+    field: "state_url",
+    unset: "delete",
+    noContentOnDelete: true,
+  },
+  "default-repository": {
+    scope: "project",
+    read: "/projects",
+    write: "/projects/{key}/default-repository",
+    shape: "string",
+    field: "repo",
+    projectField: "default_repo",
+    unset: "null",
+  },
+  "default-assignee": {
+    scope: "project",
+    read: "/settings/project-default-assignees",
+    write: "/projects/{key}/default-assignee",
+    shape: "string",
+    field: "assignee",
+    projectField: "assignee",
+    unset: "unsupported",
+    sessionQuery: "always",
+  },
+  "gated-steps": {
+    scope: "project",
+    read: "/projects",
+    shape: "readonly",
+    readOnlyReason:
+      "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
+    projectField: "gated_steps",
+  },
+  "proven-sessions": {
+    scope: "project",
+    read: "/projects",
+    write: "/projects/{key}/proven-sessions",
+    shape: "boolean",
+    projectField: "proven_sessions",
+    unset: "delete",
+    sessionQuery: "delete",
+  },
+  "architecture-sources": {
+    scope: "project",
+    read: "/projects/{key}/architecture-sources",
+    write: "/projects/{key}/architecture-sources/{owner}/{repo}",
+    shape: "source",
+    field: "branch",
+    noContentOnDelete: true,
+  },
+  "spec-sources": {
+    scope: "project",
+    read: "/projects/{key}/spec-sources",
+    write: "/projects/{key}/spec-sources/{owner}/{repo}",
+    shape: "source",
+    field: "branch",
+    sessionQuery: "delete",
+    noContentOnDelete: true,
+  },
+  "new-issue": {
+    scope: "deployment",
+    read: "/settings/new-issue",
+    write: "/settings/new-issue",
+    shape: "object",
+    fields: ["label", "session"],
+    readOnlyFields: [],
+    requiredStringFields: ["label", "session"],
+    unset: "delete",
+    noContentOnDelete: true,
+  },
+  delivery: {
+    scope: "deployment",
+    read: "/settings/delivery",
+    write: "/settings/delivery",
+    shape: "object",
+    fields: [
+      "deploy_repo",
+      "deploy_workflow_path",
+      "production_job_names",
+      "production_apply_step_name",
+      "pr_checks_workflow_path",
+      "population_authors",
+      "excluded_repos",
+      "staging_e2e_job_name",
+      "staging_apply_job_name",
+      "pr_checks_rollup_job_name",
+    ],
+    readOnlyFields: [
+      "last_event_at",
+      "last_reconcile_at",
+      "last_error",
+      "updated_by",
+      "updated_at",
+    ],
+    unset: "unsupported",
+  },
+} as const satisfies Readonly<Record<string, DispatchSetting>>;
+
 /**
  * Who writes, what a write points at, and the records a project is made of: the shapes every
  * other area of the Dispatch API is built from.
@@ -63,6 +202,11 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  session, its own broker token or the daemon the broker proved acted for it. It is absent
  *  when a person acted directly at a browser.
  *
+ *  `agent` and `run` name Dispatch's own agent when it made the act: `agent` is `"command-bar"`
+ *  (Go's `model.ActAgentCommandBar`) and `run` the command-bar run whose call it was, beside the
+ *  scopes of the credential the run acts with and, for a personal token, that token. The server
+ *  alone sets them; `actorActText` reads them as the person through the command bar.
+ *
  *  `scopes` is the set of `DISPATCH_SCOPES` that credential held at
  *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
  *  never read back from the token. A person who narrows a token afterwards narrows what it may do
@@ -78,6 +222,8 @@ export const ActorActSchema = z
     token_id: z.string().optional(),
     token_name: z.string().optional(),
     scopes: z.array(z.enum(DISPATCH_SCOPES)).optional(),
+    agent: z.string().optional(),
+    run: z.string().optional(),
   })
   .readonly();
 
