@@ -205,9 +205,9 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 // broker. The returned context keeps the broker token's action budget through the
 // outgoing call. This transaction must never mark the external decision committed.
 func (s *server) checkCredentialDecision(w http.ResponseWriter, r *http.Request, actor model.Actor) (personCredentialWrite, bool) {
-	write, err := s.beginPersonCredentialWrite(r, actor, model.ScopeApprove, nil, "", true)
+	write, err := s.beginPersonCredentialWrite(r, actor, nil, "", true)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return personCredentialWrite{}, false
 	}
 	if err := write.tx.Commit(write.ctx); err != nil {

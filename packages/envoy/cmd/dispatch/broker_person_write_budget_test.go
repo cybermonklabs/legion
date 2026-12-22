@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,11 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestBrokerAuthenticatedRelayTimesOutBeforeSending(t *testing.T) {
 	t.Parallel()
+	testBrokerAuthenticatedRelayDeadline(t, false)
+}
+
+func TestSlowBrokerLivenessReadSpendsTheRelayBudget(t *testing.T) {
+	t.Parallel()
+	testBrokerAuthenticatedRelayDeadline(t, true)
+}
+
+func testBrokerAuthenticatedRelayDeadline(t *testing.T, slow bool) {
+	t.Helper()
 	r := newApprovalCredentialsRig(t)
 	a := r.signIn(rigAda)
 	key := ciphertest.NewSigningKey(t)
@@ -61,18 +73,39 @@ func TestBrokerAuthenticatedRelayTimesOutBeforeSending(t *testing.T) {
 	if _, err := lock.Exec(ctx, `select 1 from people where email = $1 for update`, a.email); err != nil {
 		t.Fatal(err)
 	}
+	var calls atomic.Int32
+	recheckStarted := make(chan time.Time, 1)
+	if slow {
+		delayFinalIntrospection := func(req *http.Request) {
+			if req.URL.Path != ciphertoken.IntrospectPath || calls.Add(1) != 2 {
+				return
+			}
+			recheckStarted <- time.Now()
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-req.Context().Done():
+			}
+		}
+		r.brokerFront.lookupHook.Store(&delayFinalIntrospection)
+	}
 	result := make(chan credentialAnswer, 1)
 	go func() { result <- r.serve(req) }()
 	_, early, answered := earlierAccountLockWait(t, r.people.pool, lock.Conn().PgConn().PID(), "select %from people where email = $1 for share", result)
 	if answered {
 		t.Fatalf("the broker-authenticated relay did not wait on the people lock: %s", early)
 	}
+	expires := time.Now().Add(6 * time.Second)
+	if slow {
+		expires = testwait.Receive(t, "fresh liveness read to reach the broker", recheckStarted).Add(6 * time.Second)
+	}
 	select {
 	case got := <-result:
 		if got.status != http.StatusInternalServerError || got.code != "INTERNAL" {
 			t.Fatalf("broker-authenticated relay past the deadline: %s, want 500 INTERNAL", got)
 		}
-	case <-time.After(6 * time.Second):
+	case <-time.After(time.Until(expires)):
 		if err := lock.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}

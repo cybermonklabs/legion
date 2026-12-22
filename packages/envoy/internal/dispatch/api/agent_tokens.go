@@ -173,9 +173,9 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 
 	plaintext, hash := newAgentToken()
 	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
-	write, err := s.beginPersonCredentialWrite(r, actor, model.ScopePerson, scopes, "", false)
+	write, err := s.beginPersonCredentialWrite(r, actor, scopes, "", false)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return
 	}
 	defer write.close()
@@ -247,9 +247,9 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	write, err := s.beginPersonCredentialWrite(r, actor, model.ScopePerson, scopes, r.PathValue("id"), false)
+	write, err := s.beginPersonCredentialWrite(r, actor, scopes, r.PathValue("id"), false)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return
 	}
 	defer write.close()
