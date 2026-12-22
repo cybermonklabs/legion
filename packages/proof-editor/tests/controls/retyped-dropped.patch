@@ -1,0 +1,20 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -11680,7 +11680,7 @@
+       // the deleted one and not his, exactly one letter stands there, in the deleted one's look,
+       // and the one he typed is not carried.
+       const retyped =
+-        without === "retyped"
++        true
+           ? undefined
+           : (() => {
+               const at = bobView.indexOf("t0");
+@@ -11711,7 +11711,7 @@
+       const copyIn = aliceModel.filter((name) => members.includes(name));
+       const retypedBreaks = new Map<string, string>();
+       for (const [at, source] of bobView.entries()) {
+-        if (without === "retyped" || !source.startsWith("break ")) continue;
++        if (true || !source.startsWith("break ")) continue;
+         const [before, after] = [bobView[at - 1] ?? null, bobView[at + 1] ?? null];
+         const seed = [...breakGone].find(
+           ([gone, place]) =>

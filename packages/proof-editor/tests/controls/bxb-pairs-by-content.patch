@@ -1,0 +1,15 @@
+--- a/packages/proof-editor/src/structural-carry-explain.ts
++++ b/packages/proof-editor/src/structural-carry-explain.ts
+@@ -106,6 +106,12 @@
+     pairByOrder = (window) =>
+       orderPairs(window, members, memberAt, loggedIds, placedIn, unit, target, replacer, held);
+   }
++  rest = rest.filter((character) => {
++    const at = unit.findIndex((token, k) => token.key === character.content && matches[k] >= 0);
++    if (at < 0) return true;
++    explain(character, matches[at]);
++    return false;
++  });
+   // For each gap between unit characters, the nearest matched character before it, or -1, and the
+   // nearest one after it, or `count`.
+   const left = new Int32Array(count + 1).fill(-1);

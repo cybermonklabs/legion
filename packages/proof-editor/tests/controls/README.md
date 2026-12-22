@@ -1,6 +1,6 @@
 # Controls of the structural-carry rows
 
-Each patch takes one mechanism away from the judge in `../structural-carry-collab.test.ts`, or, for `control-carry-v0n` and the controls of the last two tables, from the package's `src` (`control-carry-v0n`: the plugin passes no `frameDeleted` to `planCarry`).
+Each patch takes one mechanism away from the judge in `../structural-carry-collab.test.ts`, or, for `control-carry-v0n`, `bxb-pairs-by-content` and the controls of the last two tables, from the package's `src` (`control-carry-v0n`: the plugin passes no `frameDeleted` to `planCarry`; `bxb-pairs-by-content`: `explainLogged` pairs a logged character with an equal letter of the element by content, not by its own item).
 A control holds where every row its pattern names fails with the patch applied.
 From the repository root:
 
@@ -117,6 +117,9 @@ git apply -R packages/proof-editor/tests/controls/<id>.patch
 | fix-carolsame | `a letter Carol typed vouches for no letter of the same edit\|seed 1023 reads` |
 | fix-pairs | `seed 235 reads Carol` |
 | control-carry-v0n | `seed 37, with a third writer, carries\|in dcc Alice types b.*gets Alice.s writes (on her reconnect\|in one merged frame, through the room relay)` |
+| bxb-pairs-by-content | `Bob deletes the first b, Carol deletes the break` |
+| rewritten-over-dropped | `seed 28 needs seventh\|seed 332 needs rewritten over` |
+| retyped-dropped | `seed 1088 needs retyped\|a drop through unlike of the letter Bob typed again` |
 
 ## Rows of `tests/no-carry-reports.test.ts`
 

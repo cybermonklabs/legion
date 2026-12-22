@@ -1,0 +1,10 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -11239,6 +11239,7 @@
+       const carolTookRoots = new Set([...carolGoneIds].map(rootOf));
+       const usedRoots = new Set<string>();
+       const rewrittenOver = (source: string): string | undefined => {
++        return undefined;
+         if (allGone(source)) return undefined;
+         const live = [...(itemsOf.get(source) ?? [])].filter((id) => !deletedIds.has(id));
+         if (live.length !== 1) return undefined;

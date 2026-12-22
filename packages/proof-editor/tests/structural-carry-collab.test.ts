@@ -9953,6 +9953,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly reports: readonly string[];
     /** The kind of each placement the relay-race guard withheld in the run, on every page. */
     readonly withheld: readonly string[];
+    /**
+     * In a printing sweep, the page of each transaction whose plan the relay-race guard withheld
+     * a placement in; none elsewhere.
+     */
+    readonly withheldPages: readonly string[];
     /** The name the checker gives the item of each hard break Bob put in, in his order. */
     readonly breakNames: readonly string[];
     readonly comebacks: readonly string[];
@@ -12826,6 +12831,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           spy.report.mock.calls.map(([kind]) => `${page} ${kind}`)
         ),
         withheld: (carryWork.withheld ?? []).map(({ kind }) => kind),
+        withheldPages: spies === undefined ? [] : withheldBy(spies),
         breakNames: [...bobs.inserted.values()].map((id) => itemName(id) ?? "?"),
         rewrites,
         size: length + steps.length,
@@ -16191,14 +16197,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         );
       }
       console.log(`REPORTS ${name}, ${delivery}: ${head.reports.join(", ") || "none"}`);
-      printWithheld(
-        `${name}, ${delivery}`,
-        head.reports.flatMap((each) => {
-          const [page, kind] = each.split(" ");
-          return kind === "relay-race-withheld" ? [page] : [];
-        }),
-        head.withheld
-      );
+      printWithheld(`${name}, ${delivery}`, head.withheldPages, head.withheld);
       const edits = [...head.edited].map(([item, kinds]) => `${item}:${kinds.join("+")}`);
       console.log(`EDITED ${name}, ${delivery}: ${edits.join(" ") || "none"}`);
       const bobs = [...head.deletedNames].filter((each) => head.typistDeleted.has(each));
