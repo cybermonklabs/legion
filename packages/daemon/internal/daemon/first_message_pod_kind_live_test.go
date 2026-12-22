@@ -87,7 +87,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testwait.Context(t)
+	// ctx serves the whole proof, which live_rig_proof runs under -test.timeout=90m.
+	ctx := testwait.Context(t, testwait.Span(90*time.Minute))
 	secret, err := liveProvidersSecret(r.cfg, quietLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -457,14 +458,14 @@ type firstMessagePodTokens struct {
 	*workflowTokenRecorder
 }
 
-func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner, repositories)
+func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }
 
-func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner, repositories)
+func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }

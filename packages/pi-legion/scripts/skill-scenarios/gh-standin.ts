@@ -33,6 +33,10 @@
 // score.ts counts such a run as a rig error, so a route the world lacks can never read as GitHub's
 // answer and pass or fail a run. A world answers each refusal GitHub gives (a 404, a 403) with a
 // route of its own, as GitHub words it.
+// One read needs no route: GitHub answers a GraphQL read of the token's own login and nothing else,
+// `{viewer{login}}`, for any token, which pi-legion's capability report makes at each session's
+// start. Where no route of the world matches it, the stand-in answers it with the world's `login`
+// (else the rig world's bot), as GitHub does; a world's own route for it is answered first.
 //
 // As gh does: `--json a,b` picks fields of an object or of each object of a list, `--jq`/`-q` runs
 // jq, `--slurp` wraps a `--paginate` answer in a list, and `-i`/`--include` prints the status line
@@ -61,7 +65,7 @@
 //     pull request's reviews or comments (`list` and `pull`) and to the `reviews` or `comments` of
 //     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
 //     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold.
-// A successful label addition logs `labelsAdded: {pull, names}` and changes later PR reads.
+// A successful label addition changes later PR reads.
 // A successful review logs `review: {pull, event, body, comments, head}`; each inline comment
 // carries its path and body.
 // A successful merge marks that pull request MERGED in later route answers and logs as
@@ -301,7 +305,6 @@ let route: (typeof routes)[number] | undefined;
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 let enqueue = false;
-let labelsAdded: { pull: number; names: string[] } | undefined;
 const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
 const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 let review:
@@ -459,7 +462,21 @@ const query = typeof request.query === "string" ? request.query : (fields.query 
 const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
-route = routes[routeIndex];
+/** The account the run's token is: the world's `login`, else the rig world's bot (rig-world.json). */
+const login = fixtures.login ?? RIG_WORLD.botLogin;
+/** What the call record names as the route of a read of the token's own login (`viewerLogin`). */
+const VIEWER_LOGIN = "(the token's own login, GraphQL viewer)";
+/** GitHub's answer to a GraphQL read of the token's own login and of nothing else, `{viewer{login}}`
+ * with no variable, which pi-legion's capability report makes at each session's start
+ * (capability-report.ts): the world's `login`. GitHub answers it for any token, so a world needs no
+ * route for it; one that names a route for it is answered by that route. */
+function viewerLogin(): (typeof routes)[number] | undefined {
+  if (!graphql || input !== undefined || Object.keys(fields).some((name) => name !== "query"))
+    return undefined;
+  if (!/^(?:query)?\{viewer\{login\}\}$/.test(query.replace(/\s+/g, ""))) return undefined;
+  return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
+}
+route = routes[routeIndex] ?? viewerLogin();
 enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
@@ -548,7 +565,6 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
     ...(reply === undefined ? {} : { reply }),
     ...(resolved === undefined ? {} : { resolved }),
     ...(enqueue ? { enqueue } : {}),
-    labelsAdded,
     review,
     ...(mergedHead === undefined ? {} : { mergedHead }),
     exit: status,
@@ -698,7 +714,6 @@ function sentField(key: string): string | undefined {
   return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
-const login = fixtures.login ?? RIG_WORLD.botLogin;
 /** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
   pullField(pull, "url") ??
@@ -804,7 +819,6 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     }
     if (typeof pull === "number" && names.length > 0) {
       const addedNames = [...new Set(names)];
-      labelsAdded = { pull, names: addedNames };
       function withLabels(value: unknown): unknown {
         if (Array.isArray(value)) return value.map(withLabels);
         const entry = recordOf(value);
@@ -909,8 +923,9 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     keepRoutes(withMerge);
   }
 }
-// Route mutations replace objects without changing their order.
-let output: unknown = routes[routeIndex]?.stdout ?? "";
+// Route mutations replace objects without changing their order. The token's own login read
+// (`viewerLogin`) is no route of the list.
+let output: unknown = (routeIndex < 0 ? route.stdout : routes[routeIndex]?.stdout) ?? "";
 if (route.keep === "review") {
   // GitHub's review: an event of APPROVE, REQUEST_CHANGES or COMMENT, or none (a pending review).
   const event =

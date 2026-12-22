@@ -6,14 +6,12 @@
 // CONNECT's token field and, in its signature field, a proof of the key the token is bound to over
 // the server's own per-connection nonce (ciphertoken.VerifyConnectionProof); it is answered with
 // its own delivery channel and nothing of another session's (natsgrant.Session), and refused while
-// Dispatch holds the person its token names (decideSession). A service sends user "service"
-// (natscred.ServiceUser), or user "stepdown" (natscred.StepDownUser) for its account's stepdown
-// entry, and its platform identity token as the password: a projected Kubernetes ServiceAccount
-// token or a VM's Google identity token, which the broker already verifies for its own callers;
-// it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
-// for the user it sent (config.ParseNATSServices, config.NATSService.User), so one account named
-// in a stepdown entry and in an entry of another kind holds one of the two grants on each
-// connection. ClickHouse's NATS reader, Redpanda Connect, sends user "clickhouse"
+// Dispatch holds the person its token names (decideSession). A service sends the CONNECT user
+// for its profile (config.NATSService.User) and its platform token as the password: a projected
+// Kubernetes ServiceAccount token or, where the profile allows, a VM's Google identity token.
+// The broker verifies that token and answers with the one grant whose entry in
+// BROKER_NATS_SERVICES matches the verified account and the requested user. ClickHouse's NATS
+// reader, Redpanda Connect, sends user "clickhouse"
 // (natscred.ClickHouseUser) and, as the password, a NATS user JWT that the issuer
 // BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as a service's platform token is; it is
 // answered with natsgrant.ClickHouse (decideClickHouse). Every other connection is refused.
@@ -48,7 +46,8 @@ import (
 // Deps is what the service asks of the broker it runs in.
 type Deps struct {
 	// Introspect is what the broker knows of one of its access tokens: the provider's own
-	// introspection, in the broker's process.
+	// introspection, in the broker's process, as the NATS auth service's reader
+	// (cmd/cipherd's natsIntrospect), so it holds a token to its entry's binding.
 	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	// ServiceToken verifies a service's platform identity token for the NATS audiences
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
@@ -108,9 +107,8 @@ type Request struct {
 	// Token and Sig are the CONNECT's token and signature fields: a session's access token
 	// and its proof, which nats.go sends base64url-encoded.
 	Token, Sig string
-	// User and Password are the CONNECT's user and password: a service's user,
-	// natscred.ServiceUser, or natscred.StepDownUser to ask for its account's stepdown entry,
-	// and its platform identity token; or natscred.ClickHouseUser and ClickHouse's user JWT.
+	// User and Password are the CONNECT's user and password: a service's profile user and
+	// platform identity token, or natscred.ClickHouseUser and ClickHouse's user JWT.
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
@@ -188,13 +186,12 @@ const (
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, ClickHouse's user,
-// natscred.ClickHouseUser, and password, or none of them.
+// a service's profile user and password, ClickHouse's user and password, or none of them.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
+	case req.Password != "" && (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser || req.User == string(config.NATSCaptureRead)):
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
@@ -224,10 +221,12 @@ func credentialKind(req Request) string {
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
 // consumer-age job's is natsgrant.ConsumerAge, which reads ClickHouse's durables' infos and the two
-// streams' stored messages, and is held to no project the same way. The
-// proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
-// proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
-// operator's grant is the hold row's phase's, which decideOperator reads.
+// streams' stored messages, and is held to no project the same way. The consumer-drill job's is
+// natsgrant.ConsumerDrill, which manages the drill durable and reads the notification stream,
+// also without project scope. The proof-frontier grant reaches only Dispatch consumers for the
+// entry's validated project list. A proof-frontier entry with any other scope returns zero
+// Permissions for the guard to refuse. The operator's grant is the hold row's phase's, which
+// decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -236,6 +235,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Listener(entry.MachineID)
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListener(entry.MachineID)
+	case config.NATSIntakeReceiver:
+		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -261,6 +262,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSConsumerDrill:
+		return natsgrant.ConsumerDrill()
+	case config.NATSCaptureRead:
+		return natsgrant.CaptureRead()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -487,17 +492,11 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 
 // decideService is the answer to a service's request: the grant of the entry of services whose
 // account the platform token names and whose CONNECT user (config.NATSService.User) is the one
-// req sent, natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for every other.
-// One account may be named in a stepdown entry and in an entry of another kind, and each
-// connection is answered one entry's grant, never both; a token whose account has no entry for
-// the user sent is refused service_not_listed, whatever other entry its account has. The entry is
-// picked by the account and the user before the token's issuer is judged, so the two entries of
-// one account may name different issuers: the entry picked takes a Kubernetes token only from an
-// issuer it names (oidc.NamesIssuer), an edge listener's and the operator's as every other's,
-// since the same account name in another cluster is another ServiceAccount, and a token of
-// another issuer is refused as one whose account has no entry for the user sent. A
-// proof-frontier entry admits only a verified Kubernetes ServiceAccount, an account of the pod
-// provider's kind (boot.IsPodKind).
+// req sent. A token whose account has no entry for the user sent is refused service_not_listed,
+// whatever other entry its account has. The entry is picked by account and user before the
+// token's issuer is judged: the same account name in another cluster is a different ServiceAccount,
+// and each entry can name its own issuers (oidc.NamesIssuer). A proof-frontier or capture-read
+// entry admits only a verified Kubernetes ServiceAccount (boot.IsPodKind).
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
@@ -522,7 +521,8 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) || (entry.Kind == config.NATSProofFrontier && !boot.IsPodKind(caller.Account.Kind)) {
+	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
+		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User

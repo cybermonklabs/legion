@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -187,8 +188,7 @@ func (w *Worker) Pass(ctx context.Context) {
 		if err != nil {
 			ordinary = false
 			outcome := "error"
-			var pgerr *pgconn.PgError
-			if errors.As(err, &pgerr) && pgerr.Code == "55P03" {
+			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				outcome = "lock_not_taken"
 			}
 			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", outcome, "error", err)...)

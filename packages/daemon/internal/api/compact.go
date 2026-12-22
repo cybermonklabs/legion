@@ -114,6 +114,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	answer, refusal := s.compactEffect(target.request.Context(), target.machine, target.token, target.by)
 	if refusal != nil {
 		s.writeRecoveryRefusal(w, target.request, refusal)
@@ -134,11 +135,11 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 // shaped to a contract this door never declared.
 func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	answer, refusal := s.compactEffect(r.Context(), m, token, supervise.SuspendedByOperator)
 	if refusal != nil {
 		s.writeRecoveryRefusal(w, r, refusal)

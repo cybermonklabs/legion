@@ -129,7 +129,7 @@ async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByTestId("inbox-pane")).toBeVisible();
   await expect(page.locator('[data-inbox-selected="true"]')).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^P1 \(1\)/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
 }
 
 /** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
