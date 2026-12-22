@@ -31,11 +31,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const composedSubsetRoles = `:::plan_role{#checker type="testing"}
+const composedSubsetRoles = `:::plan_role{#checker type="testing" model=""}
 Test the source's work at the supplied head.
 :::
 
-:::plan_role{#inspector type="testing"}
+:::plan_role{#inspector type="testing" model=""}
 Independently check the source's work at the supplied head.
 :::
 
@@ -415,9 +415,9 @@ func (r *composedSubsetRig) keepSourcePlan(source, destination, artifact string,
 		r.t.Fatalf("subset scope: the source manager or its other worker lost control: the contributor registered the source plan: %s", body)
 	}
 	var refusal api.Failure
-	if status != http.StatusConflict || json.Unmarshal(body, &refusal) != nil || refusal.Code != "PLAN_STALE_GENERATION" ||
+	if status != http.StatusForbidden || json.Unmarshal(body, &refusal) != nil || refusal.Code != "ISSUE_OUTSIDE_TREE" ||
 		r.count(`select count(*) from issue_plans where issue = $1 and generation = $2 and version = $3`, source, gen, version) != 0 {
-		r.t.Fatalf("the contributor's register_plan = %d %s, want no change and PLAN_STALE_GENERATION", status, body)
+		r.t.Fatalf("the contributor's register_plan = %d %s, want no change and 403 ISSUE_OUTSIDE_TREE", status, body)
 	}
 	r.selectSourceVersion(source, artifact, version)
 	return refusal.Code

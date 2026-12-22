@@ -75,9 +75,6 @@ func (s *server) gateIssueTakeIn(route apiRoute, handler http.HandlerFunc) http.
 			s.writeHandlerError(w, r, takeInDaemonRefusal(key))
 			return
 		}
-		if body.Kind == model.TakeInKindSubset && s.answerRecordedIssueSubset(w, r, body) {
-			return
-		}
 		handler(w, r)
 	}
 }

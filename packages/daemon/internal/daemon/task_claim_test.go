@@ -297,7 +297,7 @@ Test the source's change.
 	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant, Issue: source, ArtifactID: artifact, Version: 2,
 	}, false)
-	requireTakeoverRefusal(t, "claiming architect's register_plan on the source", status, body, http.StatusConflict, "PLAN_STALE_GENERATION")
+	requireTakeoverRefusal(t, "claiming architect's register_plan on the source", status, body, http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 	if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
 		t.Fatalf("source architect's register_plan of version 2 = %d %s", status, body)
 	}
