@@ -500,7 +500,7 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 				return err
 			}
 		}
-		opened, err := record.TakeTaskRefPullNotices(ctx, r.records, tx, issue.Key, issue.Generation, repo.String(), opened)
+		opened, err := record.TakeTaskRefPullNotices(ctx, r.records, tx, issue.Key, issue.Generation, repo.String(), record.TaskRefPullOpen, opened)
 		if err != nil {
 			return err
 		}
@@ -641,7 +641,7 @@ func (r *outbox) tellTaskRefKept(ctx context.Context, issue *record.Issue, alloc
 			if _, err := r.records.MarkProcessed(ctx, tx, taskRefKeptOpenPull, key); err != nil {
 				return err
 			}
-			kept.earlierPulls, err = record.TakeTaskRefPullNotices(ctx, r.records, tx, issue.Key, issue.Generation, kept.pullRepo, kept.earlierPulls)
+			kept.earlierPulls, err = record.TakeTaskRefPullNotices(ctx, r.records, tx, issue.Key, issue.Generation, kept.pullRepo, record.TaskRefPullOpen, kept.earlierPulls)
 			if err != nil || len(kept.earlierPulls) == 0 {
 				return err
 			}

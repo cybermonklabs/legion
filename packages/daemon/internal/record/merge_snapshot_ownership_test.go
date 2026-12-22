@@ -17,9 +17,10 @@ import (
 // Only the pull request of a task that merges by itself can supply a planned run's snapshot, even
 // when a needed sibling's externally merged row is the only one deleted, is on the issue's own
 // branch, or merged later. A missing merge-task row gives no fallback. Where no task has needs,
-// each task merges by itself, so a's merged row is a merge of the issue (its control: the release
-// before's one-sink reading, under which no task of such a plan merges and the snapshot stays
-// empty). Generation clears use the plan they leave, not a
+// each task merges by itself, so a's merged row on a's own ref (task branches by id, #11579:
+// AssignTaskBranch gives a legion/LEGION-208.a, and the issue's bare branch is no task's) is a
+// merge of the issue (its control: the release before's one-sink reading, under which no task of
+// such a plan merges and the snapshot stays empty). Generation clears use the plan they leave, not a
 // root's already-written next generation. With no plan tasks the old branch/time ordering still
 // applies, and deleting any row still keeps its clock. PutPullRequest of another pull request on
 // the target's branch deletes no row: every row stays beside it, the snapshot stays as it was, and
@@ -43,6 +44,8 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	unknownTime.MergedAt = time.Time{}
 	stacked := b
 	stacked.Base, stacked.MergedIntoIssueBase = "legion/LEGION-200", true
+	aOwn := a
+	aOwn.Branch, aOwn.HeadSHA = "legion/LEGION-208.a", "head-legion/LEGION-208.a"
 
 	for _, action := range []struct {
 		name    string
@@ -93,7 +96,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			{name: "a current merge with unknown time replaces a previous snapshot", rows: []PullRequest{unknownTime}, target: unknownTime,
 				before: previous, want: mergeOf(unknownTime)},
 			{name: "a merge into another issue branch stays excluded", rows: []PullRequest{stacked}, target: stacked, before: previous, want: previous},
-			{name: "plan tasks with no needs each merge by themselves", noNeeds: true, rows: []PullRequest{a}, target: a, want: mergeOf(a)},
+			{name: "plan tasks with no needs each merge by themselves", noNeeds: true, rows: []PullRequest{aOwn}, target: aOwn, want: mergeOf(aOwn)},
 			{name: "no plan keeps a sole row on another branch", noPlan: true, rows: []PullRequest{c}, target: c, want: mergeOf(c)},
 			{name: "no plan prefers the issue branch to newer rows", noPlan: true, rows: []PullRequest{c, b, a}, target: a, want: mergeOf(a)},
 		} {

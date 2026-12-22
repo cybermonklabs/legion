@@ -808,7 +808,7 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let place := if implements t then t.«at» else firstAttesting t
+  let place := firstAttesting t
   let (step, ok) := stepAt t place
   if !ok then
     return st
@@ -852,6 +852,9 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t && t.«at» != 0 then
+      st := rejoinAttester st ti
+      continue
+    if ready && t.state == TaskRunning && staleListedJoin settled t then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -1216,6 +1219,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let lateReview := current && lateReviewReport s t row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
+    if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") && staleListedJoin s t &&
+        (joinInputs s.tasks t).2 then
+      st := rejoinAttester st ti
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
   let mut word := word

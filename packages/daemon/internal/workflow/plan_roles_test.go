@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -124,7 +126,38 @@ func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 // the engine left it.
 func ownPullRequestAt(t *testing.T, pool *pgxpool.Pool, key, head string) {
 	t.Helper()
-	pr := recordedPR(t, pool, key)
+	records := record.NewStore()
+	var pr *record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		if pr, err = records.PullRequestOnBranch(t.Context(), tx, key, claim.IssueBranch(key)); err != nil || pr != nil {
+			return err
+		}
+		// Under task branches by id (#11579) the running task works its own ref, which stepRoot's #42
+		// on the issue's branch is no pull request of: the task's own is #42 on that ref.
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s for its running task's branch: %v", key, err)
+		}
+		stored, err := records.Plan(t.Context(), tx, key, issue.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		for _, task := range stored.Tasks {
+			if task.State == record.TaskRunning && task.Branch != "" {
+				if pr, err = records.PullRequestOnBranch(t.Context(), tx, key, task.Branch); err != nil || pr != nil {
+					return err
+				}
+				pr = &record.PullRequest{Issue: key, Repo: issue.Repo, Number: 42, Branch: task.Branch, Base: "main",
+					State: record.PullRequestOpen, Failing: []string{}}
+				return nil
+			}
+		}
+		return nil
+	})
+	if pr == nil {
+		t.Fatalf("%s has no pull request of its running task recorded", key)
+	}
 	pr.HeadSHA = head
-	seedPR(t, pool, pr)
+	seedPR(t, pool, *pr)
 }

@@ -830,8 +830,9 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     accepting starts the step of the issue's walk right after the last step of the type
 //     implementation at or before the held start's place (Walk.returnPlace): testing on today's
 //     line, and reviewing on a walk of an implementer, a reviewer and the owner's acceptance, since
-//     no round after that step ran on a base that carries the children's merges. A held custom
-//     implementation or a held start before any implementation starts itself. The returning
+//     no round after that step ran on a base that carries the children's merges. The return
+//     instead resumes the held start if it is a custom implementation, no implementation
+//     precedes it or its pull request merged during the wait. For a rebuilt start, the returning
 //     step's worker (Walk.endingRole) gets a task carrying the implementation handoff and naming
 //     the held start and its reason (returnTask).
 //   - A return onto a step whose role's model the engine's deployment no longer lists (Walk.lostAt)

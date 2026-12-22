@@ -92,7 +92,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
   The first implementation step of a task opens its pull request, whichever role runs it.
-  All testing and review steps follow the last implementation step.
+  All testing and review steps except the owner's acceptance follow the last implementation step.
   The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once.
   If a task has more than one acceptance, the sign-off must name the place of the acceptance the task stands at.
   A task with no implementation step must need other tasks. Legion opens its pull request from the joined work.
@@ -113,7 +113,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
-  When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits and names each earlier pull request only once per issue generation. An agent can archive a cancellation or record a transfer to another task.
+  When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits. Per issue generation, it names a pull request as earlier work at most once and confirms that it is still open at most once. A notice about earlier work does not suppress a later open notice. An agent can archive a cancellation or record a transfer to another task.
   If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
   Once a re-added task has its branch, `register_plan` only lists its join ref as unverified if preparing the branch still needs that ref.
   Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.

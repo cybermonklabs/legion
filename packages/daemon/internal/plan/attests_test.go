@@ -56,3 +56,24 @@ func TestFromBlocksReadsAttestsAsNeedsAndValidateRefusesWhatItCannotRun(t *testi
 		}
 	}
 }
+
+// An attests word that names no task is a kind of its own, apart from such needs words: a plan
+// with more unresolved needs than a refusal names still names its unresolved attests word, rather
+// than counting it among the needs.
+func TestAnUnresolvedAttestsWordIsNamedApartFromUnresolvedNeeds(t *testing.T) {
+	needs := make([]string, MostReasons+1)
+	for i := range needs {
+		needs[i] = "gone" + strings.Repeat("x", i)
+	}
+	p := planOf(t, 1,
+		Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer"}, Text: "Do a."},
+		Block{ID: "c", Type: TaskBlockType, Attributes: map[string]string{"steps": "tester", "needs": "a " + strings.Join(needs, " "),
+			"attests": "lost"}, Text: "Do c."})
+	named := false
+	for _, refusal := range Validate(p, Deployment{}) {
+		named = named || refusal.Reason == "task c attests lost, which names no task of this plan."
+	}
+	if !named {
+		t.Errorf("Validate did not name c's unresolved attests word apart from its %d unresolved needs: %+v", len(needs), Validate(p, Deployment{}))
+	}
+}

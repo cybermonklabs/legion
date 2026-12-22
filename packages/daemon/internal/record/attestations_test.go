@@ -95,6 +95,32 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	})
 }
 
+func TestCarryingPlanKeepsBackfilledAttests(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := t.Context(), NewStore()
+	v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a"}, State: TaskWaiting})
+	steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: "testing"})
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, steps)
+		_, err := tx.Exec(ctx, `update plan_tasks set attests = array['a'], attests_from_needs = true
+			where issue = $1 and generation = 1 and task = 'c'`, planIssue)
+		must(t, err)
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, false))
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 3, true))
+		for _, generation := range []int64{2, 3} {
+			var attests []string
+			var fromNeeds bool
+			must(t, tx.QueryRow(ctx, `select attests, attests_from_needs from plan_tasks
+				where issue = $1 and generation = $2 and task = 'c'`, planIssue, generation).Scan(&attests, &fromNeeds))
+			if !fromNeeds || !slices.Equal(attests, []string{"a"}) {
+				t.Errorf("c in generation %d has attests %v, from needs %t; want [a] from needs", generation, attests, fromNeeds)
+			}
+		}
+	})
+}
+
 // The boot queues the write onto Dispatch of each attestation an open issue of the project holds at
 // its current generation that no queued row already writes: an attestation an earlier release
 // wrote, which queued no row, reaches Dispatch without its step running again. An attestation of an
@@ -283,15 +309,16 @@ func TestAStepBeforeTheLastImplementationStepAttestsOnlyListedWork(t *testing.T)
 	}
 }
 
-// The ancestry fence of a task that needs another holds the heads at which an attester beside or
-// above it passed that input, and never the head of an attester that reads the task itself: in the
-// plan c(a, b) tester, d(a) implementer reviewer, e(c, d) tester, d holds c's pass of a, neither c
-// nor d can hold e's head, which is their own join, and e holds c's passes and d's own review.
+// C attests A and B, and D's reviewer attests D. E attests A, B, and D, but E also reads C and D,
+// so neither can wait for E's evidence. E's own fence includes C's passes and D's review, not
+// E's own passes.
 func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}},
+		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"},
+		{Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}},
+		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"},
+		{Task: "e", Needs: []string{"c", "d", "a", "b"}, Attests: []string{"a", "b", "d"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
