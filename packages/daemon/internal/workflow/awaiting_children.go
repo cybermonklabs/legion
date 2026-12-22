@@ -1202,8 +1202,8 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // waitingRefusal refuses act — stop_task (actStopTask) — of requester on issue, which stands in
-// awaiting_children (the sign-off's and the move back's are the workflow core's) (WAITING_ON_CHILDREN,
-// dispatch://INFRA-3320 R11): it acts on a phase or on the task standing in one, and the parent
+// awaiting_children (the sign-off's and the move back's are the workflow core's)
+// (WAITING_ON_CHILDREN): it acts on a phase or on the task standing in one, and the parent
 // stands in none, so it writes nothing. The reason names the open children as the daemon reads them
 // now, the start the parent holds and where the return takes it on w, the walk of its run, which
 // the caller has read (goesBack). To the architect, whose stop this is, it ends with the

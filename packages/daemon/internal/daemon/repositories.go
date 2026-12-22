@@ -2169,7 +2169,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // record (workflow.Config.HearRepository), and the consumer's filters change once that
 // transaction has committed and never before (pg.OnCommit), so an admission rolled back
 // subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
-// project barrier as well (INFRA-3169): a commit hook runs after the commit returned the
+// project barrier as well: a commit hook runs after the commit returned the
 // connection to the pool and released the project barrier the transaction held for its life
 // (intake.ApplyFact, store.TransactScoped), so the call waits on JetStream
 // holding neither. A write outside any commit scope — a test applying a record of its own —

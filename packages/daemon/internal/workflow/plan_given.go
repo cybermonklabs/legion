@@ -1053,7 +1053,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // SentTask). Each other running task the version leaves as it was goes on as it stood too. Then,
 // once the work started, each refused start whose role has a listed model in the new version
 // can start on its original obligation (CoreEvents.HandBack). Last, the workflow core rechecks the
-// issue's merges on the plan the version left (recheckMerges, S5 INFRA-3570): a version that
+// issue's merges on the plan the version left (recheckMerges): a version that
 // cancels the last unfinished task, every other selected task done with its merge taken, leaves no
 // task to take the issue's last merge, so the core's issue-final decision enters the issue into
 // verifying there, or holds it where a link or the boot holds the close, and the engine judges

@@ -260,7 +260,7 @@ func (e *Engine) movedNews(ctx context.Context, tx pgx.Tx, issue record.Issue, n
 
 // handMergeEntry hands the workflow core the engine's own entry of s's task into its merge, where pr,
 // the pull request the move selected, or for a task with no own pull request the linked pull request
-// whose merge it waits on (linkedMergeOfTask), already merged to main (S5, INFRA-3570: the
+// whose merge it waits on (linkedMergeOfTask), already merged to main (the
 // merge_entry cause, Events.Merge), and answers whether the core took that merge. The core decides on
 // pr as the entry's selection; a take it makes is carried before this answer (Engine.TakeMerge), with
 // the whole merge step and the retro beside it (recordHandedEntry), and the move starts nothing more.

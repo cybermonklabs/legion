@@ -641,7 +641,7 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 		Phase: workflow.Phase(leancodec.MarkString(at+3, string(o.Phase)))}
 }
 
-// PutTask writes t as the copy reads it. S5's task inputs (INFRA-3570) follow EndedUnmerged, which
+// PutTask writes t as the copy reads it. Its merge fields follow EndedUnmerged, which
 // MarkTask marks at at+29: DepartingPull (at+30), TakenMerge (at+31) and MergeNoticePhase (at+32);
 // WasOnMain (at+33) comes last.
 func PutTask(w *leancodec.Writer, t workflow.Task) {
@@ -993,8 +993,8 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
-// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells and Cause (S5,
-// INFRA-3570: "" for the implementing gate's own event, else a cause of a merge). Whether the pull
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells and Cause
+// ("" for the implementing gate's own event, else a cause of a merge). Whether the pull
 // request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)

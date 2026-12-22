@@ -217,7 +217,7 @@ func (e *Engine) RefusedForSinks(ctx context.Context, issue record.Issue, versio
 // does, so the workflow core reads it as a take at its merge place (Task.TakenMerge) once the hold
 // ends, the issue-final decision among them. The issue is written where its rows then put it
 // (writeIssue), held still where no one task merges, its held notice standing, until the version
-// its architect registers (LEGION's ruling of 2026-12-20). The issue's merge, its snapshot and its
+// its architect registers. The issue's merge, its snapshot and its
 // close are no part of it: no one task's merge is the issue's while the plan holds no one task that
 // merges.
 func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) error {

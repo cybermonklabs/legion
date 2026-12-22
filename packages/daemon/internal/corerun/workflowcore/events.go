@@ -68,8 +68,8 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
 }
 
-// Merge applies the core's pull_request event of a merge under key to issue, for task (S5,
-// INFRA-3570): cause is workflow.CauseMerge or CauseMergeBatch, the engine's observation of the
+// Merge applies the core's pull_request event of a merge under key to issue, for task: cause is
+// workflow.CauseMerge or CauseMergeBatch, the engine's observation of the
 // merge outside or inside a batch; CauseMergeBatchRound, that batch's flush; CauseMergeRecheck, the
 // recheck of task at its merge place, task "" of a run with no plan rows among them;
 // CauseMergeEntry, the engine's own entry of task into its merge; CauseMergeFinal, the issue-final

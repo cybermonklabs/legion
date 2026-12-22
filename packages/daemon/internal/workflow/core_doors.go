@@ -272,8 +272,8 @@ func (e *Engine) enterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
-// TakeMerge writes the workflow core's take of a merge GitHub already made (its take_merge, S5
-// INFRA-3570), as take names it, on the row the record holds of the pull request the take names
+// TakeMerge writes the workflow core's take of a merge GitHub already made (its take_merge), as
+// take names it, on the row the record holds of the pull request the take names
 // (take.Merge, merged to main; a row merged nowhere, or into another issue's branch, fails the
 // fact): a take at the move into the merge place enters it with the whole merge step written and no
 // merger (enterStep, startMove); a take at the release of a task held before its retro is that
@@ -330,7 +330,7 @@ func (e *Engine) mergeRow(ctx context.Context, tx pgx.Tx, merge record.RunPullRe
 }
 
 // EnterVerifyingAtNoTake writes the workflow core's issue-final move with no take (its
-// enter_verifying, S5 INFRA-3570): no task of issue stands at its merge, every task of its plan is
+// enter_verifying): no task of issue stands at its merge, every task of its plan is
 // finished, a task took its merge on its generation, and no link or boot holds its close, so the
 // issue enters verifying over task, the task the core named, done with its merge taken, as the
 // entry of the issue-final take does but taking nothing: no merge step, no merger entry or

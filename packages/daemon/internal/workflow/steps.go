@@ -734,7 +734,7 @@ func (e *Engine) recordMergeMade(ctx context.Context, tx pgx.Tx, s TaskScope, st
 }
 
 // recordTakenStep writes the merge step of s's task, which the workflow core's take of a merge
-// GitHub already made enters (S5, INFRA-3570), whole and with no merger (recordMergeMade), on pull,
+// GitHub already made enters, whole and with no merger (recordMergeMade), on pull,
 // the pull request the take names: the core chose the take, so no agent of the step is asked for
 // (startAgent). A task whose step waits, or that its plan holds, stands at no step to record.
 func (e *Engine) recordTakenStep(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) error {

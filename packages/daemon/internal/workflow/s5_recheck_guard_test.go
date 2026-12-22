@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// S5 (INFRA-3570): an issue a person moved out of the workflow short of its close (backlog, icebox
+// An issue a person moved out of the workflow short of its close (backlog, icebox
 // or triage) takes no merge at a link or at the boot (recheckMerges): no task's take and no
 // issue-final decision enters it into verifying, so no testing status is written over the person's
 // move. Each case stands the issue at its last take's moment while a link or this process's boot
@@ -173,7 +173,7 @@ func rechecksOf(keys []string, issue string) []string {
 	return rechecks
 }
 
-// S5 (INFRA-3570): a change of the links of an issue at work, no task of which stands at its merge
+// A change of the links of an issue at work, no task of which stands at its merge
 // and whose tasks have not all finished their steps, asks the workflow core nothing (recheckMerges):
 // no task's merge is to recheck, and the core's issue-final decision decides nothing while a task is
 // unfinished, so the engine loads no core for it. a and b both work at their first steps; the link of

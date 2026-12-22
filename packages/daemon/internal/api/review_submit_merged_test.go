@@ -99,12 +99,8 @@ func mergerStarts(t *testing.T, h *harness) int {
 	return starts
 }
 
-// The stall INFRA-3570's S5 run found, decided: the task's own pull request #42 merges to main at
-// headSHA while the task's review round is open, and the reviewer's approval at headSHA, the
-// merged head, decides the round. The daemon posts it as the review App at that head, the approval
-// moves the task to its merge step, and there the workflow core takes the person's merge as the
-// task's own: the task stands done at its merge with #42 kept as its taken merge, the issue enters
-// verifying, and no merger is started.
+// A task's pull request can merge while its review is open. Approval at that merged head must
+// still decide the round and finish the task at its merge, without starting a merger.
 //
 // The fault it catches is the stall at main: submit_review refuses the approval 409
 // REVIEW_NO_PULL_REQUEST ("only an open pull request at a full head takes a review"), nothing

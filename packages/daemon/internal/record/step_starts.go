@@ -144,8 +144,8 @@ type RunPullRequest struct {
 	Number int
 }
 
-// MergeTakeMode is how the carrier of the workflow core's take_merge reaches the merge it takes
-// (S5, INFRA-3570): MergeTakeEntry, the move of the task into its merge place that the step wrote;
+// MergeTakeMode is how the carrier of the workflow core's take_merge reaches the merge it takes:
+// MergeTakeEntry, the move of the task into its merge place that the step wrote;
 // MergeTakeRelease, the rest of the release of a task held before its retro, into its merge; and
 // MergeTakeStanding, a task that already stands at its merge place, its merge run open or not.
 type MergeTakeMode string

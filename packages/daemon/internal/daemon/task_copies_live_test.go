@@ -134,7 +134,8 @@ func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 	if control == "working-copy-drops-branch" {
 		boot = (*tasksRig).bootDroppingBranch
 	}
-	run := newLiveTasksRun(t, proof, startHandoffDispatch(t, root).scratchDispatch, 2, boot)
+	dispatch := startHandoffDispatch(t, root, createsStagedAttests...).scratchDispatch
+	run := newLiveTasksRun(t, proof, dispatch, 2, boot)
 	run.variable, run.controls, run.control = taskCopiesControlEnv, taskCopiesControls, control
 	return &taskCopiesLive{liveTasksRun: run}
 }

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// S5 (INFRA-3570): the workflow core alone chooses a take's outcome, and the engine writes it by
+// The workflow core alone chooses a take's outcome, and the engine writes it by
 // that choice (takeCarried). An early take ends its task; the issue goes on where its other tasks
 // put it and its close is not read. The issue-final take stands the issue in verifying, and only
 // then is its close read: the judge (judgeClose) is the one exit from verifying, and it closes the

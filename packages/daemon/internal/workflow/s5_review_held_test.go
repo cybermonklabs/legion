@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// S5 (INFRA-3570) under the hold of a plan's unrecorded needs (record.SinksHold): the workflow core
-// steps nothing of such an issue (its load refuses it, corerun.ErrSubjectHeld), so a merge event of
+// The workflow core steps nothing of an issue under the hold of a plan's unrecorded needs
+// (record.SinksHold; its load refuses it, corerun.ErrSubjectHeld), so a merge event of
 // a task's own pull request decides nothing there, and the merge handler answers the merge itself.
 
 // s5HeldMerges seeds issue's plan as s5Merges does, a and b, each with its own pull request (#44 for

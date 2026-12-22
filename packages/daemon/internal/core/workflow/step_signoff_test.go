@@ -256,8 +256,8 @@ func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
 	}
 }
 
-// The route to a sign-off that leaves a join no longer current (CHECK's S4OnMain, 2026-12-20 07:20Z;
-// Main's ruling): t implements nothing (a review, then the owner's acceptance), needs u, and joined u
+// The route to a sign-off that leaves a join no longer current: t implements nothing (a review,
+// then the owner's acceptance), needs u, and joined u
 // at h0, its join's head j0 and its joined inputs {u: h0}, as the engine's taskJoined writes them. u
 // was returned and runs its implementation again. Event by event: u's implementer reports at j0, so
 // u passes at j0 (passAttested), and t's join stays current through its joined head (j0 is u's
@@ -319,15 +319,15 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 	}
 }
 
-// A task that needs the task the sign-off pass moved is joined again in the same settle (CHECK's
-// S4OnMain witness of 2026-12-20 11:55Z, Witnesses/SignOffSettleUnfixed; Main's ruling: the settle
-// runs the attestation settle and the sign-off pass until the pass moves nothing). On a plan that
+// A task that needs the task the sign-off pass moved is joined again in the same settle: the settle
+// runs the attestation settle and the sign-off pass until the pass moves nothing (the copy's
+// Witnesses/SignOffSettleUnfixed). On a plan that
 // attests, a implements nothing and needs nothing, its line a review then the owner's acceptance; it
 // runs at its acceptance, its review approved at h2, and the owner signed it off. b implements
 // nothing, needs a, its line one review; it passed, its join holding a at h1. The settle's first
 // attestation pass leaves b, since a still runs; the sign-off pass then passes a at h2, the accepted
 // review's head, so b's join no longer holds a's head, and b is joined again in the same settle. The
-// targeted re-settle of the moved tasks alone left b passed with a stale join until the next settle.
+// targeted re-settle of the moved tasks alone would leave b passed with a stale join until the next settle.
 // Its control: b's join already holds a at h2, so b stays passed, its join current.
 func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 	t.Parallel()
@@ -370,11 +370,11 @@ func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 	}
 }
 
-// The rest of the fact settles b no more (CHECK's question (1) of 2026-12-20 11:55Z). The engine's
+// The rest of the fact settles b no more. The engine's
 // SettleFact settles each issue once per fact (run_end.go: the key goes into settled before its
 // Settle and is never handed to Settle again in that fact) and then hands on the freed agents
 // (CoreEvents.AgentAvailable). The core's agent_available event runs the agent's held starts only,
-// not the attestation settle. So a b left passed with a stale join, as the targeted re-settle left
+// not the attestation settle. So a b left passed with a stale join, as a targeted re-settle would leave
 // it, stays so through the rest of the fact and waits for the next event that writes the issue.
 // This is why the settle itself must run until nothing moves.
 func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {

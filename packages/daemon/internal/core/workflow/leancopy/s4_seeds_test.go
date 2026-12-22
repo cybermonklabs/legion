@@ -10,14 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// s4Seeds are seeds the time-seeded comparison found on the TREE lane's stack (RunningParentLander), each INFRA-3570 S4
-// parity: 1797853764, where the settle's round runs the owner's sign-off pass first, so s's retro is owed and d waits
-// for its agent; and 1797854307, where the entry into an acceptance clears the completion of an earlier visit (enter's
-// visit guard). That lane's generator is not this tree's, so each seed is held as its recorded step,
-// testdata/s4_seed_<seed>.json: the state before it and its event as that lane recorded them, and Go's answer to them on
-// this tree, the state after and the effects, each as encoding/json wrote it. Go must still give that answer
-// (recordedS4Seed, in every build), and the copy must agree with Go on the step (TestS4SeedsAgreeWithLean, with the tag
-// leancopy).
+// Keep the recorded state and event for each seed rather than regenerating them from a seed
+// number. The fixtures cover sign-off before a waiting start (1797853764) and clearing a
+// completion from a previous visit to acceptance (1797854307).
 var s4Seeds = []uint64{1797853764, 1797854307}
 
 // s4SeedStep is a recorded step of s4Seeds, its answer kept as the encoding the record holds.
@@ -28,9 +23,7 @@ type s4SeedStep struct {
 	Effects json.RawMessage
 }
 
-// readS4Seed reads seed's recorded step: the state before the event and the event as the TREE lane recorded them, and
-// Go's answer to them as this tree's fixture holds it. A record that holds no task or no event proves nothing, and
-// fails here rather than compare an empty step.
+// Refuse an empty state or event so a fixture cannot pass by comparing an empty step.
 func readS4Seed(t *testing.T, seed uint64) s4SeedStep {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("testdata/s4_seed_%d.json", seed))

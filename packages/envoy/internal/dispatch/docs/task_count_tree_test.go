@@ -95,8 +95,6 @@ func taskCountDocument(t *testing.T, database *store.Store, key string, number i
 // The text both writes store holds an ask block whose server-owned attributes the write takes
 // off, so the ledger holds no read-back of the stored markdown (WrittenText.ReadBack is nil): a
 // count of that markdown has to parse it, and the second read is the larger.
-//
-// The test is adapted from cybermonklabs/legion#6887 (INFRA-7366).
 func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) {
 	// Not parallel: pmdoc.ScanWork counts the whole process.
 	database := storetest.Open(t)

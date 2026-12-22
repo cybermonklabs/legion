@@ -123,7 +123,7 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 }
 
 // TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest holds the gate to what an
-// unread claim does under the one applicability rule (INFRA-4843): #70, open on p1's branch, stays
+// unread claim does under the one applicability rule: #70, open on p1's branch, stays
 // a pull request of the issue while its link read is owed, its head is not stamped or its body is
 // not read, so its own gate reads its stored head, fails p1 there and fails it at a commit that is
 // not that head; and no state of #70's claim changes #71's checks, since w1 applies to #71, not to
@@ -169,7 +169,7 @@ func TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest(t *testing
 // broader attribution names OTHER, and an update since leaves the claim unread. #70 stays a pull
 // request of the issue through both, so its own gate reads its stored head and fails p1 there,
 // until a read of #70 finds a claim of OTHER: then the issue holds no head of #70, and its gate
-// answers the error that leaves #70 out. Under the one applicability rule (INFRA-4843) no state of
+// answers the error that leaves #70 out. Under the one applicability rule no state of
 // #70's claim changes #71's checks: w1, which applies to #71 and passed at its head, stands through
 // each of them.
 func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.T) {
@@ -215,7 +215,7 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 // for it: open on p1's branch, titled after the issue, its claim never read. The gate places
 // checks from the stored heads with no read of GitHub, so #71's gate leaves #73 unstored; the
 // issue's results read learns #73 for the issue, and #73's own gate then reads its stored head: p1
-// applies there and passed at its head. Under the one applicability rule (INFRA-4843) #73 holds no
+// applies there and passed at its head. Under the one applicability rule #73 holds no
 // check of #71, before Dispatch learns it or after: w1 stands there throughout.
 func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 	t.Parallel()
@@ -264,7 +264,7 @@ func gateHeadIssue(t *testing.T, r gateRig, number int) string {
 // branch p1. From a branch of acme/widgets, #70 is on p1's branch, so its own gate requires p1; from
 // a fork, linked or not, its branch is not acme/widgets' branch, so its own gate requires w1, the
 // check of the branches no check names, and the fork's own gate takes its claim: a pass of the
-// check it requires at its head lets it in. Under the one applicability rule (INFRA-4843) #70 holds
+// check it requires at its head lets it in. Under the one applicability rule #70 holds
 // no check of #71 from any of them: w1 stands at #71, and an unlinked fork's claim going unread
 // changes nothing there.
 func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {

@@ -456,7 +456,7 @@ func seedRuns(seed uint64) []seedRun {
 	return runs
 }
 
-// generateMergeTake draws, on a stream of its own, S5's take of a merge GitHub already made (INFRA-3570): task a at its
+// generateMergeTake draws, on a stream of its own, the take of a merge GitHub already made: task a at its
 // implementation, where its own pull request can merge early, at its retro, whose completion moves it into its merge,
 // or standing at its merge (running, or held there) with its merge run open and perhaps still owed; and by chance a
 // sibling b still running, so a take is early rather than issue-final. Its branch ranks o/r#7 or o/r#8 (open, closed,

@@ -505,8 +505,8 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 }
 
 // The durable's one filter is the deployment's run subject: it overlaps no GitHub subject, CI's
-// included, and lies under the keeper's Legion subjects. The control, the runner-results.yaml
-// workflow filter that INFRA-6469 root plan v301 cut, overlaps GitHub's subjects.
+// included, and lies under the keeper's Legion subjects. The control, a runner-results.yaml
+// workflow filter, overlaps GitHub's subjects.
 func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
@@ -533,7 +533,7 @@ func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	}
 }
 
-// The durable reads the runner's run events alone (INFRA-6469 root plan v301: test output reaches
+// The durable reads the runner's run events alone (test output reaches
 // its readers through Bazel's Build Event Protocol upload). The consumer refuses a handler for a
 // runner-results.yaml workflow envelope or a published event; such an envelope on the stream never
 // reaches the durable, and a published event on the run subject is refused as an unknown kind and

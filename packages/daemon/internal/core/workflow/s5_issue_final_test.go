@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// S5 (INFRA-3570, s5-plan.md:74,103): merge_final, which names no task, is the issue-final decision
+// merge_final, which names no task, is the issue-final decision
 // the engine asks where no task stands at its merge. Task a took its merge early (done, with its
 // taken merge o/r#7) and no other selected task is left: the issue enters verifying over a, with no
 // take, and nothing else. Where the close is held, the decision says so (merge_waiting) and tells
@@ -66,7 +66,7 @@ func TestAMergeFinalDecidesTheIssueFinalMove(t *testing.T) {
 	}
 }
 
-// S5 (INFRA-3570, s5-plan.md:74,103): the issue-final decision stands the verifying over a task that
+// The issue-final decision stands the verifying over a task that
 // took its merge at its merge place, never over a task that holds only its witness that its work is
 // on main. TakenMerge is that witness, not a record that the task's merge step ran (Task.TakenMerge):
 // a hold ended on main (applyOnMain) and an early own merge (earlyOwnMerge) keep it wherever the

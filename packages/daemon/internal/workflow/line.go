@@ -563,7 +563,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 
 // moveTaskKeeping is moveTask, where keepOwn says the move keeps the issue's own state as the issue
 // holds it, reads no plan for it and names no task a verifying stands over: the move of a task whose
-// merge the workflow core took (writeTake; S5, INFRA-3570). The core alone decides whether a take is
+// merge the workflow core took (writeTake). The core alone decides whether a take is
 // the issue's last: a take before the last ends its task alone, done at its merge, whatever the plan
 // would derive, and the final take writes the issue's own state verifying itself before the move
 // (standVerifyingOver).

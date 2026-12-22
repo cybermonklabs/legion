@@ -931,7 +931,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // whichever row of the table the merge then takes. Every handler of a fact of a pull request reads
 // the task whose branch it is on (pullRequestScope). An own merge to main reaches the workflow core
 // as its merge event (raiseMerge: the merge cause, or merge_batch inside a batch of observations),
-// which alone decides it (S5, INFRA-3570): where the task stands at its merge (in merging, where the
+// which alone decides it: where the task stands at its merge (in merging, where the
 // merger merges and the merge is what ends that phase, or held from merging, by a failed merger's
 // claim, an escalation, its owner's stop of its task at its merge or the upgrade's data move, since
 // the merge is the one fact GitHub never sends again) it takes the merge of the pull request the
@@ -953,7 +953,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // its own, since its change reaches the default branch only through the merge of that branch. Any
 // other merge there takes no merge, here or at a later move into merging,
 // moves no phase and settles no review round. A task's own pull request that the issue also links
-// is the task's own (D2), so its merge is read as the task's merge with no link: merged there, it
+// is the task's own, so its merge is read as the task's merge with no link: merged there, it
 // is a stacked merge, and the architect is told how the issue leaves the workflow, as for the same
 // merge with no link. A merge of another pull request of the issue's set is mergedNotOwn's. In
 // each case, a merge advances production checks waiting for its branch: they open when a later
@@ -961,14 +961,13 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // task's own merge opens the production check of that merge, an early take's while the issue's
 // other tasks still run among them, where the project checks production and no issue beneath the
 // issue is open (takeCarried, openTakenMergeCheck). No other merge opens a production check while
-// its issue runs (dispatch://INFRA-5910 D6): the move into verifying writes the newest merge of the
+// its issue runs: the move into verifying writes the newest merge of the
 // set as the snapshot, at which the close reads the checks (takeCarried, keepMergeOfRun), and each
 // other merge of the run opens its own check in verifying or at the leave. A
 // merge that GitHub made before the issue's run began, of a pull request the
 // record holds open (a row a clear kept, whose merge event GitHub delivers late) or closed (one
 // whose reopen has not reached the daemon), records nothing of the pull request and is asked before
-// anything is written (earlierRunChange, decision
-// dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e): the pull request is no part
+// anything is written (earlierRunChange): the pull request is no part
 // of that run, so its row goes as a clear takes a row, and the merge itself moves nothing, opens
 // no check and tells nobody. The merge of the own pull request of a task standing at its merge is a
 // merge whatever its date (earlierRunChange never clears that row): it is recorded and the task's
@@ -1210,7 +1209,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 }
 
 // raiseMerge applies the workflow core's merge event of pr, the own pull request of s's task merged
-// to main, observed at at (S5, INFRA-3570: Events.Merge), with pr as the merge applied
+// to main, observed at at (Events.Merge), with pr as the merge applied
 // (appliedMergeOf). Outside a batch of observations its cause is merge, which decides it whole:
 // at the task's merge place the take of the merge the task's run selected, or the hold of the
 // issue's last take; outside it the implementing gate, then one pr-merged notice. Inside a batch
@@ -2018,8 +2017,8 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
-// takeCarried writes the take of the merge of s's task that the workflow core chose (S5,
-// INFRA-3570: its take_merge, carried by Engine.TakeMerge, or the architect's explicit take,
+// takeCarried writes the take of the merge of s's task that the workflow core chose (its
+// take_merge, carried by Engine.TakeMerge, or the architect's explicit take,
 // takeMerge), on pr, the merged pull request the task's run selected, its merge to main: final says
 // the core's take is the issue's last (every other task of its plan done) and so enters the issue
 // into verifying; otherwise the take ends its task alone and the issue goes on with its other tasks.

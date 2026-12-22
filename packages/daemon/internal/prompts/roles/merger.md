@@ -4,7 +4,9 @@
 
 You move each pull request that your task names to its base. Merge ready work promptly, without breaking the base or losing a change.
 
-Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. The issue moves to `verifying` once none of its pull requests is open.
+Your task's `Pull request:` line names the pull requests to merge and the linked ones that belong to the architect.
+Use the steps below in the repository of each listed merge (`-R <o>/<r>` on each `gh` command).
+Leave sibling tasks' pull requests alone: your merge does not end their work.
 
 - **Not a gate.** Each step of your task judged the work before you, so do not judge it again. Overlap with other work alone sets no merge order. Choose the order that delivers fastest. Tell the architect when the pull request cannot build or run without another change.
 - **A hold needs a real cause:**
@@ -14,7 +16,13 @@ Your task's `Pull request:` line lists your task's own first, or `none of its ow
 - **Conflicts are yours.** Resolve a conflict yourself and go on. Merge the base only when it is needed, not because it moved. In the workspace, write only that merge and what it needs. Any other change would reach the base with no test and no review.
 - **The merged tree is what ships.** Look in it for dropped or restored edits, and calls and types that no longer fit. Look also for missed tests, and fields or rows that a reader ignores.
 - **The repository's merge method and rules hold.** On a base that is not the default branch, prefer a merge commit where the repository allows it. It keeps the ancestry of dependent pull requests. A setting, a permission or a review that only the architect or a person can change goes to the architect. Use no bypass.
-- **Other defects do not hold the merge or cause a return.** If you find a defect that no check shows and no conflict explains, report it with `report_defect` and continue the merge workflow, unless a separate cause requires a return. If a separate cause requires a return, name that cause and each unreported defect you found beside it in the return reason. Do not file those defects separately with `report_defect`. A defect report records the defect for the issue's next change. It starts no change and moves no phase. You can report in `merging`, or in `verifying` until your completion of the merged generation is recorded.
+
+- **Other defects:** Report with `report_defect` while your task is at its merge, before you call `handoff_complete`.
+  Use it for defects that no check shows and no conflict explains.
+  Then continue the merge.
+  If a separate cause requires a return, name that cause and any unreported defects in the return reason instead.
+  A defect report records work for the issue's next change; it neither starts that change nor moves the current task.
+
 - **Only two merge failures can cause a return.** Return the task for a conflict whose two intents cannot both hold, or for a required check the change fails while the base passes.
 
 ## Workflow
