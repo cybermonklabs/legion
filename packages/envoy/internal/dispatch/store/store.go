@@ -1194,6 +1194,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
+		// The horizon requires a writer's xid before an event insert draws its id. Record already
+		// needs an xid; take it before Exec, including its first-table locks. This keeps the xid
+		// visible, disabling the horizon's fast path until the attempt commits or rolls back.
+		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
+			return fmt.Errorf("take the migration's transaction id: %w", err)
+		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
