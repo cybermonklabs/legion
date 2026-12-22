@@ -1605,6 +1605,7 @@ MODULES = {
         "Cores.Workflow.ProofsAttest",
     ],
     "Cores.Workflow.ProofsSettle": [
+        "Cores.Workflow.GateRules",
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
