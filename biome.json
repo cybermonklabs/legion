@@ -57,7 +57,6 @@
       "!!packages/envoy/internal/storesites/sites.json",
       "!!packages/envoy/internal/storesites/release-r.json",
       "!!packages/envoy/internal/cipher/api/testdata",
-      "!!bazel/testdata/coverage-list",
       "!!tools/bazelci/testdata/.gitignore",
       "!!tools/bazelci/testdata/README.md",
       "!!tools/bazelci/testdata/artifacts",
