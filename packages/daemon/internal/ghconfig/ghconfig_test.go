@@ -335,7 +335,8 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	// TempDir's cleanup removes the directory, which it cannot do while it is read-only; cleanups
 	// run last-registered first, so this one runs before TempDir's.
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
-	files := map[string]string{HostsFile: Hosts(token), ConfigFile: Config}
+	rendered := RenderInstallation(token, "implement", time.Now().Add(time.Hour), "101")
+	files := map[string]string{HostsFile: rendered.Hosts, ConfigFile: rendered.Config}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o440); err != nil {
 			t.Fatal(err)
