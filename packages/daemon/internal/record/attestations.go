@@ -81,9 +81,11 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 		_, known := p.TaskOf(id)
 		return known && p.Implements(id)
 	})
+	// As in the workflow core's attestationTargets, the skip of a task carried unmerged applies to
+	// the listed targets, never to the task's own work.
 	unmerged := func(id string) bool {
 		input, _ := p.TaskOf(id)
-		return input.EndedUnmerged
+		return id != task.Task && input.EndedUnmerged
 	}
 	if slices.ContainsFunc(targets, unmerged) {
 		targets = slices.DeleteFunc(slices.Clone(targets), unmerged)

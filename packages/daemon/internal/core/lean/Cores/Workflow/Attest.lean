@@ -148,8 +148,8 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     let own := if last != 0 && place > last then [t.id] else []
     let others := (t.attestationTargets.getD []).eraseDups.filter fun id =>
       let (input, found) := taskOf s.tasks id
-      id != t.id && found && implements input
-    (own ++ others).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
+      id != t.id && found && implements input && !input.endedUnmerged
+    own ++ others
 
 def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
   (List.range t.line.length).any fun i => (attestedInputs s t (Int64.ofNat (i + 1))).contains id

@@ -276,7 +276,7 @@ Its steps attest only the tasks it lists in `attests`, in the same form as `need
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
 Legion ignores a reference that names no task in the plan or a task with no implementation step, since a failure returns work to an implementation step.
-A testing or review step of a task with an implementation step attests its own task once the task's last implementation step is behind it, and then each task its `attests` lists; a step before that implementation step attests only the listed tasks.
+A testing or review step of a task with an implementation step attests its own task once the task's last implementation step is behind it, and then each other task its `attests` lists; a step before that implementation step attests only the other listed tasks.
 The owner's acceptance attests no task.
 A run that started before task attestations keeps its original completion rules and does not use `attests`.
 

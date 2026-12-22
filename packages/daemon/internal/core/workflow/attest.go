@@ -390,9 +390,11 @@ func attestationTargets(tasks []Task, t Task, implementing bool) []string {
 		u, ok := taskOf(tasks, id)
 		return ok && implements(u)
 	})
+	// The skip of a task carried unmerged applies to the listed targets, as before the shared rule:
+	// a step that attests its own task's work attests it whatever an ended change left of it.
 	unmerged := func(id string) bool {
 		input, _ := taskOf(tasks, id)
-		return input.EndedUnmerged
+		return id != t.ID && input.EndedUnmerged
 	}
 	if slices.ContainsFunc(targets, unmerged) {
 		targets = slices.DeleteFunc(slices.Clone(targets), unmerged)
