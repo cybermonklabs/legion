@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -520,11 +521,30 @@ type Current struct {
 // rows under AdmissionKey belong to no issue — the admission block and the daemon's settings —
 // so they report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
-	rows, err := db.Query(ctx, `
+	return readCurrent(ctx, db, project, `
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
 		from legion_current
 		where project = $1 and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase)
+}
+
+// ReadCurrentOf is ReadCurrent of the named issues of project alone, with the project's own rows
+// under AdmissionKey: the same rule over the same rows of each issue it names, read through the
+// primary key one issue at a time, so a reader that needs a few trees of a large project reads
+// their rows and none of the rest (the Legion facts' narrow read, metrics.ReadIssues). Reported
+// holds no issue it was not given, whatever the daemon reports of the rest.
+func ReadCurrentOf(ctx context.Context, db Queryer, project string, keys []string) (Current, error) {
+	return readCurrent(ctx, db, project, `
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+		from legion_current
+		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)
+	`, project, FieldPhase, append(slices.Clip(keys), AdmissionKey))
+}
+
+// readCurrent runs one of the two reads of legion_current, statement with args, each row an
+// issue's field as ReadCurrent states it, and answers what those rows report.
+func readCurrent(ctx context.Context, db Queryer, project, statement string, args ...any) (Current, error) {
+	rows, err := db.Query(ctx, statement, args...)
 	if err != nil {
 		return Current{}, fmt.Errorf("read the current Legion state of %s: %w", project, err)
 	}
