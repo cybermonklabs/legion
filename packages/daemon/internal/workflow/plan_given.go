@@ -421,6 +421,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refused := plan.SelectedWaitRefusals(fact.Plan.Tasks, func(task plan.Task) []plan.WaitStep { return waitSteps[task.ID] }); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
+	if refusal, err := e.qualifiedNeeds(ctx, tx, fact, &given, waitSteps); refusal != nil || err != nil {
+		return givenVersion{}, refusal, err
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
