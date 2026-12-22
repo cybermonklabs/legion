@@ -65,7 +65,7 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			token := readyImplementer(t, h)
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-				http.StatusOK, AgentActionResponse{State: "retired"})
+				http.StatusOK, AgentActionResponse{State: "retired", Claim: string(token)})
 			m, found := h.supervisor.Machine(token)
 			if !found {
 				t.Fatal("the retry fixture has no retired worker")
@@ -245,7 +245,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 			h.ready(tester, "ses_tester", 1)
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleTester),
-				http.StatusOK, AgentActionResponse{State: "retired"})
+				http.StatusOK, AgentActionResponse{State: "retired", Claim: string(tester)})
 			reviewer, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleReviewer)
 			h.ready(reviewer, "ses_reviewer", 1)
 			planner, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RolePlanner)
@@ -276,7 +276,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleReviewer),
 				http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),
-				http.StatusOK, AgentActionResponse{State: "retired"})
+				http.StatusOK, AgentActionResponse{State: "retired", Claim: string(planner)})
 
 			released.Store(false)
 			resumes := len(h.runtime.CallsOf("Resume"))
