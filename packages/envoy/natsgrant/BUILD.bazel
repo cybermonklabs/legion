@@ -106,8 +106,9 @@ go_test(
 go_tagged_test(
     name = "natsgrant_natslive_test",
     size = "medium",
+    timeout = "moderate",
     of = "natsgrant_test",
-    deadline = 600,
+    deadline = 300,
     tag = "natslive",
     tools = ["nats_servers"],
 )

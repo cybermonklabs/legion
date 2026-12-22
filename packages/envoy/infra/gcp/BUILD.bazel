@@ -247,6 +247,7 @@ go_module_proxy(
 go_tagged_test(
     name = "gcp_natslive_test",
     size = "large",
+    timeout = "long",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
         ":nats_reloader_go_proxy",
@@ -255,7 +256,7 @@ go_tagged_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//tools:pinned_nats_server_config_reloader",
     ],
-    deadline = 1500,
+    deadline = 900,
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "binaries": [{

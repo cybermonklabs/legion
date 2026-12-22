@@ -89,8 +89,9 @@ go_test(
 go_tagged_test(
     name = "seed_natslive_test",
     size = "medium",
+    timeout = "moderate",
     of = "seed_test",
-    deadline = 1500,
+    deadline = 300,
     tag = "natslive",
     tools = ["nats_servers"],
 )
