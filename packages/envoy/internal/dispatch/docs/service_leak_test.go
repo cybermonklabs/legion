@@ -41,11 +41,6 @@ const leakCheckMargin = 30 * time.Second
 // binaryStarted is when this test binary began, from which its -test.timeout counts.
 var binaryStarted = time.Now()
 
-// leakCheckStarted is closed when the end-of-run check begins (reportLeakedServices), so a test
-// of the check can time what it holds from the check's start rather than from its own end: the
-// database drops storetest.Run waits for come between the two.
-var leakCheckStarted = make(chan struct{})
-
 // builtService is one service New built, named by the test that built it.
 type builtService struct {
 	service weak.Pointer[Service]
@@ -147,7 +142,6 @@ func leakCheckDeadline(start time.Time) (time.Time, bool) {
 // shutdown. Each shut-down service still reachable at leakWaitBudget is named once then, with how
 // long the wait may go on, so a long wait says what it waits for.
 func reportLeakedServices() bool {
-	close(leakCheckStarted)
 	start := time.Now()
 	deadline, bounded := leakCheckDeadline(start)
 	var built int
