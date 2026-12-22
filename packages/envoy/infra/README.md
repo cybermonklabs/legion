@@ -3539,7 +3539,7 @@ but for its StorageClass, which is the cluster's:
 
 | Resource | Purpose |
 | --- | --- |
-| Kubernetes provider `<n>-kubernetes` | The store's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps, so a changed ConfigMap is updated in place under the running pods. Every Kubernetes resource below runs on it. |
+| Kubernetes provider `<n>-kubernetes` | The store's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps and Secrets, so a changed ConfigMap or Secret is updated in place under the running pods rather than deleted and made again. Every Kubernetes resource below runs on it. |
 | RandomPassword `<n>-schema-password`, `<n>-connect-password`, `<n>-read-password`, `<n>-dispatch-password` | The passwords of `legion_schema`, `legion_connect`, `legion_read` and `legion_dispatch`, 32 letters and digits each, on the `random` provider the consumer passes the component. |
 | StorageClass `<namespace>-<n>` (only without `storageClassName`) | `pd.csi.storage.gke.io` with `type: pd-balanced`, `reclaimPolicy: Retain`, so the disk outlives its claim, `volumeBindingMode: WaitForFirstConsumer`, so the disk is made in the pod's zone, and `allowVolumeExpansion: true`. |
 | ConfigMap `<n>-config` | `legion.xml`, the server's `config.d` (see [The server](#the-server)). |

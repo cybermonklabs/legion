@@ -115,13 +115,16 @@ func newEventStorePasswords(ctx *pulumi.Context, comp *EventStore, s eventStoreS
 // on the Kubernetes provider it builds from kubeconfig: the server (newEventStoreServer) and the
 // reader (newEventStoreReader).
 func newEventStoreKubernetes(ctx *pulumi.Context, comp *EventStore, name string, args *EventStoreArgs, s eventStoreSettings, passwords eventStorePasswords) error {
-	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
-	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a pod scheduled in
-	// that window fails to mount it.
+	// The provider is the component's own, so it can promise mutable ConfigMaps and Secrets:
+	// pulumi-kubernetes replaces a ConfigMap or Secret whose data changes otherwise, deleting it
+	// first under its fixed name, and a pod scheduled in that window fails to mount it. In place,
+	// a users.xml change reaches the running server, which reloads users.d, and a change of the
+	// reader's Secret moves its resourceVersion, which rolls the reader (secretChecksum).
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             refuseDispatchSeedInSecret(args.Kubeconfig, eventStoreType+" "+name, "kubeconfig"),
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
+		EnableSecretMutable:    pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
 		return err

@@ -69,7 +69,13 @@ func runEventStore(t *testing.T, args *gcp.EventStoreArgs) (*pulumitest.Mocks, e
 func runEventStoreNamed(t *testing.T, name string, args *gcp.EventStoreArgs, providers ...func(*pulumi.Context) (pulumi.ProviderResource, error)) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
-	return m, m.Run(func(ctx *pulumi.Context) error {
+	return m, runEventStoreOn(m, name, args, providers...)
+}
+
+// runEventStoreOn is runEventStoreNamed on mocks the caller owns, so a test can change what they
+// compute.
+func runEventStoreOn(m *pulumitest.Mocks, name string, args *gcp.EventStoreArgs, providers ...func(*pulumi.Context) (pulumi.ProviderResource, error)) error {
+	return m.Run(func(ctx *pulumi.Context) error {
 		var opts []pulumi.ResourceOption
 		for _, newProvider := range providers {
 			provider, err := newProvider(ctx)
@@ -268,7 +274,7 @@ func TestEventStoreNetworkPolicies(t *testing.T) {
 }
 
 // The store builds its own Kubernetes provider, its child, from kubeconfig, kept secret, with
-// server-side apply and mutable ConfigMaps, and every Kubernetes child runs on it.
+// server-side apply and mutable ConfigMaps and Secrets, and every Kubernetes child runs on it.
 func TestEventStoreBuildsItsOwnKubernetesProvider(t *testing.T) {
 	t.Parallel()
 	m := runDefaultEventStore(t)
@@ -279,6 +285,7 @@ func TestEventStoreBuildsItsOwnKubernetesProvider(t *testing.T) {
 	require.Equal(t, kubeconfig, value.StringValue())
 	require.True(t, provider.Inputs["enableServerSideApply"].BoolValue())
 	require.True(t, provider.Inputs["enableConfigMapMutable"].BoolValue())
+	require.True(t, provider.Inputs["enableSecretMutable"].BoolValue())
 	var kube []string
 	for _, r := range m.Registrations() {
 		if !strings.HasPrefix(r.Type, "kubernetes:") {
@@ -289,6 +296,46 @@ func TestEventStoreBuildsItsOwnKubernetesProvider(t *testing.T) {
 		require.Contains(t, r.RPC.GetProvider(), eventStoreProviderOf, "%s %s runs on the store's provider", r.Type, r.Name)
 	}
 	require.ElementsMatch(t, eventStoreKubernetesTypes, kube)
+}
+
+// A users.xml change is an update of the Secret event-store-users alone. pulumi-kubernetes v4.35.0
+// plans a change of a Secret's data as a replacement unless its provider makes Secrets mutable
+// (provider/pkg/provider/diff.go), and a replacement under the Secret's fixed name deletes it
+// first, under the running server, which mounts it as users.d. So the store's provider makes them
+// mutable, and neither Secret asks for a replacement of its own; new passwords, which change
+// users.xml and the reader's Secret, then leave the server's StatefulSet as it was, since the
+// server reloads users.d with no restart, while the reader's pod template follows its Secret's
+// resourceVersion.
+func TestEventStoreUpdatesItsSecretsInPlace(t *testing.T) {
+	t.Parallel()
+	before := runDefaultEventStore(t)
+	require.True(t, before.Named(t, kubernetesProviderType, "event-store-kubernetes").Inputs["enableSecretMutable"].BoolValue(),
+		"the provider updates a Secret's data in place")
+	for _, name := range []string{"event-store-users", "event-store-reader"} {
+		secret := before.Named(t, kubeSecretType, name)
+		require.False(t, secret.RPC.GetDeleteBeforeReplace(), "%s is never deleted before a replacement", name)
+		require.Empty(t, secret.RPC.GetReplaceOnChanges(), "%s asks for no replacement of its own", name)
+	}
+
+	after := newMocks()
+	computed := after.Computed
+	after.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(args)
+		if args.TypeToken == randomPasswordType {
+			out["result"] = resource.NewProperty(args.Name + "-rotated")
+		}
+		return id, out
+	}
+	require.NoError(t, runEventStoreOn(after, "example-store", eventStoreArgs(), newRandomProvider))
+	users := func(m *pulumitest.Mocks) string {
+		data, _ := pulumitest.Plain(m.Named(t, kubeSecretType, "event-store-users").Inputs["stringData"])
+		value, _ := pulumitest.Plain(data.ObjectValue()["users.xml"])
+		return value.StringValue()
+	}
+	require.NotEqual(t, users(before), users(after), "new passwords change users.xml")
+	require.Equal(t, normalizedProperty(before.Named(t, eventStoreStateful, "event-store").Inputs["spec"]),
+		normalizedProperty(after.Named(t, eventStoreStateful, "event-store").Inputs["spec"]),
+		"a users.xml change leaves the server's StatefulSet as it was")
 }
 
 // The passwords are random resources, so the store requires the consumer's random provider, and
