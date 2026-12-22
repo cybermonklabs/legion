@@ -322,3 +322,77 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 		t.Errorf("the requests are not in the order they were read: %+v", requests)
 	}
 }
+
+// The delay proxy keeps the subjects filter a stream info names and the first multi_last subject a
+// direct get of a stream names, whose partition a takeover's state read reads, however the body
+// splits across reads and however long its multi_last list runs past what the proxy keeps; a direct
+// get of one subject, which names it in its own subject, keeps neither.
+func TestTheDelayProxyKeepsAStateReadsFilterAndFirstMultiLastSubject(t *testing.T) {
+	t.Parallel()
+	answered := make(chan struct{})
+	target := delayProxyTestServer(t, func(conn net.Conn) {
+		lines := bufio.NewReader(conn)
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "PUB ") {
+				_, _ = lines.ReadString('\n')
+			}
+			if strings.HasPrefix(line, "PUB done") {
+				close(answered)
+				return
+			}
+		}
+	})
+	proxy, err := StartDelayProxy("127.0.0.1:0", target, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	client, err := net.Dial("tcp", proxy.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	write := func(parts ...string) {
+		t.Helper()
+		for _, part := range parts {
+			if _, err := io.WriteString(client, part); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	proxy.Record()
+	info := `{"offset":0,"subjects_filter":"$KV.envoy_fanout.context.3.>"}`
+	keys := []string{`"$KV.envoy_fanout.checkpoint.3"`}
+	for i := range 40 {
+		keys = append(keys, fmt.Sprintf(`"$KV.envoy_fanout.context.3.ses_%02d.ctx"`, i))
+	}
+	multi := `{"multi_last":[` + strings.Join(keys, ",") + `],"up_to_seq":99,"max_bytes":67108864}`
+	write("CONNECT {\"verbose\":false}\r\n")
+	write(fmt.Sprintf("PUB $JS.API.STREAM.INFO.KV_envoy_fanout _INBOX.fan.1 %d\r\n%s", len(info), info[:20]), info[20:]+"\r\n")
+	write(fmt.Sprintf("PUB $JS.API.DIRECT.GET.KV_envoy_fanout _INBOX.fan.2 %d\r\n%s", len(multi), multi[:30]), multi[30:]+"\r\n")
+	write(fmt.Sprintf("PUB $JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.3 _INBOX.fan.3 %d\r\n%s\r\n", len(multi), multi))
+	write("PUB done 0\r\n\r\n")
+	<-answered
+	time.Sleep(50 * time.Millisecond)
+	requests := proxy.Take(true)
+	want := []ProxyRequest{
+		{Subject: "$JS.API.STREAM.INFO.KV_envoy_fanout", SubjectsFilter: "$KV.envoy_fanout.context.3.>"},
+		{Subject: "$JS.API.DIRECT.GET.KV_envoy_fanout", MultiLast: "$KV.envoy_fanout.checkpoint.3"},
+		{Subject: "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.3"},
+		{Subject: "done"},
+	}
+	if len(requests) != len(want) {
+		t.Fatalf("the proxy recorded %+v, want %d requests", requests, len(want))
+	}
+	for i, r := range requests {
+		if r.Subject != want[i].Subject || r.SubjectsFilter != want[i].SubjectsFilter || r.MultiLast != want[i].MultiLast {
+			t.Errorf("request %d is %s with filter %q and multi_last %q, want %s with %q and %q", i, r.Subject, r.SubjectsFilter, r.MultiLast,
+				want[i].Subject, want[i].SubjectsFilter, want[i].MultiLast)
+		}
+	}
+}

@@ -2460,7 +2460,7 @@
       }
     },
     "replica_requests": {
-      "$comment": "Requests of fan-out's replicas, by replica, in the order its proxies read them: the NATS server, the subject of each PUB or HPUB, when the proxy read it, when it read the server's first message to its reply subject (null for none) and that message's header status (a direct get of a missing key answers 404).",
+      "$comment": "Requests of fan-out's replicas, by replica, in the order its proxies read them: the NATS server, the subject of each PUB or HPUB, the sequence a message delete names (seq), the subjects filter a stream info names (subjects_filter) and the first multi_last subject a direct get of a stream names (multi_last), each absent where the body names none, when the proxy read it, when it read the server's first message to its reply subject (null for none) and that message's header status (a direct get of a missing key answers 404).",
       "type": "array",
       "items": {
         "type": "object",
@@ -2475,6 +2475,9 @@
               "properties": {
                 "server": { "type": "string", "minLength": 1 },
                 "subject": { "type": "string", "minLength": 1 },
+                "seq": { "type": "integer", "minimum": 1 },
+                "subjects_filter": { "type": "string", "minLength": 1 },
+                "multi_last": { "type": "string", "minLength": 1 },
                 "read_at": { "$ref": "#/$defs/time" },
                 "reply_at": { "$ref": "#/$defs/nullable_time" },
                 "reply_status": { "type": "string" }

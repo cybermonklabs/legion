@@ -1,0 +1,16 @@
+Control proxy-keeps-no-state-read of the delay proxy: it reads a message delete's body alone, so it
+keeps no stream info's subjects filter and no direct get's first multi_last subject.
+It must fail TestTheDelayProxyKeepsAStateReadsFilterAndFirstMultiLastSubject:
+  go -C packages/envoy test -count=1 -run '^TestTheDelayProxyKeepsAStateReadsFilterAndFirstMultiLastSubject$' ./loadtest/envoyload/
+diff --git a/packages/envoy/loadtest/envoyload/delay_proxy.go b/packages/envoy/loadtest/envoyload/delay_proxy.go
+--- a/packages/envoy/loadtest/envoyload/delay_proxy.go
++++ b/packages/envoy/loadtest/envoyload/delay_proxy.go
+@@ -360,7 +360,3 @@
+ func readsBody(subject []byte) bool {
+-	if bytes.HasPrefix(subject, []byte(natsDeletePrefix)) || bytes.HasPrefix(subject, []byte(natsStreamInfo)) {
+-		return true
+-	}
+-	stream, ok := bytes.CutPrefix(subject, []byte(natsDirectGetPrefix))
+-	return ok && len(stream) > 0 && !bytes.Contains(stream, []byte("."))
++	return bytes.HasPrefix(subject, []byte(natsDeletePrefix))
+ }

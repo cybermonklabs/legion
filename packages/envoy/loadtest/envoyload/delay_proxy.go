@@ -63,15 +63,20 @@ type DelayProxy struct {
 // when the proxy read it, and when it read the first message the server sent to its reply subject,
 // nil where none came or the publish named no reply, with the status code of that message's
 // header, as a direct get of a missing key answers 404, "" where it has none. Seq is the sequence a
-// message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, 0 for any other publish. Server is the
-// NATS server whose proxy read it, which a replica's supervisor names (NodeSupervisor.takeRequests).
+// message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, 0 for any other publish;
+// SubjectsFilter is the subjects filter a stream info names, and MultiLast the first multi_last
+// subject a direct get of a stream names, which name the partition a takeover's state read reads.
+// Server is the NATS server whose proxy read it, which a replica's supervisor names
+// (NodeSupervisor.takeRequests).
 type ProxyRequest struct {
-	Server      string     `json:"server,omitempty"`
-	Subject     string     `json:"subject"`
-	Seq         uint64     `json:"seq,omitempty"`
-	ReadAt      time.Time  `json:"read_at"`
-	ReplyAt     *time.Time `json:"reply_at"`
-	ReplyStatus string     `json:"reply_status,omitempty"`
+	Server         string     `json:"server,omitempty"`
+	Subject        string     `json:"subject"`
+	Seq            uint64     `json:"seq,omitempty"`
+	SubjectsFilter string     `json:"subjects_filter,omitempty"`
+	MultiLast      string     `json:"multi_last,omitempty"`
+	ReadAt         time.Time  `json:"read_at"`
+	ReplyAt        *time.Time `json:"reply_at"`
+	ReplyStatus    string     `json:"reply_status,omitempty"`
 }
 
 // StartDelayProxy listens on listen and relays each connection to target with roundTrip added,
@@ -285,8 +290,8 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 			read := time.Now()
 			data := bytes.Clone(buffer[:n])
 			if parser != nil {
-				parser.read(data, read, func(subject, reply []byte, status string, seq uint64, at time.Time) {
-					p.observe(fromServer, subject, reply, status, seq, at)
+				parser.read(data, read, func(subject, reply []byte, status string, body proxyBody, at time.Time) {
+					p.observe(fromServer, subject, reply, status, body, at)
 				})
 			}
 			chunks <- delayChunk{data: data, due: read.Add(p.delay)}
@@ -305,9 +310,9 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 }
 
 // observe keeps a client's publish read at, or marks the answer to a kept one: subject and reply
-// are a client's PUB or HPUB, with the sequence a message delete names, or a server's MSG or HMSG,
+// are a client's PUB or HPUB, with what its body names (proxyBody), or a server's MSG or HMSG,
 // whose reply is nil and whose header's status is status.
-func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status string, seq uint64, at time.Time) {
+func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status string, body proxyBody, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.recording {
@@ -320,7 +325,7 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status stri
 		}
 		return
 	}
-	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), Seq: seq, ReadAt: at})
+	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), Seq: body.Seq, SubjectsFilter: body.SubjectsFilter, MultiLast: body.MultiLast, ReadAt: at})
 	if len(reply) > 0 {
 		p.pending[string(reply)] = len(p.requests) - 1
 	}
@@ -330,25 +335,87 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status stri
 // version and a three-digit code.
 const natsStatusLine = 16
 
-// natsDeletePrefix is the subject of JetStream's message delete of a stream, whose body names the
-// sequence it deletes, and natsDeleteBody caps the bytes of that body the proxy keeps to read it:
-// fan-out's is {"seq":N,"no_erase":true}.
+// The client publishes whose body the proxy reads, and natsRequestBody caps the bytes of a body it
+// keeps: a stream's message delete, whose body names the sequence it deletes (fan-out's is
+// {"seq":N,"no_erase":true}); a stream info, whose body may name a subjects filter; and a direct
+// get of a stream (the stream alone after natsDirectGetPrefix), whose body may name multi_last
+// subjects, of which the cap keeps the first.
 const (
-	natsDeletePrefix = "$JS.API.STREAM.MSG.DELETE."
-	natsDeleteBody   = 256
+	natsDeletePrefix    = "$JS.API.STREAM.MSG.DELETE."
+	natsStreamInfo      = "$JS.API.STREAM.INFO."
+	natsDirectGetPrefix = "$JS.API.DIRECT.GET."
+	natsRequestBody     = 512
 )
 
+// proxyBody is what a kept publish's body names: the sequence a message delete deletes, the
+// subjects filter of a stream info and the first multi_last subject of a direct get, each zero
+// where the body names none.
+type proxyBody struct {
+	Seq            uint64
+	SubjectsFilter string
+	MultiLast      string
+}
+
+// readsBody reports whether a client's publish on subject is one whose body the proxy reads.
+func readsBody(subject []byte) bool {
+	if bytes.HasPrefix(subject, []byte(natsDeletePrefix)) || bytes.HasPrefix(subject, []byte(natsStreamInfo)) {
+		return true
+	}
+	stream, ok := bytes.CutPrefix(subject, []byte(natsDirectGetPrefix))
+	return ok && len(stream) > 0 && !bytes.Contains(stream, []byte("."))
+}
+
+// parseRequestBody reads body, the kept first bytes of a JSON object, token by token, so that a
+// multi_last list the cap cut still gives its first subject.
+func parseRequestBody(body []byte) proxyBody {
+	var out proxyBody
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return out
+	}
+	for {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return out
+		}
+		switch name {
+		case "seq":
+			if dec.Decode(&out.Seq) != nil {
+				return out
+			}
+		case "subjects_filter":
+			if dec.Decode(&out.SubjectsFilter) != nil {
+				return out
+			}
+		case "multi_last":
+			if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+				return out
+			}
+			if first, err := dec.Token(); err == nil {
+				out.MultiLast, _ = first.(string)
+			}
+			return out
+		default:
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return out
+			}
+		}
+	}
+}
+
 // natsMessage takes one message line natsLines read: its subject, a client's reply subject, a
-// server's HMSG header status, the sequence a client's message delete names, and when it was read.
-type natsMessage func(subject, reply []byte, status string, seq uint64, at time.Time)
+// server's HMSG header status, what a client's kept publish's body names, and when it was read.
+type natsMessage func(subject, reply []byte, status string, body proxyBody, at time.Time)
 
 // natsLines reads one direction of a NATS connection as its peer's parser does, in reads split
 // anywhere: a control line ends at its LF, and a client's PUB or HPUB, or a server's MSG or HMSG, is
 // followed by as many bytes as its last field says and a CRLF, which hold no control line. Each
 // message line it reads whole it hands to its callback, with its subject, for a client's its reply
 // subject, and the time of the read that held the line; a server's HMSG it hands over once it has
-// read its header's first line too, with that line's status code, and a client's message delete
-// once it has read its body, with the sequence the body names. A stream it cannot read as the
+// read its header's first line too, with that line's status code, and a client's publish whose body
+// it reads (readsBody) once it has read that body, with what it names. A stream it cannot read as the
 // protocol it reads no further.
 type natsLines struct {
 	server  bool
@@ -396,11 +463,7 @@ func (s *natsLines) read(data []byte, at time.Time, message natsMessage) {
 			s.payload -= taken
 			data = data[taken:]
 			if s.payload == 0 && s.pending != nil && !s.server {
-				var body struct {
-					Seq uint64 `json:"seq"`
-				}
-				_ = json.Unmarshal(s.body, &body)
-				message(s.pending, s.pendingReply, "", body.Seq, s.pendingAt)
+				message(s.pending, s.pendingReply, "", parseRequestBody(s.body), s.pendingAt)
 				s.pending, s.pendingReply, s.body = nil, nil, s.body[:0]
 			}
 			continue
@@ -434,7 +497,7 @@ func (s *natsLines) emitPending(message natsMessage) {
 	if fields := bytes.Fields(s.status); len(fields) >= 2 {
 		status = string(fields[1])
 	}
-	message(s.pending, nil, status, 0, s.pendingAt)
+	message(s.pending, nil, status, proxyBody{}, s.pendingAt)
 	s.pending, s.status, s.header = nil, s.status[:0], 0
 }
 
@@ -485,15 +548,15 @@ func (s *natsLines) message(at time.Time, message natsMessage) {
 		s.pending, s.pendingAt, s.header = bytes.Clone(subject), at, values[0]
 		return
 	}
-	if !s.server && bytes.HasPrefix(subject, []byte(natsDeletePrefix)) {
+	if !s.server && readsBody(subject) {
 		// The subject's and reply's bytes are s.line's, which the next control line reuses.
 		s.pending, s.pendingReply, s.pendingAt = bytes.Clone(subject), bytes.Clone(reply), at
 		s.bodySkip = 0
 		if len(sizes) == 2 {
 			s.bodySkip = values[0]
 		}
-		s.bodyLeft, s.body = min(max(values[len(sizes)-1]-s.bodySkip, 0), natsDeleteBody), s.body[:0]
+		s.bodyLeft, s.body = min(max(values[len(sizes)-1]-s.bodySkip, 0), natsRequestBody), s.body[:0]
 		return
 	}
-	message(subject, reply, "", 0, at)
+	message(subject, reply, "", proxyBody{}, at)
 }
