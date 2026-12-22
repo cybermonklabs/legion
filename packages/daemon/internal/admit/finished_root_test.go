@@ -1140,6 +1140,51 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 	}
 }
 
+func TestAManagingRootsHandoverConsumesTheFenceBeforeTheEnvironmentJoins(t *testing.T) {
+	t.Parallel()
+	const old, manager, child = "LEGION-207", "LEGION-208", "LEGION-209"
+	for _, door := range []string{"outbox", "Dispatch echo"} {
+		t.Run(door, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 2, nil)
+			seedSlotted(t, pool, old, "A")
+			seedFinishedChildUnderLingeringRoot(t, pool, manager, child)
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx, records := t.Context(), record.NewStore()
+				member, err := records.Issue(ctx, tx, child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := records.MoveTakeoverEnvironment(ctx, tx, *member, old, testProject); err != nil {
+					t.Fatal(err)
+				}
+				if err := records.PutIssueManager(ctx, tx, child, record.Manager{Tree: manager, ManagedAway: true,
+					Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if door == "outbox" {
+				_, err := applyRankedFact(t, t.Context(), pool, "outbox", "managed-handover",
+					intake.Handover{Issue: child, Tree: manager, Generation: 1}, admission.engine, admission)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				applyFact(t, pool, admission, "managed-handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+					Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: manager, Rank: "B",
+					HandedOver: true, DaemonActor: true})
+			}
+			got := issue(t, pool, child)
+			if got.Tree != child || got.Managing != "" || got.ManagedAway || got.Generation != 2 || got.TreeRun() != 2 {
+				t.Fatalf("handed-over child = %+v; want its own tree and run at generation 2 without the old manager", got)
+			}
+			if fence := handoverOf(t, pool, child); fence != nil {
+				t.Fatalf("consumed hand-over still has a fence: %+v", fence)
+			}
+		})
+	}
+}
+
 // A fence whose child leaves its old tree some other way goes with it. A person who labels the
 // finished child todo before the daemon's hand-over event arrives admits it fresh as an orphan; its
 // fence is deleted then, so no later daemon todo of that root (a controller's reopen of it) is

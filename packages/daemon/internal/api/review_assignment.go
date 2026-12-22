@@ -154,6 +154,10 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
+// assigningArchitect checks the grant against the issue's managing tree, as architectForIssue
+// does. It reads that authority, the issue, and the environment root's run in one snapshot.
+// The assignment is bound to that run (ReviewAssignment.TreeGeneration), because the reviewer
+// still runs in the environment tree.
 func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, record.Issue, uint64, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {

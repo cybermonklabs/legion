@@ -270,7 +270,8 @@ func (s *Postgres) TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct m.operation::text from issue_managers m
-		where m.issue = any($1::text[]) or exists (select from issues i where i.key = any($1::text[]) and i.tree = m.issue)
+		where m.issue = any($1::text[]) or m.tree = any($1::text[])
+			or exists (select from issues i where i.key = any($1::text[]) and i.tree = m.issue)
 		order by 1`, issues)
 	if err != nil {
 		return nil, err

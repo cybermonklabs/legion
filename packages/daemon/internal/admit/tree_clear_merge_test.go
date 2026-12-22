@@ -192,6 +192,115 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 	}
 }
 
+// A takeover moves lifecycle membership before it moves the open run's environment. The old
+// root's readmission must not reset or start that member, and the new root's must resume the
+// same run after a park, not replace the run on its own new generation.
+func TestReadmissionOfATakenOverMembersRoots(t *testing.T) {
+	t.Parallel()
+	const manager = "LEGION-662"
+	const operation = "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"
+	for _, root := range []string{tcRoot, manager} {
+		t.Run(root, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 2, nil)
+			treeClearMemberClosed(t, pool, admission)
+			seedSlotted(t, pool, manager, "A")
+			seedGate(t, pool, record.DesignGate{Issue: manager, ArtifactID: "artifact-662", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+			seedGate(t, pool, record.DesignGate{Issue: tcMember, ArtifactID: "artifact-661", LatestVersion: 2})
+			seedEntryRun(t, pool, tcMember, claim.RoleMerger, record.RunEntry{Entry: 7, Task: "Finish the merge already underway"}, fixedNow.Add(-time.Hour))
+			token := roleToken(t, tcMember, claim.RoleMerger)
+			if _, err := pool.Exec(ctx, `update claims set given_entry = 7 where token = $1`, token); err != nil {
+				t.Fatal(err)
+			}
+			park := func() {
+				applyFact(t, pool, admission, "park", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+					Seq: 10, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed})
+				if got := issue(t, pool, root); got.Status != "backlog" || !got.Lingers() {
+					t.Fatalf("premise: %s in %s, lingering %t; want backlog and lingering", root, got.Status, got.Lingers())
+				}
+			}
+			if root == tcRoot {
+				park()
+			}
+			records := record.NewStore()
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := records.PutTakeIn(ctx, tx, record.TakeIn{Operation: operation, Issue: tcMember, Tree: manager,
+					Parent: manager, ExpectedParent: record.ParentOf(tcRoot), Kind: record.TakeInKindTakeover,
+					State: record.TakeInTaken, Issues: []string{tcMember}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := records.PutIssueManager(ctx, tx, tcMember, record.Manager{Tree: manager, ManagedAway: true,
+					Operation: operation}); err != nil {
+					t.Fatal(err)
+				}
+				if err := records.PutTakeoverReading(ctx, tx, tcMember, manager, "in_progress", 3); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if root == manager {
+				park()
+			}
+			if _, err := pool.Exec(ctx, `update claims set state = 'suspended', suspended_by = 'daemon' where token = $1`, token); err != nil {
+				t.Fatal(err)
+			}
+			readRun := func() record.Run {
+				t.Helper()
+				var run record.Run
+				inTx(t, pool, func(tx pgx.Tx) {
+					runs, err := records.OpenRuns(ctx, tx, []string{tcMember})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(runs) != 1 || runs[0].Claim != token {
+						t.Fatalf("open runs of %s = %+v; want its one merger attempt", tcMember, runs)
+					}
+					run = runs[0]
+				})
+				return run
+			}
+			before := readRun()
+			completed := treeClearMergerCompletedAt(t, pool)
+			if before.Entry.Entry != 7 || before.Entry.Task != "Finish the merge already underway" || completed.IsZero() {
+				t.Fatalf("premise: merger entry %+v, completed at %v; want the recorded attempt and handoff", before.Entry, completed)
+			}
+			top := treeClearOutboxTop(t, pool)
+			applyFact(t, pool, admission, "reopen", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+				Seq: 11, Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed})
+			if got := issue(t, pool, root); got.Generation != 2 || got.Lingers() || got.MembersOwed {
+				t.Fatalf("reopened %s = generation %d, lingering %t, members owed %t; want its own new run with its members' return settled",
+					root, got.Generation, got.Lingers(), got.MembersOwed)
+			}
+			member := issue(t, pool, tcMember)
+			if member.Tree != tcRoot || member.Managing != manager || !member.ManagedAway || member.Generation != 1 || member.Phase != phase.Merging {
+				t.Errorf("member after reopening %s = %+v; want original environment and generation, still merging under %s", root, member, manager)
+			}
+			if after := readRun(); after.Ref != before.Ref || after.Entry != before.Entry {
+				t.Errorf("reopening %s changed the member's attempt from %+v / %+v to %+v / %+v", root, before.Ref, before.Entry, after.Ref, after.Entry)
+			}
+			if after := treeClearMergerCompletedAt(t, pool); !after.Equal(completed) {
+				t.Errorf("reopening %s changed the member's handoff completion from %v to %v", root, completed, after)
+			}
+			if state, held := treeClearPullState(t, pool); !held || state != string(record.PullRequestClosed) {
+				t.Errorf("reopening %s changed the member's pull request: state %q, present %t", root, state, held)
+			}
+			if gate := storedGate(t, pool, tcMember); gate.LatestVersion != 2 {
+				t.Errorf("reopening %s changed the member's gate: %+v", root, gate)
+			}
+			starts := treeClearMergerStarts(t, pool, top)
+			if root == tcRoot {
+				if len(starts) != 0 {
+					t.Fatalf("old root's todo started the moved merger: %+v", starts)
+				}
+			} else if len(starts) != 1 || starts[0].tree != tcRoot || starts[0].generation != 1 || starts[0].entry != 7 ||
+				starts[0].readmittedBy != manager {
+				t.Fatalf("managing root's todo queued %+v; want one resume of entry 7 in the old environment at generation 1", starts)
+			}
+		})
+	}
+}
+
 // treeClearMemberClosed records the running tree and applies the close of the member's own pull
 // request. tcRoot holds the cap's one slot at admitted with its design gate opened (as
 // readmitted_members_test.go's runningTree records its root). tcMember stands in merging at
@@ -474,11 +583,14 @@ func treeClearOutboxTop(t *testing.T, pool *pgxpool.Pool) int64 {
 // treeClearStart is a merger start of tcMember: its generation, phase and task, and whether it is a
 // resume task and names a re-admission.
 type treeClearStart struct {
-	generation uint64
-	phase      phase.Phase
-	resume     bool
-	readmitted bool
-	task       string
+	tree         string
+	entry        int64
+	generation   uint64
+	phase        phase.Phase
+	resume       bool
+	readmitted   bool
+	readmittedBy string
+	task         string
 }
 
 // treeClearMergerStarts is each supervise start of tcMember's merger queued after the outbox row of
@@ -506,8 +618,12 @@ func treeClearMergerStarts(t *testing.T, pool *pgxpool.Pool, since int64) []tree
 		if start.News {
 			continue
 		}
-		starts = append(starts, treeClearStart{generation: start.Generation, phase: start.Phase, resume: start.ResumeTask,
-			readmitted: start.Readmission != nil, task: start.Task})
+		var readmittedBy string
+		if start.Readmission != nil {
+			readmittedBy = start.Readmission.Issue
+		}
+		starts = append(starts, treeClearStart{tree: start.Tree, entry: start.Entry, generation: start.Generation, phase: start.Phase,
+			resume: start.ResumeTask, readmitted: start.Readmission != nil, readmittedBy: readmittedBy, task: start.Task})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the merger starts of %s: %v", tcMember, err)

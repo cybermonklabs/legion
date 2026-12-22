@@ -547,14 +547,36 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // marks a movement of the issue. sendOwedEntry sets the mark itself on the start it writes, and
 // the resume task's start sets it here.
 func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, entry record.Run) (behind bool, err error) {
+	return e.resumeExistingOwner(ctx, tx, owner, entry, startMarks{ruleResume: true})
+}
+
+// ResumePromotedWorker brings back a taken-over member whose open attempt is in its old
+// environment. The managing root's new generation is not a new attempt of this step.
+func (e *Engine) ResumePromotedWorker(ctx context.Context, tx pgx.Tx, root record.Issue, worker OpenStepWorker, run record.RoleRun) (bool, error) {
+	scope, role := worker.Scope, worker.Step.Role
+	pull, err := e.startPull(ctx, tx, scope, taskPull{})
+	if err != nil {
+		return false, err
+	}
+	readmission := root.Readmitted()
+	if held, err := e.HoldPromotedStart(ctx, tx, scope, role, worker.Run.Entry.Task, pull.snapshot(), false, readmission); err != nil || held {
+		return held, err
+	}
+	_, err = e.resumeExistingOwner(ctx, tx, suspendedOwner{scope: scope, role: role, root: root, run: run},
+		worker.Run, startMarks{readmission: readmission})
+	return false, err
+}
+
+func (e *Engine) resumeExistingOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, entry record.Run, marks startMarks) (behind bool, err error) {
 	if OwedEntry(owner.run, owner.root, owner.role, entry.Entry.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, startMarks{ruleResume: true})
+		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, marks)
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.scope.of(owner.role))
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
+	marks.resumeTask, marks.resend, marks.reasserts = true, true, true
+	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, marks)
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the

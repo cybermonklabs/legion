@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+const takeoverReservationRule = "The first eligible architect to send a matching take_in reserves the operation."
+
 func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record.TakeIn, *intake.Refusal, error) {
 	refuse := func(code, reason string) (record.TakeIn, *intake.Refusal, error) {
 		return record.TakeIn{}, intake.TakeInRefused(f.Issue.Key, f.Tree, code, reason), nil
@@ -51,7 +53,7 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	if !live || root.Lingers() {
 		return refuse("TAKE_IN_HELD", "the taking tree is not live")
 	}
-	keepsParent := f.Parent == "" || f.Parent == intake.ParentKey(f.Issue.Parent)
+	keepsParent := keepsTakeInParent(f)
 	parent := root
 	if f.Parent != "" && !keepsParent {
 		var refusal *intake.Refusal
@@ -71,10 +73,25 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	if err != nil {
 		return record.TakeIn{}, nil, err
 	}
+	var d core.AcquireDecision
+	if held == "" {
+		d = core.Acquire(r)
+	}
+	// A held request must not ask a manager to acknowledge terms this architect cannot use.
+	// An ordinary take-in still needs authority over its parent, not the root's claim.
+	if keepsParent && (held != "" || d.Outcome == core.AcquireHeld || d.Outcome == core.AcquireUnacknowledged || d.Outcome == core.AcquireTakeOver) {
+		rootClaim, err := record.OwnerClaim(*root)
+		if err != nil {
+			return record.TakeIn{}, nil, err
+		}
+		if f.Architect != rootClaim || root.ManagingTree() != root.Key || !supervise.HoldsRole(architect.State, architect.SuspendedBy) {
+			return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "TAKE_IN_NOT_PERMITTED", Message: "only the receiving root's architect can take over an issue that keeps its parent"}, nil
+		}
+	}
 	if held != "" {
 		return refuse("TAKE_IN_HELD", held)
 	}
-	switch d := core.Acquire(r); d.Outcome {
+	switch d.Outcome {
 	case core.AcquireTaken:
 		return record.TakeIn{State: record.TakeInTaken}, nil, nil
 	case core.AcquireClosed:
@@ -88,8 +105,8 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	case core.AcquireHeld:
 		return refuse("TAKE_IN_HELD", d.Holder+" holds the work")
 	case core.AcquireUnacknowledged:
-		return refuse("TAKE_IN_HELD", fmt.Sprintf("%s holds the work until it acknowledges this takeover with acknowledge_takeover: operation %s, issue %s, tree %s, parent %s, revision %d",
-			d.Holder, f.Operation, f.Issue.Key, f.Tree, takeoverParent(f.Parent), r.Revision))
+		return refuse("TAKE_IN_HELD", fmt.Sprintf("%s holds the work until it acknowledges this takeover with acknowledge_takeover: operation %s, issue %s, tree %s, parent %s, revision %d. %s",
+			d.Holder, f.Operation, f.Issue.Key, f.Tree, takeoverParent(f.Parent), r.Revision, takeoverReservationRule))
 	case core.AcquireChildren:
 		return refuse("TAKE_IN_CHILDREN", "open descendants require includeChildren: "+d.Holder)
 	case core.AcquireTake, core.AcquireTakeOver:
@@ -97,28 +114,21 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 			ExpectedParent: f.Issue.Parent, Session: f.Session, Task: f.Task, IncludeChildren: f.IncludeChildren,
 			Kind: record.TakeInKindTakeIn, State: record.TakeInPending, Issues: census.reserved, Revision: r.Revision}
 		if d.Outcome == core.AcquireTakeOver {
-			if keepsParent {
-				rootClaim, err := record.OwnerClaim(*root)
+			if keepsParent && f.Parent != "" {
+				given, err := e.store.Issue(ctx, tx, f.Parent)
 				if err != nil {
 					return record.TakeIn{}, nil, err
 				}
-				if f.Architect != rootClaim || root.ManagingTree() != root.Key || !supervise.HoldsRole(architect.State, architect.SuspendedBy) {
-					return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "TAKE_IN_NOT_PERMITTED", Message: "only the receiving root's architect can take over an issue that keeps its parent"}, nil
-				}
-				if f.Parent != "" {
-					given, err := e.store.Issue(ctx, tx, f.Parent)
-					if err != nil {
-						return record.TakeIn{}, nil, err
-					}
-					if given != nil && given.ManagingTree() == f.Tree {
-						parent = given
-					}
+				if given != nil && given.ManagingTree() == f.Tree {
+					parent = given
 				}
 			}
 			t.Kind, t.Issues = record.TakeInKindTakeover, census.requested
-			for _, a := range acks {
-				if a.Revision == r.Revision {
-					t.Acknowledged = append(t.Acknowledged, a.Session)
+			// An operation's acknowledgement rows all share one revision, which Acquire checked.
+			if len(acks) > 0 {
+				t.Acknowledged = make([]string, len(acks))
+				for i, a := range acks {
+					t.Acknowledged[i] = a.Session
 				}
 			}
 		} else if keepsParent {
@@ -140,6 +150,10 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	default:
 		return record.TakeIn{}, nil, fmt.Errorf("unexpected take-in decision %q", d.Outcome)
 	}
+}
+
+func keepsTakeInParent(f intake.TakeIn) bool {
+	return f.Parent == "" || f.Parent == intake.ParentKey(f.Issue.Parent)
 }
 
 func (e *Engine) takeInParent(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (*record.Issue, *intake.Refusal, error) {
@@ -190,6 +204,8 @@ func (e *Engine) takeInRequest(ctx context.Context, tx pgx.Tx, f intake.TakeIn) 
 
 // takeInCensus visits the Dispatch issues first and appends recorded members whose environment
 // would move with a take-in. A takeover reserves only the Dispatch set that the receipt may move.
+// The census writes nothing, so it can reuse the recorded issues, member walks and cleanup
+// readings it has already collected for this request.
 type takeInCensus struct {
 	requested      []string
 	reserved       []string
@@ -216,6 +232,9 @@ func (c *takeInCensus) reserve(key string) {
 	}
 }
 
+// readTakeInCensus reads the holders of work that may move or change managers and, for a
+// take-in, reports a member already managed by the taking tree. It does not walk a member's
+// own members again if they were part of the set where it found that member.
 func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeIn, c *takeInCensus, r *core.AcquireRequest, acknowledging bool) (string, error) {
 	if r.Done || r.Within == r.Tree {
 		return "", nil

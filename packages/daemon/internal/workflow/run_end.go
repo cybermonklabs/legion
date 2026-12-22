@@ -250,7 +250,7 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		return err
 	}
 	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
+		members, err := e.store.LifecycleIssues(ctx, tx, tree)
 		if err != nil {
 			return err
 		}
@@ -272,8 +272,8 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		switch {
 		case issue == nil:
 			gone = append(gone, key)
-		case issue.Key == issue.Tree && issue.Lingers() && !lingered[issue.Tree]:
-			lingering = append(lingering, issue.Tree)
+		case issue.Key == issue.LifecycleTree() && issue.Lingers() && !lingered[issue.Key]:
+			lingering = append(lingering, issue.Key)
 		}
 	}
 	for tree := range runs.closed {
@@ -285,7 +285,7 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 	beside := gone
 	for _, tree := range lingering {
 		lingered[tree] = true
-		members, err := e.store.TreeIssues(ctx, tx, tree)
+		members, err := e.store.LifecycleIssues(ctx, tx, tree)
 		if err != nil {
 			return err
 		}
@@ -306,8 +306,8 @@ func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]strin
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
+		if issue != nil && !slices.Contains(trees, issue.LifecycleTree()) {
+			trees = append(trees, issue.LifecycleTree())
 		}
 	}
 	return trees, nil
@@ -831,13 +831,10 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if !slices.ContainsFunc(standingSteps(s), func(step standing) bool { return step.place == run.place }) {
 		return true, nil
 	}
-	if now.ManagedAway {
-		return false, nil
-	}
 	root := &now
-	if now.Tree != now.Key {
+	if now.LifecycleTree() != now.Key {
 		var err error
-		if root, err = read(now.Tree); err != nil {
+		if root, err = read(now.LifecycleTree()); err != nil {
 			return false, err
 		}
 	}
@@ -885,9 +882,9 @@ func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns
 // such a member's run unstarted. Every other issue that stands in a step started its run there.
 func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.Issue, read issueReader) (bool, error) {
 	root := &issue
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		var err error
-		if root, err = read(issue.Tree); err != nil || root == nil {
+		if root, err = read(issue.LifecycleTree()); err != nil || root == nil {
 			return true, err
 		}
 	}

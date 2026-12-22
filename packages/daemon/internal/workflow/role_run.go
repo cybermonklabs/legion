@@ -95,12 +95,22 @@ func lastStartRow(run record.RoleRun) int64 {
 // Its reading of run.Queued is queuedStartActs, which unpromptedPhaseWorker and catch_up.go's
 // queuedRowCovers share.
 func StartFor(run record.RoleRun, root record.Issue, generation uint64, current phase.Phase) bool {
+	return startFor(run, root, root.Key, generation, current)
+}
+
+// StartForMember judges stops in the lifecycle root, but checks whether a live claim already
+// serves the member in its own environment, which may still be the old tree after a takeover.
+func StartForMember(run record.RoleRun, root, member record.Issue, generation uint64, current phase.Phase) bool {
+	return startFor(run, root, member.Tree, generation, current)
+}
+
+func startFor(run record.RoleRun, root record.Issue, environment string, generation uint64, current phase.Phase) bool {
 	stop := actingStop(run, root)
 	if queuedStartActs(run, stop, current) {
 		return false
 	}
 	held := run.Claim
-	if stop != 0 || held == nil || held.Tree != root.Key {
+	if stop != 0 || held == nil || held.Tree != environment {
 		return true
 	}
 	holds := held.Pending != nil && held.Pending.StillWorked(generation, current, held.State)

@@ -2,7 +2,7 @@ diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal
 --- a/packages/daemon/internal/record/store.go
 +++ b/packages/daemon/internal/record/store.go
 @@ -194,4 +194,4 @@
--	`coalesce(manager_tree, issues.tree) as managing, coalesce(manager_managed_away, false) as managed_away`)
+-	`coalesce(manager_tree, '') as managing, coalesce(manager_managed_away, false) as managed_away`)
 +	`issues.tree as managing, coalesce(manager_managed_away, false) as managed_away`)
  
  // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read

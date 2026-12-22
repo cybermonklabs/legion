@@ -163,15 +163,12 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 // closed issue. The workflow and outbox additionally hold each wake to the check's worker.
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
-// podEnvironmentStanding is the SQL projection of record.EnvironmentRootStanding.
-// The environment root still fences the pod's tree and generation, but a moved issue stands
-// on its own until it joins its managing tree.
-const podEnvironmentStanding = `case when manager.managed_away then i.phase else root.phase end,
-	case when manager.managed_away then i.status else root.status end,
-	case when manager.managed_away then i.linger_until else root.linger_until end`
+// Read the pod's environment generation separately from its lifecycle root's standing.
+const podEnvironmentStanding = `lifecycle.phase, lifecycle.status, lifecycle.linger_until`
 
 const podEnvironmentFrom = `from issues i join issues root on root.key = i.tree
-	left join issue_managers manager on manager.issue = i.key`
+	left join issue_managers manager on manager.issue = i.key
+	join issues lifecycle on lifecycle.key = case when manager.managed_away then manager.tree else i.tree end`
 
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
@@ -191,7 +188,7 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 	var lingering, openCheck bool
 	var rootLingerUntil *time.Time
 	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null, `+podEnvironmentStanding+`,
-		`+checkHoldsPod+` `+podEnvironmentFrom+` where i.key = $1 for share of i, root`, issue).Scan(
+		`+checkHoldsPod+` `+podEnvironmentFrom+` where i.key = $1 for share of i, root, lifecycle`, issue).Scan(
 		&issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingerUntil, &openCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -1240,7 +1237,7 @@ var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.tree_generation, ` + podEnvironmentStanding + `,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		lifecycle.phase = 'awaiting_person', lifecycle.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		` + podEnvironmentFrom + ` where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is

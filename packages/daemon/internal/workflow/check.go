@@ -1065,19 +1065,19 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {
 			return err
 		}
-		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
+		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && len(openChecks) == 0 {
 			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
 			if retro == nil {
-				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
+				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, LifecycleTree: lifecycleTreeFence(issue), Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
 					return err
 				}
 			}
 		}
 	} else if len(openChecks) == 0 {
-		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, LifecycleTree: lifecycleTreeFence(issue), Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
 			return err
 		}
 	}
@@ -1180,12 +1180,12 @@ func (e *Engine) checkIssue(ctx context.Context, tx pgx.Tx, check record.Product
 	if issue == nil {
 		return record.Issue{}, record.Issue{}, fmt.Errorf("production check of %s: its issue is not recorded", check.Issue)
 	}
-	root, err := e.store.Issue(ctx, tx, check.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil {
 		return record.Issue{}, record.Issue{}, err
 	}
 	if root == nil {
-		return record.Issue{}, record.Issue{}, fmt.Errorf("production check of %s: its tree root %s is not recorded", check.Issue, check.Tree)
+		return record.Issue{}, record.Issue{}, fmt.Errorf("production check of %s: its lifecycle root %s is not recorded", check.Issue, issue.LifecycleTree())
 	}
 	return *issue, *root, nil
 }

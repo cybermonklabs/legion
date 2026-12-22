@@ -253,10 +253,10 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 // unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has
 // no record is admission's too: no tree runs, so nothing can start a change in place.
 func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return !issue.Readmittable(), nil
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}

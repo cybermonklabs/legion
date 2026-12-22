@@ -27,10 +27,6 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	}); err != nil || take == nil || take.State != record.TakeInPending {
 		return err
 	}
-	var parent *string
-	if take.Parent != "" {
-		parent = &take.Parent
-	}
 	var issue dispatch.Issue
 	var got dispatch.TakeInReceipt
 	var err error
@@ -38,6 +34,10 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	want := dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree}
 	takeover := take.Kind == record.TakeInKindTakeover
 	if takeover {
+		var parent *string
+		if take.Parent != "" {
+			parent = &take.Parent
+		}
 		var answer dispatch.TakeOverAnswer
 		answer, err = r.dispatch.TakeOver(ctx, row.Issue, dispatch.TakeOverRequest{
 			Tree: take.Tree, Parent: parent, Session: take.Session, Operation: take.Operation, ExpectedRevision: take.Revision,
@@ -48,7 +48,7 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	} else {
 		var answer dispatch.TakeInAnswer
 		answer, err = r.dispatch.TakeIn(ctx, row.Issue, dispatch.TakeInRequest{
-			Parent: parent, ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
+			Parent: take.Parent, ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
 			Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren,
 		})
 		issue, got = answer.Issue, answer.TakenIn

@@ -81,13 +81,13 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "generation", payload.Generation, "current", issue.Generation)
 		return nil
 	}
-	root, err := r.root(ctx, issue)
+	root, err := r.treeRoot(ctx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}
-	if root != nil && record.EnvironmentLingers(issue, *root) {
+	if root != nil && root.Lingers() {
 		r.log.Info("outbox task branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-			"task", payload.Task, "tree", issue.Tree)
+			"task", payload.Task, "tree", root.Key)
 		return nil
 	}
 	var stored *record.StoredPlan

@@ -107,7 +107,7 @@ func (e *Engine) ownsByItsRelease(ctx context.Context, tx pgx.Tx, call intake.Re
 	if call.Generation != 0 || call.Adopting == "" || issue.Tree == call.Adopting || issue.ManagingTree() != issue.Tree {
 		return false, nil
 	}
-	architect, err := record.ArchitectOfTree(ctx, e.store, tx, call.By, record.Issue{Key: issue.Key, Tree: call.Adopting, Managing: call.Adopting, Project: issue.Project})
+	architect, err := record.ArchitectOfTree(ctx, e.store, tx, call.By, record.Issue{Key: issue.Key, Tree: call.Adopting, Project: issue.Project})
 	if err != nil || !architect {
 		return false, err
 	}

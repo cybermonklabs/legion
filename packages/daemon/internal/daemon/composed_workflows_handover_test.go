@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -124,10 +125,14 @@ func composedHandover(t *testing.T) {
 	r := &composedHandoverRig{composedTakeover: base, repo: repo, hub: hub, pods: pods, board: board.Pool(), notices: notices}
 	taker := r.admitCLI("Coordinator", "--repo", handoverTakingRepo)
 	r.openTakeoverGate(taker)
+	takingRepo := r.dispatchIssueSnapshot(taker)["resolved_repo"]
+	if takingRepo != handoverTakingRepo {
+		t.Fatalf("taking tree %s resolves to %v, want %s", taker, takingRepo, handoverTakingRepo)
+	}
 	parked := r.handoverIndependent(taker)
 	live := r.handoverLive(taker)
 	composedCapture(t, "handover-complete.json", map[string]any{
-		"case": "handover", "complete": true, "upgraded": upgrade, "taking_tree": taker,
+		"case": "handover", "complete": true, "upgraded": upgrade, "taking_tree": taker, "taking_repo": takingRepo,
 		"rows": map[string]any{"independent": parked, "live-manager": live},
 	})
 }
@@ -175,7 +180,7 @@ func (r *composedHandoverRig) initialPlan(key string, tasks ...string) string {
 func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 	t := r.t
 	t.Helper()
-	key := r.admitCLI("Indexer", "--repo", liveRepo, "--due-date", handoverDueDate)
+	key := r.admitCLI("Indexer", "--due-date", handoverDueDate)
 	artifact := r.initialPlan(key, handoverTask(key, "retained", "implementer tester reviewer"),
 		handoverTask(key, "unclaimed", "implementer tester", "retained"),
 		handoverTask(key, "publish", "implementer tester", "unclaimed"))
@@ -238,13 +243,16 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 		t.Fatalf("seed a defect on %s: %v", key, err)
 	}
 	before := r.savedWork(key)
-	if repo := r.dispatchIssueSnapshot(taker)["resolved_repo"]; repo != handoverTakingRepo {
-		t.Fatalf("taking tree %s resolves to %v, want %s", taker, repo, handoverTakingRepo)
+	if before.issue["repo"] != nil || before.issue["resolved_repo"] != liveRepo {
+		t.Fatalf("independent issue %s must inherit %s from its project: repo=%v resolved_repo=%v", key, liveRepo, before.issue["repo"], before.issue["resolved_repo"])
 	}
-	if before.issue["repo"] != liveRepo || before.issue["resolved_repo"] != liveRepo || before.issue["due_date"] != handoverDueDate ||
-		len(before.defects) != 1 || before.defects[0].ID == 0 || before.defects[0].Text != handoverDefectText ||
-		before.defects[0].Head != commit || !before.defects[0].Open() {
-		t.Fatalf("independent issue %s has no distinct repository, due date or open defect: %+v", key, before)
+	rankRevision, ok := before.issue["rank_revision"].(float64)
+	if !ok {
+		t.Fatalf("independent issue %s has no numeric rank revision: %v", key, before.issue["rank_revision"])
+	}
+	if before.issue["due_date"] != handoverDueDate || len(before.defects) != 1 || before.defects[0].ID == 0 ||
+		before.defects[0].Text != handoverDefectText || before.defects[0].Head != commit || !before.defects[0].Open() {
+		t.Fatalf("independent issue %s has no due date or open defect: %+v", key, before)
 	}
 	op := uuid.NewString()
 	r.reserve(key, taker, taker, op)
@@ -253,7 +261,17 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 		current := r.record(key)
 		return current.Tree == taker || current.Generation != before.generation
 	})
-	after := r.expectSavedWork(key, before, taker)
+	after := r.savedWork(key)
+	if got := after.issue["resolved_repo"]; got != liveRepo {
+		t.Fatalf("handover inherited repository: %s resolved to %v after reparenting, want %s", key, got, liveRepo)
+	}
+	want := before
+	want.issue = maps.Clone(before.issue)
+	// Dispatch pins the inherited repository when the new parent resolves elsewhere.
+	want.issue["repo"] = liveRepo
+	// Reparenting changes a delivery-rank input, not the issue's rank.
+	want.issue["rank_revision"] = rankRevision + 1
+	r.expectSavedWork(key, want, after, taker)
 	receipt := r.expectManager(key, taker, taker, op, before.generation, false)
 	if after := r.awaitStep(key, "retained", 2, tester.session, "passed"); after.ID != verdict.ID || after.EndCommit != verdict.EndCommit {
 		t.Fatalf("handover preservation: saved position, branch, attempt or verdict changed on %s: before %+v, after %+v", key, verdict, after)
@@ -321,16 +339,23 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	op := uuid.NewString()
 	r.receipts.hold(key, record.OutboxKindTakeIn)
 	status, body := r.requestHandover(key, taker, "", op)
-	if status != http.StatusConflict || !strings.Contains(string(body), "TAKE_IN_HELD") || !strings.Contains(string(body), old) ||
-		r.count(`select count(*) from take_ins where issue = $1`, key) != 0 {
-		t.Fatalf("handover acknowledgement: a live manager without acknowledgement did not prevent reservation: %d %s", status, body)
+	if reservations := r.count(`select count(*) from take_ins where issue = $1`, key); reservations != 0 {
+		if status == http.StatusOK && reservations == 1 &&
+			r.count(`select count(*) from take_ins where issue = $1 and tree = $2 and operation = $3 and kind = 'takeover' and state = 'pending'`,
+				key, taker, op) == 1 {
+			t.Fatalf("handover acknowledgement: a live manager without acknowledgement did not prevent reservation: %d %s", status, body)
+		}
+		t.Fatalf("unacknowledged takeover left %d unexpected reservation rows: %d %s", reservations, status, body)
+	}
+	if status != http.StatusConflict || !strings.Contains(string(body), "TAKE_IN_HELD") || !strings.Contains(string(body), old) {
+		t.Fatalf("unacknowledged takeover did not name its live holder with 409 TAKE_IN_HELD: %d %s", status, body)
 	}
 	if !reflect.DeepEqual(issue, r.issue(key)) || !reflect.DeepEqual(events, r.issueEvents(key)) ||
 		!reflect.DeepEqual(holders, r.holders(key)) || !reflect.DeepEqual(recorded, r.record(key)) ||
 		r.refusedClaims(key) != claimsBefore {
 		t.Fatal("refusing the unacknowledged handover changed the issue, events, claims or daemon record")
 	}
-	r.expectSavedWork(key, before, key)
+	r.expectSavedWork(key, before, r.savedWork(key), key)
 
 	firstRevision := uint64(0)
 	status, body = r.d.request(http.MethodPost, "/legion/v1/children/acknowledge-takeover", api.AcknowledgeTakeoverRequest{
@@ -351,7 +376,7 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		r.count(`select count(*) from issue_managers where issue = $1`, key) != 0 || len(r.takeInEvents(key)) != 0 {
 		t.Fatal("the first restart did not leave the takeover pending before the ownership commit")
 	}
-	r.expectSavedWork(key, before, key)
+	r.expectSavedWork(key, before, r.savedWork(key), key)
 	oldNotices := len(r.notices.acceptedOn(oldTopic))
 	r.notices.mu.Lock()
 	noticeMark := len(r.notices.accepted)
@@ -363,7 +388,8 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	r.receipts.release(key)
 	r.settledHandover(key, op)
 	testwait.Eventually(t, "the takeover to commit and lose the outbox finish", func() bool { return r.lostRow.Load() == row })
-	after := r.expectSavedWork(key, before, key)
+	after := r.savedWork(key)
+	r.expectSavedWork(key, before, after, key)
 	receipt := r.expectManager(key, taker, parent, op, before.generation, true)
 	r.replay(key)
 	r.waitOutboxGone(row)
@@ -371,18 +397,20 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		t.Fatalf("replay replaced handover receipt %d with %d", receipt.ID, replay.ID)
 	}
 	status, body = r.register(r.grant(key), key, artifact, 2)
-	if !fencedOldManager(status, body) {
+	oldPlanCode := oldManagerRefusal(status, body)
+	if oldPlanCode == "" {
 		t.Fatalf("handover management fence: the old manager's late register_plan was not refused: %d %s", status, body)
 	}
 	oldPlanStatus := status
 	status, body = r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
 		GrantID: r.grant(key), Issue: key, Task: "reviewable",
 	}, false)
-	if !fencedOldManager(status, body) {
+	oldSignOffCode := oldManagerRefusal(status, body)
+	if oldSignOffCode == "" {
 		t.Fatalf("the old manager's late sign_off was not refused: %d %s", status, body)
 	}
 	oldSignOffStatus := status
-	r.expectSavedWork(key, before, key)
+	r.expectSavedWork(key, before, r.savedWork(key), key)
 	if got := len(r.notices.acceptedOn(oldTopic)); got != oldNotices {
 		t.Fatalf("the old architect received %d notices after the held handover was released", got-oldNotices)
 	}
@@ -463,22 +491,23 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		"continuing_step": attempt.ID, "attempt": attempt.Starts, "commit": commit, "plan": artifact, "added_step": added.ID,
 		"new_architect_session": fresh,
 		"dispatch_issue_before": before.issue, "dispatch_issue_after": after.issue,
-		"outbox_replayed": row, "ownership_revision": 1, "old_plan_status": oldPlanStatus, "old_sign_off_status": oldSignOffStatus}
+		"outbox_replayed": row, "ownership_revision": 1,
+		"old_plan_status": oldPlanStatus, "old_plan_code": oldPlanCode,
+		"old_sign_off_status": oldSignOffStatus, "old_sign_off_code": oldSignOffCode}
 }
 
-// fencedOldManager is whether a late command of the old manager was refused by the takeover's
-// fence: the managing tree's ownership rules refuse it until the settle's suspend of its claim
-// lands, and the revoked grant refuses it after, so which code answers depends on the outbox.
-func fencedOldManager(status int, body []byte) bool {
-	if status != http.StatusForbidden {
-		return false
+// oldManagerRefusal returns the ownership refusal code while the former architect's grant is valid.
+func oldManagerRefusal(status int, body []byte) string {
+	var failure api.Failure
+	if status != http.StatusForbidden || json.Unmarshal(body, &failure) != nil {
+		return ""
 	}
-	for _, code := range []string{"ISSUE_OUTSIDE_TREE", "ISSUE_NOT_OWNED", "GRANT_REVOKED"} {
-		if strings.Contains(string(body), `"code":"`+code+`"`) {
-			return true
-		}
+	switch failure.Code {
+	case "ISSUE_OUTSIDE_TREE", "ISSUE_NOT_OWNED":
+		return failure.Code
+	default:
+		return ""
 	}
-	return false
 }
 
 func (r *composedHandoverRig) freshArchitect(key, tree, old string) string {
@@ -659,8 +688,6 @@ func (r *composedHandoverRig) dispatchIssueSnapshot(key string) map[string]any {
 	delete(issue, "parent")
 	delete(issue, "last_seq")
 	delete(issue, "updated_at")
-	// Reparenting changes the delivery-rank input revision, not the rank.
-	delete(issue, "rank_revision")
 	// The issue detail labels approvals by their place in the current tree's gate.
 	// Losing that label on reparenting does not change the approval or design-gate record.
 	if gate, ok := issue["approval_gate"].([]any); ok {
@@ -673,23 +700,21 @@ func (r *composedHandoverRig) dispatchIssueSnapshot(key string) map[string]any {
 	return issue
 }
 
-func (r *composedHandoverRig) expectSavedWork(key string, before handoverSavedWork, tree string) handoverSavedWork {
+func (r *composedHandoverRig) expectSavedWork(key string, want, got handoverSavedWork, tree string) {
 	r.t.Helper()
-	after := r.savedWork(key)
-	if before.generation != after.generation || after.tree != tree || before.version != after.version ||
-		before.tasks != after.tasks || before.attempts != after.attempts || before.branches != after.branches || before.verdicts != after.verdicts {
-		r.t.Fatalf("handover preservation: saved position, branch, attempt or verdict changed on %s\nbefore %+v\nafter  %+v", key, before, after)
+	if want.generation != got.generation || got.tree != tree || want.version != got.version ||
+		want.tasks != got.tasks || want.attempts != got.attempts || want.branches != got.branches || want.verdicts != got.verdicts {
+		r.t.Fatalf("handover preservation: saved position, branch, attempt or verdict changed on %s\nwant %+v\ngot  %+v", key, want, got)
 	}
-	if !reflect.DeepEqual(before.asks, after.asks) || before.claims != after.claims || before.launches != after.launches || before.checkPass != after.checkPass {
-		r.t.Fatalf("handover changed the questions or claims, launched a process or pod, or created a check pass on %s\nbefore %+v\nafter  %+v", key, before, after)
+	if !reflect.DeepEqual(want.asks, got.asks) || want.claims != got.claims || want.launches != got.launches || want.checkPass != got.checkPass {
+		r.t.Fatalf("handover changed the questions or claims, launched a process or pod, or created a check pass on %s\nwant %+v\ngot  %+v", key, want, got)
 	}
-	if !reflect.DeepEqual(before.issue, after.issue) {
-		r.t.Fatalf("handover changed preserved Dispatch fields on %s\nbefore %+v\nafter  %+v", key, before.issue, after.issue)
+	if !reflect.DeepEqual(want.issue, got.issue) {
+		r.t.Fatalf("handover changed preserved Dispatch fields on %s\nwant %+v\ngot  %+v", key, want.issue, got.issue)
 	}
-	if !reflect.DeepEqual(before.defects, after.defects) {
-		r.t.Fatalf("handover changed the recorded defects on %s\nbefore %+v\nafter  %+v", key, before.defects, after.defects)
+	if !reflect.DeepEqual(want.defects, got.defects) {
+		r.t.Fatalf("handover changed the recorded defects on %s\nwant %+v\ngot  %+v", key, want.defects, got.defects)
 	}
-	return after
 }
 
 func (r *composedHandoverRig) dispatchCount(query string, args ...any) int {

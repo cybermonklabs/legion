@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Architects can take over an existing workflow with `take_in` and keep its parent or name a new one. A live manager must acknowledge the exact handover. The old manager loses authority, but the generation, plan and running workers stay. The environment joins the new tree only when no transferred worker has an open run.
+  If the takeover moves the parent, the receiving tree governs stops and closes at once, even while the original workers still run in the old environment.
 time: 2026-12-22T01:10:38Z
 custom:
   Issue: pr11817

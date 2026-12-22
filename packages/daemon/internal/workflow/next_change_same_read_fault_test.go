@@ -94,11 +94,11 @@ func (s *sameReadFaultStore) PutCheckRead(ctx context.Context, tx pgx.Tx, read r
 	return kept, err
 }
 
-func (s *sameReadFaultStore) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
-	if tree == waitRoot && s.fails("TreeIssues") {
+func (s *sameReadFaultStore) LifecycleIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	if tree == waitRoot && s.fails("LifecycleIssues") {
 		return nil, s.err
 	}
-	return s.Store.TreeIssues(ctx, tx, tree)
+	return s.Store.LifecycleIssues(ctx, tx, tree)
 }
 
 func (s *sameReadFaultStore) NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*record.CheckRead, error) {
@@ -186,7 +186,7 @@ func (s *sameReadFaultStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.
 func sameReadFault(t *testing.T, after, call string) {
 	t.Helper()
 	rig := sameReadRig(t, true)
-	// This child is outside the root's TreeIssues, so the read also consults its Issue row.
+	// This child is outside the root's lifecycle membership, so the read also consults its Issue row.
 	seedIssue(t, rig.pool, record.Issue{Key: sameReadExternalChild, Tree: sameReadExternalChild, Project: "LEGION", Repo: waitRepo,
 		DefaultBranch: "main", GitHubRepo: waitRepo, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V"})
 	beforeIssue, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
@@ -259,7 +259,7 @@ func sameReadInitialErrors(t *testing.T) {
 }
 
 func sameReadRefreshErrors(t *testing.T) {
-	for _, call := range []string{"TreeIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "external_child_Issue"} {
+	for _, call := range []string{"LifecycleIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "external_child_Issue"} {
 		t.Run(call, func(t *testing.T) { sameReadFault(t, "PutDefect", call) })
 	}
 }

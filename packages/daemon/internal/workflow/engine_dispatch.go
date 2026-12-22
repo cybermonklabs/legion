@@ -452,7 +452,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 // environment or managing tree, is the owning architect's move of issue out of the workflow,
 // which sessionStatusWrite does not set back. Four conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
-//   - The issue is not the root of its environment tree, whose architect ends the workflow by
+//   - The issue is not the root of its managing tree, whose architect ends the workflow by
 //     sign-off or close_root, not by a status write.
 //   - A done is of a child whose current generation's work has not merged: a merged child closes
 //     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
@@ -594,7 +594,7 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
+	if !handover.Cancelled && issue.LifecycleTree() == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
 		return false, nil
 	}
 	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -23,7 +22,11 @@ func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.Ta
 	if err != nil {
 		return nil, err
 	}
-	if f.Revision != r.Revision {
+	if _, err := e.readTakeInCensus(ctx, tx, f.TakeIn, census, &r, true); err != nil {
+		return nil, err
+	}
+	decision := core.AcknowledgeTakeover(r, f.Session, f.Revision)
+	if decision == core.AcknowledgeStale {
 		return intake.TakeInRefused(r.Issue, r.Tree, "ISSUE_CHANGED",
 			fmt.Sprintf("the management revision is %d, not %d; use a new operation", r.Revision, f.Revision)), nil
 	}
@@ -46,10 +49,7 @@ func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.Ta
 			return reused(), nil
 		}
 	}
-	if _, err := e.readTakeInCensus(ctx, tx, f.TakeIn, census, &r, true); err != nil {
-		return nil, err
-	}
-	if !core.MayAcknowledge(r, f.Session) {
+	if decision != core.AcknowledgeRecord {
 		return &intake.Refusal{Status: 403, Code: "TAKEOVER_NOT_MANAGER", Message: "the session does not hold a live managing claim for " + r.Issue}, nil
 	}
 	if take != nil || slices.ContainsFunc(acks, func(a record.TakeoverAcknowledgement) bool { return a.Session == f.Session }) {
@@ -60,7 +60,10 @@ func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.Ta
 	}); err != nil {
 		return nil, err
 	}
-	recipient := cmp.Or(f.Parent, f.Tree)
+	recipient := f.Tree
+	if !keepsTakeInParent(f.TakeIn) {
+		recipient = f.Parent
+	}
 	issue, err := e.store.Issue(ctx, tx, recipient)
 	if err != nil || issue == nil {
 		return nil, err
@@ -82,8 +85,8 @@ func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.Ta
 		return nil, err
 	}
 	return nil, e.notice(ctx, tx, recipient, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Claim: owner,
-		Reason: fmt.Sprintf("%s acknowledged takeover of %s into the tree of %s (parent %s, revision %d); send take_in again with operation %s.",
-			f.Session, r.Issue, f.Tree, takeoverParent(f.Parent), f.Revision, f.Operation)})
+		Reason: fmt.Sprintf("%s acknowledged takeover of %s into the tree of %s (parent %s, revision %d). Use operation %s to take it in. %s",
+			f.Session, r.Issue, f.Tree, takeoverParent(f.Parent), f.Revision, f.Operation, takeoverReservationRule)})
 }
 
 func endsTakeoverAuthorityChain(managed, destination, current string, revision uint64) bool {
@@ -351,6 +354,11 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	}
 	if root == nil {
 		return fmt.Errorf("join managing tree for takeover %s: tree %s is not recorded", take.Operation, take.Tree)
+	}
+	// Linger applies to lifecycle members before they join. Its close must not gain a physical
+	// member after it has already ordered the tree's stops and cleanup.
+	if record.Stopped(*root) && slices.ContainsFunc(issues, func(issue record.Issue) bool { return issue.Tree != root.Key }) {
+		return nil
 	}
 	for _, left := range roots {
 		project, err := claim.ProjectToken(left.Project)

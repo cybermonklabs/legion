@@ -193,8 +193,8 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil || !owed {
 		return nil, err
 	}
-	if issue.Tree != issue.Key {
-		if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+	if issue.LifecycleTree() != issue.Key {
+		if root, err = e.store.Issue(ctx, tx, issue.LifecycleTree()); err != nil || root == nil {
 			return nil, err
 		}
 	}

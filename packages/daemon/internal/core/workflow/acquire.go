@@ -130,12 +130,26 @@ func Acquire(r AcquireRequest) AcquireDecision {
 	return AcquireDecision{Outcome: AcquireTake}
 }
 
-// MayAcknowledge is whether session may acknowledge r's takeover: it is the session of a live,
-// started managing claim of the work, the same claims whose acknowledgement Acquire waits for.
-func MayAcknowledge(r AcquireRequest, session string) bool {
-	return session != "" && slices.ContainsFunc(r.Claims, func(c AcquireClaim) bool {
+type AcknowledgeOutcome string
+
+const (
+	AcknowledgeStale      AcknowledgeOutcome = "stale"
+	AcknowledgeNotManager AcknowledgeOutcome = "not_manager"
+	AcknowledgeRecord     AcknowledgeOutcome = "record"
+)
+
+// AcknowledgeTakeover decides whether to record consent. It needs the current management
+// revision and the session of a live, started managing claim whose consent Acquire waits for.
+func AcknowledgeTakeover(r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
+	if revision != r.Revision {
+		return AcknowledgeStale
+	}
+	if session != "" && slices.ContainsFunc(r.Claims, func(c AcquireClaim) bool {
 		return c.Kind == AcquireManages && !c.Unstarted && c.Live && c.Session == session
-	})
+	}) {
+		return AcknowledgeRecord
+	}
+	return AcknowledgeNotManager
 }
 
 // staleAcknowledgement is whether r's operation was acknowledged only at another management

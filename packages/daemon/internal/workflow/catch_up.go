@@ -384,7 +384,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if scope.reviewOpen() {
 		stood = phase.Reviewing
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}
@@ -392,7 +392,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoRoot)
 		return nil
 	}
-	if !issue.ManagedAway && root.Lingers() {
+	if root.Lingers() {
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskLingers)
 		return nil
 	}

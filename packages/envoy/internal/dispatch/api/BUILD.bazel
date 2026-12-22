@@ -876,8 +876,16 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
-# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
-# mutate this package, each applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# Job test-arm64: apply each control patch to a copy of this package and compile the copy
+# (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_inherited_repository",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/inherited-repository.patch",
+)
+
 # keep
 go_control_test(
     name = "control_issue_create_clients_edit_drops",

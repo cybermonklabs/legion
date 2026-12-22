@@ -46,6 +46,8 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
+	// LifecycleTree is the root that ordered a tree stop, when different from the claim's Tree.
+	LifecycleTree string `json:"lifecycleTree,omitempty"`
 	// Claim is the claim the row names and acts on, wherever that claim is not Role's own token:
 	// every writer names it through SuperviseClaimNamed, which leaves it empty for the role's own,
 	// so a start of an agent whose name no role has (`…-implementer-2`), a row of a walk over every

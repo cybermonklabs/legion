@@ -22,7 +22,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || parent == nil {
 		return intake.Result{}, err
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root, err := e.store.Issue(ctx, tx, parent.LifecycleTree())
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
@@ -135,7 +135,7 @@ func recordedResolution(issue record.Issue) Resolution {
 // (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
 // them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
-	root, err := e.store.Issue(ctx, tx, child.Tree)
+	root, err := e.store.Issue(ctx, tx, child.LifecycleTree())
 	if err != nil || root == nil {
 		return err
 	}
@@ -171,7 +171,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
 	// controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
-	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
+	environment := *root
+	environment.Tree = child.Tree
+	if err := e.enterChild(ctx, tx, environment, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
 	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
@@ -222,8 +224,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 	return experiment.DrawAndRecord(ctx, tx, e.store, issue, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
 }
 
-// treeMembers is every issue of root's tree, the root included, read by tree (record.Store.TreeIssues),
-// never from the project's whole record.
-func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
-	return e.store.TreeIssues(ctx, tx, root.Tree)
+// treeMembers is the lifecycle membership of issue's tree, not its environment census.
+func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Issue, error) {
+	return e.store.LifecycleIssues(ctx, tx, issue.LifecycleTree())
 }

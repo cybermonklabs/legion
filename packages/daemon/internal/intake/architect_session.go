@@ -7,9 +7,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func ArchitectSessionRefusal(ctx context.Context, records record.Store, tx pgx.Tx, architect claim.Token, requestedSession string) (*Refusal, error) {
@@ -49,10 +49,7 @@ func ArchitectRequestAuthority(ctx context.Context, records record.Store, tx pgx
 // The same generation can survive a handover, so the record's generation fence cannot decide this.
 func WriteReviewAssignment(ctx context.Context, pool store.TxPool, records record.Store, call Request, write func(context.Context, pgx.Tx) error) (*Refusal, error) {
 	var refusal *Refusal
-	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err := store.TransactScoped(ctx, pool, "write review assignment", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, _, denied, err := ArchitectRequestAuthority(ctx, records, tx, call)
 		if err != nil || denied != nil {
 			refusal = denied

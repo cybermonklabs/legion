@@ -94,7 +94,7 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 // no generation stands to take the gate, so nothing is carried.
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	oldTree, oldGeneration := stored.Tree, stored.Generation
-	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
+	orphan := stored.Key != stored.LifecycleTree()
 	var gates map[record.DesignStep]record.DesignGate
 	if orphan {
 		var err error
@@ -102,6 +102,9 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 			return err
 		}
 		stored.TakenBack = false
+		if err := a.clearDepartedManager(ctx, tx, &stored); err != nil {
+			return err
+		}
 	}
 	stored.Project, stored.Title, stored.HandedOver = a.project, o.Title, true
 	stored.Parent = record.ParentOf(o.Parent)
@@ -118,12 +121,19 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	if err := a.store.OweMembers(ctx, tx, stored.Key); err != nil {
 		return fmt.Errorf("record the request on %s: %w", stored.Key, err)
 	}
-	if orphan {
+	switch {
+	case oldTree != stored.Key:
 		if err := a.carryLeftTree(ctx, tx, stored.Key, oldTree); err != nil {
 			return err
 		}
-	} else if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
-		return err
+	case orphan:
+		if err := a.store.DeleteHandover(ctx, tx, stored.Key); err != nil {
+			return err
+		}
+	default:
+		if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
+			return err
+		}
 	}
 	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent})
 	if err != nil {
@@ -153,11 +163,11 @@ func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Iss
 	if err := a.engine.StopLeftTree(ctx, tx, *stored); err != nil {
 		return nil, err
 	}
-	stored.HandedOverFrom = stored.Tree
+	stored.HandedOverFrom = stored.LifecycleTree()
 	if !carryGate {
 		return nil, nil
 	}
-	gates, err := a.store.GatesOf(ctx, tx, stored.Tree)
+	gates, err := a.store.GatesOf(ctx, tx, stored.LifecycleTree())
 	if err != nil {
 		return nil, fmt.Errorf("read the gate %s leaves: %w", stored.Key, err)
 	}
@@ -249,7 +259,7 @@ func (a *Admission) carryGateTo(ctx context.Context, tx pgx.Tx, root record.Issu
 // merge read's row holds who asked, and its answer keeps the request (applyMergeRead).
 // The child stays where it stands, recorded todo. An edit of a child already todo is no request.
 func (a *Admission) strandedRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, request workflow.Request) error {
-	if status != "todo" || stored.Status == "todo" || claim.IsTreeRoot(stored.Key, stored.Tree) {
+	if status != "todo" || stored.Status == "todo" || stored.Key == stored.LifecycleTree() {
 		return nil
 	}
 	if stored.Phase != phase.Done && stored.Phase != phase.Verifying {
@@ -286,7 +296,7 @@ func (a *Admission) applyMergeRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	if err := a.store.CancelMergeRead(ctx, tx, stored.Key); err != nil {
 		return err
 	}
-	if !claim.IsTreeRoot(stored.Key, stored.Tree) && !stored.HandedOver {
+	if stored.Key != stored.LifecycleTree() && !stored.HandedOver {
 		return a.engine.KeepRequest(ctx, tx, stored, request)
 	}
 	o := observed{Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved,

@@ -41,16 +41,16 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 // generation.
 func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
-	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
+	if err := s.forgetKept(ctx, tx, issue.LifecycleTree(), issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
 	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe, keptPulls{})
 }
 
-// ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
-// new generation of the whole tree, and its children carried the old one's pull request, gate and
-// handoffs into it — a child re-entered at the new generation read a handoff of the last.
-// generation is as Store.ClearTreeGeneration says. The clear is the one rerun of the whole tree,
+// ClearTreeGeneration empties facts from the environment generation the root is replacing.
+// It leaves members managed by another tree alone, and does not reset incoming members still
+// running in another environment. The latter resume their existing generation with this root.
+// generation is the generation the root leaves. The clear is the one rerun of the whole tree,
 // so it raises the tree's run too: the root's tree_generation takes the root's generation, which
 // the re-admission beside it raised. A root's next change raises its generation alone and never
 // calls this (ClearChangeGeneration).
@@ -89,7 +89,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	// generation, and a next change's clear keeps a completion the change reads (ClearGeneration,
 	// ClearChangeGeneration), so neither resets it.
 	tag, err = tx.Exec(ctx, `update phases set completed_at = default
-		where issue in (select key from issues where tree = $1) and completed_at <> timestamptz '0001-01-01 00:00:00+00'`, tree)
+		where issue in (`+generationIssueKeysSQL+`) and completed_at <> timestamptz '0001-01-01 00:00:00+00'`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("%s: empty its rows' completions: %w", describe, err)
 	}
@@ -97,7 +97,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
 	tag, err = tx.Exec(ctx, `update plan_tasks task set backward_moves = '{}'::jsonb from issues member
-		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
+		where task.legacy_phase_counts and member.key in (`+generationIssueKeysSQL+`) and member.key <> $1
 		and task.issue = member.key and task.generation = member.generation
 		and task.backward_moves <> '{}'::jsonb`, tree)
 	if err != nil {
@@ -107,31 +107,32 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	return emptied, nil
 }
 
-// clearIssueBy is the column a clear matches against $1: the issue's key or its tree.
-type clearIssueBy string
+// The root's generation belongs to its environment, but the root owns only the issues that
+// still follow its lifecycle. An incoming member keeps its old generation until it joins.
+const generationIssueKeysSQL = `select key from issues where tree = $1 and key in (` + lifecycleIssueKeysSQL + `)`
+
+// clearIssueBy selects the issue key or the members of the root's departing generation.
+type clearIssueBy bool
 
 const (
-	clearedIssue clearIssueBy = "key"
-	clearedTree  clearIssueBy = "tree"
+	clearedIssue clearIssueBy = false
+	clearedTree  clearIssueBy = true
 )
 
-// relatedRows selects rows by their issue column. A clear by key reaches its rows even if the
-// issue itself is absent; a clear by tree finds the keys through the issues that belong to it.
-// The tree's text names clearedTree, the one value left past the key's branch, so a reader that
-// does not follow the branch reads the two texts the clears send and no third.
-func (by clearIssueBy) relatedRows() string {
+func (by clearIssueBy) rows(column string) string {
 	if by == clearedIssue {
-		return "issue = $1"
+		return column + " = $1"
 	}
-	return "issue in (select key from issues where " + string(clearedTree) + " = $1)"
+	return column + " in (" + generationIssueKeysSQL + ")"
 }
 
+func (by clearIssueBy) relatedRows() string { return by.rows("issue") }
+
 // forgetKept runs forget in tx over what the clear owes it, before the clear deletes the gates
-// forget's rule reads: the decisions tree keeps on issue, or on any of its issues when issue is
-// "", whoever claims or holds them, as one KeptDecisions, and the changes requests the outbox
-// holds on the same issues (queuedChanges). Only the cleared issues' are handed over: a kept
-// decision is asked of the gates of the issue it was made on, and a queued changes request of its
-// row's issue's, which for the root's copy of a basis-changes-requested notice is the root and not
+// forget's rule reads: the decisions and queued changes requests on the issues being cleared,
+// whoever claims or holds them. A kept decision is asked of the gates of the issue it was made
+// on, and a queued changes request of its row's issue's, which for the root's copy of a
+// basis-changes-requested notice is the root and not
 // the ancestor whose document the person reviewed, so that copy stands (workflow.RefSuperseded).
 // Every other issue keeps its gates. The set carries decisions alone: it is read from the
 // decisions kept (ParkedDecisions), and the approval a re-admission keeps for its root
@@ -144,19 +145,17 @@ func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string
 	if forget == nil {
 		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
 	}
-	decisions, err := s.ParkedDecisions(ctx, tx, tree)
+	by, key := clearedTree, tree
+	if issue != "" {
+		by, key = clearedIssue, issue
+	}
+	decisions, err := parkedDecisions(ctx, tx, key, by.rows("kept.issue"), false)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	var owed KeptDecisions
 	for _, d := range decisions {
-		if issue == "" || d.Issue == issue {
-			owed.Decisions = append(owed.Decisions, d.Mark())
-		}
-	}
-	by, key := clearedTree, tree
-	if issue != "" {
-		by, key = clearedIssue, issue
+		owed.Decisions = append(owed.Decisions, d.Mark())
 	}
 	queued, err := queuedChanges(ctx, tx, by, key)
 	if err != nil {
@@ -493,13 +492,13 @@ const keptSQL = " and (lower(repo), number::bigint) not in (select r, n from unn
 // task's, as an earlier run's clear keeps it (workflow's earlierRunChange). The root is re-admitted
 // at the generation the clear starts and stands at no merge of the old one.
 func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (keptPulls, error) {
-	issues, err := s.TreeIssues(ctx, tx, tree)
+	issues, err := s.LifecycleIssues(ctx, tx, tree)
 	if err != nil {
 		return keptPulls{}, err
 	}
 	kept := keptPulls{repos: []string{}, numbers: []int64{}}
 	for _, issue := range issues {
-		if issue.Key == tree || !StandsIn(issue, phase.Merging) {
+		if issue.Tree != tree || issue.Key == tree || !StandsIn(issue, phase.Merging) {
 			continue
 		}
 		pr, err := s.MergeRunPullRequestRow(ctx, tx, issue.Key)

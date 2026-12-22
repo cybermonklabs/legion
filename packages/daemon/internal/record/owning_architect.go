@@ -56,12 +56,17 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
 }
 
-// OwningIssue lets a managing root hear news while a child architect waits for its
-// first start or for the next phase to restart it. fromParent lets a notice about an
-// architect reach the architect above it.
+// OwningIssue returns the nearest eligible issue at or above issue whose architect claim
+// holds its role. This lets an architect receive a child's notices while the child's architect
+// waits for its first start or for the next phase to restart it. fromParent starts at the parent
+// so a notice about an architect reaches the architect above it (NoticeStartsAtParent).
 //
 // A Dispatch reparent alone does not move a running issue's environment. The walk may cross
 // a taken-over parent in another environment, but that parent's architect is not eligible.
+// A missing parent, a parent managed by another tree, or a cycle ends the walk at the
+// managing root. An issue key that TreeByKey excludes also sends the walk to that fallback.
+// If the walk reaches an otherwise eligible issue but cannot form its claim token, it stops
+// there so OwningArchitect returns the token error instead of silently routing elsewhere.
 //
 // An outbox caller supplies its live view of claims to account for stops in flight that the
 // stored claims cannot show. If the root no longer manages its own issue, there is no root
@@ -169,6 +174,9 @@ type OwnerWalk struct {
 
 // ReadOwnerWalk uses the managing tree rather than the workers' tree so a running worker
 // can keep its environment after its owner has changed.
+// It reads managing-tree members (Store.ReadManagement) and their stored architect claims
+// (ArchitectRuns) once in tx, then reuses those reads for each issue the caller asks about.
+// project is the claim project token (claim.ProjectToken).
 func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project string, issue Issue) (OwnerWalk, error) {
 	return ReadOwnerWalkOfTree(ctx, store, tx, project, issue.ManagingTree())
 }

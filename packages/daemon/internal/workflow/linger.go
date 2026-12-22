@@ -157,7 +157,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		if issue.Lingers() {
 			// A root a park lingered leaves no second time, but a later done is its close, and
 			// owes its run's retro as any close does (retroAtClose): its claims stand as the park
@@ -352,20 +352,20 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	above := record.Above(issue, members)
 	var root *record.Issue
 	for i := range members {
-		if members[i].Key == issue.Tree {
+		if members[i].Key == issue.LifecycleTree() {
 			root = &members[i]
 			break
 		}
 	}
 	if root == nil {
-		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.Tree)
+		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.LifecycleTree())
 	}
 	// A spared claim holds the pod, so the Sandbox stays while any claim is spared but a checking
 	// role whose check closed already (podFree): the close of the check, or the end of the retro,
 	// writes the suspension (closeCheck, finishRetroAfterClose).
 	if podFree {
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
-			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
+			Tree: issue.Tree, LifecycleTree: lifecycleTreeFence(issue), Generation: issue.Generation, TreeGeneration: root.TreeRun(),
 		}); err != nil {
 			return err
 		}
@@ -1139,7 +1139,7 @@ func InWorkflow(issue record.Issue) bool {
 // nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
-	members, err := e.lifecycleMembers(ctx, tx, root)
+	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
 		return err
 	}
@@ -1187,7 +1187,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			continue
 		}
 		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
-			Tree: member.Tree, Generation: member.Generation, TreeGeneration: root.TreeRun(),
+			Tree: member.Tree, LifecycleTree: lifecycleTreeFence(member), Generation: member.Generation, TreeGeneration: root.TreeRun(),
 		}); err != nil {
 			return err
 		}
@@ -1210,9 +1210,13 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
-func (e *Engine) lifecycleMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
-	members, err := e.treeMembers(ctx, tx, root)
-	return slices.DeleteFunc(members, func(member record.Issue) bool { return member.ManagedAway }), err
+// lifecycleTreeFence names the governing root of a queued tree effect only when it is not the
+// environment root named by the row's Tree.
+func lifecycleTreeFence(issue record.Issue) string {
+	if tree := issue.LifecycleTree(); tree != issue.Tree {
+		return tree
+	}
+	return ""
 }
 
 // unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of
@@ -1385,7 +1389,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	members, err := e.lifecycleMembers(ctx, tx, *issue)
+	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1454,7 +1458,7 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && (issue.ManagedAway || ranAgain(*issue, check)) {
+		if issue != nil && (issue.LifecycleTree() != tree || ranAgain(*issue, check)) {
 			continue
 		}
 		waits = append(waits, check)
@@ -1484,13 +1488,16 @@ func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue
 		}
 		for _, target := range targets {
 			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: target.role, Claim: target.token,
-				Generation: member.Generation, Linger: root.Generation}
+				LifecycleTree: lifecycleTreeFence(member), Generation: member.Generation, Linger: root.Generation}
 			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
 				return err
 			}
 		}
-		if err := e.enqueue(ctx, tx, member.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: member.Tree}); err != nil {
-			return err
+		// Only the environment owns its workspace; the lifecycle root closes the moved claims.
+		if member.Tree == root.Key {
+			if err := e.enqueue(ctx, tx, member.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: member.Tree}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -936,16 +936,16 @@ func (e *Engine) rateRetroRun(ctx context.Context, tx pgx.Tx, issue record.Issue
 // stops follows from that tree's own state alone, whatever ended the retro and wherever its issue
 // stands.
 func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, ended record.RunRetro) error {
-	root, err := e.store.Issue(ctx, tx, ended.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}
 	if root == nil {
-		return fmt.Errorf("finish the %s of %s run %d: its tree root %s is not recorded", record.RetroName(issue, ended.Generation), issue.Key, ended.Generation, ended.Tree)
+		return fmt.Errorf("finish the %s of %s run %d: its lifecycle root %s is not recorded", record.RetroName(issue, ended.Generation), issue.Key, ended.Generation, issue.LifecycleTree())
 	}
 	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
 		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
-	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		if stops, err = record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil {
 			return err
 		}
@@ -990,7 +990,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	if len(open) > 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()})
+	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, LifecycleTree: lifecycleTreeFence(issue), Generation: issue.Generation, TreeGeneration: root.TreeRun()})
 }
 
 // stopTreeAfterRetro stops what root's tree kept for its retros after a close, once one of them
@@ -1219,7 +1219,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 		}
 		left[root.Key] = owed
 	}
-	members, err := e.lifecycleMembers(ctx, tx, root)
+	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
 		return intake.Result{}, err
 	}

@@ -79,7 +79,9 @@ It creates its issues, plans and question through the CLI, and registers and com
   The next reviewer cannot start, a dependent task remains unclaimed, and a question stays open.
   A person parks the root and its architect's claim ends.
   Another tree takes over the work under a new parent at the same generation.
-  It keeps the issue's own repository, which differs from the taking tree's, and the seeded defect remains open.
+  The issue starts with no explicit repository and resolves to the project's default, `acme/widgets`, rather than the taking tree's `acme/coordinator`.
+  Dispatch sets the issue's repository to `acme/widgets` during reparenting, so its effective repository stays the same.
+  The seeded defect remains open.
 
 - A second root has a live architect and a worker in a confirmed step.
   A request without the architect's acknowledgement returns HTTP 409 and changes no claim, record, reservation or Dispatch event.
@@ -91,7 +93,10 @@ It creates its issues, plans and question through the CLI, and registers and com
   The new manager registers a version with an added task, which runs and reaches acceptance under a fresh architect session.
 
 The proof compares task positions, Git branch heads, step attempts, verdicts and open questions across the transfer.
-It compares the complete Dispatch issue reads apart from parent, sequence and update time, and reads the recorded defects before and after.
+It reads the recorded defects before and after and compares the Dispatch issue reads except for parent, sequence, update time and `approval_gate[*].step`.
+The latter labels approval entries by the current tree's gate and can change without a change to the approvals or the recorded design gates.
+For the reparented issue, the proof expects an explicit repository and one increment of `rank_revision`.
+The rank itself must not change.
 It requires one managing owner and no new branch, run, pod launch, claim or check pass from the transfer.
 The daemon keeps a temporary management row while the live workflow has open steps.
 `handover-complete.json` records each row's operation, generation, receipt and step IDs, the compared Dispatch fields and the independent root's defect.
@@ -147,7 +152,7 @@ The control run's `producer-manifest.json` records that same revision.
 Commit source and patch changes before measuring a control: it does not copy working-tree edits or untracked files.
 `remove-issue` and `drop-client-issue` require the named reader assertion to fail.
 `exclusive-ownership`, `plan-before-start`, `silent-holder` and `live-manager` select the takeover case and require its named [assertion](control-patches.md#take-in-assertions) to fail.
-`fresh-adoption`, `management-fence`, `skip-acknowledgement` and `forget-skipped` select `handover` and require their named [assertions](control-patches.md#handover-assertions) to fail.
+`fresh-adoption`, `management-fence`, `skip-acknowledgement`, `forget-skipped` and `inherited-repository` select `handover` and require their named [assertions](control-patches.md#handover-assertions) to fail.
 Neither a build failure nor a fixture failure satisfies a control.
 The control installs the copy's dependencies with `bun install --frozen-lockfile`.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

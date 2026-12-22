@@ -76,3 +76,22 @@ func (s *Postgres) ReadManagement(ctx context.Context, tx pgx.Tx, tree string) (
 	}
 	return issues, nil
 }
+
+// lifecycleIssueKeysSQL is the membership of Issue.LifecycleTree in SQL, for tree $1.
+// These disjoint sets let the database reach each tree through its membership index.
+const lifecycleIssueKeysSQL = `
+	select i.key from issues i where i.tree = $1 and not exists (
+		select 1 from issue_managers m where m.issue = i.key and m.managed_away
+	)
+	union all
+	select m.issue from issue_managers m where m.tree = $1 and m.managed_away`
+
+var lifecycleIssuesSQL = "select " + issueColumns + issueFrom + " where issues.key in (" + lifecycleIssueKeysSQL + ") order by issues.key"
+
+func (s *Postgres) LifecycleIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error) {
+	issues, err := queryIssues(ctx, tx, string(lifecycleIssuesSQL), tree)
+	if err != nil {
+		return nil, fmt.Errorf("read lifecycle issues of %s: %w", tree, err)
+	}
+	return issues, nil
+}

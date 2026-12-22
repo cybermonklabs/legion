@@ -233,7 +233,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 
 func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "moved from lingering tree", "fresh session", "run ended"} {
+	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "moved from lingering tree", "managing tree lingers", "fresh session", "run ended"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -281,15 +281,19 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
 					}
-				case "moved from lingering tree":
+				case "moved from lingering tree", "managing tree lingers":
 					oldRoot, destination := "LEGION-207", "LEGION-210"
 					until := silenceClock().Add(time.Hour)
-					for _, root := range []record.Issue{
-						{Key: oldRoot, Tree: oldRoot, Project: issue.Project, Title: "Old root",
-							Generation: 1, Phase: phase.Done, Status: "done", Rank: "A", LingerUntil: &until},
-						{Key: destination, Tree: destination, Project: issue.Project, Title: "Receiving root",
-							Generation: 1, Phase: phase.Admitted, Status: "todo", Rank: "B"},
-					} {
+					source := record.Issue{Key: oldRoot, Tree: oldRoot, Project: issue.Project, Title: "Old root",
+						Generation: 1, Phase: phase.Admitted, Status: "todo", Rank: "A"}
+					receiving := record.Issue{Key: destination, Tree: destination, Project: issue.Project, Title: "Receiving root",
+						Generation: 1, Phase: phase.Admitted, Status: "todo", Rank: "B"}
+					if name == "moved from lingering tree" {
+						source.Phase, source.Status, source.LingerUntil = phase.Done, "done", &until
+					} else {
+						receiving.Phase, receiving.Status, receiving.LingerUntil = phase.Done, "done", &until
+					}
+					for _, root := range []record.Issue{source, receiving} {
 						if _, err := recordtest.SeedAt(ctx, tx, records, root, root.Phase); err != nil {
 							return err
 						}
@@ -331,6 +335,9 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			}
 			if kept.Wait.EndedAt == nil || kept.Wait.EndCause == "" {
 				t.Fatalf("%s left the old run's wait standing: %+v", name, kept.Wait)
+			}
+			if name == "managing tree lingers" && kept.Wait.EndCause != "tree closed or lingers" {
+				t.Fatalf("a moved wait ended for %q, not the managing tree's linger", kept.Wait.EndCause)
 			}
 			if name == "run ended" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {

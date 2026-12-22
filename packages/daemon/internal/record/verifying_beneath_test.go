@@ -88,33 +88,44 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 	}
 }
 
-func TestOnlyAParentChangingTakeoverRemovesWorkFromItsOldTree(t *testing.T) {
-	root := Issue{Key: "LEGION-710", Tree: "LEGION-710", Managing: "LEGION-710"}
-	for _, tc := range []struct {
-		name string
-		away bool
-		want []string
-	}{
-		{"kept parent", false, []string{"LEGION-711"}},
-		{"moved parent", true, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			members := []Issue{root, {Key: "LEGION-711", Tree: root.Tree, Managing: "LEGION-730",
-				ManagedAway: tc.away, Phase: phase.Implementing, Status: "in_progress"}}
-			if got := WorkBeneath(root, members); !slices.Equal(got, tc.want) {
-				t.Errorf("work that holds sign-off: %v; want %v", got, tc.want)
+func TestOnlyAParentChangingTakeoverMovesLifecycleMembership(t *testing.T) {
+	const old, next, parent, child = "LEGION-710", "LEGION-720", "LEGION-721", "LEGION-711"
+	ctx, st, records := t.Context(), migratedStore(t), NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{
+			{Key: old, Tree: old, Phase: phase.Implementing},
+			{Key: next, Tree: next, Phase: phase.Implementing},
+			{Key: parent, Tree: next, Parent: ParentOf(next), Phase: phase.Implementing},
+			{Key: child, Tree: old, Parent: ParentOf(old), Phase: phase.Verifying},
+		} {
+			issue.Project, issue.Status, issue.Generation = "LEGION", "in_progress", 1
+			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))
+		}
+		manager := Manager{Tree: next, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}
+		must(t, records.PutIssueManager(ctx, tx, child, manager))
+		check := func(tree, key string, wantClose, wantSignOff []string) {
+			t.Helper()
+			root, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			members, err := records.LifecycleIssues(ctx, tx, tree)
+			must(t, err)
+			if got := OpenBeneath(*root, members); !slices.Equal(got, wantClose) {
+				t.Errorf("%s close held by %v, want %v", key, got, wantClose)
 			}
-			if got := OpenBeneath(root, members); !slices.Equal(got, tc.want) {
-				t.Errorf("work that holds close: %v; want %v", got, tc.want)
+			if got := WorkBeneath(*root, members); !slices.Equal(got, wantSignOff) {
+				t.Errorf("%s sign-off held by %v, want %v", key, got, wantSignOff)
 			}
-		})
-	}
-	parent := Issue{Key: "LEGION-712", Tree: root.Tree, Managing: "LEGION-730", ManagedAway: true}
-	child := Issue{Key: "LEGION-713", Tree: root.Tree, Managing: parent.Managing, ManagedAway: true,
-		Parent: &parent.Key, Phase: phase.Implementing, Status: "in_progress"}
-	if got := WorkBeneath(parent, []Issue{root, parent, child}); !slices.Equal(got, []string{child.Key}) {
-		t.Errorf("work that holds the moved parent's sign-off: %v; want %s", got, child.Key)
-	}
+		}
+		check(old, old, []string{child}, nil)
+		check(next, parent, nil, nil)
+
+		manager.ManagedAway = true
+		must(t, records.PutIssueManager(ctx, tx, child, manager))
+		must(t, records.PutTakeoverReading(ctx, tx, child, parent, "in_progress", 2))
+		check(old, old, nil, nil)
+		check(next, parent, []string{child}, nil)
+		check(next, next, []string{child, parent}, []string{parent})
+	})
 }
 
 // A parent held before its retro for the issues beneath it (HoldForChildren) is released by the

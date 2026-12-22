@@ -235,6 +235,14 @@ func (s projectRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) 
 	return s.own(all), nil
 }
 
+func (s projectRecords) LifecycleIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	all, err := s.Store.LifecycleIssues(ctx, tx, tree)
+	if err != nil {
+		return nil, err
+	}
+	return s.own(all), nil
+}
+
 func (s projectRecords) ReadManagement(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
 	all, err := s.Store.ReadManagement(ctx, tx, tree)
 	if err != nil {

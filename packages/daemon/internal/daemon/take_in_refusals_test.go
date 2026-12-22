@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httputil"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -274,55 +272,51 @@ func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
 				roots++
 			}
 			r := newTakeInRig(t, roots, func(board *scratchDispatch) string {
-				origin, err := url.Parse(board.base)
-				if err != nil {
-					t.Fatal(err)
-				}
-				proxy := httputil.NewSingleHostReverseProxy(origin)
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if takeInPOST(req) {
-						if attempts.Add(1) == 1 {
-							close(arrived)
-						}
-						select {
-						case <-release:
-						case <-req.Context().Done():
-							return
-						}
-						if tc.wrongReceipt {
-							var request struct {
-								Operation string `json:"operation"`
-								Session   string `json:"session"`
-								BlockID   string `json:"block_id"`
-								Parent    string `json:"parent"`
+				base := takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						if takeInPOST(req) {
+							if attempts.Add(1) == 1 {
+								close(arrived)
 							}
-							if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
-								http.Error(w, err.Error(), http.StatusBadRequest)
+							select {
+							case <-release:
+							case <-req.Context().Done():
 								return
 							}
-							key := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v2/issues/"), "/take-ins")
-							w.Header().Set(dispatch.IdempotencyKeyHeader, req.Header.Get(dispatch.IdempotencyKeyHeader))
-							w.Header().Set("Content-Type", "application/json")
-							_ = json.NewEncoder(w).Encode(map[string]any{
-								"issue": map[string]string{"key": key, "parent": request.Parent},
-								"taken_in": map[string]string{"operation": request.Operation, "session": request.Session,
-									"block_id": request.BlockID, "tree": "MISMATCH-1"},
-								"changed": true,
-							})
-							return
+							if tc.wrongReceipt {
+								var request struct {
+									Operation string `json:"operation"`
+									Session   string `json:"session"`
+									BlockID   string `json:"block_id"`
+									Parent    string `json:"parent"`
+								}
+								if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+									http.Error(w, err.Error(), http.StatusBadRequest)
+									return
+								}
+								key := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v2/issues/"), "/take-ins")
+								w.Header().Set(dispatch.IdempotencyKeyHeader, req.Header.Get(dispatch.IdempotencyKeyHeader))
+								w.Header().Set("Content-Type", "application/json")
+								_ = json.NewEncoder(w).Encode(map[string]any{
+									"issue": map[string]string{"key": key, "parent": request.Parent},
+									"taken_in": map[string]string{"operation": request.Operation, "session": request.Session,
+										"block_id": request.BlockID, "tree": "MISMATCH-1"},
+									"changed": true,
+								})
+								return
+							}
+							if !tc.closeSource && !tc.closeTarget && !tc.movedTarget {
+								w.Header().Set("Content-Type", "application/json")
+								w.WriteHeader(http.StatusNotFound)
+								fmt.Fprint(w, `{"code":"NO_ROUTE","error":"no route"}`)
+								return
+							}
 						}
-						if !tc.closeSource && !tc.closeTarget && !tc.movedTarget {
-							w.Header().Set("Content-Type", "application/json")
-							w.WriteHeader(http.StatusNotFound)
-							fmt.Fprint(w, `{"code":"NO_ROUTE","error":"no route"}`)
-							return
-						}
-					}
-					proxy.ServeHTTP(w, req)
-				}))
-				t.Cleanup(server.Close)
+						proxy.ServeHTTP(w, req)
+					})
+				})
 				t.Cleanup(continueWrite)
-				return server.URL
+				return base
 			})
 			root, child := r.key, newTakeInChild(r)
 			owner := r.workerOf(root, claim.RoleArchitect)

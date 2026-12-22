@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// Beneath is the members of issue's tree that lie under it. For a tree root that is every other
+// Beneath is the lifecycle members that lie under issue. For a tree root that is every other
 // member, whatever each one hangs under: a root's acceptance and its close decide the whole
 // tree's order, and its close lingers every member of it, as closeMerged's own wait already
 // reads the flat tree rather than the parent relation. For a child it is the members whose chain
@@ -19,7 +19,7 @@ func Beneath(issue Issue, members []Issue) []Issue {
 }
 
 func walkBeneath(issue Issue, members []Issue, visit func(Issue)) {
-	root := claim.IsTreeRoot(issue.Key, issue.Tree)
+	root := claim.IsTreeRoot(issue.Key, issue.LifecycleTree())
 	var records map[string]Issue
 	if !root {
 		records = byKey(members)
@@ -87,8 +87,7 @@ func WorkBeneath(issue Issue, members []Issue) []string {
 func keysBeneath(issue Issue, members []Issue, include func(Issue) bool) []string {
 	keys := []string{}
 	walkBeneath(issue, members, func(member Issue) {
-		left := member.ManagedAway && !(issue.ManagedAway && issue.ManagingTree() == member.ManagingTree())
-		if !left && include(member) {
+		if include(member) {
 			keys = append(keys, member.Key)
 		}
 	})

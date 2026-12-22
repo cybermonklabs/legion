@@ -641,7 +641,7 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 func TestTakeInPostsToTheIssueCollectionUnderItsOperationKey(t *testing.T) {
 	t.Parallel()
 	const operation = "86e32792-d707-44ae-a45d-43e70623207a"
-	input := TakeInRequest{Parent: new("ACME-1"), Tree: "ACME-1", Session: "ses-architect", Operation: operation, BlockID: "plan-block"}
+	input := TakeInRequest{Parent: "ACME-1", Tree: "ACME-1", Session: "ses-architect", Operation: operation, BlockID: "plan-block"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/ACME-2/take-ins" {
 			t.Errorf("request = %s %s, want POST /api/v2/issues/ACME-2/take-ins", r.Method, r.URL.Path)
@@ -651,10 +651,14 @@ func TestTakeInPostsToTheIssueCollectionUnderItsOperationKey(t *testing.T) {
 		if key := r.Header.Get(IdempotencyKeyHeader); key != operation {
 			t.Errorf("idempotency key = %q, want %q", key, operation)
 		}
-		var body TakeInRequest
+		var body map[string]any
 		decodeJSON(t, r, &body)
-		if !reflect.DeepEqual(body, input) {
-			t.Errorf("request body = %+v, want %+v", body, input)
+		want := map[string]any{
+			"parent": "ACME-1", "expected_parent": nil, "tree": "ACME-1",
+			"session": "ses-architect", "operation": operation, "block_id": "plan-block", "include_children": false,
+		}
+		if !reflect.DeepEqual(body, want) {
+			t.Errorf("request body = %v, want %v", body, want)
 		}
 		w.Header().Set(IdempotencyKeyHeader, operation)
 		w.Header().Set("Content-Type", "application/json")

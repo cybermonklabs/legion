@@ -1,6 +1,10 @@
 kind: Added
 body: |-
-  Dispatch's take-in route accepts a workflow takeover with a management revision and acknowledging sessions. Its answer and `issue.updated` event carry the operation kind and resulting revision. A takeover receipt lists the issue keys Dispatch transferred.
+  Dispatch adds `POST /api/v2/issues/{key}/takeovers` for workflow takeovers. It takes an expected
+  management revision and the acknowledging sessions. Omit `parent` or send `null` to keep the
+  current parent. The takeover receipt in its answer and `issue.updated` event gives the operation
+  kind, resulting revision and issue keys Dispatch transferred. The separate
+  `POST /api/v2/issues/{key}/take-ins` route still requires a parent.
 time: 2026-12-22T01:10:50Z
 custom:
   Issue: pr11817

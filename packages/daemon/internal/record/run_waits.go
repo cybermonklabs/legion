@@ -112,14 +112,14 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 		return "left the workflow", nil
 	}
 	root := &issue
-	if issue.Tree != issue.Key {
+	if issue.LifecycleTree() != issue.Key {
 		var err error
-		root, err = records.Issue(ctx, tx, issue.Tree)
+		root, err = records.Issue(ctx, tx, issue.LifecycleTree())
 		if err != nil {
 			return "", err
 		}
 	}
-	if root == nil || EnvironmentLingers(issue, *root) {
+	if root == nil || root.Lingers() {
 		return "tree closed or lingers", nil
 	}
 	at, known := run.Phase()

@@ -30,7 +30,7 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 	if !projectNamed || !issueNamed || tokenProject != project || tokenIssue != issue.Key || !claim.KeyOfProject(e.cfg.Project, issue.Key) {
 		return "", "", false, nil
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil || root == nil {
 		return "", "", false, err
 	}

@@ -4686,8 +4686,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "suspend_session", "forget_session":
 		return r.takeoverSession(ctx, row, payload, token)
 	}
-	if issue.ManagedAway && payload.Tree == issue.Tree &&
-		(payload.Op == "tree_close" || payload.Op == record.SuperviseTreeLingerSuspend) {
+	lifecycleStop := payload.Op == "tree_close" || payload.Op == record.SuperviseTreeLingerSuspend
+	if lifecycleStop && payload.Tree == issue.Tree && cmp.Or(payload.LifecycleTree, payload.Tree) != issue.LifecycleTree() {
 		return nil
 	}
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
@@ -4695,7 +4695,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// A close of the issue's own tree runs through its cleanup reservation. A suspend, tree linger
 	// suspension, or tree close of a tree the issue has left runs through stopInLeftTree.
-	if payload.Op == "tree_close" && payload.Tree == issue.Tree {
+	if payload.Op == "tree_close" && payload.Tree == issue.Tree && payload.LifecycleTree == "" {
 		if handled, err := r.reservedTreeClose(ctx, row, payload, token); handled || err != nil {
 			return err
 		}
@@ -4973,20 +4973,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// child has finished. Re-admission brings back a member's own architect only where it
 			// holds a claim, so that start finished here is one nothing queues again, and the child
 			// would run to its close with no architect of its own.
-			if !issue.ManagedAway {
-				first := !found && childArchitectFirstStart(issue, payload)
-				root, waitsFor, err := r.startRoot(ctx, issue, first)
-				if err != nil {
-					return err
-				}
-				if waitsFor != "" {
-					return routineWaiting{err: wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor)}
-				}
-				if root != nil && root.Lingers() {
-					r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-						"tree", issue.Tree, "role", payload.Role)
-					return r.owedRowDropped(ctx, issue.Key, payload)
-				}
+			first := !found && childArchitectFirstStart(issue, payload)
+			root, waitsFor, err := r.startRoot(ctx, issue, first)
+			if err != nil {
+				return err
+			}
+			if waitsFor != "" {
+				return routineWaiting{err: wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor)}
+			}
+			if root != nil && root.Lingers() {
+				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
+					"tree", root.Key, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 		if payload.WaitID != "" {
@@ -5098,7 +5096,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			held = machine.Claim()
 		}
 		if (payload.Phase == phase.Retro || afterCloseStart(payload)) && held.Role == claim.RoleArchitect &&
-			held.Session != "" && issue.ManagingTree() != issue.Tree {
+			held.Session != "" {
 			ending, err := store.ReadOnly(ctx, r.pool, "read takeover session fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				return record.TakeoverSessionEnding(ctx, tx, held.Issue, held.Session)
 			})
@@ -5703,7 +5701,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (workflow.StopActs). Once re-admission ends that linger, a close still backing off (a
 		// release the runtime refused) would retire the claim the tree's new run relaunched, and the
 		// task it holds with it, even in a later linger of the tree; it finishes without acting.
-		root, err := r.root(ctx, issue)
+		root, err := r.treeRoot(ctx, cmp.Or(payload.LifecycleTree, payload.Tree))
 		if err != nil {
 			return err
 		}
@@ -6155,16 +6153,15 @@ func (r *outbox) endTreePods(ctx context.Context, issue, tree string) {
 	r.podEnded(ctx, issues)
 }
 
-// root is issue's tree root as recorded, nil when it is not, read in a transaction of its own
-// just before the executor acts on a row.
-func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, error) {
+// treeRoot reads the specified root just before an executor acts, returning nil if it is absent.
+func (r *outbox) treeRoot(ctx context.Context, tree string) (*record.Issue, error) {
 	var root *record.Issue
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		root, err = r.records.Issue(ctx, tx, issue.Tree)
+		root, err = r.records.Issue(ctx, tx, tree)
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("read the tree root of %s: %w", issue.Key, err)
+		return nil, fmt.Errorf("read the root of tree %s: %w", tree, err)
 	}
 	return root, nil
 }
@@ -6186,7 +6183,7 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 	waitsFor := ""
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
+		if root, err = r.records.Issue(ctx, tx, issue.LifecycleTree()); err != nil || root == nil || !first {
 			return err
 		}
 		waits := root.Lingers()
@@ -6246,7 +6243,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		return nil
 	}
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
-		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
+		LifecycleTree: value.LifecycleTree, TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
 	// ended and authorized are the store's answer under the runtime's pod lock, read by two
 	// rules. A close the store refused finishes without acting and may leave the pod standing, so
 	// it turns both false. The pause's hold of the pod is the store's own record, so it ends only
@@ -8467,12 +8464,12 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 			"generation", payload.Generation, "current", issue.Generation)
 		return nil
 	}
-	root, err := r.root(ctx, issue)
+	root, err := r.treeRoot(ctx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}
-	if root != nil && record.EnvironmentLingers(issue, *root) {
-		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
+	if root != nil && root.Lingers() {
+		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", root.Key)
 		return nil
 	}
 	if !record.OnNextChange(issue) {
@@ -8801,7 +8798,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return err
 	}
-	if issue.ManagedAway || payload.Tree != "" && payload.Tree != issue.Tree {
+	if issue.LifecycleTree() != issue.Tree || payload.Tree != "" && payload.Tree != issue.Tree {
 		r.log.Info("outbox workspace removal of a tree the issue left; finished without acting", "row", row.ID, "issue", issue.Key,
 			"tree", payload.Tree, "current", issue.Tree, "linger", payload.Linger)
 		return nil
@@ -8810,7 +8807,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	// re-admission ends that linger, the tree's new run may already work in the workspace again,
 	// even in a later linger of the tree, so a removal still backing off finishes without acting.
 	// Past the fence above, the tree the row names is the issue's own.
-	root, err := r.root(ctx, issue)
+	root, err := r.treeRoot(ctx, issue.Tree)
 	if err != nil {
 		return err
 	}

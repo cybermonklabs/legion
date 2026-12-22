@@ -1,0 +1,27 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_takeover.go b/packages/envoy/internal/dispatch/api/issue_takeover.go
+--- a/packages/envoy/internal/dispatch/api/issue_takeover.go
++++ b/packages/envoy/internal/dispatch/api/issue_takeover.go
+@@ -169,12 +169,12 @@
+-		if !stringPointersEqual(issue.ResolvedRepo, receivingRepo) {
+-			repo = issue.ResolvedRepo
+-		}
+-	}
+-	receipt := take.receipt(model.TakeInKindTakeover)
+-	receipt.Revision = revision + 1
+-	return issueTransferPlan{receipt: receipt, repo: repo, write: func(ctx context.Context, tx pgx.Tx) error {
+-		var err error
+-		receipt.Issues, err = take.writeManagers(ctx, tx, read, parent)
+-		return err
+-	}}, nil
++		if !stringPointersEqual(issue.ResolvedRepo, receivingRepo) {
++			repo = nil
++		}
++	}
++	receipt := take.receipt(model.TakeInKindTakeover)
++	receipt.Revision = revision + 1
++	return issueTransferPlan{receipt: receipt, repo: repo, write: func(ctx context.Context, tx pgx.Tx) error {
++		var err error
++		receipt.Issues, err = take.writeManagers(ctx, tx, read, parent)
++		return err
++	}}, nil
+ }

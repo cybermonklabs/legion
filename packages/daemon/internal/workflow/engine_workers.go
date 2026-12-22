@@ -24,8 +24,12 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	for _, target := range targets {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason}); err != nil {
+		row := record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
+			Generation: issue.Generation, Reason: reason}
+		if op == record.SuperviseTreeLingerSuspend && issue.LifecycleTree() != issue.Tree {
+			row.LifecycleTree = issue.LifecycleTree()
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, row); err != nil {
 			return err
 		}
 	}

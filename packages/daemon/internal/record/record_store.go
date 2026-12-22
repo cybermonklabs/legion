@@ -1852,6 +1852,8 @@ type Store interface {
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every physical member of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
+	// LifecycleIssues is every issue governed by tree, the root included, by key.
+	LifecycleIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// ReadManagement reads every physical member, even one now managed elsewhere, followed by
 	// issues managed from tree whose environment is elsewhere. Each group is sorted by key.
 	ReadManagement(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)

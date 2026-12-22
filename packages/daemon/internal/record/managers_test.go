@@ -79,6 +79,15 @@ func TestReadManagementReturnsPhysicalMembersFirstAndEachIssueOnce(t *testing.T)
 		physical, err := records.TreeIssues(ctx, tx, tree)
 		must(t, err)
 		checkKeys("TreeIssues", physical, []string{tree, "LEGION-21", "LEGION-22"})
+		lifecycle, err := records.LifecycleIssues(ctx, tx, tree)
+		must(t, err)
+		checkKeys("LifecycleIssues", lifecycle, []string{"LEGION-11", "LEGION-12", tree, "LEGION-21"})
+		untaken, err := records.Issue(ctx, tx, other)
+		must(t, err)
+		untaken.Tree = tree
+		if untaken.Managing != "" || untaken.ManagingTree() != tree {
+			t.Fatalf("an issue without a takeover kept the old tree as its manager: %+v", untaken)
+		}
 	})
 }
 

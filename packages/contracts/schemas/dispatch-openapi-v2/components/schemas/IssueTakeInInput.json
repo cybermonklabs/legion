@@ -22,15 +22,8 @@
       "type": "string"
     },
     "parent": {
-      "anyOf": [
-        {
-          "description": "an issue key, such as CORE-123",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "description": "an issue key, such as CORE-123",
+      "type": "string"
     },
     "session": {
       "type": "string"

@@ -443,6 +443,7 @@ control_inventory_test(
         "//packages/daemon/internal/workflow:control_composed_workflows_management_fence_claim",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
         "//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name",
+        "//packages/envoy/internal/dispatch/api:control_composed_workflows_inherited_repository",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_p0",

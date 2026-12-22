@@ -109,6 +109,9 @@ if [[ -n "$control" ]]; then
     forget-skipped)
       control_case=handover; assertion="handover fresh architect: the taken issue's next architect start resumed the old session"
       sources=(packages/daemon/internal/workflow/take_over.go) ;;
+    inherited-repository)
+      control_case=handover; assertion='handover inherited repository:'
+      sources=(packages/envoy/internal/dispatch/api/issue_takeover.go) ;;
     *) refuse_input "unknown control $control" ;;
   esac
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||

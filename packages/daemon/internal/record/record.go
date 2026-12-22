@@ -21,9 +21,9 @@ import (
 type Issue struct {
 	Key  string
 	Tree string
-	// Managing can differ from Tree until the workers keep no open run in the old environment.
+	// Managing is empty unless there is a separate takeover management record.
 	Managing string
-	// ManagedAway excludes the issue from its environment tree's lifecycle once its parent moves.
+	// ManagedAway puts lifecycle under the managing tree as soon as the takeover moves the parent.
 	ManagedAway bool
 	Project     string
 	Title       string
@@ -379,6 +379,15 @@ type Issue struct {
 func (i Issue) ManagingTree() string {
 	if i.Managing != "" {
 		return i.Managing
+	}
+	return i.Tree
+}
+
+// LifecycleTree identifies the root whose stop, linger and close govern this issue.
+// A takeover that keeps the parent leaves the issue in its environment tree's lifecycle.
+func (i Issue) LifecycleTree() string {
+	if i.ManagedAway {
+		return i.ManagingTree()
 	}
 	return i.Tree
 }

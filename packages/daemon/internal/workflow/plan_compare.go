@@ -48,7 +48,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	judged := given.issue
 	if given.released {
 		released := *judged
-		released.Tree, released.Managing = fact.Adopting, fact.Adopting
+		released.Tree, released.Managing, released.ManagedAway = fact.Adopting, "", false
 		judged = &released
 	}
 	if given.stored != nil && judged != nil && (!given.recorded || beforeItsWork(*judged)) {

@@ -46,6 +46,7 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `silent-holder`, `live-manager`, `skip-acknowledgement` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
 | | `forget-skipped`, `management-fence` (claim end) | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `inherited-repository` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_inherited_repository` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
@@ -78,3 +79,4 @@ The claim patch in `workflow/take_over.go` leaves the old session off the settle
 | `management-fence` | Read the environment tree as the managing tree and keep the old architect's claim alive. | `handover management fence: the old manager's late register_plan was not refused` |
 | `skip-acknowledgement` | Treat the live architect as having acknowledged without checking its terms. | `handover acknowledgement: a live manager without acknowledgement did not prevent reservation` |
 | `forget-skipped` | Suspend the old architect and let the environment join and the next architect start proceed without forgetting the old session. | `handover fresh architect: the taken issue's next architect start resumed the old session` |
+| `inherited-repository` | Omit the repository write so that the reparented issue resolves to `acme/coordinator` instead of `acme/widgets`. | `handover inherited repository:` |

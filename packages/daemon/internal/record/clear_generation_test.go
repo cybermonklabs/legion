@@ -141,6 +141,8 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 		clear  func(tx pgx.Tx, forget KeptForget) ([]string, error)
 		want   []string
 		queued map[string]Notice
+		moved  bool
+		tree   string
 	}{
 		{name: "the clear of the child", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
 			return records.ClearGeneration(ctx, tx, issues[1], forget)
@@ -148,6 +150,19 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 		{name: "the clear of the tree", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
 			return records.ClearTreeGeneration(ctx, tx, root, issues[0].Generation, forget)
 		}, want: []string{kept[0].Ref, kept[1].Ref}, queued: queuedOn(root, child)},
+		{name: "a tree that still hosts a moved child", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
+			return records.ClearTreeGeneration(ctx, tx, root, issues[0].Generation, forget)
+		}, want: []string{kept[0].Ref}, queued: queuedOn(root), moved: true},
+		{name: "the managing tree while its incoming child still runs elsewhere", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
+			return records.ClearTreeGeneration(ctx, tx, other, issues[2].Generation, forget)
+		}, want: []string{kept[2].Ref}, queued: queuedOn(other), moved: true, tree: other},
+		{name: "the moved child's own reset before it joins", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
+			moved, err := records.Issue(ctx, tx, child)
+			if err != nil {
+				return nil, err
+			}
+			return records.ClearGeneration(ctx, tx, *moved, forget)
+		}, want: []string{kept[1].Ref}, queued: queuedOn(child), moved: true, tree: other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -167,6 +182,10 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 						must(t, err)
 						must(t, records.Enqueue(ctx, tx, row))
 					}
+				}
+				if tc.moved {
+					must(t, records.PutIssueManager(ctx, tx, child, Manager{Tree: other, ManagedAway: true,
+						Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}))
 				}
 				must(t, records.KeepReadmittedApproval(ctx, tx, root, KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}))
 			})
@@ -200,9 +219,12 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 				_, err := tc.clear(tx, forget)
 				must(t, err)
 			})
-			if runs != 1 || tree != root {
-				t.Fatalf("%s ran its forget %d times, last for tree %q, want once for %s, the tree the cleared issues stand in",
-					tc.name, runs, tree, root)
+			wantTree := root
+			if tc.tree != "" {
+				wantTree = tc.tree
+			}
+			if runs != 1 || tree != wantTree {
+				t.Fatalf("%s ran its forget %d times, last for tree %q, want once for %s", tc.name, runs, tree, wantTree)
 			}
 			var refs []string
 			for _, d := range handed.Decisions {

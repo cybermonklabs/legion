@@ -99,8 +99,16 @@ func TestTakeoverAcknowledgementNotifiesTheProposedParentsArchitect(t *testing.T
 	seedTree(t, h, destination, parent)
 	statuses.issues[source] = dispatch.Issue{Key: source, Status: "todo", LastSeq: 8}
 	manager := newLiveClaim(t, h, source, claim.RoleArchitect)
-	newLiveClaim(t, h, destination, claim.RoleArchitect)
+	root := newLiveClaim(t, h, destination, claim.RoleArchitect)
 	sub := newLiveClaimIn(t, h, destination, parent, claim.RoleArchitect)
+	take := TakeInRequest{GrantID: root.grant(t), Issue: source, Parent: parent, Operation: takeInFixtureOperation}
+	held := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", take, nil)
+	var failure Failure
+	if err := json.Unmarshal(held.Body.Bytes(), &failure); held.Code != http.StatusConflict || err != nil ||
+		failure.Code != "TAKE_IN_HELD" || !strings.Contains(failure.Error, "acknowledge_takeover") {
+		t.Fatalf("root's take-in before acknowledgement = %d %s, want TAKE_IN_HELD with acknowledgement terms", held.Code, held.Body.String())
+	}
+
 	req := AcknowledgeTakeoverRequest{
 		GrantID: manager.grant(t), Issue: source, Tree: destination, Parent: parent, Revision: new(uint64(0)), Operation: takeInFixtureOperation,
 	}
@@ -114,6 +122,120 @@ func TestTakeoverAcknowledgementNotifiesTheProposedParentsArchitect(t *testing.T
 		req.Operation).Scan(&issue, &recipient)
 	if err != nil || issue != parent || recipient != string(sub.token) {
 		t.Fatalf("acknowledgement notice to %s (%s), %v; want the architect of %s (%s)", issue, recipient, err, parent, sub.token)
+	}
+
+	// The acknowledgement names the destination tree and parent, not the architect
+	// who first asked. Both architects can take work under this parent.
+	take.GrantID = sub.grant(t)
+	reserved := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", take, nil)
+	var result TakeInResponse
+	if err := json.Unmarshal(reserved.Body.Bytes(), &result); reserved.Code != http.StatusOK || err != nil ||
+		result.Operation != req.Operation || result.Kind != record.TakeInKindTakeover || result.State != record.TakeInPending {
+		t.Fatalf("the first eligible take-in = %d %s, want the sub-architect's pending takeover", reserved.Code, reserved.Body.String())
+	}
+	take.GrantID = root.grant(t)
+	reused := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", take, nil)
+	assertFailureText(t, reused, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
+}
+
+func TestKeptParentTakeoverAcknowledgementNotifiesTheReceivingRoot(t *testing.T) {
+	t.Parallel()
+	const oldRoot, source, destination = "LEGION-208", "LEGION-209", "LEGION-210"
+	h, _, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Handlers, _ = statusHandlers(opts.Record)
+	})
+	seedTree(t, h, oldRoot, source)
+	seedTree(t, h, destination)
+	statuses.issues[source] = dispatch.Issue{Key: source, Parent: new(oldRoot), Status: "todo", LastSeq: 8}
+	newLiveClaim(t, h, oldRoot, claim.RoleArchitect)
+	manager := newLiveClaimIn(t, h, oldRoot, source, claim.RoleArchitect)
+	taker := newLiveClaim(t, h, destination, claim.RoleArchitect)
+
+	take := TakeInRequest{GrantID: taker.grant(t), Issue: source, Parent: oldRoot, Operation: takeInFixtureOperation}
+	held := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", take, nil)
+	var failure Failure
+	if err := json.Unmarshal(held.Body.Bytes(), &failure); held.Code != http.StatusConflict || err != nil ||
+		failure.Code != "TAKE_IN_HELD" || !strings.Contains(failure.Error, "acknowledge_takeover") {
+		t.Fatalf("take-in before acknowledgement = %d %s, want TAKE_IN_HELD with acknowledgement terms", held.Code, held.Body.String())
+	}
+	const firstMatch = "The first eligible architect to send a matching take_in reserves the operation."
+	if !strings.Contains(failure.Error, firstMatch) {
+		t.Errorf("hold does not explain who can reserve the operation: %s", failure.Error)
+	}
+
+	req := AcknowledgeTakeoverRequest{GrantID: manager.grant(t), Issue: source, Tree: destination, Parent: oldRoot,
+		Revision: new(uint64(0)), Operation: take.Operation}
+	answer := h.requestUnsettled(http.MethodPost, "/legion/v1/children/acknowledge-takeover", req, nil)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("acknowledge takeover = %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	var issue, recipient, reason string
+	err := h.store.Pool().QueryRow(t.Context(), `select issue, payload->>'claim', payload->>'reason' from outbox
+		where kind = 'notice' and payload->>'kind' = 'child-status' and strpos(payload->>'reason', $1) > 0`,
+		req.Operation).Scan(&issue, &recipient, &reason)
+	if err != nil || issue != destination || recipient != string(taker.token) {
+		t.Fatalf("acknowledgement notice to %s (%s), %v; want the receiving root %s (%s)", issue, recipient, err, destination, taker.token)
+	}
+	if !strings.Contains(reason, firstMatch) {
+		t.Errorf("notice does not explain who can reserve the operation: %s", reason)
+	}
+}
+
+func TestKeptParentTakeoverRequiresTheReceivingRootBeforeReportingAHold(t *testing.T) {
+	t.Parallel()
+	const source, destination, ownedParent = "LEGION-208", "LEGION-210", "LEGION-211"
+	for _, tc := range []struct {
+		name   string
+		holder *dispatch.Claim
+		term   string
+	}{
+		{name: "live manager", term: "acknowledge_takeover"},
+		{name: "Dispatch holder", holder: &dispatch.Claim{Kind: "person", ID: "holder"}, term: "Dispatch holder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+				opts.Handlers, _ = statusHandlers(opts.Record)
+			})
+			seedTree(t, h, source)
+			seedTree(t, h, destination, ownedParent)
+			statuses.issues[source] = dispatch.Issue{Key: source, Status: "todo", LastSeq: 8, Claim: tc.holder}
+			newLiveClaim(t, h, source, claim.RoleArchitect)
+			root := newLiveClaim(t, h, destination, claim.RoleArchitect)
+			sub := newLiveClaimIn(t, h, destination, ownedParent, claim.RoleArchitect)
+
+			req := TakeInRequest{GrantID: sub.grant(t), Issue: source, Operation: takeInFixtureOperation}
+			refused := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", req, nil)
+			assertFailureText(t, refused, http.StatusForbidden, "TAKE_IN_NOT_PERMITTED",
+				"only the receiving root's architect can take over an issue that keeps its parent")
+			req.GrantID = root.grant(t)
+			held := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", req, nil)
+			var failure Failure
+			if err := json.Unmarshal(held.Body.Bytes(), &failure); held.Code != http.StatusConflict || err != nil ||
+				failure.Code != "TAKE_IN_HELD" || !strings.Contains(failure.Error, tc.term) {
+				t.Fatalf("receiving root's take-in = %d %s, want TAKE_IN_HELD naming %q", held.Code, held.Body.String(), tc.term)
+			}
+		})
+	}
+}
+
+func TestOrdinaryTakeInWithItsCurrentParentAllowsASubarchitect(t *testing.T) {
+	t.Parallel()
+	const issue, root, parent = "LEGION-209", "LEGION-210", "LEGION-211"
+	h, _, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Handlers, _ = statusHandlers(opts.Record)
+	})
+	seedTree(t, h, root, parent)
+	statuses.issues[issue] = dispatch.Issue{Key: issue, Parent: new(parent), Status: "todo", LastSeq: 8}
+	statuses.issues[parent] = dispatch.Issue{Key: parent, Parent: new(root), Status: "todo", LastSeq: 7}
+	statuses.issues[root] = dispatch.Issue{Key: root, Status: "in_progress", LastSeq: 7}
+	newLiveClaim(t, h, root, claim.RoleArchitect)
+	sub := newLiveClaimIn(t, h, root, parent, claim.RoleArchitect)
+	req := TakeInRequest{GrantID: sub.grant(t), Issue: issue, Parent: parent, Operation: takeInFixtureOperation}
+	answer := h.requestUnsettled(http.MethodPost, "/legion/v1/children/take-in", req, nil)
+	var result TakeInResponse
+	if err := json.Unmarshal(answer.Body.Bytes(), &result); answer.Code != http.StatusOK || err != nil ||
+		result.Operation != req.Operation || result.Kind != record.TakeInKindTakeIn || result.State != record.TakeInPending {
+		t.Fatalf("a sub-architect's take-in under the current parent = %d %s, want a pending take-in", answer.Code, answer.Body.String())
 	}
 }
 

@@ -27,7 +27,7 @@
 //
 // State is one issue as the decision reads it:
 //
-//   - Issue, Tree: the issue's key and its tree's root key; Generation: the issue's run.
+//   - Issue, Tree: the issue's key and its lifecycle root's key; Generation: the issue's run.
 //   - Owner: the claim every notice of the issue's tasks is told to (the owning architect).
 //   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.

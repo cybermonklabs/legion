@@ -72,11 +72,31 @@ func takeOver(r *tasksRig, terms takeoverTerms, taker *stepClaimant, wantParent 
 	if !reflect.DeepEqual(shown.Parent, wantParent) {
 		r.t.Fatalf("Dispatch parent after takeover of %s = %v, want %v", terms.Issue, shown.Parent, wantParent)
 	}
-	var revision uint64
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from take_ins
-		where kind = 'takeover' and state = 'taken' and $1 = any(issues)`, terms.Issue).
-		Scan(&revision); err != nil || revision != terms.Revision+1 {
-		r.t.Fatalf("management revision of %s = %d (err %v), want %d", terms.Issue, revision, err, terms.Revision+1)
+	var events []scratchEvent
+	r.person(http.MethodGet, "/api/v1/issues/"+terms.Issue+"/events?limit=200", nil, http.StatusOK, &events)
+	var matches int
+	for _, event := range events {
+		if event.Type != "issue.updated" {
+			continue
+		}
+		var payload struct {
+			Receipt dispatch.TakeInReceipt `json:"taken_in"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			r.t.Fatalf("decode Dispatch issue.updated event %d: %v", event.ID, err)
+		}
+		if payload.Receipt.Operation != terms.Operation {
+			continue
+		}
+		matches++
+		if payload.Receipt.Kind != "takeover" || payload.Receipt.Revision != terms.Revision+1 {
+			r.t.Fatalf("Dispatch receipt for %s, operation %s = %+v, want takeover at revision %d",
+				terms.Issue, terms.Operation, payload.Receipt, terms.Revision+1)
+		}
+	}
+	if matches != 1 {
+		r.t.Fatalf("Dispatch issue.updated receipts for %s, operation %s: got %d in %d events, want one",
+			terms.Issue, terms.Operation, matches, len(events))
 	}
 }
 
@@ -223,12 +243,13 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name   string
-		change func(*takeoverTerms)
+		name     string
+		change   func(*takeoverTerms)
+		wantCode string
 	}{
-		{"destination", func(ack *takeoverTerms) { ack.Tree = alternate }},
-		{"parent", func(ack *takeoverTerms) { ack.Parent = destination }},
-		{"operation", func(ack *takeoverTerms) { ack.Operation = uuid.NewString() }},
+		{"destination", func(ack *takeoverTerms) { ack.Tree = alternate }, "OPERATION_REUSED"},
+		{"parent", func(ack *takeoverTerms) { ack.Parent = destination }, "OPERATION_REUSED"},
+		{"operation", func(ack *takeoverTerms) { ack.Operation = uuid.NewString() }, "TAKE_IN_HELD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempt := terms
@@ -239,10 +260,10 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 			acceptTakeoverAcknowledgement(t, ack.Operation, status, body)
 			before := readTakeoverSnapshot(r, other)
 			status, body = attempt.takeIn(r, takerGrant)
-			if tc.name == "destination" || tc.name == "parent" {
-				requireTakeoverRefusal(t, "take_in with acknowledgement for another "+tc.name, status, body, http.StatusConflict, "OPERATION_REUSED")
-			} else {
+			if tc.wantCode == "TAKE_IN_HELD" {
 				requireTakeoverTerms(t, status, body, attempt, unrelated.session)
+			} else {
+				requireTakeoverRefusal(t, "take_in with acknowledgement for another "+tc.name, status, body, http.StatusConflict, tc.wantCode)
 			}
 			before.unchanged(r, other)
 		})
@@ -366,8 +387,14 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 			"finish":    "tester",
 		},
 	}))
-	if status, body := r.registerPlanOf(source, artifact, 1); status != http.StatusOK {
-		t.Fatalf("register the child's plan = %d %s, want 200", status, body)
+	// The old root's architect gives the plan before the wave admits the child and starts its own architect.
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: oldOwner.grant(), Issue: source, ArtifactID: artifact, Version: 1,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the old root's architect registers the child's plan before release = %d %s, want 200", status, body)
+	}
+	if plan := r.storedPlan(source, 0); plan == nil || plan.Version.ArtifactID != artifact || plan.Version.GivenBy != oldOwner.token {
+		t.Fatalf("unreleased child's plan = %+v, want the selected plan %s given by %s", plan, artifact, oldOwner.token)
 	}
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{
 		GrantID: oldOwner.grant(), Issues: []string{source},
@@ -471,15 +498,28 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 	dependent.endTurn()
 	worker.endTurn()
 
-	publishWake := func(kind string, token claim.Token) {
+	publishWake := func(kind string, token claim.Token) time.Time {
 		t.Helper()
-		report, err := json.Marshal(map[string]any{"kind": kind, "role": token, "at": time.Now().UnixMilli()})
+		at := time.Now().UTC().Truncate(time.Millisecond)
+		report, err := json.Marshal(map[string]any{"kind": kind, "role": token, "at": at.UnixMilli()})
 		if err != nil {
 			t.Fatal(err)
 		}
 		r.publish("notifications.legion.wake", "envoy", uuid.NewString(), string(report))
+		return at
 	}
-	publishWake("listener_ready", "")
+	awaitListener := func() {
+		t.Helper()
+		sentAt := publishWake("listener_ready", "")
+		await("the daemon to record the listener's fresh readiness report", func() bool {
+			live, at, _, err := r.st.ListenerLive(ctx, r.project, time.Now(), listenerReadyWindow)
+			if err != nil {
+				t.Fatalf("read the idle release's listener gate: %v", err)
+			}
+			return live && !at.Before(sentAt)
+		})
+	}
+	awaitListener()
 	firstRelease := releaseTakeoverWorker(r, worker, 0, "while the old root lingers")
 	assertOpenInOldEnvironment()
 	publishWake("role_message", worker.token)
@@ -496,6 +536,7 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 	r.waitLingerEnded(r.d.state().Issues[oldRoot].Generation)
 	r.key = source
 	assertOpenInOldEnvironment()
+	awaitListener()
 	secondRelease := releaseTakeoverWorker(r, worker, firstRelease, "after the old root's linger ended")
 	assertOpenInOldEnvironment()
 	const message = "The transferred test can finish now."
@@ -751,7 +792,6 @@ func TestTakingOverAnAdmittedUnclaimedWorkflowKeepsItsGeneration(t *testing.T) {
 	if before.Phase != phase.Admitted || before.Tree != source || before.Generation == 0 {
 		t.Fatalf("%s before takeover = %+v, want its own admitted root at a nonzero generation", source, before)
 	}
-	noRootLaunch(r, source)
 	artifact := r.documentOf(source, "plan.md", planOf("implementer"))
 	ctx := t.Context()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

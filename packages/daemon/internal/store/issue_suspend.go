@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 // turn start a left pod's close fences on (record.IssueSuspend.TurnStart), nil for every other
 // close.
 type IssueClose struct {
-	Issue, Tree                     string
+	Issue, Tree, LifecycleTree      string
 	IssueGeneration, TreeGeneration uint64
 	Row                             int64
 	TurnStart                       *time.Time
@@ -68,18 +69,16 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation,
-			root.linger_until is not null and not exists (
-				select 1 from issue_managers manager where manager.issue = i.key and manager.managed_away)
-			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, lifecycle.tree_generation, lifecycle.linger_until is not null
+			`+podEnvironmentFrom+` where i.key = $1 and i.tree = $2 and lifecycle.key = $3`,
+			close.Issue, close.Tree, cmp.Or(close.LifecycleTree, close.Tree)).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
+		leftDone := close.Issue != cmp.Or(close.LifecycleTree, close.Tree) && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
 			return nil
 		}

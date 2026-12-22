@@ -245,7 +245,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// parseIssueParent (issue_parent.go): null is no parent, a string the parent's issue key.
 	{reflect.TypeOf(updateIssueInput{}), "parent"}:          rawField{Fragment: openAPIIssueKey, Nullable: true},
 	{reflect.TypeOf(issueTakeInInput{}), "expected_parent"}: rawField{Fragment: openAPIIssueKey, Nullable: true},
-	{reflect.TypeOf(issueTakeInInput{}), "parent"}:          rawField{Fragment: openAPIIssueKey, Nullable: true},
+	{reflect.TypeOf(issueTakeInInput{}), "parent"}:          rawField{Fragment: openAPIIssueKey},
 	{reflect.TypeOf(issueTakeoverInput{}), "parent"}:        rawField{Fragment: openAPIIssueKey, Nullable: true},
 	// parseIssuePriority (issue_create.go), read by create and update alike.
 	{reflect.TypeOf(createIssueInput{}), "priority"}: rawField{Fragment: openAPIIssuePriority, Nullable: true},

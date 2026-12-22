@@ -215,7 +215,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root, err := e.store.Issue(ctx, tx, parent.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}

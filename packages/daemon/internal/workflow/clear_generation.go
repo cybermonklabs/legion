@@ -43,11 +43,9 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
-// says. A root set back to todo starts a new generation of the whole tree, and its children
-// carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
-// generation read a handoff of the last. generation is the generation the root, tree, leaves
-// (record.Store.ClearTreeGeneration).
+// ClearTreeGeneration empties facts of the environment generation the root is replacing and
+// forgets first as ClearGeneration says. Only its current lifecycle members in that environment
+// belong to the reset. An incoming member still in its old environment keeps its own work.
 func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
 	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
 	if err != nil {
@@ -56,11 +54,14 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 	if err := e.publishEmptied(ctx, tx, emptied, now); err != nil {
 		return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
 	}
-	members, err := e.store.TreeIssues(ctx, tx, tree)
+	members, err := e.store.LifecycleIssues(ctx, tx, tree)
 	if err != nil {
 		return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
 	}
 	for _, member := range members {
+		if member.Tree != tree {
+			continue
+		}
 		if member.DispatchStatus != record.DoneStatus {
 			if err := record.QueueGatePublication(ctx, e.store, tx, e.cfg.Steps, member, now); err != nil {
 				return fmt.Errorf("publish cleared gate of %s: %w", member.Key, err)

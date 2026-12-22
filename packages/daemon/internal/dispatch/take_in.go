@@ -7,7 +7,7 @@ import (
 )
 
 type TakeInRequest struct {
-	Parent          *string `json:"parent"`
+	Parent          string  `json:"parent"`
 	ExpectedParent  *string `json:"expected_parent"`
 	Tree            string  `json:"tree"`
 	Session         string  `json:"session"`

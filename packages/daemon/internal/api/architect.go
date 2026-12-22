@@ -183,7 +183,9 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
-// architectGrant shares the plan owner's role check: the architect owns the plans its tree manages.
+// architectGrant gates both planOwner and architectForIssue: claim.OwnsPlan names only the
+// architect role. If another role gains plan ownership, planOwner keeps the OwnsPlan check,
+// but architect operations must check the architect role separately.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {

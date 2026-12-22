@@ -184,6 +184,34 @@ func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
 	}
 }
 
+func TestManagingArchitectsDoneCanCloseAnUnjoinedFormerRoot(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Implementing, "in_progress")
+	seedArchitectClaim(t, rig.pool, waitRoot)
+	ctx := t.Context()
+	tx, err := rig.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `update issues set tree = key where key = $1`, waitChild); err != nil {
+		t.Fatal(err)
+	}
+	if err := record.NewStore().PutIssueManager(ctx, tx, waitChild, record.Manager{
+		Tree: waitRoot, ManagedAway: true, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
+		Parent: waitRoot, Rank: "V", ActorSession: "session-architect"})
+	rig.stands(waitChild, phase.Done, "done")
+}
+
 // A child run again keeps the merge snapshot of an earlier generation (record.Issue.Merge), which no
 // clear touches, but its own generation's work has not merged: it is at work, it opened no next
 // change, and its generation holds no merged pull request. Its owning architect's done therefore

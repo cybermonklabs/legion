@@ -1001,9 +1001,10 @@ func ReadTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	// the order the issues name their trees in.
 	var missing []string
 	for _, issue := range issues {
-		if _, inHand := held[issue.Tree]; !inHand {
-			held[issue.Tree] = struct{}{}
-			missing = append(missing, issue.Tree)
+		tree := issue.LifecycleTree()
+		if _, inHand := held[tree]; !inHand {
+			held[tree] = struct{}{}
+			missing = append(missing, tree)
 		}
 	}
 	if len(missing) == 0 {
@@ -1709,7 +1710,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 	}
 	inUnopenedTree := func(issue Issue) bool {
-		_, unopenedTree := unopened[issue.Tree]
+		_, unopenedTree := unopened[issue.LifecycleTree()]
 		return unopenedTree
 	}
 	// Every drop site reports what it left behind through one ladder, built over the facts the
@@ -1771,8 +1772,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// past — a run that ended before its slot came, whose row the repair pass finishes
 		// (admit's finishFencedStarts) — waits for nothing and must not take a slot from an issue
 		// that does.
-		root, recorded := byKey[issue.Tree]
-		_, running := live[issue.Tree]
+		tree := issue.LifecycleTree()
+		root, recorded := byKey[tree]
+		_, running := live[tree]
 		if !recorded || !facts.NeedsSlot(issue, root, running) {
 			hold(issue)
 			continue
@@ -1870,7 +1872,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		gate := facts.Gates[issue.Tree]
+		gate := facts.Gates[issue.LifecycleTree()]
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		// A tree's own root has held a slot since its architect began the design (KeepsSlot).
@@ -1885,7 +1887,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// starts it, so its first phase is new work and waits in the second part. A child the
 		// daemon started and a person set back to todo stands here holding the row of that run,
 		// and its promotion takes no second one either.
-		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
 			continue
 		}
@@ -1984,14 +1986,15 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if line.Facts.TakingIn[issue.Key] != "" || !line.Facts.takenInMayStart(issue.Key) {
 		return false
 	}
-	root, recorded := line.ByKey[issue.Tree]
-	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
+	tree := issue.LifecycleTree()
+	root, recorded := line.ByKey[tree]
+	if _, live := line.Live[tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
-	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
+	if _, awaits := unopened[tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() || !line.Facts.Gates[tree].Open() {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
@@ -2050,7 +2053,7 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // a promotion would open its tree at done on nothing. The read's answer or a person's confirmation
 // places it first (D17).
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
@@ -2128,7 +2131,7 @@ func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGat
 // by its lifecycle, but nothing hands that tree's work to the daemon, so the mark stands until the
 // label is back and the members come back then.
 func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
+	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.LifecycleTree()) && gate.EverOpened() &&
 		TreeRuns(root, lifecycle, gate)
 }
 
@@ -2233,7 +2236,7 @@ func OperatorHoldsTree(ctx context.Context, store Store, tx pgx.Tx, issue Issue)
 func RunningRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 	running := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
 			running[issue.Key] = struct{}{}
 		}
 	}
@@ -2291,7 +2294,7 @@ func LiveRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struct{} {
 	live := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && treeLive(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && treeLive(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
 			live[issue.Key] = struct{}{}
 		}
 	}
