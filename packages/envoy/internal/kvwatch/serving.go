@@ -75,7 +75,8 @@ var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
 //
 // Before a run, it reports a read still waiting for its newest record, measured from when
 // completeRead armed the wait, until the wait ends: the read ends past it, completed or not, the
-// wait expires, or the read's generation ends (a new watch, the watcher's own end, Stop).
+// wait expires, the watcher retires the read for a re-read (retire), or the read's generation ends
+// (a new watch, the watcher's own end, Stop).
 //
 // The error names the watcher and its bucket, how long the reads have not completed, and the run's
 // count and last error, and wraps ErrReadIncomplete.
