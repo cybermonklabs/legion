@@ -60,7 +60,7 @@ func TestNoWorkFlowsThroughNeedsWithoutAJoinOrMerge(t *testing.T) {
 	}
 }
 
-func TestAcceptanceOnlyIssueVerifiesWithAnUnassignedIssueBranchPullRequest(t *testing.T) {
+func TestAcceptanceOnlyIssueVerifiesWithAnUnassignedPullRequest(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.givePlan("acceptance:owner")
@@ -68,7 +68,7 @@ func TestAcceptanceOnlyIssueVerifiesWithAnUnassignedIssueBranchPullRequest(t *te
 	r.assertNoWorkTaskHasNoBranch("a")
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		pr := stepRecordsPullRequest(r.key, r.number)
-		pr.Branch = claim.IssueBranch(r.key)
+		pr.Branch = claim.TaskBranch(r.key, "outside-plan")
 		return r.records.PutPullRequest(ctx, tx, pr)
 	}); err != nil {
 		t.Fatal(err)

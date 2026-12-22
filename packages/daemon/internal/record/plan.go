@@ -613,7 +613,7 @@ type StoredPlan struct {
 	RetroBesideMerge bool
 	// TaskAttestations selects the run's completion rules, never a plan version's.
 	TaskAttestations bool
-	// Rows-only branch and pull request readers supply the implementation facts without loading steps.
+	// A pull request row includes implementation facts without loading the full step lines.
 	ownWork map[string]bool
 }
 
@@ -794,10 +794,9 @@ type taskBranchNames struct {
 
 func (p StoredPlan) taskBranchNames(issue string, readmitted map[string]string) taskBranchNames {
 	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
-	work := p.workGraph()
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
-		names.observe(task.Task, task.Branch, task.Branch == "" && !task.unstarted() && work.HasWork(task))
+		names.observe(task.Task, task.Branch, !task.unstarted())
 	}
 	return names
 }
@@ -852,11 +851,10 @@ func ProposedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generati
 		return nil, err
 	}
 	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
-	work := stored.workGraph()
 	branches := make(map[string]TaskBranchChoice, len(ids))
 	for _, id := range ids {
 		task, ok := stored.TaskOf(id)
-		names.observe(id, task.Branch, ok && task.Branch == "" && !task.unstarted() && work.HasWork(&task))
+		names.observe(id, task.Branch, ok && !task.unstarted())
 		branches[id] = TaskBranchChoice{Ref: task.Branch}
 	}
 	for id, branch := range branches {
@@ -878,7 +876,7 @@ func (p StoredPlan) PullRequestTask(issue Issue, repo, branch string) (string, b
 	return p.AssignedTaskOfBranch(issue.Key, branch)
 }
 
-// AssignedTaskOfBranch resolves a written branch or infers the bare branch for one started legacy task with work.
+// AssignedTaskOfBranch resolves a written branch or the sole started legacy task on the issue's branch.
 func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	if branch == "" {
 		return "", false
@@ -890,9 +888,8 @@ func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	}
 	var matched string
 	if branch == claim.IssueBranch(issue) {
-		work := p.workGraph()
 		for _, task := range p.Tasks {
-			if task.Branch == "" && !task.unstarted() && work.HasWork(&task) {
+			if task.Branch == "" && !task.unstarted() {
 				if matched != "" {
 					return "", false
 				}

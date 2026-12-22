@@ -271,18 +271,11 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		ownFirst = "pull_requests.merged_as_own desc, "
 	}
 	ownBranch := "'legion/' || i.key"
-	branchPlan := "null::json"
 	if schema.taskBranches {
-		legacy := legacyTaskOwnsBare("t", "'legion/' || i.key")
-		if schema.taskWork {
-			legacy = legacyStarted("t") + ` and not exists (select from plan_tasks other
-				where other.issue = t.issue and other.generation = t.generation and other.branch = 'legion/' || i.key)`
-			branchPlan = `case when pr.branch = 'legion/' || i.key then ` + taskBranchPlanSQL + ` end`
-		}
 		ownBranch = `case when exists (select from plan_tasks t where t.issue = i.key and t.generation = i.generation)
 			then (select case when count(*) = 1 then max(case
 				when t.branch <> '' then t.branch
-				when ` + legacy + ` then 'legion/' || i.key
+				when ` + legacyTaskOwnsBare("t", "'legion/' || i.key") + ` then 'legion/' || i.key
 				end) end from plan_tasks t where t.issue = i.key and t.generation = i.generation
 				and not exists (select from plan_tasks next where next.issue = t.issue and next.generation = t.generation
 					and t.task = any(next.needs)))
@@ -296,10 +289,10 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		ownFilter += " and not " + pullRequestRefPreparing
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, i.default_branch, i.phase, i.dispatch_status, `+snapshotColumns+`,
-		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, coalesce(pr.into_issue_base, false), `+checkColumns+`, `+clockColumns+`, `+branchPlan+`
+		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, coalesce(pr.into_issue_base, false), `+checkColumns+`, `+clockColumns+`
 		from issues i
 		left join lateral (
-			select repo, number, branch, state, base, head_sha, merge_sha, `+intoIssueBaseColumn+` as into_issue_base
+			select repo, number, state, base, head_sha, merge_sha, `+intoIssueBaseColumn+` as into_issue_base
 			from pull_requests
 			where issue = i.key and branch = `+ownBranch+`
 				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))`+ownFilter+`
@@ -326,11 +319,10 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			mergedAt                                                         *time.Time
 			clockRepos                                                       []string
 			clockNumbers                                                     []int
-			branchTasks                                                      []taskBranchRow
 		)
 		if err := rows.Scan(&row.Key, &row.Repo, &row.DefaultBranch, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
 			&prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &prIntoIssueBase, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
-			&clockRepos, &clockNumbers, &branchTasks); err != nil {
+			&clockRepos, &clockNumbers); err != nil {
 			return nil, err
 		}
 		var snapshotMerge *Merge
@@ -339,11 +331,6 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 				MergedAt: utcOrZero(mergedAt)}
 		}
 		var pullRequest *MergeEvidencePullRequest
-		if plan := storedBranchPlan(branchTasks); plan != nil {
-			if _, assigned := plan.AssignedTaskOfBranch(row.Key, claim.IssueBranch(row.Key)); !assigned {
-				prNumber = nil
-			}
-		}
 		if prNumber != nil {
 			pullRequest = &MergeEvidencePullRequest{Repo: textOf(prRepo), Number: *prNumber, State: PullRequestState(textOf(prState)),
 				Base: textOf(prBase), Head: textOf(prHead), MergeSHA: textOf(prMergeSHA), MergedIntoIssueBase: prIntoIssueBase}
@@ -414,7 +401,7 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 // pull_requests.merged_into_issue_base (intoIssueBase) and pull_requests.merged_as_own
 // (mergedAsOwn), and the tables cleared_pull_requests (cleared) and production_checks (checks).
 type mergeSchema struct {
-	snapshot, intoIssueBase, mergedAsOwn, cleared, checks, taskBranches, retiredTask, taskRefStarts, taskWork bool
+	snapshot, intoIssueBase, mergedAsOwn, cleared, checks, taskBranches, retiredTask, taskRefStarts bool
 }
 
 // readMergeSchema reads the catalog before the projection reads the record, so a part the catalog
@@ -434,10 +421,9 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 		exists (select 1 from pg_attribute where attrelid = to_regclass('plan_tasks') and attname = 'branch' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('cleared_pull_requests') and attname = 'retired_task' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('plan_tasks') and attname = 'branch_allocation' and attnum > 0 and not attisdropped)
-			and exists (select 1 from pg_attribute where attrelid = to_regclass('task_ref_starts') and attname = 'written' and attnum > 0 and not attisdropped),
-		exists (select 1 from pg_attribute where attrelid = to_regclass('plan_tasks') and attname = 'skips_merge' and attnum > 0 and not attisdropped)`).
+			and exists (select 1 from pg_attribute where attrelid = to_regclass('task_ref_starts') and attname = 'written' and attnum > 0 and not attisdropped)`).
 		Scan(&issues, &pullRequests, &schema.snapshot, &schema.intoIssueBase, &schema.mergedAsOwn, &schema.cleared, &schema.checks,
-			&schema.taskBranches, &schema.retiredTask, &schema.taskRefStarts, &schema.taskWork); err != nil {
+			&schema.taskBranches, &schema.retiredTask, &schema.taskRefStarts); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}
 	if !issues || !pullRequests {

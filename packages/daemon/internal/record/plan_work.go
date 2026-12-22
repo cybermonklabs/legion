@@ -6,8 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// Readers that need branch ownership but not the step line ask for the same own-work fact.
-// A record without steps may be a legacy task whose default implementation was not stored.
+// For merge eligibility, a record without stored steps can still do default implementation.
 const ownWorkSQL = `(exists (select from plan_steps s where s.issue = t.issue and s.generation = t.generation
 	and s.task = t.task and s.type = 'implementation')
 	or not exists (select from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task))`

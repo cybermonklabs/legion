@@ -81,22 +81,24 @@ func TestJoinPlanningDoesNotAllocateAWorkGraphPerNeed(t *testing.T) {
 	})
 }
 
-func TestOnlyAWorkingLegacyTaskClaimsTheBareBranch(t *testing.T) {
+func TestTheLegacyBareBranchFallbackDoesNotDependOnPlanWork(t *testing.T) {
 	t.Parallel()
 	bare := claim.IssueBranch(planIssue)
 	for _, tt := range []struct {
-		name       string
-		typeOfStep plan.Type
-		branch     string
-		want       string
+		name     string
+		state    TaskState
+		stepType plan.Type
+		branch   string
+		want     string
 	}{
-		{name: "branchless no-work", typeOfStep: "review"},
-		{name: "working legacy", typeOfStep: "implementation", want: "a"},
-		{name: "explicit assignment", typeOfStep: "review", branch: bare, want: "a"},
+		{name: "started without work", state: TaskRunning, stepType: plan.TypeReview, want: "a"},
+		{name: "started with work", state: TaskRunning, stepType: plan.TypeImplementation, want: "a"},
+		{name: "waiting", state: TaskWaiting, stepType: plan.TypeReview},
+		{name: "explicit assignment", state: TaskWaiting, stepType: plan.TypeReview, branch: bare, want: "a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p := StoredPlan{Tasks: []PlanTask{{Task: "a", Branch: tt.branch, State: TaskRunning}}, Steps: map[string][]PlanStep{
-				"a": {{Type: tt.typeOfStep}},
+			p := StoredPlan{Tasks: []PlanTask{{Task: "a", Branch: tt.branch, State: tt.state}}, Steps: map[string][]PlanStep{
+				"a": {{Type: tt.stepType}},
 			}}
 			if task, ok := p.AssignedTaskOfBranch(planIssue, bare); task != tt.want || ok != (tt.want != "") {
 				t.Fatalf("bare branch owner = %q, %t; want %q", task, ok, tt.want)
@@ -105,7 +107,7 @@ func TestOnlyAWorkingLegacyTaskClaimsTheBareBranch(t *testing.T) {
 	}
 }
 
-func TestMergeHistoryDoesNotBorrowTheBareBranchForNoWork(t *testing.T) {
+func TestMergeHistoryKeepsTheLegacyBareBranchFallback(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []plan.Type{plan.TypeReview, plan.TypeImplementation} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -126,8 +128,8 @@ func TestMergeHistoryDoesNotBorrowTheBareBranchForNoWork(t *testing.T) {
 					HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), State: PullRequestMerged}))
 				history, err := records.MergeHistoryOf(ctx, tx, planIssue)
 				must(t, err)
-				if got := history.Evidence.PullRequest; (got != nil) != (kind == plan.TypeImplementation) {
-					t.Fatalf("history for a branchless %s task uses pull request %+v", kind, got)
+				if got := history.Evidence.PullRequest; got == nil || got.Number != 20 {
+					t.Fatalf("history for a branchless %s task uses pull request %+v, want #20 from the bare branch", kind, got)
 				}
 			})
 		})
