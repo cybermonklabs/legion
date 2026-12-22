@@ -733,6 +733,13 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// DispatchReservedDurables are every fixed durable Dispatch binds on the notification stream,
+// which the hub's duplicate-durable check reserves for one Dispatch user: DispatchDurables, then
+// the CI intake's and the merge bot's runner durable, which Dispatch binds and never deletes.
+func DispatchReservedDurables() []string {
+	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchMergeBotRunnerDurable)
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
