@@ -195,7 +195,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, pool, record)
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}

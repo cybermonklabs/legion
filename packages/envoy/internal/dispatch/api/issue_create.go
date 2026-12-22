@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -252,7 +252,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -517,32 +517,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
+	// seed, its version, its task count off the tree the seed stored,
+	// and its references. documentReadBack is the rendering the seed stored, read back by its own
+	// parse, which the advice's blocks read in place of parsing the same markdown again
+	// (documentBlocksFor).
+	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The spec's first version records the schema version that reads the tree the seed rendered
-	// it from (docs.Ledger.SchemaVersionOf).
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil, ledger.SchemaVersionOf(artifactID, markdown))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// documentReadBack is the rendering the seed stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
-	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542).
-	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	specChanges, specBlocks, err := s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	markdown = spec.Markdown
+	documentReadBack := spec.ReadBack
+	specChanges, specBlocks := spec.Changes, spec.Blocks
 	var parentRef *string
 	if parentKey != "" {
 		parentRef = &parentKey

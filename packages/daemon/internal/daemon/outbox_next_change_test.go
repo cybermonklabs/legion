@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -694,7 +695,7 @@ func routerNotFound(t *testing.T, name, contentType string) error {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
 	_, err := client.SetStatusMarked(context.Background(), dispatch.Issue{Key: nextChangeKey, Status: "testing", LastSeq: nextChangeSeq},
 		"todo", uuid.NewString(), 0)
 	if !dispatch.NoRouteAtV2(err) {

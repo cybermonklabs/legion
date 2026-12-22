@@ -65,6 +65,7 @@ go_test(
         "api_v1_end_test.go",
         "assets_encoding_test.go",
         "assets_test.go",
+        "auth_series_test.go",
         "csp_reports_test.go",
         "devsignin_test.go",
         "github_link_complete_test.go",

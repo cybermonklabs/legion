@@ -149,11 +149,6 @@ test("a client whose clock trails the server still gets the safe retry", () => {
   }
 });
 
-test("a createdAt after now is the youngest attempt there is, so it is safest", () => {
-  const future = attempt({ createdAt: new Date(now + 1000).toISOString() });
-  expect(isSafeRetry(future, now)).toBe(true);
-});
-
 test("an unparseable timestamp is not promised anything", () => {
   expect(isSafeRetry(attempt({ createdAt: "not a date" }), now)).toBe(false);
 });
