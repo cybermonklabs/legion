@@ -73,7 +73,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/refs/heads_test.go", "TestEveryHeadCutOfDispatchTextIsListed", "headcuts"},
 	{"internal/dispatch/refs/visibility_census_test.go", "TestEveryNodeKindAnswersAVisibilityPredicate", "storereads"},
 	{"internal/dispatch/specform/boundary_test.go", "TestEveryPatternOfTheRulesIsBuiltThroughTheGuard", "regexguard"},
-	{"internal/dispatch/specgraph/members_test.go", "TestEachHistoryOfThePackageIsAnInputType", "historytypes"},
 
 	// The files that imported go/ast to read the change kinds, the change log's lock takers and
 	// the callers of runSearch.
