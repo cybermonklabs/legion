@@ -468,6 +468,12 @@ fi
 # row: this part's rows, the row time it expects of this part and of the group, and how many of
 # its rows it placed by an estimate.
 #
+# `junit` beside them where Bazel names the target's test.xml (XML_OUTPUT_FILE), for the same
+# reason: the configuration's junit reporter never loads under this command line. Its options are
+# Playwright's environment variables for the junit reporter (lib/runner/index.js of 1.64.1):
+# the file, each case's project in its name, and each failed try before the last. The daily
+# flaky-test reading (tools/bazelci/results) reads the target's cases from that file.
+#
 # Keep the browser in its own session so a signal to this wrapper can stop its whole
 # process tree. The FIFO keeps tee's status separate without losing the suite's status.
 mkfifo "$RUNNER_TEMP/playwright.pipe"
@@ -475,10 +481,16 @@ tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
 reporter=$!
 # Project arguments have no whitespace; a file argument may have it.
 read -r -a project_args <<< "${projects//$'\n'/ }"
+reporters=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
+junit_env=()
+if [ -n "${XML_OUTPUT_FILE:-}" ]; then
+  reporters+=,junit
+  junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
+fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
-  --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
+  --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
 status=0
 wait "$browser" || status=$?

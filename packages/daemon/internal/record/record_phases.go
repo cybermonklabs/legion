@@ -207,7 +207,7 @@ type PhaseRow struct {
 	// number in the same transaction. The resume writes the text it rendered here all the same,
 	// though this release never sends it for an entry that holds a wait: its one reader is a
 	// rollback to the release before this change's entry, 20261125181104. The rollback block in
-	// docs/kubernetes.md (contract entry 20261125181104) marks each entry that holds a wait
+	// docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md (contract entry 20261125181104) marks each entry that holds a wait
 	// (phases.entry_verbatim), and that release sends a marked entry's task as this field holds
 	// it, as it did before this release. So the write is no dead code: it goes only when that
 	// rollback block goes. Empty on a row no entry has been raised on, and on one a new generation

@@ -152,35 +152,47 @@ host.test("a certificate the probe cannot verify is no answer, exit 2", async ()
 
 // The handshake and the server's first SETTINGS share one 10 s deadline: a server that chooses h2
 // and then sends nothing, and one that accepts the connection and never answers the handshake, are
-// no answer. Both run at once, so the row waits the deadline once.
+// no answer. Both run at once, so the row waits the deadline once. The probes go to 127.0.0.1, where
+// the servers listen: `localhost` can also name ::1, where another process may hold the same port
+// and take the probe's connection.
 host.test(
   "a server that sends no SETTINGS within 10 s is no answer, exit 2",
   async () => {
-    const chosen: (string | false)[] = [];
+    const handshake = Promise.withResolvers<string | false>();
     const silentH2 = tls.createServer({ ...tlsFiles, ALPNProtocols: ["h2"] });
     // Holds the connection and writes nothing on it: no SETTINGS, no close.
-    silentH2.on("secureConnection", (socket) => chosen.push(socket.alpnProtocol ?? false));
+    silentH2.on("secureConnection", (socket) => handshake.resolve(socket.alpnProtocol ?? false));
     const silentTcp = net.createServer();
     const ports = [await listen(silentH2), await listen(silentTcp)];
 
     const runs = await Promise.all(
       ports.map(async (port) => {
         const started = Date.now();
-        const result = await run([`https://localhost:${port}`]);
+        const result = await run([`https://127.0.0.1:${port}`]);
         return { ...result, ms: Date.now() - started, port };
       })
     );
-    // The probe offered h2 and the silent server chose it, so its wait was for the SETTINGS alone.
-    expect(chosen).toEqual(["h2"]);
     for (const result of runs) {
       expect(result.code).toBe(2);
       expect(result.stdout).toBe("");
       expect(result.stderr).toBe(
-        `h2-settings: https://localhost:${result.port} sent no SETTINGS within 10s\n`
+        `h2-settings: https://127.0.0.1:${result.port} sent no SETTINGS within 10s\n`
       );
       expect(result.ms).toBeGreaterThanOrEqual(10_000);
       expect(result.ms).toBeLessThan(15_000);
     }
+    // The probe offered h2 and the silent server chose it, so its wait was for the SETTINGS alone.
+    // The server's record is an event of this process, so the row waits for it with a bound of its
+    // own rather than reading it at the moment the probes exit.
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    const chosen = await Promise.race([
+      handshake.promise,
+      new Promise<"no handshake">((resolve) => {
+        bound = setTimeout(() => resolve("no handshake"), 5_000);
+      }),
+    ]);
+    clearTimeout(bound);
+    expect(chosen).toBe("h2");
   },
   20_000
 );

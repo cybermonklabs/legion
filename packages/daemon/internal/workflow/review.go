@@ -962,7 +962,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	review := coreworkflow.Review{Repo: pr.Repo, Number: int64(pr.Number), ID: fact.ID, State: strings.ToLower(fact.State),
 		Head: e.reviewHead(fact), Base: pr.Base, Author: fact.Author, CanWrite: fact.AuthorCanWrite, ByApp: e.byReviewApp(fact.Author),
 		Claim: string(submitted.Claim), Entry: submitted.Entry, Submitted: submittedAt, Body: fact.Body}
-	return intake.Result{}, e.coreEvents.Review(ctx, tx, s.issue.Key, reviewEventKey(pr, fact, review.State), s.taskID.String(), *pr, review)
+	// A core that holds the issue for its plan's unrecorded needs applies nothing and records nothing
+	// of the review, and the fact goes on (pastTheSinksHold), as for every event a fact raises: no
+	// task of a held issue steps, so no round of it is decided while the hold stands.
+	return intake.Result{}, pastTheSinksHold(e.coreEvents.Review(ctx, tx, s.issue.Key, reviewEventKey(pr, fact, review.State), s.taskID.String(), *pr, review))
 }
 
 // reviewEventKey is the key of the workflow core's event of review fact on pr, which the runner

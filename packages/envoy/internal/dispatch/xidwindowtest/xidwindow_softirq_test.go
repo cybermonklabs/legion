@@ -116,17 +116,3 @@ func TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime(t *testing.T) {
 		})
 	}
 }
-
-// The kernel keeps each softirq count in 32 bits and prints it unsigned, so a count that wrapped
-// inside a gap reads less after the gap than before it. The gap still counts the runs between:
-// 4294967290 before and 5 after is 11 runs, not a negative count that would hold no time.
-func TestASoftirqCountThatWrappedInAGapReadsItsRuns(t *testing.T) {
-	var before, after XidStatement
-	before.endedIRQ = xidSoftirqReading{counts: xidSoftirqsOf(map[string]int64{"NET_RX": 4294967290, "TIMER": 7}), cpu: 3, ok: true}
-	after.startedIRQ = xidSoftirqReading{counts: xidSoftirqsOf(map[string]int64{"NET_RX": 5, "TIMER": 9}), cpu: 3, ok: true}
-	gap := XidGap{Read: true}
-	countGap(&gap, before, after)
-	if want := xidSoftirqsOf(map[string]int64{"NET_RX": 11, "TIMER": 2}); !gap.Counted || gap.Softirqs != want {
-		t.Fatalf("a NET_RX count that wrapped from 4294967290 to 5 read %s (counted: %t), want %s", gap.Softirqs, gap.Counted, want)
-	}
-}

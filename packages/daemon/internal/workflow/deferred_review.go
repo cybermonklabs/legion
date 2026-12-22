@@ -90,7 +90,9 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 // core alone matches the wait, ends it and decides whether to tell the owner, an owed merge forward
 // of the conflicting head taking the notice's place. A lingering tree leaves the wait pending, as
 // the core does, and hands the core nothing: the expiry's key, once spent, would never reach the
-// core again.
+// core again. A core that holds the issue for its plan's unrecorded needs applies nothing, and the
+// sweep goes on (pastTheSinksHold): the wait stays on the row, due, and the sweep after the hold
+// ends hands it on.
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
 	issue := s.issue
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -100,7 +102,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	task := s.taskID.String()
 	kind := fmt.Sprintf("%s:%d:%s:%s:%d", cause, issue.Generation, task, row.HandoffRecord, row.HandoffVersion)
 	key := pullRequestEventKey(kind, *pr, row.CompletedAt)
-	return e.coreEvents.PullRequest(ctx, tx, issue.Key, key, task, *pr, false, "", false, cause, e.now())
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, issue.Key, key, task, *pr, false, "", false, cause, e.now()))
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it: it answers

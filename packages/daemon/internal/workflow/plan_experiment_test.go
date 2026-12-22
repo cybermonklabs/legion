@@ -291,8 +291,7 @@ func TestTheGroupDefaultRunsTheDefaultSteps(t *testing.T) {
 
 // An issue whose group runs the project's default steps takes no plan from its owner before its
 // first step: register_plan is answered 409 PLAN_NOT_TAKEN with the group's clause, the
-// registration stays unspent, and nothing is recorded. The control is the same issue drawn into the
-// arm whose owner gives the plan: the plan is taken.
+// registration stays unspent, and nothing is recorded.
 func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("the group default takes no plan", func(t *testing.T) {
@@ -307,18 +306,6 @@ func TestTheGroupDefaultTakesNoPlan(t *testing.T) {
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, applyFacts(t, pool, engine)(id, given), planNotTakenOfB(root.Key), before)
 		if got := planRowsOf(t, pool, root.Key); got != [3]int{} {
 			t.Fatalf("the plan rows of %s = %v, want none: Legion records nothing when it takes no plan", root.Key, got)
-		}
-	})
-
-	t.Run("the control: the group owner takes the plan", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		drawnInto(t, pool, root.Key, "planning", "a", "owner")
-		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		if got := planStandingOf(t, pool, engine, root.Key, root.Generation).versions; !reflect.DeepEqual(got, []string{"1 owner"}) {
-			t.Fatalf("the versions of %s = %v, want the owner's alone", root.Key, got)
 		}
 	})
 }

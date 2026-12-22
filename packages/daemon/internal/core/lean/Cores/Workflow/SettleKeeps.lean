@@ -347,13 +347,13 @@ theorem Kept.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
   kept_unfold [Workflow.holdRetro]
   repeat' kept_step
 
-theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {n : Notice} (h : Kept a st) : Kept a (awaitChildren st ti t mb c reason n) := by
+theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : Kept a st) : Kept a (awaitChildren st ti t mb c n) := by
   kept_unfold [Workflow.awaitChildren]
   repeat' kept_step
 
-theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Kept a st) : Kept a (holdsStart st t mb c reason n).2 := by
+theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Kept a st) :
+    Kept a (holdsStart st t mb c n).2 := by
   show KeptP a _
   kept_unfold [Workflow.holdsStart]
   repeat' kept_step
@@ -388,7 +388,16 @@ theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
-theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
+theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by
+  kept_unfold [Workflow.waitVerifying]
+  repeat' kept_step
+
+
+theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow.releaseVerifying st) := by
+  kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' kept_step
+
+theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Kept a st) : Kept a (rejoinAttester st ti c) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step
 
@@ -401,32 +410,6 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Kept a st) :
     Kept a (enterReady st t step claim mb c reason n fromAgent failed) := by
   kept_unfold [Workflow.enterReady]
-  repeat' kept_step
-
-theorem Kept.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Kept a st) :
-    Kept a (holdRerun st view step claim reason) := by
-  kept_unfold [Workflow.holdRerun]
-  repeat' kept_step
-
-theorem Kept.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Kept a st) :
-    Kept a (rerunStart st view step claim reason) := by
-  kept_unfold [Workflow.rerunStart]
-  repeat' kept_step
-
-/-- S3: the rerun of a stale step. -/
-theorem Kept.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Kept a st) : Kept a (oweRerun st ti why) := by
-  kept_unfold [Workflow.oweRerun]
-  repeat' kept_step
-
-/-- S3: what the merger is told. -/
-theorem Kept.tellMerger {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (tellMerger st ti) := by
-  kept_unfold [Workflow.tellMerger]
-  repeat' kept_step
-
-/-- S3: what follows an entry. -/
-theorem Kept.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Kept a st) :
-    Kept a (afterEntry st t step) := by
-  kept_unfold [Workflow.afterEntry]
   repeat' kept_step
 
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
@@ -500,20 +483,6 @@ theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Eff
   | last, f :: es, e => by
     obtain ⟨h1, h2⟩ := numbered_append (last + 1) es e
     exact ⟨by simp [numbered, lastOf, h1], by simp [lastOf, h2]⟩
-
-theorem forIn_range_induct {β : Type} (n : Nat) (init : β) (f : Nat → β → Id (ForInStep β))
-    (P : Nat → β → Prop) (h0 : P 0 init)
-    (hs : ∀ k b, k < n → P k b → ∃ b', f k b = ForInStep.yield b' ∧ P (k + 1) b') :
-    P n (forIn (List.range' 0 n) init f) := by
-  suffices ∀ m k b, k + m = n → P k b → P n (forIn (List.range' k m) b f) from this n 0 init (by omega) h0
-  intro m
-  induction m with
-  | zero => intro k b hk h; simp only [Nat.add_zero] at hk; subst hk; exact h
-  | succ m ih =>
-    intro k b hk h
-    obtain ⟨b', hf, hP⟩ := hs k b (by omega) h
-    rw [List.range'_succ, List.forIn_cons, hf]
-    exact ih (k + 1) b' (by omega) hP
 
 theorem joinsAgain_bool (t : Task) :
     (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued ||

@@ -422,9 +422,8 @@ const DaemonAPIFirstFloor = 293
 // not renumbered with it: one added after the numbered series takes the UTC moment it was
 // created as its version, 14 digits YYYYMMDDHHMMSS, which sort above the numbered series, so two
 // branches open at once cannot claim one version and the file keeps the name it was written
-// with. A rollback that deletes the row a migration recorded, as the one in docs/kubernetes.md
-// does with `delete from schema_version where version = 54`, names that version, which for a
-// migration written since is its 14-digit timestamp.)
+// with. When a rollback deletes a row from schema_version, it names the version the migration
+// recorded, which for a migration written since is its 14-digit timestamp.)
 //
 // 40: a root whose architect asked a person a question and handed the turn back gives its
 // admission slot up in the new phase `awaiting_person`, and its strict state issue view gains
@@ -1125,7 +1124,7 @@ const DaemonAPIFirstFloor = 293
 // `wakesWaiting` tells the refresh of a fleet from the launches that start a tree's work; the
 // relaunch a stale registration raises keeps `launch`, being one claim's own launch. That half
 // needs no shaping of its own, because the schema leaves `kind` an unconstrained string, and
-// every reader of the kinds — `packages/contracts/src/legion-api.ts`, `docs/kubernetes.md`, the
+// every reader of the kinds — `packages/contracts/src/legion-api.ts`, `docs/kubernetes/contract-discipline.md`, the
 // two site guides and `scripts/wake-windows.py` — names the new one. This change adds no store
 // migration. (This entry has taken four numbers, each read the same way and each recorded here
 // rather than in a memory: 60 when the base carried 59; 69 at the forward merge of 2026-11-11
@@ -2036,7 +2035,7 @@ const DaemonAPIFirstFloor = 293
 // back-fills from the four `issues.memory_*` columns; those columns stay in the schema, are
 // written by nothing from this release on, are read by nothing this release's daemon runs but
 // that migration's back-fill, and by the copy by hand an operator runs on a roll forward
-// (`docs/kubernetes.md`), and a later release drops them.
+// (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`), and a later release drops them.
 // (This entry took 60 when the base carried 59, 73 at the forward merge of 2026-11-11 that
 // brought main in, 74 at the push that followed, 86 at the forward merge of 2026-11-12 that
 // brought main in at 9009dc1d, 87 at the push after it, 90 at the push after that, 93 at the
@@ -2135,7 +2134,7 @@ const DaemonAPIFirstFloor = 293
 // carries it as `settings.runtime.kubernetes.memory_guard`, and the plugin parses that block loosely
 // (35 above), so a later legion.yaml key changes no strictly parsed shape and bumps nothing, as 111
 // says of `stalled_tree_notice_hours`. An earlier loader refuses the key by name, so a file that
-// sets it takes the block out before an earlier image is pinned (docs/kubernetes.md, "Rolling back
+// sets it takes the block out before an earlier image is pinned (docs/rollbacks/sections/rolling-back-below-the-release-that-guards-an-issue-pods-memory.md, "Rolling back
 // below the release that guards an issue pod's memory").
 //
 // Two other changes touch the same frame: dispatch://INFRA-3531, the guard of the controller's pod,
@@ -2348,8 +2347,7 @@ const DaemonAPIFirstFloor = 293
 // out; the guard's report is those bytes too, since `cause` is left out when empty.
 //
 // An earlier loader refuses the `runtime.kubernetes.sandbox` key by name, so a file that sets it
-// takes the block out before an earlier image is pinned (docs/kubernetes.md, "Issue pods in
-// microVMs").
+// takes the block out before an earlier image is pinned (docs/kubernetes/pods-in-microvms.md).
 // (This change took 151, the lowest number above main's 144 that no open pull request declared,
 // read on 2026-11-15 in each open head's own copy of this file: #3659 holds 145, #3711
 // 146, #4017 147, #4049 and #3519 148, #2731 149 and #3730 150. It keeps 151 at the forward merge
@@ -2545,7 +2543,7 @@ const DaemonAPIFirstFloor = 293
 // same way. No migration of an earlier release deletes these rows, so the rollback is an
 // operator's: one statement with the daemon stopped, and a `runtime.kubernetes.volume_trim`
 // block taken out of `legion.yaml`, since an earlier loader refuses that key by name, both
-// written down where an operator reads them (docs/kubernetes.md, "Rolling back below the release
+// written down where an operator reads them (docs/rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md, "Rolling back below the release
 // that trims an issue pod's volume").
 // (The base carried 64 at the read that first chose a number for this change, 2026-11-11, and
 // 65 was declared by three open pull requests then and 66 by a fourth, so it took 67 and held
@@ -3162,7 +3160,7 @@ const DaemonAPIFirstFloor = 293
 // round, the controller's pod at its next launch). The writer pool, its provider and the
 // account's grant to the pool's principal stay until then, since a pod that carries the flag
 // exchanges the writer token until it is replaced. Only once no launcher command carries the flag
-// is the daemon rolled back below 199 (docs/kubernetes.md, "Selecting the store"). A deployment
+// is the daemon rolled back below 199 (docs/kubernetes/selecting-the-store.md, "Selecting the store"). A deployment
 // that sets no writer audience renders no fifth flag, and its launcher reads no
 // `agentExecutable`, so its pods carry the command they carried before. (The
 // number was first read at 2026-11-19T10:30Z-10:34Z as 170, the lowest above main's 160 (46795520,
@@ -3456,7 +3454,7 @@ const DaemonAPIFirstFloor = 293
 // sends no report on that connection (manager.openMemoryReports). An earlier daemon does not know
 // the notice kind: it refuses an unsent outbox row of kind `memory-guard-kill` and tries that row
 // again for ever, so a rollback below this release deletes those rows first, and takes
-// `controller_pod` out of the file, which an earlier loader refuses by name (docs/kubernetes.md,
+// `controller_pod` out of the file, which an earlier loader refuses by name (docs/rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md,
 // "Rolling back below the release that guards the controller's pod's memory"). The plugin reads no
 // notice kind, and the key is no part of this number, for 144's reason.
 //
@@ -3534,7 +3532,7 @@ const DaemonAPIFirstFloor = 293
 // line of its own, and the controller is told nothing. That daemon records the controller's
 // gVisor shape alone, so its next launch that installs nothing rebuilds the controller in gVisor,
 // for the recorded shape's `sandbox` member or for the pod's image. The rollback:
-// docs/kubernetes.md, "Rolling back" in "Pods in microVMs", says the controller returns to gVisor
+// docs/kubernetes/pods-in-microvms.md, "Rolling back" in "Pods in microVMs", says the controller returns to gVisor
 // at that launch, and that suspending and resuming its claim does it at once where the launch at
 // the resume installs nothing.
 // (This change took 167 against the base's 155, 169 at the forward merge of 2026-11-19 that

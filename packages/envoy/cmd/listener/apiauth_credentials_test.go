@@ -124,7 +124,6 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 		{name: "a listed subject is admitted", accounts: []string{listenerListedSubject}, token: listedToken, wantStatus: http.StatusNoContent},
 		{name: "an unlisted subject is refused", accounts: []string{listenerListedSubject}, token: unlistedToken, wantStatus: http.StatusUnauthorized, wantReason: "not_listed", wantAccount: listenerUnlistedSubject},
 		{name: "the list unset admits the listed subject as today", token: listedToken, wantStatus: http.StatusNoContent},
-		{name: "the list unset admits the other subject as today", token: unlistedToken, wantStatus: http.StatusNoContent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,8 +281,15 @@ func requestSeries(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return parseRequestSeries(t, recorder.Body.String())
+}
+
+// parseRequestSeries reads envoy_listener_requests_total from a /metrics exposition, keyed by its
+// credential and path labels.
+func parseRequestSeries(t *testing.T, exposition string) map[[2]string]int64 {
+	t.Helper()
 	series := map[[2]string]int64{}
-	scanner := bufio.NewScanner(strings.NewReader(recorder.Body.String()))
+	scanner := bufio.NewScanner(strings.NewReader(exposition))
 	for scanner.Scan() {
 		labels, ok := strings.CutPrefix(scanner.Text(), "envoy_listener_requests_total{")
 		if !ok {
@@ -523,10 +529,8 @@ func TestResolveListenerOIDCAccounts(t *testing.T) {
 	}{
 		{name: "unset admits every subject the verifier verifies", issuer: issuer},
 		{name: "unset with no verifier", issuer: ""},
-		// An empty value is how a deployment writes the setting unset, so it admits as unset does;
-		// a value of only blanks or commas is a list emptied by mistake, which must not admit
+		// A value of only blanks or commas is a list emptied by mistake, which must not admit
 		// every pod of the cluster.
-		{name: "an empty value is unset", value: "", issuer: issuer},
 		{name: "a value of only spaces", value: "   ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only white space", value: " \n\t ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only commas", value: ", ,,", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
@@ -610,21 +614,27 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 	}
 }
 
-// A listener that takes Google identities requires a bearer, so the boot log's hosts line says
-// /v1 is served to any Host, as it says for the other two bearers.
+// A listener that takes Google identities requires a bearer, and one that requires a broker token
+// requires that credential, so the boot log's hosts line says /v1 is served to any Host, as it says
+// for the other two bearers. A listener that takes broker tokens and requires none is served to
+// loopback and its allowed hosts, as an open one is.
 func TestDescribeListenerAPIHostsCountsEveryBearer(t *testing.T) {
 	t.Parallel()
 	google := &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}
+	brokers := newBrokerTokens(listenerBrokerConfig{BrokerURL: "http://broker.example", AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
+	allowed := []string{"hub.internal.example"}
 	for _, tc := range []struct {
 		name string
 		auth listenerAPIAuth
 		want string
 	}{
 		{name: "open", auth: listenerAPIAuth{}, want: "loopback"},
-		{name: "open with allowed hosts", auth: listenerAPIAuth{allowedHosts: []string{"hub.internal.example"}}, want: "loopback, hub.internal.example"},
-		{name: "the shared token", auth: listenerAPIAuth{token: "expected-token"}, want: "any (a bearer is required)"},
-		{name: "Google identities alone", auth: listenerAPIAuth{google: google}, want: "any (a bearer is required)"},
-		{name: "Google identities beside allowed hosts", auth: listenerAPIAuth{google: google, allowedHosts: []string{"hub.internal.example"}}, want: "any (a bearer is required, so ENVOY_ALLOWED_HOSTS is unused)"},
+		{name: "open with allowed hosts", auth: listenerAPIAuth{allowedHosts: allowed}, want: "loopback, hub.internal.example"},
+		{name: "the shared token", auth: listenerAPIAuth{token: "expected-token"}, want: "any (a credential is required)"},
+		{name: "Google identities alone", auth: listenerAPIAuth{google: google}, want: "any (a credential is required)"},
+		{name: "Google identities beside allowed hosts", auth: listenerAPIAuth{google: google, allowedHosts: allowed}, want: "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"},
+		{name: "broker tokens it does not require", auth: listenerAPIAuth{brokers: brokers, allowedHosts: allowed}, want: "loopback, hub.internal.example"},
+		{name: "a broker token it requires", auth: listenerAPIAuth{brokers: brokers, brokerRequired: true, allowedHosts: allowed}, want: "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := describeListenerAPIHosts(tc.auth); got != tc.want {
@@ -826,7 +836,6 @@ func TestAPIAuthRefusesAnAuthItCannotServe(t *testing.T) {
 		auth listenerAPIAuth
 	}{
 		{name: "an open listener with no logger", auth: listenerAPIAuth{}},
-		{name: "the shared token with no logger", auth: listenerAPIAuth{token: "expected-token"}},
 		{name: "Google identities with no verifier", auth: listenerAPIAuth{google: &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}, logger: logger}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

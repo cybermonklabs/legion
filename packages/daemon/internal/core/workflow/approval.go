@@ -596,6 +596,13 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 		return
 	}
 	consume()
+	// A task whose step waits for a verifying (WaitVerifying, the hold of a rejoin or a return while
+	// the issue's merged change verifies) runs no round: nothing re-attests while a task verifies, so
+	// its review is seen and decides nothing, and the next change, after the verifying ends, opens
+	// the round again (LEGION's rule and ruling (a); main's engine review, #11141).
+	if t.Wait == WaitVerifying {
+		return
+	}
 	d := ReviewDecision{State: rv.State, Head: rv.Head, Body: rv.Body, Person: !rv.ByApp, Review: rv.ID, Entry: entry.Entry,
 		Base: rv.Base}
 	st.decideEach(t, rv, d, own, li, linked, entry)
@@ -680,9 +687,10 @@ func RoundOnly(cause string) bool {
 
 // Settle the round from the updated record. A decisive answer ends a deferred
 // technical read before deciding what notice to tell. The engine asks for the
-// read itself, so the core does not ask for it here too.
+// read itself, so the core does not ask for it here too. A task whose step waits for a verifying
+// runs no round (reviewOn): no fact settles one.
 func (st *stepping) roundAfter(ti int, by string) {
-	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
+	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers && t.Wait != WaitVerifying {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
