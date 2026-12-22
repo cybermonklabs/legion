@@ -18,14 +18,6 @@ import {
   CATCHUP_SENDER_BURST_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
-import type {
-  CatchupContextHead,
-  CatchupHeadPair,
-  CatchupResolutionAgain,
-  CatchupResolutionEvidence,
-  CatchupResolutionResult,
-  CatchupResolutionVector,
-} from "./envoy-catchup-codec";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
 import {
   JSON_SEQUENCE_MAX,
@@ -33,7 +25,6 @@ import {
   STORED_READ_MAX_WAIT_MS,
   STORED_READ_PAGE_MAX_ITEMS,
 } from "./envoy-native-frames";
-import { registrationStream } from "./envoy-native-records";
 
 /**
  * Each body and record of the catch-up wire as a field table: the one declaration that
@@ -136,16 +127,30 @@ export type CatchupFieldType =
   | { readonly of: "binding" }
   /** The native challenge answer (`EnvoyContextChallenge`), as `encodeEnvoyContextChallenge`
    *  writes it and `decodeEnvoyContextChallenge` reads it from the member's own text. */
-  | { readonly of: "challenge" };
+  | { readonly of: "challenge" }
+  /** The native retirement pair (`EnvoyContextRetirementPair`), as
+   *  `encodeEnvoyContextRetirementPair` writes it and `decodeEnvoyContextRetirementPair` reads it
+   *  from the member's own text. A landed pair is a landed record's position, which also takes the
+   *  rule of the commit answer's registration_seq and registration_stream
+   *  (`decodeEnvoyContextCommitAnswer`): seq at least 1, and stream 64 lowercase hexadecimal
+   *  characters, where the piece's own rule takes seq 0 and any stream identity. */
+  | { readonly of: "pair"; readonly landed?: true };
+
+/** A native piece whose fields a shape holds flat among its own: the generated Go struct embeds
+ *  the piece's type, a pointer where the piece's fields are nullable, and the TypeScript interface
+ *  of the shape is built from the piece's. The table's fields keep their place on the wire and
+ *  their rules, which may be narrower than the piece's own. */
+export type CatchupFlatPiece = "retirement_pair" | "watermark" | "manifest_topic";
 
 /** One field: its JSON name, its Go name, its type, whether it may be absent or, when nullable,
- *  always present and `null` for none, and what it holds. */
+ *  always present and `null` for none, the native piece that holds it flat, and what it holds. */
 export interface CatchupField {
   readonly name: string;
   readonly go: string;
   readonly type: CatchupFieldType;
   readonly optional?: true;
   readonly nullable?: true;
+  readonly piece?: CatchupFlatPiece;
   readonly doc: string;
 }
 
@@ -490,12 +495,14 @@ export const CATCHUP_SHAPES = {
         name: "seq",
         go: "Seq",
         type: seq(1),
+        piece: "retirement_pair",
         doc: "The resolved pair's sequence, not the birth pair's.",
       },
       {
         name: "stream",
         go: "Stream",
         type: { of: "digest" },
+        piece: "retirement_pair",
         doc: "The resolved pair's stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored seq.",
       },
       {
@@ -1174,6 +1181,7 @@ export const CATCHUP_SHAPES = {
         go: "Seq",
         type: seq(1),
         nullable: true,
+        piece: "retirement_pair",
         doc: "The registration's registration_seq: the sequence at which its commit's sourced record landed in ENVOY_NOTIFICATIONS, its cut. Null in the commit, which its confirmation follows with the position, and null together with stream.",
       },
       {
@@ -1181,7 +1189,8 @@ export const CATCHUP_SHAPES = {
         go: "Stream",
         type: { of: "digest" },
         nullable: true,
-        doc: "The registration's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity under which that record landed. Null together with seq, which Go holds as the empty string.",
+        piece: "retirement_pair",
+        doc: "The registration's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity under which that record landed. Null together with seq, which Go holds as a nil pair.",
       },
       {
         name: "id",
@@ -1243,12 +1252,14 @@ export const CATCHUP_SHAPES = {
         name: "seq",
         go: "Seq",
         type: seq(),
+        piece: "watermark",
         doc: "The mailbox stream's last sequence, captured before the registration's record.",
       },
       {
         name: "at",
         go: "At",
         type: { of: "time" },
+        piece: "watermark",
         doc: "The service's clock, read just before it captured seq.",
       },
     ],
@@ -1337,12 +1348,14 @@ export const CATCHUP_SHAPES = {
         name: "stream",
         go: "Stream",
         type: { of: "digest" },
+        piece: "retirement_pair",
         doc: "The SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored seq.",
       },
       {
         name: "seq",
         go: "Seq",
         type: seq(1),
+        piece: "retirement_pair",
         doc: "The sequence of the registration's own record in ENVOY_NOTIFICATIONS.",
       },
     ],
@@ -1351,11 +1364,18 @@ export const CATCHUP_SHAPES = {
     kind: "record_part",
     doc: "One topic a change touched.",
     fields: [
-      { name: "t", go: "T", type: { of: "digest" }, doc: "The topic's digest." },
+      {
+        name: "t",
+        go: "Digest",
+        type: { of: "digest" },
+        piece: "manifest_topic",
+        doc: "The topic's digest.",
+      },
       {
         name: "f",
-        go: "F",
+        go: "Follows",
         type: { of: "bool" },
+        piece: "manifest_topic",
         doc: "Whether the context follows the topic after the change.",
       },
       {
@@ -1845,19 +1865,6 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupHeadPair: {
-    kind: "record_part",
-    doc: "A notification pair: a sequence and the SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored it, as registration_seq and registration_stream are written.",
-    fields: [
-      { name: "seq", go: "Seq", type: seq(1), doc: "The sequence." },
-      {
-        name: "stream",
-        go: "Stream",
-        type: { of: "digest" },
-        doc: "The SHA-256 of the identity that first stored seq.",
-      },
-    ],
-  },
   CatchupResolutionHistory: {
     kind: "record_part",
     doc: "The selected history a resolution reads: ENVOY_NOTIFICATIONS's current identity and the recovery records in its metadata.",
@@ -2026,9 +2033,9 @@ export const CATCHUP_SHAPES = {
       {
         name: "pair",
         go: "Pair",
-        type: { of: "object", shape: "CatchupHeadPair" },
+        type: { of: "pair", landed: true },
         optional: true,
-        doc: "For outcome pair, and only for it: the registration's resolved pair.",
+        doc: "For outcome pair, and only for it: the registration's resolved pair, the position of a landed record as the commit answer names it.",
       },
     ],
   },
@@ -2070,8 +2077,8 @@ export type CatchupShapeName = keyof typeof CATCHUP_SHAPES;
 /**
  * The request type of each session verb, then its answer type where catch-up declares one. A
  * context change's answer is bare: a registration's is CatchupRegisterResult, and a follow's, an
- * unfollow's and a retirement's is INFRA-8631's ContextCommitAnswer, with its own codec, as each
- * refusal of theirs is INFRA-8631's ContextRefusal.
+ * unfollow's and a retirement's is native's EnvoyContextCommitAnswer, with its own codec, as each
+ * refusal of theirs is native's EnvoyContextRefusal.
  */
 export const CATCHUP_VERB_TYPES = {
   tail: ["CatchupTailRequest", "CatchupTailAnswer"],
@@ -2122,417 +2129,3 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupDispatchUnfollowResult",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];
-
-// The identities the resolver's vectors name: ENVOY_NOTIFICATIONS before and after one recorded
-// restore that kept its sequences through 33, an archive no recorded restore reaches, and the
-// context bucket's generation, which is the registration identity's origin.
-const NOTIFICATIONS_BEFORE = "notifications-before";
-const NOTIFICATIONS_NOW = "notifications-now";
-const NOTIFICATIONS_ARCHIVE = "notifications-archive";
-const CONTEXT_RECORDS = "context-records-1";
-const REGISTRATION_CHANGE = "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5";
-const FOLLOW_CHANGE = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
-
-function notificationPair(seq: number, identity: string): CatchupHeadPair {
-  return { seq, stream: registrationStream(identity) };
-}
-
-const KEPT = notificationPair(30, NOTIFICATIONS_BEFORE);
-const DROPPED = notificationPair(35, NOTIFICATIONS_BEFORE);
-const ARCHIVED = notificationPair(35, NOTIFICATIONS_ARCHIVE);
-
-/** One case of the resolver: the descriptor's identity revision, null while the head key still
- *  holds the registration's commit; its birth pair and witness, absent until a reader writes
- *  them; whether a follow committed over the registration; and the evidence beside the head. */
-interface ResolutionCase {
-  readonly revision?: number | null;
-  readonly birth?: CatchupHeadPair;
-  readonly witness?: CatchupHeadPair;
-  readonly witnessRevision?: number;
-  readonly followed?: true;
-  readonly records?: (head: CatchupContextHead) => CatchupResolutionEvidence["records"];
-  readonly evidence?: Partial<Omit<CatchupResolutionEvidence, "records" | "again">>;
-  readonly again?: Partial<CatchupResolutionAgain>;
-}
-
-function resolutionVector(
-  name: string,
-  want: CatchupResolutionResult,
-  c: ResolutionCase
-): CatchupResolutionVector {
-  const revision = c.revision === undefined ? 12 : c.revision;
-  const identity = { origin: CONTEXT_RECORDS, revision };
-  const headRevision = c.followed ? 20 : revision === null ? 12 : 14;
-  const witness =
-    c.witness === undefined
-      ? null
-      : { identity: { origin: CONTEXT_RECORDS, revision: c.witnessRevision ?? 12 }, ...c.witness };
-  const head: CatchupContextHead = {
-    status: "registered",
-    status_before: "unknown",
-    registration: {
-      seq: c.birth?.seq ?? null,
-      stream: c.birth?.stream ?? null,
-      id: REGISTRATION_CHANGE,
-      identity,
-      witness,
-      accepted: [],
-      watermark: { mailbox_stream_id: "mailboxes-1", seq: 1186, at: "2026-12-19T09:30:00.5Z" },
-    },
-    follows: [],
-    change: c.followed
-      ? {
-          id: FOLLOW_CHANGE,
-          identity: { origin: CONTEXT_RECORDS, revision: null },
-          kind: "follow",
-          topics: [],
-        }
-      : { id: REGISTRATION_CHANGE, identity, kind: "registration", topics: [] },
-    parts: 1,
-  };
-  return {
-    name,
-    descriptor: head.registration,
-    identity,
-    evidence: {
-      head,
-      head_revision: headRevision,
-      generation: CONTEXT_RECORDS,
-      landed: true,
-      history: {
-        identity: NOTIFICATIONS_NOW,
-        restores: [
-          {
-            recovery_id: "restore-1",
-            previous_stream_id: NOTIFICATIONS_BEFORE,
-            stream_id: NOTIFICATIONS_NOW,
-            restored_through: 33,
-          },
-        ],
-      },
-      history_read: true,
-      records: c.records?.(head) ?? [],
-      records_read: true,
-      first_seq: 50,
-      first_seq_again: 50,
-      ...c.evidence,
-      again: {
-        head_revision: headRevision,
-        notifications: NOTIFICATIONS_NOW,
-        generation: CONTEXT_RECORDS,
-        ...c.again,
-      },
-    },
-    want,
-  };
-}
-
-const UNAVAILABLE_BEFORE_ROWS: CatchupResolutionResult = { outcome: "unavailable", row: 0 };
-const UNKNOWN: CatchupResolutionResult = { outcome: "unknown", row: 5 };
-const UNAVAILABLE: CatchupResolutionResult = { outcome: "unavailable", row: 7 };
-
-/**
- * The shared vectors of `ResolveRegistration`, test-written from its rows: each input that gives
- * `unavailable` before the rows and that a valid encoding holds, each of rows 1 to 7, and each of
- * the fifth row's three ways. The resolver reads only the records that the rows it reaches need,
- * so a corrupt or unread record gives `unavailable` only where a scan reaches it; a corrupt record
- * just past the end of each scan pins where that scan ends. In every vector one recorded restore
- * kept ENVOY_NOTIFICATIONS's sequences through 33, so a pair at 30 under the identity before it is
- * included, one at 35 excluded with B = 33, and a pair under the archive's identity unreached. An
- * accepted identity whose origin is missing or no stream identity has no valid encoding: those are
- * refused encodings (CATCHUP_RESOLUTION_REFUSALS), and the resolver's own test builds them
- * directly.
- */
-export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
-  resolutionVector("row 0: a witness for another registration identity", UNAVAILABLE_BEFORE_ROWS, {
-    birth: KEPT,
-    witness: KEPT,
-    witnessRevision: 13,
-  }),
-  resolutionVector(
-    "row 0: an included witness and an included birth pair that differ",
-    UNAVAILABLE_BEFORE_ROWS,
-    { birth: KEPT, witness: notificationPair(31, NOTIFICATIONS_BEFORE) }
-  ),
-  resolutionVector(
-    "row 0: a null accepted revision under a later change",
-    UNAVAILABLE_BEFORE_ROWS,
-    { revision: null, followed: true }
-  ),
-  resolutionVector("row 0: a corrupt record that row 3's scan reads", UNAVAILABLE_BEFORE_ROWS, {
-    revision: null,
-    records: () => [{ seq: 51, revision: 12, head: null, corrupt: true }],
-  }),
-  resolutionVector("row 0: the recovery records not read whole", UNAVAILABLE_BEFORE_ROWS, {
-    birth: KEPT,
-    witness: KEPT,
-    evidence: { history_read: false },
-  }),
-  resolutionVector("row 0: the head subject not read whole under row 3", UNAVAILABLE_BEFORE_ROWS, {
-    revision: null,
-    evidence: { records_read: false },
-  }),
-  resolutionVector(
-    "row 1: an included witness, every record expired",
-    { outcome: "pair", row: 1, pair: KEPT },
-    { birth: KEPT, witness: KEPT }
-  ),
-  resolutionVector(
-    "row 1: a confirmed registration reads no record, so a corrupt one decides nothing",
-    { outcome: "pair", row: 1, pair: KEPT },
-    {
-      birth: KEPT,
-      witness: KEPT,
-      records: () => [{ seq: 51, revision: 14, head: null, corrupt: true }],
-    }
-  ),
-  resolutionVector(
-    "row 1: a witness under the current identity over an excluded birth pair",
-    { outcome: "pair", row: 1, pair: notificationPair(40, NOTIFICATIONS_NOW) },
-    { birth: DROPPED, witness: notificationPair(40, NOTIFICATIONS_NOW) }
-  ),
-  resolutionVector(
-    "row 1: witness kept by rt36 (24e2)",
-    { outcome: "pair", row: 1, pair: DROPPED },
-    {
-      birth: DROPPED,
-      witness: DROPPED,
-      evidence: {
-        history: {
-          identity: NOTIFICATIONS_NOW,
-          restores: [
-            {
-              recovery_id: "restore-36",
-              previous_stream_id: NOTIFICATIONS_BEFORE,
-              stream_id: NOTIFICATIONS_NOW,
-              restored_through: 36,
-            },
-          ],
-        },
-      },
-    }
-  ),
-  resolutionVector(
-    "row 2: an included birth pair with no witness",
-    { outcome: "pair", row: 2, pair: KEPT },
-    { birth: KEPT }
-  ),
-  resolutionVector(
-    "row 3: the own record the restore kept, under the identity that first stored it",
-    { outcome: "pair", row: 3, pair: KEPT },
-    {
-      revision: null,
-      records: (head) => [{ seq: 30, revision: 12, head, corrupt: false }],
-      evidence: { first_seq: 30, first_seq_again: 30 },
-    }
-  ),
-  resolutionVector(
-    "row 3: the scan ends at the own record, before a corrupt record",
-    { outcome: "pair", row: 3, pair: notificationPair(51, NOTIFICATIONS_NOW) },
-    {
-      revision: null,
-      records: (head) => [
-        { seq: 51, revision: 12, head, corrupt: false },
-        { seq: 52, revision: 13, head: null, corrupt: true },
-      ],
-    }
-  ),
-  resolutionVector(
-    "row 3: the own record landed again under the current identity",
-    { outcome: "pair", row: 3, pair: notificationPair(40, NOTIFICATIONS_NOW) },
-    {
-      revision: null,
-      records: (head) => [{ seq: 40, revision: 12, head, corrupt: false }],
-      evidence: { first_seq: 34, first_seq_again: 34 },
-    }
-  ),
-  resolutionVector(
-    "row 3: an excluded fallback does not hide a retained own record above B",
-    { outcome: "pair", row: 3, pair: notificationPair(40, NOTIFICATIONS_NOW) },
-    {
-      birth: DROPPED,
-      records: (head) => [
-        {
-          seq: 40,
-          revision: 12,
-          corrupt: false,
-          head: {
-            ...head,
-            registration: {
-              ...head.registration,
-              seq: null,
-              stream: null,
-              identity: { origin: CONTEXT_RECORDS, revision: null },
-            },
-            change: { ...head.change, identity: { origin: CONTEXT_RECORDS, revision: null } },
-          },
-        },
-      ],
-      evidence: { first_seq: 35, first_seq_again: 35 },
-    }
-  ),
-  resolutionVector(
-    "row 4: the first record above B after a restore excluded the witness",
-    { outcome: "pair", row: 4, pair: notificationPair(40, NOTIFICATIONS_NOW) },
-    {
-      birth: DROPPED,
-      witness: DROPPED,
-      records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
-      evidence: { first_seq: 34, first_seq_again: 34 },
-    }
-  ),
-  resolutionVector(
-    "row 4: an unreached witness with an excluded birth pair",
-    { outcome: "pair", row: 4, pair: notificationPair(40, NOTIFICATIONS_NOW) },
-    {
-      birth: DROPPED,
-      witness: ARCHIVED,
-      records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
-      evidence: { first_seq: 34, first_seq_again: 34 },
-    }
-  ),
-  resolutionVector(
-    "row 4: the scan ends at the first carrying record above B, before a corrupt record",
-    { outcome: "pair", row: 4, pair: notificationPair(40, NOTIFICATIONS_NOW) },
-    {
-      birth: DROPPED,
-      witness: DROPPED,
-      records: (head) => [
-        { seq: 40, revision: 14, head, corrupt: false },
-        { seq: 41, revision: 15, head: null, corrupt: true },
-      ],
-      evidence: { first_seq: 34, first_seq_again: 34 },
-    }
-  ),
-  resolutionVector("row 5 way 1: the first sequence is past B + 1", UNKNOWN, {
-    birth: DROPPED,
-    witness: DROPPED,
-    evidence: { first_seq: 35, first_seq_again: 35 },
-  }),
-  resolutionVector("row 5 way 1: the first sequence passed B + 1 during the scan", UNKNOWN, {
-    birth: DROPPED,
-    witness: DROPPED,
-    records: (head) => [{ seq: 40, revision: 14, head, corrupt: false }],
-    evidence: { first_seq: 34, first_seq_again: 35 },
-  }),
-  resolutionVector("row 5 way 2: an excluded birth pair, no witness and no own record", UNKNOWN, {
-    birth: DROPPED,
-    evidence: { first_seq: 34, first_seq_again: 34 },
-  }),
-  resolutionVector(
-    "row 5 way 2: a later record ends row 3's scan, before a corrupt record",
-    UNKNOWN,
-    {
-      birth: DROPPED,
-      records: (head) => [
-        { seq: 40, revision: 14, head, corrupt: false },
-        { seq: 41, revision: 15, head: null, corrupt: true },
-      ],
-      evidence: { first_seq: 34, first_seq_again: 34 },
-    }
-  ),
-  resolutionVector("row 5 way 2: an unreached birth pair, no witness and no own record", UNKNOWN, {
-    birth: ARCHIVED,
-  }),
-  resolutionVector("row 5 way 3: a witness and a birth pair of an unreached archive", UNKNOWN, {
-    birth: ARCHIVED,
-    witness: ARCHIVED,
-  }),
-  resolutionVector(
-    "row 6: the expiry fallback, at the first sequence read after the scan",
-    { outcome: "pair", row: 6, pair: notificationPair(52, NOTIFICATIONS_NOW) },
-    { revision: null, evidence: { first_seq: 50, first_seq_again: 52 } }
-  ),
-  resolutionVector("row 7: an excluded witness with no record above B yet", UNAVAILABLE, {
-    birth: DROPPED,
-    witness: DROPPED,
-    evidence: { landed: false, first_seq: 34, first_seq_again: 34 },
-  }),
-  resolutionVector("row 7: the expiry fallback before the head's value landed", UNAVAILABLE, {
-    revision: null,
-    evidence: { landed: false },
-  }),
-  resolutionVector("row 7: the head key's revision read again differs", UNAVAILABLE, {
-    revision: null,
-    again: { head_revision: 13 },
-  }),
-  resolutionVector("row 7: ENVOY_NOTIFICATIONS's identity read again differs", UNAVAILABLE, {
-    birth: DROPPED,
-    witness: DROPPED,
-    evidence: { first_seq: 35, first_seq_again: 35 },
-    again: { notifications: "notifications-later" },
-  }),
-];
-
-/** The JSON object of a vector's canonical encoding, which a refused encoding changes. */
-export type CatchupResolutionJson = Record<string, unknown> & {
-  identity: Record<string, unknown>;
-  want: Record<string, unknown>;
-};
-
-/**
- * The refused encodings of the resolver's form: each changes the JSON of the first of
- * CATCHUP_RESOLUTION_VECTORS' canonical encodings. An accepted identity with an empty, missing or
- * malformed origin is refused by the wire decoder, as a production head is, so it is no shared
- * vector; and a result whose outcome is outside `resolution_outcome`, or whose pair is held by
- * another outcome or missing from a pair, is refused.
- */
-export const CATCHUP_RESOLUTION_REFUSALS: readonly {
-  readonly name: string;
-  readonly change: (vector: CatchupResolutionJson) => void;
-}[] = [
-  {
-    name: "an empty accepted origin",
-    change: (vector) => {
-      vector.identity.origin = "";
-    },
-  },
-  {
-    name: "an accepted origin that is no stream identity",
-    change: (vector) => {
-      vector.identity.origin = "context records";
-    },
-  },
-  {
-    name: "no accepted origin",
-    change: (vector) => {
-      Reflect.deleteProperty(vector.identity, "origin");
-    },
-  },
-  {
-    name: "no accepted identity",
-    change: (vector) => {
-      Reflect.deleteProperty(vector, "identity");
-    },
-  },
-  {
-    name: "an outcome outside resolution_outcome",
-    change: (vector) => {
-      vector.want = { outcome: "resolved", row: 1, pair: KEPT };
-    },
-  },
-  {
-    name: "a pair with outcome unknown",
-    change: (vector) => {
-      vector.want = { outcome: "unknown", row: 5, pair: KEPT };
-    },
-  },
-  {
-    name: "outcome pair with no pair",
-    change: (vector) => {
-      vector.want = { outcome: "pair", row: 1 };
-    },
-  },
-  {
-    name: "a row past 7",
-    change: (vector) => {
-      vector.want = { outcome: "unavailable", row: 8 };
-    },
-  },
-  {
-    name: "a field the vector does not know",
-    change: (vector) => {
-      vector.later = 1;
-    },
-  },
-];

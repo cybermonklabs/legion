@@ -14,6 +14,8 @@ import {
   decodeEnvoyContextPartAnswer,
   decodeEnvoyContextPartRequest,
   decodeEnvoyContextRefusal,
+  decodeEnvoyContextRetirementPair,
+  decodeEnvoyContextWatermark,
   ENVOY_CONTEXT_BINDING_MAX_BYTES,
   ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
   ENVOY_CONTEXT_CHALLENGE_REASONS,
@@ -39,6 +41,8 @@ import {
   encodeEnvoyContextPartAnswer,
   encodeEnvoyContextPartRequest,
   encodeEnvoyContextRefusal,
+  encodeEnvoyContextRetirementPair,
+  encodeEnvoyContextWatermark,
   envoyContextAuthorityKey,
   envoyContextCkey,
   envoyContextHeadKey,
@@ -158,6 +162,10 @@ const records = vectors<{
   }[];
   history_refused: { name: string; current: string; restores: EnvoyContextHistoryRestore[] }[];
   challenge_record_keys: { name: string; binding: string; key: string }[];
+  watermarks: Valid[];
+  watermark_refused: Refused[];
+  retirement_pairs: Valid[];
+  retirement_pair_refused: Refused[];
   source_limit: {
     sourced_head_bytes: number;
     header_block_bytes: number;
@@ -219,6 +227,10 @@ test("the shared context-record vectors hold every section", () => {
     histories: records.histories.length >= 6,
     history_refused: records.history_refused.length >= 3,
     challenge_record_keys: records.challenge_record_keys.length >= 5,
+    watermarks: records.watermarks.length >= 3,
+    watermark_refused: records.watermark_refused.length >= 9,
+    retirement_pairs: records.retirement_pairs.length >= 2,
+    retirement_pair_refused: records.retirement_pair_refused.length >= 8,
   }).toEqual({
     keys: true,
     key_refused: true,
@@ -248,6 +260,10 @@ test("the shared context-record vectors hold every section", () => {
     histories: true,
     history_refused: true,
     challenge_record_keys: true,
+    watermarks: true,
+    watermark_refused: true,
+    retirement_pairs: true,
+    retirement_pair_refused: true,
   });
 });
 
@@ -588,6 +604,35 @@ test("each binding and challenge answer encodes to its vector, whatever order it
     challengeAtMaximum: true,
     challengePastIt: true,
   });
+});
+
+// A watermark and a retirement pair encode on their own to their vectors and decode back to their
+// records, and each refused vector is refused. The Go twin is
+// TestContextWatermarkAndRetirementPairVectors (context_records_vectors_test.go).
+test("each watermark and retirement pair encodes on its own to its vector", () => {
+  const forms = [
+    [records.watermarks, decodeEnvoyContextWatermark, encodeEnvoyContextWatermark],
+    [records.retirement_pairs, decodeEnvoyContextRetirementPair, encodeEnvoyContextRetirementPair],
+  ] as const;
+  for (const [rows, decode, encode] of forms) {
+    for (const { name, value, record } of rows) {
+      const decoded = decode(value);
+      expect({ name, decoded }).toEqual({ name, decoded: record as never });
+      expect({ name, encoded: encode(decoded as never) }).toEqual({ name, encoded: value });
+    }
+  }
+  const refusals: [string, Refused[], (body: string | Uint8Array) => unknown][] = [
+    ["watermark", records.watermark_refused, decodeEnvoyContextWatermark],
+    ["retirement pair", records.retirement_pair_refused, decodeEnvoyContextRetirementPair],
+  ];
+  for (const [form, rows, decode] of refusals) {
+    for (const row of rows) {
+      expect(
+        refusalOf(() => decode(vectorBody(row.value, row.splice))),
+        `${form}: ${row.name}`
+      ).toEndWith(row.reason ?? "");
+    }
+  }
 });
 
 // A binding's history is the length-prefixed digest of envoy-context-history-v1 over the current

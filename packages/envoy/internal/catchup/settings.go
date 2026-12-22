@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -239,7 +240,7 @@ func ReadSettings(environ []string) (Values, error) {
 		}
 		v.PageBytes = int64(pageBytes)
 	}
-	if v.SenderMessagesPerMinute, v.SenderMessageBurst, err = readSenderLimit(set); err != nil {
+	if v.SenderMessagesPerMinute, v.SenderMessageBurst, err = bus.ParseSenderLimit(func(name string) string { return set[name] }); err != nil {
 		return Values{}, err
 	}
 	for _, b := range []struct {
@@ -273,8 +274,9 @@ func ReadSettings(environ []string) (Values, error) {
 }
 
 // check holds v to the rules of Settings that need no file read or network dial: the rows'
-// bounds, and Q + 2S + D + 1 minute below R. ReadSettings runs it on what it read, and New on the
-// Values it is given, so a Values written by hand is held to the table's rules too.
+// bounds, Q + 2S + D + 1 minute below R, and each sum the program forms of the durations inside
+// time.Duration. ReadSettings runs it on what it read, and New on the Values it is given, so a
+// Values written by hand is held to the table's rules too.
 func (v Values) check() error {
 	switch {
 	case len(v.NATSURLs) == 0:
@@ -328,11 +330,40 @@ func (v Values) check() error {
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,
 	// and the minute in which the answer is published or given up. At R or more the session's
 	// import has dropped the reply mapping before such an answer is published.
-	if age := v.MaxQueueAge + 2*v.ClockSkew + v.ReadBound + answerMinute; age >= v.ResponseThreshold {
+	age, ok := sumDurations(v.MaxQueueAge, v.ClockSkew, v.ClockSkew, v.ReadBound, answerMinute)
+	if !ok {
+		return fmt.Errorf("%s (%s) + 2 × %s (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
+			MaxQueueAgeSetting, v.MaxQueueAge, ClockSkewSetting, v.ClockSkew, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))
+	}
+	if age >= v.ResponseThreshold {
 		return fmt.Errorf("%s (%s) + 2 × %s (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
 			MaxQueueAgeSetting, v.MaxQueueAge, ClockSkewSetting, v.ClockSkew, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
 	}
+	if _, ok := operationBound(v.LandingWait); !ok {
+		return fmt.Errorf("invalid %s %s: a context operation's wait, %s beside two landing waits, passes the longest Go duration, %s",
+			LandingWaitSetting, v.LandingWait, contextOperationWait, time.Duration(math.MaxInt64))
+	}
 	return nil
+}
+
+// operationBound is the bound of one context operation (operationWait) under landingWait:
+// contextOperationWait beside the two landing waits a change can make, of the head it read and of
+// its own commit, and false where that sum passes time.Duration's range (sumDurations).
+func operationBound(landingWait time.Duration) (time.Duration, bool) {
+	return sumDurations(contextOperationWait, landingWait, landingWait)
+}
+
+// sumDurations is the sum of terms, and false where a term is negative or the sum passes
+// time.Duration's range, where it would wrap and pass every comparison it is held to.
+func sumDurations(terms ...time.Duration) (time.Duration, bool) {
+	var sum time.Duration
+	for _, term := range terms {
+		if term < 0 || term > math.MaxInt64-sum {
+			return 0, false
+		}
+		sum += term
+	}
+	return sum, true
 }
 
 // readNATSURLs reads NATSURLsSetting from set: required, and each server URL one nats.go reads as
@@ -404,39 +435,4 @@ func readWhole(raw string) (int, error) {
 		return 0, errNotWhole
 	}
 	return strconv.Atoi(raw)
-}
-
-// readSenderLimit reads the sender rate and burst from set as envoy-listener reads the same two
-// settings (cmd/listener, parseSenderLimit): each value trimmed and a blank one unset; the rate a
-// whole number from 0 to bus.MaxSenderMessagesPerMinute, with 0 or unset no limit; the burst a
-// whole number of 1 or more, the rate where it is unset, and refused beside no rate, since it would
-// then limit nothing. Values.check then refuses an effective burst above senderbudget.MaxBurst.
-func readSenderLimit(set map[string]string) (rate, burst int, err error) {
-	rawRate := strings.TrimSpace(set[bus.SenderMessagesPerMinuteEnvVar])
-	rawBurst := strings.TrimSpace(set[bus.SenderMessageBurstEnvVar])
-	if rawRate != "" {
-		parsed, err := strconv.Atoi(rawRate)
-		if err != nil || parsed < 0 || parsed > bus.MaxSenderMessagesPerMinute {
-			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages a minute from 0 to %d, or unset for no limit",
-				bus.SenderMessagesPerMinuteEnvVar, rawRate, bus.MaxSenderMessagesPerMinute)
-		}
-		rate = parsed
-	}
-	if rate == 0 {
-		if rawBurst != "" {
-			return 0, 0, fmt.Errorf("%s is %q, but %s sets no limit: set a rate, or unset the burst",
-				bus.SenderMessageBurstEnvVar, rawBurst, bus.SenderMessagesPerMinuteEnvVar)
-		}
-		return 0, 0, nil
-	}
-	burst = rate
-	if rawBurst != "" {
-		parsed, err := strconv.Atoi(rawBurst)
-		if err != nil || parsed < 1 {
-			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages at once from 1 up, or unset for the rate",
-				bus.SenderMessageBurstEnvVar, rawBurst)
-		}
-		burst = parsed
-	}
-	return rate, burst, nil
 }

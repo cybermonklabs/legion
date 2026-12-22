@@ -229,3 +229,91 @@ func TestReaderConsumerCarriesItsIdleLimitAndNameAndCloseDeletesIt(t *testing.T)
 		t.Errorf("OpenReader under an empty filter = %v, want ErrInvalidSubject", err)
 	}
 }
+
+// A reader of a client made with WithoutReconnect answers ErrConnectionEnded once that client's
+// one connection is down, as every call of such a client does, and sends nothing: Next and Close
+// while the proxy is cut, and again once it is restored, since the client dials no other
+// connection. A reader's own nats.go handle would answer nats.go's close error instead.
+func TestAReaderOfAClientWithoutReconnectAnswersConnectionEndedOnceItsConnectionDrops(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "KV_pinned", "$KV.pinned.key"
+	client, proxy := withoutReconnectClient(t, stream, subject)
+	ctx := testwait.Context(t)
+	if _, err := client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("first")}, "", 0); err != nil {
+		t.Fatalf("store a message: %v", err)
+	}
+	reader, err := client.OpenReader(ctx, stream, subject, 0)
+	if err != nil {
+		t.Fatalf("OpenReader: %v", err)
+	}
+	if messages, _, err := reader.Next(ctx, 4); err != nil || len(messages) != 1 {
+		t.Fatalf("control: Next while connected = %v, %v; want the one message", sequencesOf(messages), err)
+	}
+	proxy.TakeSubjects(t)
+	relayed := proxy.Relayed()
+	changed := client.ConnectionChanged()
+	proxy.Cut()
+	testwait.Receive(t, "the connection drop's event", changed)
+	for client.Connected() {
+		changed = client.ConnectionChanged()
+		if !client.Connected() {
+			break
+		}
+		testwait.Receive(t, "the client to report its connection down", changed)
+	}
+	for _, phase := range []string{"cut", "restored"} {
+		if phase == "restored" {
+			proxy.Restore()
+		}
+		calls := []struct {
+			what string
+			call func() error
+		}{
+			{"Next", func() error { _, _, err := reader.Next(ctx, 4); return err }},
+			{"Close", func() error { return reader.Close(ctx) }},
+		}
+		for _, call := range calls {
+			if err := call.call(); !errors.Is(err, ErrConnectionEnded) || errors.Is(err, ErrRequestLostWithConnection) {
+				t.Errorf("%s after the drop, %s = %v; want ErrConnectionEnded", call.what, phase, err)
+			}
+		}
+		if subjects := proxy.TakeSubjects(t); len(subjects) != 0 {
+			t.Errorf("the reader's calls after the drop, %s, sent %v; want nothing", phase, subjects)
+		}
+		if got := proxy.Relayed(); got != relayed {
+			t.Errorf("connections relayed after the drop, %s = %d, want unchanged %d", phase, got, relayed)
+		}
+	}
+}
+
+// A reader whose client closed the connection the reader was opened on and dialled another in its
+// place deletes its consumer at Close through that other connection: the stream still holds the
+// consumer, and the closed connection reaches nothing.
+func TestAReaderClosedAfterItsClientReplacedItsConnectionDeletesItsConsumer(t *testing.T) {
+	t.Parallel()
+	const stream = "READER_REPLACED"
+	client, js := subjectStream(t, stream, "mailbox.>")
+	ctx := testwait.Context(t)
+	storeMessage(t, js, "mailbox.ses_a.ctx_1", nil, "copy")
+	reader, err := client.OpenReader(ctx, stream, "mailbox.ses_a.*", 0)
+	if err != nil {
+		t.Fatalf("OpenReader: %v", err)
+	}
+	closed := client.Connection()
+	closed.Close()
+	if err := client.ensureConnWithContext(ctx); err != nil {
+		t.Fatalf("replace the closed connection: %v", err)
+	}
+	if replaced := client.Connection(); replaced == closed || !replaced.IsConnected() {
+		t.Fatal("control: the client did not dial a connection in place of the closed one")
+	}
+	if _, err := js.Consumer(ctx, stream, reader.name); err != nil {
+		t.Fatalf("control: the reader's consumer once the connection was replaced = %v, want the stream still holding it", err)
+	}
+	if err := reader.Close(ctx); err != nil {
+		t.Fatalf("Close once the client replaced its connection = %v, want the consumer deleted through the new connection", err)
+	}
+	if _, err := js.Consumer(ctx, stream, reader.name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Errorf("the reader's consumer after Close = %v, want it deleted", err)
+	}
+}

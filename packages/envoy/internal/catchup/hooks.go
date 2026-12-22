@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -24,7 +25,7 @@ type hooks struct {
 	// after an identity change is called again. ctx carries the read bound D.
 	captured func(ctx context.Context, request listenerwire.CatchupQueuedRequest, tail uint64)
 	// framed is called after each frame is published, with the frame's mailbox sequence. ctx
-	// carries the read bound D.
+	// carries the frames' bound, D less recaptureReserve.
 	framed func(ctx context.Context, request listenerwire.CatchupQueuedRequest, seq uint64)
 	// answering is called before a run's answer is published. ctx carries the minute after the
 	// reads end in which the answer is published or given up.
@@ -62,6 +63,10 @@ type hooks struct {
 	// envoy_context_records, after every read the append is conditional on, with the key's subject:
 	// a test holds the attempt there across a writer hold and restore of the bucket.
 	bucketWriting func(ctx context.Context, subject string)
+	// bucketWritten is called by storeFenced once its append of a topic text, authority part or
+	// staged part key is acknowledged, with the key's subject: a test holds a change there after
+	// its step 1 stored the key and before its step 2 reads the head again.
+	bucketWritten func(ctx context.Context, subject string)
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
 	// the service publishes the notice under the nonce that record holds, with the dead-letter
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
@@ -75,8 +80,9 @@ type hooks struct {
 	// subject's newest record, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
-	// evidenceStatus replaces the filtered stream-status answer used to close an evidence scan.
-	// Tests supply stale index answers independently of the message-get answers.
+	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or
+	// proves that a mailbox read's filter holds nothing to read, so a test supplies a stale or
+	// incomplete subject index independently of the message-get answers.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
@@ -91,6 +97,10 @@ type hooks struct {
 	// writes, which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
 	pinnedURLs          []string
+	// owedObserving counts the tail checks' oldest-owed observations that run now, each from
+	// before its check's answer to its end, recorded or not, so a test reads the gauge once each
+	// has ended; nil counts none.
+	owedObserving *atomic.Int64
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -157,6 +167,12 @@ func (h hooks) bucketWrites(ctx context.Context, subject string) {
 	}
 }
 
+func (h hooks) bucketStored(ctx context.Context, subject string) {
+	if h.bucketWritten != nil {
+		h.bucketWritten(ctx, subject)
+	}
+}
+
 func (h hooks) noticeDue(ctx context.Context, subject string) {
 	if h.noticePublishing != nil {
 		h.noticePublishing(ctx, subject)
@@ -173,6 +189,16 @@ func (h hooks) landingReads(ctx context.Context, subject string, revision uint64
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
 	}
+}
+
+// owedObservation counts one oldest-owed observation as running, where owedObserving is set, and
+// answers the function that counts it ended.
+func (h hooks) owedObservation() (ended func()) {
+	if h.owedObserving == nil {
+		return func() {}
+	}
+	h.owedObserving.Add(1)
+	return func() { h.owedObserving.Add(-1) }
 }
 
 // timer is a timer of d for the collection's run, from passTimer when it is set, and the function

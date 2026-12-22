@@ -83,7 +83,7 @@ func TestAConfirmationWhoseConnectionEndsMidAttemptFailsWithErrConnectionEnded(t
 	}
 
 	confirmed, err := u.owner.ConfirmRegistration(ctx, u.src, u.rec, u.epoch)
-	if err != nil || confirmed == nil || confirmed.Head.Registration.Seq == nil || *confirmed.Head.Registration.Seq != u.src.Seq {
+	if err != nil || confirmed == nil || confirmed.Head.Registration.ContextRetirementPair == nil || confirmed.Head.Registration.Seq != u.src.Seq {
 		t.Fatalf("the next attempt answered %+v, %v; want the registration at its stored position %d", confirmed, err, u.src.Seq)
 	}
 	if calls := attemptCalls(proxy.TakeSubjects(t)); len(calls) == 0 {

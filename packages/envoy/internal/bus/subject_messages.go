@@ -155,9 +155,13 @@ func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request 
 // connection, and answers the message the stream stores.
 //
 // ctx bounds the request; one carrying no deadline is bounded by the client's request wait
-// (jetStreamWait). The request goes to the default JetStream API prefix (`$JS.API.`), where every
-// connection of this module sends its own. A refusal of the send while nats.go reconnects the
-// connection is ErrReconnecting (Reconnecting); the stream's error answer is named by streamAnswer.
+// (jetStreamWait). nats.go's wait for its connection lock, which it holds through a reconnect's
+// dial and handshake, is one ctx cannot end, so the request runs on a goroutine of its own beside
+// the caller's wait (Bounded): a request ctx ends first answers ctx's error at once, and its
+// goroutine ends once nats.go lets the lock go, which a read does with nothing changed. The request
+// goes to the default JetStream API prefix (`$JS.API.`), where every connection of this module
+// sends its own. A refusal of the send while nats.go reconnects the connection is ErrReconnecting
+// (Reconnecting); the stream's error answer is named by streamAnswer.
 func (c *Client) leaderMessageGet(ctx context.Context, stream string, request any) (SubjectMessage, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -172,7 +176,9 @@ func (c *Client) leaderMessageGet(ctx context.Context, stream string, request an
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return SubjectMessage{}, err
 	}
-	reply, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+	})
 	if err != nil {
 		return SubjectMessage{}, c.readConnectionError(err)
 	}
@@ -250,14 +256,17 @@ func (c *Client) requestBound(ctx context.Context) (context.Context, context.Can
 // arguments name: the expected-stream and expected-last-subject-sequence headers msg carries give
 // way to it, on a copy of its headers, and msg itself is left as it came, so a retry sends its own
 // condition alone. A subject or filter NATS does not accept is ErrInvalidSubject, refused before
-// anything is sent. Any other refusal of the stream is ErrStreamRefused, beside the stream's own
-// answer, a *jetstream.APIError: nothing was stored.
+// anything is sent, and a message past the server's max payload is ErrTooLarge, which nats.go
+// refuses before it sends anything. Any other refusal of the stream is ErrStreamRefused, beside the
+// stream's own answer, a *jetstream.APIError: nothing was stored.
 //
 // It sends one request and never sends again by itself. A send that went out under a live ctx and
 // drew no answer, ctx's end before the answer among them, is ErrUnacknowledged: the stream may hold
 // the message, so the caller reads back the subject it wrote (LastBySubject or NextBySubject) to
-// learn whether it landed, and the condition refuses a second copy where it did. A refusal of the
-// send while nats.go reconnects the connection is ErrReconnecting (Reconnecting), and no stream
+// learn whether it landed, and the condition refuses a second copy where it did. So is a send that
+// ctx ended while it waited for nats.go's connection lock, which nats.go holds through a
+// reconnect's dial and handshake: it goes out once nats.go lets the lock go. A refusal of the send
+// while nats.go reconnects the connection is ErrReconnecting (Reconnecting), and no stream
 // answering the subject is ErrNoStreamResponder beside nats.ErrNoResponders, never
 // ErrUnacknowledged: nothing of either was stored. ctx bounds the publish and its acknowledgement;
 // one carrying no deadline is bounded by the client's request wait (jetStreamWait). Each error
@@ -325,9 +334,12 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 // the client's connection, and answers the sequence the stream stored it at, each error named by
 // named: ErrWrongLastSequence beside the stream's refusal of a condition, ErrStreamRefused beside
 // any other refusal, ErrUnacknowledged for a send under a live ctx that drew no answer,
-// ErrReconnecting for a send nats.go refused while it reconnects, and ErrNoStreamResponder where
-// no stream answers the subject. ctx bounds the send and its acknowledgement; one carrying no
-// deadline is bounded by the client's request wait (jetStreamWait).
+// ErrReconnecting for a send nats.go refused while it reconnects, ErrTooLarge for a message past
+// the server's max payload, which nats.go refuses before it sends anything (Client.refused), and
+// ErrNoStreamResponder where no stream answers the subject. ctx bounds the send and its
+// acknowledgement, and the send runs beside the caller's wait (Bounded), since nats.go's wait for
+// its connection lock is one ctx cannot end; one carrying no deadline is bounded by the client's
+// request wait (jetStreamWait).
 func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (uint64, error) {
 	conn, err := c.liveConnection()
 	if err != nil {
@@ -339,12 +351,14 @@ func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, na
 		return 0, named(err)
 	}
 	live := ctx.Err() == nil
-	reply, err := conn.RequestMsgWithContext(ctx, msg)
+	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+		return conn.RequestMsgWithContext(ctx, msg)
+	})
 	if errors.Is(err, nats.ErrNoResponders) {
 		return 0, named(fmt.Errorf("%w: %w", ErrNoStreamResponder, err))
 	}
 	if err != nil {
-		return 0, named(unacknowledged(Reconnecting(err), live && sendUnanswered(err)))
+		return 0, named(unacknowledged(c.refused(err, msg), live && sendUnanswered(err)))
 	}
 	ack, err := readStoredAnswer(reply.Data)
 	if err != nil {

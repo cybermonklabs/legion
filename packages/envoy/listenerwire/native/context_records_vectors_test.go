@@ -124,7 +124,11 @@ type contextRecordVectors struct {
 		Binding string `json:"binding"`
 		Key     string `json:"key"`
 	} `json:"challenge_record_keys"`
-	SourceLimit struct {
+	Watermarks            []recordVector  `json:"watermarks"`
+	WatermarkRefused      []refusedVector `json:"watermark_refused"`
+	RetirementPairs       []recordVector  `json:"retirement_pairs"`
+	RetirementPairRefused []refusedVector `json:"retirement_pair_refused"`
+	SourceLimit           struct {
 		SourcedHeadBytes    int `json:"sourced_head_bytes"`
 		HeaderBlockBytes    int `json:"header_block_bytes"`
 		SubjectBytes        int `json:"subject_bytes"`
@@ -386,8 +390,12 @@ func commitAnswerFields(a native.ContextCommitAnswer) map[string]any {
 		"seq":                 float64(a.Seq),
 		"registration_seq":    float64(a.RegistrationSeq),
 		"registration_stream": a.RegistrationStream,
-		"watermark":           map[string]any{"seq": float64(a.Watermark.Seq), "at": a.Watermark.At.UTC().Format(time.RFC3339Nano)},
+		"watermark":           watermarkFields(a.Watermark),
 	}
+}
+
+func watermarkFields(w native.ContextWatermark) map[string]any {
+	return map[string]any{"seq": float64(w.Seq), "at": w.At.UTC().Format(time.RFC3339Nano)}
 }
 
 func manifestFields(m native.ContextManifest) map[string]any {
@@ -671,6 +679,54 @@ func TestContextChallengeVectors(t *testing.T) {
 	}
 	if !challengeAtMaximum || !pastMaximum(vectors.ChallengeRefused, native.ContextChallengeMaxBytes) {
 		t.Errorf("the challenge vectors do not hold both a challenge answer of ContextChallengeMaxBytes bytes and one a byte longer")
+	}
+}
+
+// TestContextWatermarkAndRetirementPairVectors runs the watermark and retirement-pair vectors,
+// which src/envoy-native-context-records.test.ts runs too: each piece encodes on its own to its
+// value from its record and decodes back to its record, and each refused vector is refused.
+func TestContextWatermarkAndRetirementPairVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "watermarks", len(vectors.Watermarks), 3)
+	atLeast(t, "watermark refusals", len(vectors.WatermarkRefused), 9)
+	atLeast(t, "retirement pairs", len(vectors.RetirementPairs), 2)
+	atLeast(t, "retirement pair refusals", len(vectors.RetirementPairRefused), 8)
+	for _, row := range vectors.Watermarks {
+		w, err := native.DecodeContextWatermark([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodeContextWatermark = %v", row.Name, err)
+			continue
+		}
+		if got, want := watermarkFields(w), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %v, want %v", row.Name, got, want)
+		}
+		if encoded, err := native.EncodeContextWatermark(w); err != nil || string(encoded) != row.Value {
+			t.Errorf("%s: EncodeContextWatermark = %s, %v; want %s", row.Name, encoded, err, row.Value)
+		}
+	}
+	for _, row := range vectors.RetirementPairs {
+		p, err := native.DecodeContextRetirementPair([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodeContextRetirementPair = %v", row.Name, err)
+			continue
+		}
+		if got, want := (map[string]any{"seq": float64(p.Seq), "stream": p.Stream}), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %v, want %v", row.Name, got, want)
+		}
+		if encoded, err := native.EncodeContextRetirementPair(p); err != nil || string(encoded) != row.Value {
+			t.Errorf("%s: EncodeContextRetirementPair = %s, %v; want %s", row.Name, encoded, err, row.Value)
+		}
+	}
+	for _, row := range vectors.WatermarkRefused {
+		if w, err := native.DecodeContextWatermark(row.body()); !refusedFor(err, row.Reason) {
+			t.Errorf("watermark %s: decoded %+v (%v), want a refusal %s", row.Name, w, err, row.Reason)
+		}
+	}
+	for _, row := range vectors.RetirementPairRefused {
+		if p, err := native.DecodeContextRetirementPair(row.body()); !refusedFor(err, row.Reason) {
+			t.Errorf("retirement pair %s: decoded %+v (%v), want a refusal %s", row.Name, p, err, row.Reason)
+		}
 	}
 }
 

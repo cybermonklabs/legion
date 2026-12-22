@@ -16,8 +16,27 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestResolveReadsItsEvidenceFromTheCluster(t *testing.T) {
-	for _, row := range resolutionCases {
+func TestResolveReadsItsEvidenceFromTheClusterForAFirstPair(t *testing.T) {
+	resolveReadsItsEvidence(t, firstPairResolutionCases)
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForALaterPair(t *testing.T) {
+	resolveReadsItsEvidence(t, laterPairResolutionCases)
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForAnUnavailableCase(t *testing.T) {
+	resolveReadsItsEvidence(t, unavailableResolutionCases)
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForAnUnknownCase(t *testing.T) {
+	resolveReadsItsEvidence(t, unknownResolutionCases)
+}
+
+// resolveReadsItsEvidence fails t unless the resolver, reading its evidence from the cluster on a
+// replica's own connections, gives each resolution case of cases the outcome, row and pair its
+// fixture names.
+func resolveReadsItsEvidence(t *testing.T, cases []resolutionCase) {
+	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			state := row.build(t, r)
@@ -118,8 +137,8 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 			_, revision, seq := unconfirmedRegistration(t, r, c)
 			v := *r.writer.Head(c.sid, c.ctx).Value
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
-			v.Registration.Seq, v.Registration.Stream = new(seq), r.writer.RegistrationStream()
-			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, Seq: seq, Stream: v.Registration.Stream}
+			v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}
+			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: v.Registration.Stream}}
 			if row.row >= 5 && row.row <= 7 {
 				v.Status = listenerwire.CatchupStatusRetired
 				v.Change.Kind = listenerwire.CatchupChangeRetirement
@@ -130,12 +149,11 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 				v.Lost = "kept"
 			}
 			if row.row == 4 {
-				v.Registration.Seq = new(seq)
-				v.Registration.Stream = resolutionStream(t, "archive")
+				v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: resolutionStream(t, "archive")}
 				v.Registration.Witness = nil
 			}
 			if row.row == 5 {
-				v.Registration.Seq, v.Registration.Stream, v.Registration.Witness = nil, "", nil
+				v.Registration.ContextRetirementPair, v.Registration.Witness = nil, nil
 			}
 			if row.row == 3 {
 				revision = r.writer.WriteHead(c.sid, c.ctx, listenerwire.CatchupContextCreation{Create: true}, revision)
@@ -159,10 +177,10 @@ func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 			if err != nil || got.Kind != row.kind || got.Row != row.row || got.Confirms() {
 				t.Fatalf("cluster class = %+v (confirms %v), %v; want %v row %d and no confirmation", got, got.Confirms(), err, row.kind, row.row)
 			}
-			if row.row == 7 && got.Pair != (listenerwire.CatchupHeadPair{Seq: last, Stream: r.writer.RegistrationStream()}) {
+			if row.row == 7 && got.Pair != (native.ContextRetirementPair{Seq: last, Stream: r.writer.RegistrationStream()}) {
 				t.Fatalf("retired class pair = %+v, want the retirement record %d", got.Pair, last)
 			}
-			if row.row == 8 && got.Pair != (listenerwire.CatchupHeadPair{Seq: seq, Stream: r.writer.RegistrationStream()}) {
+			if row.row == 8 && got.Pair != (native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}) {
 				t.Fatalf("registered class pair = %+v, want the witness %d", got.Pair, seq)
 			}
 			after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq

@@ -29,7 +29,7 @@ func headValue() listenerwire.CatchupContextHead {
 	identity := listenerwire.CatchupHeadIdentity{Origin: "context-records-1", Revision: new(uint64(12))}
 	return listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-		Registration: listenerwire.CatchupHeadRegistration{ID: strings.Repeat("a", 32), Identity: identity, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: "mailboxes-1", Seq: 8, At: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)}},
+		Registration: listenerwire.CatchupHeadRegistration{ID: strings.Repeat("a", 32), Identity: identity, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: "mailboxes-1", ContextWatermark: native.ContextWatermark{Seq: 8, At: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)}}},
 		Follows:      []string{}, Change: listenerwire.CatchupHeadChange{ID: strings.Repeat("a", 32), Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}}, Parts: 1,
 	}
 }
@@ -91,7 +91,9 @@ func TestResolveRegistrationAnswersEverySharedVector(t *testing.T) {
 func assertResolution(t testing.TB, got contextstate.Resolution, want listenerwire.CatchupResolutionResult) {
 	t.Helper()
 	if !reflect.DeepEqual(got.CatchupResolutionResult, want) {
-		t.Fatalf("resolution = %+v (%s), want %+v", got.CatchupResolutionResult, got.Cause, want)
+		gotRaw, _ := json.Marshal(got.CatchupResolutionResult)
+		wantRaw, _ := json.Marshal(want)
+		t.Fatalf("resolution = %s (%s), want %s", gotRaw, got.Cause, wantRaw)
 	}
 	if got.WritesWitness() != (want.Outcome == listenerwire.CatchupResolutionPair && (want.Row == 3 || want.Row == 4)) {
 		t.Errorf("WritesWitness = %v for row %d", got.WritesWitness(), want.Row)
@@ -112,7 +114,7 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 		stream  string
 	}
 	witness := func(r *listenerwire.CatchupHeadRegistration, seq uint64, s string) {
-		r.Witness = &listenerwire.CatchupHeadWitness{Identity: r.Identity, Seq: seq, Stream: s}
+		r.Witness = &listenerwire.CatchupHeadWitness{Identity: r.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: s}}
 	}
 	own := func(ev *contextstate.Evidence, seq uint64) {
 		h := headValue()
@@ -139,7 +141,7 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			r.Witness.Identity.Revision = new(uint64(13))
 		}, 0, listenerwire.CatchupResolutionUnavailable, 0, ""},
 		{"row 0: included witness and birth pair differ", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, _ *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(30)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 30, Stream: old}
 			witness(r, 31, old)
 		}, 0, listenerwire.CatchupResolutionUnavailable, 0, ""},
 		{"row 0: corrupt record", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
@@ -152,12 +154,12 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			e.RecordsRead = false
 		}, 0, listenerwire.CatchupResolutionUnavailable, 0, ""},
 		{"row 1: included witness, every record expired (24a)", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(30)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 30, Stream: old}
 			witness(r, 30, old)
 			e.FirstSeq, e.FirstSeqAgain = 50, 50
 		}, 1, listenerwire.CatchupResolutionPair, 30, old},
 		{"row 1: witness after expiry (24d)", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(35)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 35, Stream: old}
 			witness(r, 40, current)
 			e.FirstSeq, e.FirstSeqAgain = 50, 50
 		}, 1, listenerwire.CatchupResolutionPair, 40, current},
@@ -166,7 +168,7 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			e.History.Restores[0].RestoredThrough = 36
 		}, 1, listenerwire.CatchupResolutionPair, 35, old},
 		{"row 2: included birth pair", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, _ *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(30)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 30, Stream: old}
 		}, 2, listenerwire.CatchupResolutionPair, 30, old},
 		{"row 3: own record kept by rt33 (24c second run)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
 			e.FirstSeq, e.FirstSeqAgain = 30, 30
@@ -182,8 +184,22 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			e.Records = []listenerwire.CatchupResolutionRecord{{Seq: 39, Revision: 11, Head: &h}}
 			own(e, 40)
 		}, 3, listenerwire.CatchupResolutionPair, 40, current},
+		{"row 3: (24b) a registration under a follow of its change id, replayed at 40, stays bound to its own record at 10", func(r *listenerwire.CatchupHeadRegistration, i *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
+			accepted := listenerwire.CatchupHeadIdentity{Origin: i.Origin, Revision: new(uint64(10))}
+			r.Identity, *i = accepted, accepted
+			registration := headValue()
+			registration.Registration.Identity, registration.Change.Identity = listenerwire.CatchupHeadIdentity{Origin: i.Origin}, listenerwire.CatchupHeadIdentity{Origin: i.Origin}
+			follow := headValue()
+			follow.Registration.Identity = accepted
+			follow.Change.Kind, follow.Change.Identity = listenerwire.CatchupChangeFollow, listenerwire.CatchupHeadIdentity{Origin: i.Origin}
+			replay := follow
+			replay.Change.Identity.Revision = new(uint64(20))
+			e.Head, e.HeadRevision, e.Again.HeadRevision = &replay, 40, 40
+			e.FirstSeq, e.FirstSeqAgain = 10, 10
+			e.Records = []listenerwire.CatchupResolutionRecord{{Seq: 10, Revision: 10, Head: &registration}, {Seq: 20, Revision: 20, Head: &follow}, {Seq: 40, Revision: 40, Head: &replay}}
+		}, 3, listenerwire.CatchupResolutionPair, 10, old},
 		{"row 4: excluded birth pair old35 (24d)", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(35)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 35, Stream: old}
 			witness(r, 35, stream(t, "unreached"))
 			later(e, 40)
 		}, 4, listenerwire.CatchupResolutionPair, 40, current},
@@ -200,13 +216,13 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			e.FirstSeq, e.FirstSeqAgain = 35, 35
 		}, 5, listenerwire.CatchupResolutionUnknown, 0, ""},
 		{"row 5 way 2: excluded fallback", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, _ *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(35)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 35, Stream: old}
 		}, 5, listenerwire.CatchupResolutionUnknown, 0, ""},
 		{"row 5 way 2: unreached fallback", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, _ *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(35)), stream(t, "archive")
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 35, Stream: stream(t, "archive")}
 		}, 5, listenerwire.CatchupResolutionUnknown, 0, ""},
 		{"row 5 way 3: archive of an earlier identity", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, _ *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(35)), stream(t, "archive")
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 35, Stream: stream(t, "archive")}
 			witness(r, 35, r.Stream)
 		}, 5, listenerwire.CatchupResolutionUnknown, 0, ""},
 		{"row 5 way 1: first sequence passes B + 1 during the scan", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
@@ -215,7 +231,7 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			e.FirstSeqAgain = 35
 		}, 5, listenerwire.CatchupResolutionUnknown, 0, ""},
 		{"row 5 refused: retained later record above B", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
-			r.Seq, r.Stream = new(uint64(35)), old
+			r.ContextRetirementPair = &native.ContextRetirementPair{Seq: 35, Stream: old}
 			own(e, 40)
 		}, 3, listenerwire.CatchupResolutionPair, 40, current},
 		{"row 6: fallback (12)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
@@ -249,7 +265,7 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			c.edit(&r, &i, &e)
 			want := listenerwire.CatchupResolutionResult{Outcome: c.outcome, Row: c.row}
 			if c.seq != 0 {
-				want.Pair = &listenerwire.CatchupHeadPair{Seq: c.seq, Stream: c.stream}
+				want.Pair = &native.ContextRetirementPair{Seq: c.seq, Stream: c.stream}
 			}
 			assertResolution(t, contextstate.ResolveRegistration(r, i, e), want)
 		})
@@ -307,12 +323,14 @@ func TestResolveRegistrationReadsOnlyTheRecordsItsRowsReach(t *testing.T) {
 		h := headValue()
 		return current(listenerwire.CatchupResolutionRecord{Seq: seq, Revision: revision, Head: &h})
 	}
-	birth := func(r *listenerwire.CatchupHeadRegistration, seq uint64, s string) { r.Seq, r.Stream = new(seq), s }
+	birth := func(r *listenerwire.CatchupHeadRegistration, seq uint64, s string) {
+		r.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: s}
+	}
 	witness := func(r *listenerwire.CatchupHeadRegistration, seq uint64, s string) {
-		r.Witness = &listenerwire.CatchupHeadWitness{Identity: r.Identity, Seq: seq, Stream: s}
+		r.Witness = &listenerwire.CatchupHeadWitness{Identity: r.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: s}}
 	}
 	pairAt := func(row, seq uint64, s string) listenerwire.CatchupResolutionResult {
-		return listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &listenerwire.CatchupHeadPair{Seq: seq, Stream: s}}
+		return listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &native.ContextRetirementPair{Seq: seq, Stream: s}}
 	}
 	unknown := listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionUnknown, Row: 5}
 	cases := []struct {
@@ -393,7 +411,7 @@ func TestChangePairReadsToTheChangesOwnRecord(t *testing.T) {
 			if (err != nil) != c.failed || retained != c.retained {
 				t.Fatalf("ChangePair = %+v, retained %v, %v; want retained %v, failed %v", got, retained, err, c.retained, c.failed)
 			}
-			if c.retained && got != (listenerwire.CatchupHeadPair{Seq: c.read[len(c.read)-1], Stream: stream(t, "new")}) {
+			if c.retained && got != (native.ContextRetirementPair{Seq: c.read[len(c.read)-1], Stream: stream(t, "new")}) {
 				t.Fatalf("ChangePair = %+v, want the own record %d under the identity now", got, c.read[len(c.read)-1])
 			}
 			if !slices.Equal(records.read, c.read) {

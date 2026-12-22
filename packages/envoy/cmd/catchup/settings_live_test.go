@@ -28,6 +28,10 @@ const startBound = 30 * time.Second
 // unset is a malformed case that leaves its setting out of the environment.
 const unset = "\x00unset"
 
+// pastEveryWindow is the longest Go duration in whole seconds: Q + 2S + D + 1 minute with Q or D
+// at it, or a context operation's wait beside two landing waits at it, passes time.Duration's range.
+const pastEveryWindow = "2562047h47m16s"
+
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
 // for a required row its absence.
 var malformed = map[string][]string{
@@ -37,8 +41,8 @@ var malformed = map[string][]string{
 	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
 	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
 	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s", "1h"},
-	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms"},
-	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms"},
+	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms", pastEveryWindow},
+	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms", pastEveryWindow},
 	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
 	catchup.PageBytesSetting:              {"", "0", "-1", "lots", "1e6"},
 	catchup.DrainLimitSetting:             {"", "30", "forever", "999ms"},
@@ -47,7 +51,7 @@ var malformed = map[string][]string{
 	catchup.NotificationsSoftLimitSetting: {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
 	catchup.ReadingAgeSetting:             {unset, "", "0s", "-1s", "2"},
 	catchup.WriterBytesSetting:            {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
-	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon"},
+	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon", pastEveryWindow},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -112,7 +116,8 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 }
 
 // The start refuses a response threshold R at Q + 2S + D + 1 minute, naming the four settings, and
-// takes one a second above it. The defaults pass: 5m + 2 × 5m + 5m + 1m is 21m, below R's 30m.
+// takes one a second above it, and an R as long as a Go duration holds, since R has no bound above.
+// The defaults pass: 5m + 2 × 5m + 5m + 1m is 21m, below R's 30m.
 func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	environ := validSettings(t)
 	environ[catchup.MaxQueueAgeSetting] = "2m"
@@ -132,6 +137,11 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	environ[catchup.ResponseThresholdSetting] = "13m1s"
 	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold != 13*time.Minute+time.Second {
 		t.Errorf("the settings with R a second above Q + 2S + D + 1m read as %+v (%v), want R 13m1s", values, err)
+	}
+
+	environ[catchup.ResponseThresholdSetting] = pastEveryWindow
+	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold.String() != pastEveryWindow {
+		t.Errorf("the settings with R %s read as %+v (%v), want that R", pastEveryWindow, values, err)
 	}
 
 	values, err := catchup.ReadSettings(environList(validSettings(t)))

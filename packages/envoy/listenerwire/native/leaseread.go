@@ -39,9 +39,9 @@ func (r RoleLeaseReadRequest) MailboxSubject() (string, error) {
 // appendRoleLeaseReadRequest appends the text of r, whatever its values.
 func appendRoleLeaseReadRequest(dst []byte, r RoleLeaseReadRequest) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"role":`, RoleLeaseReadProtocol)
-	dst = appendJSONString(dst, r.Role)
+	dst = AppendJSONString(dst, r.Role)
 	dst = append(dst, `,"project":`...)
-	dst = appendJSONString(dst, r.Project)
+	dst = AppendJSONString(dst, r.Project)
 	return append(dst, '}')
 }
 
@@ -56,7 +56,7 @@ func EncodeRoleLeaseReadRequest(r RoleLeaseReadRequest) ([]byte, error) {
 }
 
 // DecodeRoleLeaseReadRequest reads a lease read's request, refusing one the role service must not
-// act on: text checkJSONText refuses, not a JSON object, another protocol, a missing, unknown or
+// act on: text CheckJSONText refuses, not a JSON object, another protocol, a missing, unknown or
 // malformed field, a role or project RoleMailboxSubject refuses, and any text but the one
 // EncodeRoleLeaseReadRequest writes for what it holds.
 func DecodeRoleLeaseReadRequest(data []byte) (RoleLeaseReadRequest, error) {
@@ -110,7 +110,7 @@ func (r RoleLeaseRead) Equal(o RoleLeaseRead) bool {
 // appendRoleLeaseRead appends the text of r, writing the fields of r's result alone.
 func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"result":`, RoleLeaseReadProtocol)
-	dst = appendJSONString(dst, string(r.Result))
+	dst = AppendJSONString(dst, string(r.Result))
 	if r.Result != LeaseResultLease {
 		return append(dst, '}')
 	}
@@ -119,15 +119,15 @@ func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
 		dst = append(dst, "null"...)
 	} else {
 		dst = append(dst, `{"session":`...)
-		dst = appendJSONString(dst, h.Session)
+		dst = AppendJSONString(dst, h.Session)
 		dst = append(dst, `,"client_instance_id":`...)
-		dst = appendJSONString(dst, h.ClientInstanceID)
+		dst = AppendJSONString(dst, h.ClientInstanceID)
 		dst = append(dst, `,"holder_state":`...)
-		dst = appendJSONString(dst, string(h.HolderState))
+		dst = AppendJSONString(dst, string(h.HolderState))
 		dst = append(dst, '}')
 	}
 	dst = fmt.Appendf(dst, `,"holder_generation":%d,"holder_epoch":%d,"serving_side":`, r.HolderGeneration, r.HolderEpoch)
-	dst = appendJSONString(dst, string(r.ServingSide))
+	dst = AppendJSONString(dst, string(r.ServingSide))
 	return append(dst, '}')
 }
 
@@ -147,7 +147,7 @@ func EncodeRoleLeaseRead(r RoleLeaseRead) ([]byte, error) {
 }
 
 // DecodeRoleLeaseRead reads a lease read, refusing one the library must not act on: text
-// checkJSONText refuses, not a JSON object, another protocol, an unknown result, holder state or
+// CheckJSONText refuses, not a JSON object, another protocol, an unknown result, holder state or
 // serving side, a missing, unknown or malformed field (a holder's client_instance_id among them),
 // a no_lease answer that carries a holder, an epoch pair or a serving side, a holder whose session
 // is no session id, a client instance id the presence record refuses, and any text but the one
@@ -166,7 +166,7 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 		r.keys([]string{"protocol", "result"})
 	} else {
 		r.keys([]string{"protocol", "result", "holder", "holder_generation", "holder_epoch", "serving_side"})
-		if r.failed() == nil && !isJSONNull(r.fields["holder"]) {
+		if r.failed() == nil && !IsJSONNull(r.fields["holder"]) {
 			read.Holder = readHolder(r)
 		}
 		read.HolderGeneration = r.integer("holder_generation", JSONSequenceMax)

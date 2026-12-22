@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func encodeHead(t testing.TB, h listenerwire.CatchupContextHead) []byte {
@@ -32,15 +33,15 @@ func TestHeadUnchangedComparesARestoredHeadWithItsNewestRecord(t *testing.T) {
 		}, true, true},
 		{"sync not completed", func(_, _ *listenerwire.CatchupContextHead) {}, false, false},
 		{"(24e3) earlier snapshot", func(_, b *listenerwire.CatchupContextHead) {
-			b.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: b.Registration.Identity, Seq: 30, Stream: stream(t, "old")}
+			b.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: b.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: 30, Stream: stream(t, "old")}}
 		}, true, false},
 		{"(24e3) later snapshot", func(a, b *listenerwire.CatchupContextHead) {
-			a.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: a.Registration.Identity, Seq: 30, Stream: stream(t, "old")}
+			a.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: a.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: 30, Stream: stream(t, "old")}}
 			b.Registration.Witness = a.Registration.Witness
 		}, true, true},
 		{"confirmation position differs", func(a, b *listenerwire.CatchupContextHead) {
-			a.Registration.Seq, a.Registration.Stream = new(uint64(30)), stream(t, "old")
-			b.Registration.Seq, b.Registration.Stream = new(uint64(31)), stream(t, "old")
+			a.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: 30, Stream: stream(t, "old")}
+			b.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: 31, Stream: stream(t, "old")}
 		}, true, false},
 		{"a followed digest differs", func(_, b *listenerwire.CatchupContextHead) { b.Follows = []string{stream(t, "topic")} }, true, false},
 		{"null revisions name different source revisions", func(a, b *listenerwire.CatchupContextHead) {

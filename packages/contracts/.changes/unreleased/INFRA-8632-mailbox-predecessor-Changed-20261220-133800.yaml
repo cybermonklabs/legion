@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Native session mailbox messages can carry Envoy-Mailbox-Predecessor as a sequence and stored
-  Unix-millisecond time, with strict shared parsers and vectors. A content-free term marker is a
-  declared session marker kind. Copy-header and derived mailbox/frame budgets include the
-  predecessor line's maximum 63 bytes, and the derived context-header maximum is 869 identities.
-time: 2026-12-20T13:38:00Z
-custom:
-    Issue: INFRA-8632

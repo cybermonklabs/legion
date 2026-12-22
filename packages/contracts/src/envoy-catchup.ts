@@ -1,4 +1,5 @@
 import { utf8Bytes } from "./dispatch-text-rules";
+import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_CATCHUP_PREFIX,
@@ -11,9 +12,7 @@ import {
   isRandomId,
   isWellFormedText,
   RANDOM_ID_HEX_LENGTH,
-  textBytes,
 } from "./envoy-native-text";
-import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
@@ -324,24 +323,14 @@ export const CATCHUP_AUTHORITY_PART_MAX_BYTES = 262144;
 export const CATCHUP_UNAVAILABLE_RETRY_AFTER_MS = 1000;
 
 /**
- * What CATCHUP_LIMITS.topics, CATCHUP_LIMITS.topic_bytes and CATCHUP_REQUEST_MAX_BYTES wait on,
- * which `scripts/gen-go-envoy-catchup.ts` writes beside each in Go.
- */
-export const CATCHUP_TOPIC_BOUND_PENDING =
-  "PENDING: a person's decision on a byte bound for a context's topics (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final request or record maximum is stated.";
-
-/**
  * The bound of each catch-up field. A text field holds no control character, so its JSON is at
  * most twice its bytes and two quotes. The token answer's scope and projects state no bound of
  * their own.
  */
 export const CATCHUP_LIMITS = {
-  /** The topics one context follows: the parent design's topic limit. PENDING: a person's decision
-   *  on a byte bound for a context's topics (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa)
-   *  may change it; no final request or record maximum is stated. */
+  /** The topics one context follows: the parent design's topic limit. */
   topics: 256,
-  /** One topic, in UTF-8 bytes: SUBJECT_MAX_BYTES, the longest subject the bus publishes on.
-   *  PENDING on the same decision as `topics`. */
+  /** One topic, in UTF-8 bytes: SUBJECT_MAX_BYTES, the longest subject the bus publishes on. */
   topic_bytes: SUBJECT_MAX_BYTES,
   /** A dead letter's reason, one lowercase word such as `agent_input_refused`, in bytes. */
   reason_bytes: 64,
@@ -410,14 +399,11 @@ export const CATCHUP_DISPATCH_INBOX_PREFIX = "_INBOX_envoy.dispatch." as const;
 export const CATCHUP_IMPORT_REPLY_PREFIX = "_R_." as const;
 
 /**
- * PENDING, not a final maximum: a person's decision on a byte bound for a context's topics
- * (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) is open, and no final
- * request or record maximum is stated. This is the encoding of a registration whose topics are at
- * their pending bounds, CATCHUP_LIMITS.topics topics of CATCHUP_LIMITS.topic_bytes each, every byte
- * one JSON writes as two, with its request id and change id, its token answer's fields (scope,
- * read_only, projects) at the size its committed vector uses, since no bound of their own is
- * stated, and `acknowledges` at the largest native binding, 509 bytes. Measured by
- * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
+ * The encoding of a registration whose topics are at their bounds, CATCHUP_LIMITS.topics topics of
+ * CATCHUP_LIMITS.topic_bytes each, every byte one JSON writes as two, with its request id and
+ * change id, its token answer's fields (scope, read_only, projects) at the size its committed
+ * vector uses, since no bound of their own is stated, and `acknowledges` at the largest native
+ * binding, 509 bytes. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
  * past NATS's 1 MiB max payload.
  */
@@ -599,52 +585,31 @@ export function catchupDeadLetterDedupeKey(sid: string, ctx: string, digest: str
   return `${CATCHUP_DEAD_LETTER_DEDUPE_PREFIX}${sid}.${ctx}.${digest}`;
 }
 
-/** SHA-256, in lowercase hexadecimal, over `parts`, each as its UTF-8 byte length (an unsigned
- *  64-bit big-endian integer) followed by its UTF-8 bytes, as the native digests are written
- *  (`envoy-native-digest.ts`). */
-function lengthPrefixedSha256(parts: readonly string[]): string {
-  const encoded = parts.flatMap((text) => {
-    const bytes = textBytes(text);
-    const length = new Uint8Array(8);
-    new DataView(length.buffer).setBigUint64(0, BigInt(bytes.length));
-    return [length, bytes];
-  });
-  const all = new Uint8Array(encoded.reduce((sum, part) => sum + part.length, 0));
-  let at = 0;
-  for (const part of encoded) {
-    all.set(part, at);
-    at += part.length;
-  }
-  return sha256Hex(all);
-}
-
 /**
  * The digest a budget record's entry holds for its reservation key, the sending session `sid` and
- * the logical publication's id, so a long publication id cannot make the record larger: SHA-256,
- * in lowercase hexadecimal, over CATCHUP_BUDGET_KEY_DIGEST_TAG, `sid` and `publicationId`, each
- * written as `lengthPrefixedSha256` writes its parts. It refuses a session id that is not one of
- * the native path and an empty publication id.
+ * the logical publication's id, so a long publication id cannot make the record larger: native's
+ * `textDigest` of CATCHUP_BUDGET_KEY_DIGEST_TAG over `sid` and `publicationId`. It refuses a session
+ * id that is not one of the native path and an empty publication id.
  */
 export function catchupBudgetKeyDigest(sid: string, publicationId: string): string {
   if (!isNativeSessionId(sid)) refuse("not a session id of the native path", sid);
   if (publicationId === "" || !isWellFormedText(publicationId)) {
     refuse("not a publication id", publicationId);
   }
-  return lengthPrefixedSha256([CATCHUP_BUDGET_KEY_DIGEST_TAG, sid, publicationId]);
+  return textDigest(CATCHUP_BUDGET_KEY_DIGEST_TAG, [sid, publicationId]);
 }
 
 /**
  * The change id a context's commit of Dispatch's removal takes, derived from Dispatch's change id
  * `change` and the context id `ctx`, so that a retry takes effect once in each context: the first
- * 16 bytes of SHA-256 over CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, `change` and `ctx`, each written
- * as `catchupBudgetKeyDigest` writes its parts, as 32 lowercase hexadecimal characters, the form of
- * every change id. It refuses a `change` that is not a change id and a `ctx` that is not a context
- * id.
+ * 16 bytes of native's `textDigest` of CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG over `change` and
+ * `ctx`, as 32 lowercase hexadecimal characters, the form of every change id. It refuses a `change`
+ * that is not a change id and a `ctx` that is not a context id.
  */
 export function catchupDispatchUnfollowChangeId(change: string, ctx: string): string {
   if (!isRandomId(change)) refuse("not a change id", change);
   if (!isContextId(ctx)) refuse("not a context id", ctx);
-  return lengthPrefixedSha256([CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, change, ctx]).slice(
+  return textDigest(CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, [change, ctx]).slice(
     0,
     RANDOM_ID_HEX_LENGTH
   );

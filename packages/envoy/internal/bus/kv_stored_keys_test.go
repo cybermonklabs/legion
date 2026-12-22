@@ -626,8 +626,10 @@ func TestStoredKeysTakesThePageOfTheLeaderAlone(t *testing.T) {
 // removed before the boundary or the last key taken itself, which a page asked at the count of
 // subjects taken so far would skip a subject past. It lists no key the store never held. Each store
 // here pages two subjects at a time, as a server pages 100,000, and is changed before the ask a row
-// names. The rows that read the answers' leader, sequence or size are scripted answers, as the
-// server's JSON.
+// names. The rows that read the answers' leader, sequence, size or stream are scripted answers, as
+// the server's JSON: a later page of another stream than the first page's, created at another time
+// or carrying another identity, as a bucket deleted and made again, or restored, between two pages
+// is, fails the list (ErrIncompleteKeyList) rather than adding another store's keys to it.
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {
 	t.Parallel()
 	const prefix = "$KV.b."
@@ -701,7 +703,9 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 		})
 	}
 
-	// The rows below are one scripted answer each.
+	// The rows below are one scripted answer each. created is the creation of the stream their
+	// two-page rows list.
+	created := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	pages := func(t *testing.T, byOffset map[int]answer) func(int) (subjectsPage, error) {
 		return func(offset int) (subjectsPage, error) {
 			scripted, ok := byOffset[offset]
@@ -754,6 +758,30 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			name:  "a page from the leader of a clustered stream",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n2", others: []string{"n1", "n3"}}},
 			want:  []string{"a"},
+		},
+		{
+			name: "two pages of one stream",
+			pages: map[int]answer{
+				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
+				1: {total: 3, first: 1, last: 4, msgs: 3, subjects: []string{"b", "c"}, created: created, id: "stream-1"},
+			},
+			want: []string{"a", "b", "c"},
+		},
+		{
+			name: "a second page of a stream created later",
+			pages: map[int]answer{
+				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
+				1: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"b", "c"}, created: created.Add(time.Second), id: "stream-1"},
+			},
+			fails: ErrIncompleteKeyList,
+		},
+		{
+			name: "a second page of a stream of another identity",
+			pages: map[int]answer{
+				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
+				1: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"b", "c"}, created: created, id: "stream-2"},
+			},
+			fails: ErrIncompleteKeyList,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -832,9 +860,10 @@ func (s *pagedStore) read(offset int) (subjectsPage, error) {
 
 // answer is one scripted STREAM.INFO answer with its subject list: the total the server counts,
 // the stream's first and last sequence and message count, this page's subjects under the prefix it
-// is rendered with, and the cluster the answering copy names: the server it names the stream's
+// is rendered with, the cluster the answering copy names: the server it names the stream's
 // leader (s1, the one server of an unclustered deployment, unless leader is set; none when
-// leaderless) and the stream's other peers it lists (others).
+// leaderless) and the stream's other peers it lists (others), and the stream's creation (created)
+// and the identity its configuration carries (id), each left out where unset.
 type answer struct {
 	total             int
 	first, last, msgs uint64
@@ -842,6 +871,8 @@ type answer struct {
 	leader            string
 	leaderless        bool
 	others            []string
+	created           time.Time
+	id                string
 }
 
 // page is a's JSON as nats-server v2.15.1 sends it (jetstream_api.go:503-507), decoded as
@@ -867,12 +898,19 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	if peers != nil {
 		cluster["replicas"] = peers
 	}
-	data, err := json.Marshal(map[string]any{
+	body := map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
 		"total":   a.total,
 		"state":   map[string]any{"first_seq": a.first, "last_seq": a.last, "messages": a.msgs, "subjects": subjects},
 		"cluster": cluster,
-	})
+	}
+	if !a.created.IsZero() {
+		body["created"] = a.created
+	}
+	if a.id != "" {
+		body["config"] = map[string]any{"metadata": map[string]string{StreamIDMetadataKey: a.id}}
+	}
+	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("render the scripted answer: %v", err)
 	}

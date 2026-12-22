@@ -1339,11 +1339,11 @@ const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
@@ -2257,7 +2257,7 @@ const fmt = Bun.which("gofmt");
 
 // `--check` pipes each Go render through gofmt and compares every render with the committed
 // file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
+// the schema it comes from. It names every stale file before it fails, so one run reports them all.
 if (process.argv.includes("--check")) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
@@ -2267,6 +2267,7 @@ if (process.argv.includes("--check")) {
   // Unset, `--check` compares the committed files.
   const checkRoot = process.env.GEN_GO_CHECK_ROOT;
   const repoRoot = resolve(import.meta.dir, "../../..");
+  let stale = 0;
   for (const { path: output, rendered, language } of outputs) {
     const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
     let expected = rendered;
@@ -2291,10 +2292,10 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      stale++;
     }
   }
-  process.exit(0);
+  process.exit(stale === 0 ? 0 : 1);
 }
 
 for (const { path, rendered } of outputs) {

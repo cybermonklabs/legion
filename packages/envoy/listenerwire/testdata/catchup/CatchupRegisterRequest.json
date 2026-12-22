@@ -181,6 +181,22 @@
     {
       "name": "an acknowledged retired binding with no retirement",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"at\":\"2026-12-19T18:37:33.314319000Z\"}}"
+    },
+    {
+      "name": "a project key of one letter",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[\"A\"],\"topics\":[]}"
+    },
+    {
+      "name": "a project key of eleven characters",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[\"ABCDEFGHIJK\"],\"topics\":[]}"
+    },
+    {
+      "name": "a project key holding a hyphen",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[\"IN-FRA\"],\"topics\":[]}"
+    },
+    {
+      "name": "a project key opened by a digit",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[\"1NFRA\"],\"topics\":[]}"
     }
   ]
 }

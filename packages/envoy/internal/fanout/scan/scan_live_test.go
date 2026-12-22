@@ -908,7 +908,7 @@ func TestThePartitionCopiesNothingPastAnUnstoredConfirmation(t *testing.T) {
 	if err := p.Err(); err != nil {
 		t.Fatalf("the owner stopped while the confirmation waited unstored: %v", err)
 	}
-	if h, value := head(); h.Registration.ID != c.Head().Registration.ID || h.Registration.Seq != nil {
+	if h, value := head(); h.Registration.ID != c.Head().Registration.ID || h.Registration.ContextRetirementPair != nil {
 		t.Fatalf("the head on %s is %s while the confirmation waits unstored, want registration %s with no position", headSubject, value, c.Head().Registration.ID)
 	}
 	refused := refusals()
@@ -933,7 +933,7 @@ func TestThePartitionCopiesNothingPastAnUnstoredConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the registration_stream of %s: %v", w.notifications, err)
 	}
-	if h, value := head(); h.Registration.ID != c.Head().Registration.ID || h.Registration.Seq == nil || *h.Registration.Seq != registered || h.Registration.Stream != stream {
+	if h, value := head(); h.Registration.ID != c.Head().Registration.ID || h.Registration.ContextRetirementPair == nil || h.Registration.Seq != registered || h.Registration.Stream != stream {
 		t.Fatalf("the head on %s is %s once the bucket's limit is raised, want registration %s confirmed at %d in %s", headSubject, value, c.Head().Registration.ID, registered, stream)
 	}
 }

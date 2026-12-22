@@ -87,7 +87,7 @@ func anchorStatusRefused(t *testing.T, what string, stale func(bus.StreamStatus)
 		t.Fatalf("the current filtered index did not confirm the expiry fallback: %+v", answer)
 	}
 	h := r.writer.Head(c.sid, c.ctx)
-	if h.Value == nil || h.Value.Registration.Seq == nil || h.Value.Registration.Witness != nil {
+	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Witness != nil {
 		t.Fatalf("the expiry fallback left %+v, want a confirmed registration with no witness", h)
 	}
 	if _, _, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil {

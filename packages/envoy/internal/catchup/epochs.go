@@ -37,6 +37,15 @@ type headEpoch struct {
 	apiPrefix string
 }
 
+// maxHeadEpochs is the most epochs a landing hashes, from the epoch the bucket's restore began, or
+// the first, through the epoch ENVOY_NOTIFICATIONS's source names. The spec sets no bound, and this
+// one cannot refuse a real deployment: each epoch is one rebuild of the bucket's source consumer,
+// by a restore of either stream, and the window a head's records are read in holds far fewer. 1024
+// epochs is one rebuild a day for 2.8 years with no restore of the bucket, and costs a landing
+// 1024 SHA-256 sums and 8 KiB of hashes. A source past it names a consumer no history made: the
+// read fails naming that consumer, and the request answers unavailable, never a wrong landing.
+const maxHeadEpochs = 1024
+
 // errEpochChanged is a landing read under an epoch that both streams' recovery state, read again
 // after the record read, no longer gives: a restore came between, or one of the two reads was a
 // stale copy's, so the record decided under a history the streams may not hold.
@@ -90,6 +99,10 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	epochs, err := contextstate.HeadEpochOf(chain, headSources(notifications.Sources))
 	if err != nil {
 		return headEpoch{}, err
+	}
+	if epochs.Named && epochs.Sourced-epochs.First >= maxHeadEpochs {
+		return headEpoch{}, fmt.Errorf("%s sources %s through the consumer %q, %d epochs from epoch %d, where a landing counts from, more than the %d a landing hashes",
+			bus.Stream, contextRecordsStream, contextstate.HeadSourceConsumerPrefix+strconv.FormatUint(epochs.Sourced, 10), epochs.Sourced-epochs.First+1, epochs.First, maxHeadEpochs)
 	}
 	current := headEpoch{
 		origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources),

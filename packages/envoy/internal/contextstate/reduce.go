@@ -2,16 +2,27 @@ package contextstate
 
 import "github.com/sjawhar/envoy/listenerwire"
 
-// Reducer applies a head subject's records in order. A record takes effect only when its change's
-// identity differs from the change in force, so confirmations, witness records, collection
-// records and physical replays repeat a change and take no effect of their own.
+// OwnRecord reports whether head, held at revision physical, is the record its newest change was
+// first written as: no loss mark and no collection record, and a change identity whose revision is
+// null or names physical itself. Every rewrite of a head names the revision of the commit it
+// repeats, so a confirmation, a witness record, a collection record and a replay are never the
+// commit's own record, though the reducer can take one as the change in force.
+func OwnRecord(head *listenerwire.CatchupContextHead, physical uint64) bool {
+	return head != nil && head.Lost == "" && head.Collect == nil && Revision(head.Change.Identity, physical) == physical
+}
+
+// Reducer applies a head subject's records in order. A record takes effect when its change's
+// identity differs from the change in force, so a confirmation, a witness record or a replay that a
+// restore left without its change's own record takes effect at its own position, and every later
+// repeat of that identity takes none. A loss mark and a collection record carry no application of
+// their own, and an undecoded record or one with no head value shows none.
 type Reducer struct {
 	current listenerwire.CatchupResolutionRecord
 }
 
 // Apply reports whether record took effect.
 func (r *Reducer) Apply(record listenerwire.CatchupResolutionRecord) bool {
-	if record.Corrupt || record.Head == nil || record.Head.Lost != "" {
+	if record.Corrupt || record.Head == nil || record.Head.Lost != "" || record.Head.Collect != nil {
 		return false
 	}
 	if r.current.Head != nil && sameIdentity(record.Head.Change.Identity, record.Revision, r.current.Head.Change.Identity, r.current.Revision) {

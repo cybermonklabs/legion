@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -100,32 +101,43 @@ func boundBy(t *testing.T, r *rig, c *contextClient, change string, challenge na
 }
 
 // unresolvedRegistration writes, test-written, a registration of c confirmed under an identity of
-// ENVOY_NOTIFICATIONS that the recorded restores do not reach, with no witness, a retirement over it
-// where retired, and lets every record of its head subject expire, so the resolver gives unknown.
-func unresolvedRegistration(t *testing.T, r *rig, c *contextClient, retired bool) {
+// ENVOY_NOTIFICATIONS that the recorded restores do not reach, with no witness, and lets every record
+// of its head subject expire, so the resolver gives unknown.
+func unresolvedRegistration(t *testing.T, r *rig, c *contextClient) {
 	t.Helper()
 	_, revision, seq := unconfirmedRegistration(t, r, c)
 	v := *r.writer.Head(c.sid, c.ctx).Value
 	v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
-	v.Registration.Seq, v.Registration.Stream = new(seq), resolutionStream(t, "archive")
-	if retired {
-		v.Status, v.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
-		v.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
-	}
+	v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: resolutionStream(t, "archive")}
 	revision = r.writer.WriteHead(c.sid, c.ctx, v, revision)
 	(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, revision)}).expireRecords(t, r)
 }
 
+// retiredOverUnresolved writes, test-written, a retirement over unresolvedRegistration's state once
+// its records have expired, so the stream holds the retirement's own record.
+func retiredOverUnresolved(t *testing.T, r *rig, c *contextClient) {
+	t.Helper()
+	unresolvedRegistration(t, r, c)
+	h := r.writer.Head(c.sid, c.ctx)
+	v := *h.Value
+	v.Status, v.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
+	v.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
+}
+
 // A challenge commits nothing and writes no creation record, no confirmation and no witness record:
 // a registration sent without acknowledges against each state that is no registration in force is
-// answered INFRA-8631's challenge answer, which decodes through its decoder within its maxima and
-// binds the state as read, and the bucket's last sequence moves by the landing wait's sync alone.
+// answered native.ContextChallenge, listenerwire/native's challenge answer, which decodes through
+// native.DecodeContextChallenge within its maxima and binds the state as read, and the bucket's
+// last sequence moves by the landing wait's sync alone.
 // Its rows: no head key, a creation record, a lost head, a retirement, which answers retired with
 // the retirement record's pair, a registration that resolves unknown, and (25g)'s three states, a
-// retirement over a registration that resolves unknown, a retirement whose own record has left
-// ENVOY_NOTIFICATIONS and a collection of a retired head, each of which answers unknown and
-// collects nothing. The (25g) rows read at a replica clock past the deletion age, so every key the
-// context holds is old enough for a collection to delete, and a step 2 that collected would write.
+// retirement, whose own record the stream still holds, over a registration that resolves unknown, a
+// retirement whose own record has left ENVOY_NOTIFICATIONS and a collection of a retired head. In
+// each (25g) state a tail check comes first and the registration after it, each answering the
+// unknown challenge and collecting nothing. The (25g) rows read at a replica clock past the deletion
+// age, so every key the context holds is old enough for a collection to delete, and a step 2 that
+// collected would write.
 func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing.T) {
 	unknown := bindingWant{reason: native.ContextChallengeUnknown}
 	for _, row := range []struct {
@@ -151,11 +163,11 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 			return bindingWant{reason: native.ContextChallengeRetired, retirement: &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}}
 		}},
 		{"a registration that resolves unknown", func(t *testing.T, r *rig, c *contextClient) bindingWant {
-			unresolvedRegistration(t, r, c, false)
+			unresolvedRegistration(t, r, c)
 			return unknown
 		}},
 		{"(25g) a retirement over a registration that resolves unknown", func(t *testing.T, r *rig, c *contextClient) bindingWant {
-			unresolvedRegistration(t, r, c, true)
+			retiredOverUnresolved(t, r, c)
 			return unknown
 		}},
 		{"(25g) a retirement whose own record has left ENVOY_NOTIFICATIONS", func(t *testing.T, r *rig, c *contextClient) bindingWant {
@@ -179,6 +191,17 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 			want := row.build(t, r, c)
 			if strings.HasPrefix(row.name, "(25g)") {
 				clock.advance(73 * time.Hour)
+				what := "the tail check of " + row.name
+				before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+				// The registration that follows runs whatever the tail check answers, so each failure
+				// shows.
+				if answer := c.tailCheck(); answer.Challenge == nil || answer.Challenge.Challenge.Reason != native.ContextChallengeUnknown {
+					raw, _ := json.Marshal(answer)
+					t.Errorf("%s answered %s, want an unknown challenge", what, raw)
+				} else {
+					bindsHead(t, r, c, what, *answer.Challenge)
+				}
+				onlyLandingSyncs(t, r, what, before)
 			}
 			head := r.writer.Head(c.sid, c.ctx)
 			text := collectionTopic(t, c.ctx, alphaTopic)

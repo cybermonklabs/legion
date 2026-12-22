@@ -1708,6 +1708,17 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
 }
 
+/** The JSON text of a catch-up answer's `gap` as a page and an answer carry it: null for none,
+ *  else `{kind, first_seq}`. It throws for a kind outside CATCHUP_GAP_KINDS and a first sequence
+ *  past JSON_SEQUENCE_MAX; `decodeCatchupGap` reads back what it writes. The Go twin is
+ *  `native.AppendCatchupGap`. */
+export function encodeCatchupGap(gap: CatchupGap | null): string {
+  if (gap === null) return "null";
+  if (!CATCHUP_GAP_KINDS.includes(gap.kind))
+    throw new TypeError(`${gap.kind} is no catch-up gap kind`);
+  return `{"kind":${jsonString(gap.kind)},"first_seq":${wholeNumberText(gap.first_seq, JSON_SEQUENCE_MAX)}}`;
+}
+
 /**
  * The field of a catch-up tail answer that names `restored_through`: the last sequence of
  * ENVOY_MAILBOXES that a restore recovered while writers were held, from the restore's recovery
@@ -1804,14 +1815,96 @@ export function encodeStoredReadPage(page: StoredReadPage): string {
   if (page.messages.length > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`a page holds at most ${STORED_READ_PAGE_MAX_ITEMS} messages`);
   }
-  if (page.gap !== null && !CATCHUP_GAP_KINDS.includes(page.gap.kind)) {
-    throw new TypeError(`${page.gap.kind} is no catch-up gap kind`);
+  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${encodeCatchupGap(page.gap)},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+}
+
+/** A JSON value of a page read as an object of the fields named K, each possibly absent. */
+type PageFields<K extends string> = { readonly [P in K]?: unknown };
+
+function pageObject<K extends string>(what: string, value: unknown): PageFields<K> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${what} is not a JSON object`);
   }
-  const gap =
-    page.gap === null
-      ? "null"
-      : `{"kind":${jsonString(page.gap.kind)},"first_seq":${wholeNumberText(page.gap.first_seq, JSON_SEQUENCE_MAX)}}`;
-  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${gap},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+  return value as PageFields<K>;
+}
+
+/** The bytes of standard base64 with padding, refused unless `text` is their one encoding. */
+function canonicalBase64(what: string, text: string): Uint8Array {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+  } catch {
+    throw new TypeError(`${what} is not standard base64`);
+  }
+  if (base64(bytes, BASE64_ALPHABET, true) !== text)
+    throw new TypeError(`${what} is not canonical base64`);
+  return bytes;
+}
+
+/**
+ * A stored-read page read from its JSON text as `encodeStoredReadPage` writes it, ignoring a field
+ * it does not know: a `stream_id`, at most STORED_READ_PAGE_MAX_ITEMS messages, each with its
+ * `seq`, a `subject` of 1 to SUBJECT_MAX_BYTES bytes, `stored_at` in `Nats-Time-Stamp`'s form and
+ * its `envelope` in canonical standard base64, `next_seq`, `gap` (`decodeCatchupGap`),
+ * `bound_ended` and `max_wait_ms: 30000`. It throws for anything else. The Go twin is
+ * `native.DecodeStoredReadPage`.
+ */
+export function decodeStoredReadPage(text: string): StoredReadPage {
+  const page = pageObject<
+    "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"
+  >("a stored-read page", readNativeJson(text));
+  const streamId = page.stream_id;
+  if (typeof streamId !== "string" || !isStreamId(streamId)) {
+    throw new TypeError("the page's stream_id is no stream id");
+  }
+  const messages = page.messages;
+  if (!Array.isArray(messages) || messages.length > STORED_READ_PAGE_MAX_ITEMS) {
+    throw new TypeError(
+      `the page's messages is not a list of at most ${STORED_READ_PAGE_MAX_ITEMS}`
+    );
+  }
+  const items = messages.map((entry, i): StoredReadItem => {
+    const what = `the page's messages[${i}]`;
+    const item = pageObject<"seq" | "subject" | "stored_at" | "envelope">(what, entry);
+    if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX))
+      throw new TypeError(`${what} seq is not a sequence`);
+    const subject = item.subject;
+    if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+      throw new TypeError(`${what} subject is not a subject`);
+    }
+    const stamp = item.stored_at;
+    const storedAt = typeof stamp === "string" ? parseNatsTimeStamp(stamp) : undefined;
+    if (storedAt === undefined || formatNatsTimeStamp(storedAt) !== stamp) {
+      throw new TypeError(`${what} stored_at is not a Nats-Time-Stamp`);
+    }
+    const envelope = item.envelope;
+    if (typeof envelope !== "string") throw new TypeError(`${what} envelope is not base64`);
+    return {
+      seq: BigInt(item.seq),
+      subject,
+      stored_at_ns: storedAt,
+      envelope: canonicalBase64(`${what} envelope`, envelope),
+    };
+  });
+  if (!isWholeNumber(page.next_seq, JSON_SEQUENCE_MAX)) {
+    throw new TypeError("the page's next_seq is not a sequence");
+  }
+  if (!("gap" in page)) throw new TypeError("the page has no gap");
+  const gap = decodeCatchupGap(JSON.stringify(page.gap));
+  if (gap === undefined) throw new TypeError("the page's gap is not a catch-up gap or null");
+  if (typeof page.bound_ended !== "boolean") {
+    throw new TypeError("the page's bound_ended is not true or false");
+  }
+  if (page.max_wait_ms !== STORED_READ_MAX_WAIT_MS) {
+    throw new TypeError(`the page's max_wait_ms is not ${STORED_READ_MAX_WAIT_MS}`);
+  }
+  return {
+    stream_id: streamId,
+    messages: items,
+    next_seq: BigInt(page.next_seq),
+    gap,
+    bound_ended: page.bound_ended,
+  };
 }
 
 /** The encoded bytes `item` takes in a page, before the comma between it and the next: the item

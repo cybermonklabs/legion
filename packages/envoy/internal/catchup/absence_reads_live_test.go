@@ -3,7 +3,10 @@
 package catchup_test
 
 import (
+	"context"
+	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -109,53 +112,148 @@ func TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame(t *testing.
 	}
 }
 
-func TestAReaderWhoseTailAnswersNoMessageIsUnavailable(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
-	cid := newContext()
-	for range 2 {
-		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
-	}
-	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
-	var misses atomic.Uint64
-	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		if read.Stream == native.MailboxStream && read.Subject == "" && read.Seq == tail {
-			misses.Add(1)
-			return bus.SubjectMessage{}, bus.ErrNoMessage
+func TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable(t *testing.T) {
+	for _, keepRole := range []bool{false, true} {
+		for _, mergedRead := range []bool{false, true} {
+			name := "own"
+			if mergedRead {
+				name = "merged"
+			}
+			if keepRole {
+				name += "/older role copy retained"
+			}
+			t.Run(name, func(t *testing.T) {
+				v := newViewCase(t, replicaConfig{})
+				if keepRole {
+					v.r.writer.RoleCopy(catchuptest.CopyProject, "reviewer", 0)
+				}
+				cid := v.n
+				filter, err := native.SessionMailboxSubject(rigSession, v.n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mergedRead {
+					cid, filter = v.x, native.SessionMailboxPrefix+rigSession+".*"
+				}
+				for range 2 {
+					v.copyIn(cid, catchuptest.SessionCopy{SourceSeq: v.cut + 1})
+				}
+				tail := v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
+				var misses atomic.Uint64
+				restore := catchup.AnswerStoreReadsForTest(v.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+					if read.Stream == native.MailboxStream && read.Subject == filter && read.Seq == 0 {
+						misses.Add(1)
+						return bus.SubjectMessage{}, bus.ErrNoMessage
+					}
+					return leader()
+				})
+				request := func() listenerwire.CatchupCatchupRequest {
+					id := newRequestID()
+					if mergedRead {
+						return merged(id, v.identity, 0)
+					}
+					return own(id, 0)
+				}
+				q := request()
+				v.c.send(q)
+				answer, end := v.c.answerOf(q.RequestID)
+				restore()
+				refusedUnavailable(t, "the read whose newest item answered no message", q.RequestID, answer)
+				if frames := v.c.framesOf(q.RequestID, end); len(frames) != 0 || misses.Load() == 0 {
+					t.Errorf("the read whose newest item answered no message sent %d frames after %d missing reads; want none after at least one", len(frames), misses.Load())
+				}
+				v.r.idle(v.n)
+				stream, err := v.r.js.Stream(testnats.Context(t), native.MailboxStream)
+				if err != nil {
+					t.Fatalf("read %s: %v", native.MailboxStream, err)
+				}
+				if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(native.SessionMailboxPrefix+">")); err != nil {
+					t.Fatalf("purge session mailboxes in %s: %v", native.MailboxStream, err)
+				}
+				q = request()
+				v.c.send(q)
+				answer, end = v.c.answerOf(q.RequestID)
+				result := resultOf(t, "the read after every candidate through the tail left", q.RequestID, answer)
+				if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != tail+1 {
+					t.Errorf("the read after every candidate through tail %d left was answered %s; want a completed read with no frame and the watermark's retention gap", tail, encoded(answer))
+				}
+			})
 		}
-		return leader()
-	})
-	c := r.client(1, cid)
-	id := newRequestID()
-	c.send(own(id, 0))
-	answer, end := c.answerOf(id)
-	restore()
-	refusedUnavailable(t, "the read whose tail answered no message", id, answer)
-	if frames := c.framesOf(id, end); len(frames) != 0 || misses.Load() == 0 {
-		t.Errorf("the read whose tail answered no message sent %d frames after %d missing reads; want none after at least one", len(frames), misses.Load())
-	}
-	r.idle(cid)
-	stream, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
-	if err != nil {
-		t.Fatalf("read %s: %v", native.MailboxStream, err)
-	}
-	if err := stream.Purge(testnats.Context(t)); err != nil {
-		t.Fatalf("purge %s: %v", native.MailboxStream, err)
-	}
-	id = newRequestID()
-	c.send(own(id, 0))
-	answer, end = c.answerOf(id)
-	result := resultOf(t, "the read after every copy through the tail left", id, answer)
-	if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(c.framesOf(id, end)) != 0 {
-		t.Errorf("the read after every copy through tail %d left was answered %s; want a completed read with no frame", tail, encoded(answer))
 	}
 }
 
-func TestAReaderWhoseTailExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
+func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing.T) {
+	for _, mergedRead := range []bool{false, true} {
+		name := "own"
+		if mergedRead {
+			name = "merged"
+		}
+		t.Run(name, func(t *testing.T) {
+			var fault atomic.Int32
+			var statuses atomic.Uint64
+			v := newViewCase(t, replicaConfig{hooks: catchup.Hooks{EvidenceStatus: func(_ context.Context, filter string, status bus.StreamStatus) (bus.StreamStatus, error) {
+				if !strings.HasPrefix(filter, native.SessionMailboxPrefix) {
+					return status, nil
+				}
+				statuses.Add(1)
+				switch fault.Load() {
+				case 1:
+					status.LastSequence = 0
+				case 2:
+					status.ID = "another-mailbox-identity"
+				case 3:
+					status.Subjects = nil
+				case 4:
+					return status, errors.New("the filtered index is incomplete")
+				}
+				return status, nil
+			}}})
+			v.r.writer.RoleCopy(catchuptest.CopyProject, "reviewer", 0)
+			tail := v.own()
+			stream, err := v.r.js.Stream(testnats.Context(t), native.MailboxStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(native.SessionMailboxPrefix+">")); err != nil {
+				t.Fatal(err)
+			}
+			request := func() listenerwire.CatchupCatchupRequest {
+				id := newRequestID()
+				if mergedRead {
+					return merged(id, v.identity, 0)
+				}
+				return own(id, 0)
+			}
+			for i, what := range []string{"index below tail", "another identity", "missing index", "incomplete index"} {
+				fault.Store(int32(i + 1))
+				before := statuses.Load()
+				q := request()
+				v.c.send(q)
+				answer, end := v.c.answerOf(q.RequestID)
+				refusedUnavailable(t, what, q.RequestID, answer)
+				if len(v.c.framesOf(q.RequestID, end)) != 0 || statuses.Load() == before {
+					t.Fatalf("%s: no status was read or a frame was sent", what)
+				}
+				v.r.idle(v.n)
+			}
+			fault.Store(0)
+			q := request()
+			v.c.send(q)
+			answer, end := v.c.answerOf(q.RequestID)
+			result := resultOf(t, "the complete index under its captured identity", q.RequestID, answer)
+			if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 {
+				t.Fatalf("the anchored empty index was answered %s; want completion through %d with no frame", encoded(answer), tail)
+			}
+		})
+	}
+}
+
+func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
 	cid := newContext()
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
+	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
 	stream, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
@@ -164,7 +262,7 @@ func TestAReaderWhoseTailExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	var removed atomic.Bool
 	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
 		if removed.CompareAndSwap(false, true) {
-			if err := stream.DeleteMsg(testnats.Context(t), tail); err != nil {
+			if err := stream.DeleteMsg(testnats.Context(t), newest); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -178,7 +276,7 @@ func TestAReaderWhoseTailExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	result := resultOf(t, "the read whose completion witness disappeared", id, answer)
 	frames := c.framesOf(id, end)
 	if !result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
-		t.Errorf("the read whose witness disappeared was answered %s with %d frames; want copy %d and bound_ended below %d", encoded(answer), len(frames), copy, tail)
+		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below %d", newest, encoded(answer), len(frames), copy, tail)
 	}
 }
 

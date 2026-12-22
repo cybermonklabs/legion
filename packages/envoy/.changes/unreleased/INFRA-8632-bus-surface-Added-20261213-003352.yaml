@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  The bus gains the stream operations the catch-up service runs on. `StreamStatus` returns a
+  stream's identity, last sequence, stored bytes (`Bytes`), configuration metadata (`Metadata`) and
+  sources (`StreamSource`, with `APIPrefix`, the external API prefix a source reaches the stream's
+  account through) from the same first leader answer, with no extra request, and `ConsumerState`
+  reads a durable's settings and progress. `StoreMessage`, `PublishIfLastSubjectSequence` and
+  `PublishIfLastSubjectAndStreamSequence` store a message, the last two conditional on the last
+  sequence of its subject and of the stream, and return `ErrNoStreamResponder` beside
+  `nats.ErrNoResponders` when no stream captures the subject: nothing was stored, and the error is
+  not `ErrUnacknowledged` or the room API's `ErrNoResponders`. `LastBySubject`, `NextBySubject` and
+  `MessageAt` read a stream's messages from its leader, and `UpdateKey`, `PutKey`,
+  `UpdateKeyAtStreamSequence` and `CreateKeyAtStreamSequence` write a bucket's keys, the last two on
+  an append conditional on the bucket stream's last sequence too. `Consume` pulls a durable and
+  settles each delivery by its handler's outcome (`Done`, `Retry`, `Poison`).
+  `AddService` adds a NATS Services service, and `Service.AddEndpoint` confirms its subscription
+  with a bounded flush on the connection that created the service before returning nil. Stop
+  cancels the flush; a failed add or flush is returned without retry, with reconnect errors
+  normalized and asynchronous subscription errors logged.
+  `OpenReader` opens an ordered read of a stream from a sequence, under a filter, on a consumer that
+  takes no acknowledgement, and the catch-up service reads each mailbox through it. Its `Next`
+  retries a no-responder while the consumer's request route becomes available, on the same consumer
+  after the pull retry interval; the caller's context bounds the whole read, and without a deadline
+  the client's request wait bounds it. Only an unanswered pull or the pending-count lookup after an
+  empty pull is retried: a partial batch and any other error are not, and a failed lookup is never
+  taken as an exhausted mailbox.
+  `WithoutReconnect` binds a client to its first connection: nats.go does not reconnect it in place,
+  the bus dials no replacement for it, and a call made once it is down answers `ErrConnectionEnded`
+  and changes nothing on the server. `Connect` refuses it beside `WithConnectInBackground`.
+time: 2026-12-13T00:33:52Z
+custom:
+  Issue: INFRA-8632

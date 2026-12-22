@@ -2,9 +2,9 @@ package native
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -133,7 +133,7 @@ func appendStoredReadItem(out []byte, item StoredReadItem) ([]byte, error) {
 		return nil, err
 	}
 	out = append(out, `,"subject":`...)
-	out = appendJSONString(out, item.Subject)
+	out = AppendJSONString(out, item.Subject)
 	out = append(out, `,"stored_at":"`...)
 	out = append(out, stamp...)
 	out = append(out, `","envelope":"`...)
@@ -153,7 +153,7 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 	if len(page.Messages) > StoredReadPageMaxItems {
 		return nil, fmt.Errorf("native: a page holds at most %d messages", StoredReadPageMaxItems)
 	}
-	out := appendJSONString([]byte(`{"stream_id":`), page.StreamID)
+	out := AppendJSONString([]byte(`{"stream_id":`), page.StreamID)
 	out = append(out, `,"messages":[`...)
 	var err error
 	for i, item := range page.Messages {
@@ -169,25 +169,91 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 		return nil, err
 	}
 	out = append(out, `,"gap":`...)
-	if page.Gap == nil {
-		out = append(out, "null"...)
-	} else {
-		if !slices.Contains(catchupGapKinds, page.Gap.Kind) {
-			return nil, fmt.Errorf("native: %q is no catch-up gap kind", page.Gap.Kind)
-		}
-		out = append(out, `{"kind":`...)
-		out = appendJSONString(out, page.Gap.Kind)
-		out = append(out, `,"first_seq":`...)
-		if out, err = appendJSONSequence(out, page.Gap.FirstSeq); err != nil {
-			return nil, err
-		}
-		out = append(out, '}')
+	if out, err = AppendCatchupGap(out, page.Gap); err != nil {
+		return nil, err
 	}
 	out = append(out, `,"bound_ended":`...)
 	out = strconv.AppendBool(out, page.BoundEnded)
 	out = append(out, `,"max_wait_ms":`...)
 	out = strconv.AppendInt(out, StoredReadMaxWaitMs, 10)
 	return append(out, '}'), nil
+}
+
+// DecodeStoredReadPage reads a stored-read page as EncodeStoredReadPage writes it, ignoring a field
+// it does not know: a stream_id, at most StoredReadPageMaxItems messages, each with its seq, a
+// subject of 1 to SubjectMaxBytes bytes, stored_at in Nats-Time-Stamp's form and its envelope in
+// canonical standard base64, next_seq, gap (DecodeCatchupGap), bound_ended and max_wait_ms
+// StoredReadMaxWaitMs. The TypeScript twin is decodeStoredReadPage in
+// packages/contracts/src/envoy-native-frames.ts.
+func DecodeStoredReadPage(raw []byte) (StoredReadPage, error) {
+	if err := CheckJSONText(raw); err != nil {
+		return StoredReadPage{}, fmt.Errorf("native: a stored-read page: %w", err)
+	}
+	fields, ok := jsonObject(raw)
+	if !ok {
+		return StoredReadPage{}, errors.New("native: a stored-read page is not a JSON object")
+	}
+	var page StoredReadPage
+	if page.StreamID, ok = jsonString(fields["stream_id"]); !ok || !ValidStreamID(page.StreamID) {
+		return StoredReadPage{}, errors.New("native: the page's stream_id is no stream id")
+	}
+	var messages []json.RawMessage
+	if IsJSONNull(fields["messages"]) || json.Unmarshal(fields["messages"], &messages) != nil || len(messages) > StoredReadPageMaxItems {
+		return StoredReadPage{}, fmt.Errorf("native: the page's messages is not a list of at most %d", StoredReadPageMaxItems)
+	}
+	page.Messages = make([]StoredReadItem, len(messages))
+	for i, message := range messages {
+		item, err := decodeStoredReadItem(message)
+		if err != nil {
+			return StoredReadPage{}, fmt.Errorf("native: the page's messages[%d]: %w", i, err)
+		}
+		page.Messages[i] = item
+	}
+	if page.NextSeq, ok = WholeNumber(fields["next_seq"], JSONSequenceMax); !ok {
+		return StoredReadPage{}, errors.New("native: the page's next_seq is not a sequence")
+	}
+	gap, present := fields["gap"]
+	if !present {
+		return StoredReadPage{}, errors.New("native: the page has no gap")
+	}
+	var err error
+	if page.Gap, err = DecodeCatchupGap(gap); err != nil {
+		return StoredReadPage{}, err
+	}
+	if IsJSONNull(fields["bound_ended"]) || json.Unmarshal(fields["bound_ended"], &page.BoundEnded) != nil {
+		return StoredReadPage{}, errors.New("native: the page's bound_ended is not true or false")
+	}
+	if wait, ok := WholeNumber(fields["max_wait_ms"], JSONSequenceMax); !ok || wait != StoredReadMaxWaitMs {
+		return StoredReadPage{}, fmt.Errorf("native: the page's max_wait_ms is not %d", StoredReadMaxWaitMs)
+	}
+	return page, nil
+}
+
+func decodeStoredReadItem(raw json.RawMessage) (StoredReadItem, error) {
+	fields, ok := jsonObject(raw)
+	if !ok {
+		return StoredReadItem{}, errors.New("not a JSON object")
+	}
+	var item StoredReadItem
+	if item.Seq, ok = WholeNumber(fields["seq"], JSONSequenceMax); !ok {
+		return StoredReadItem{}, errors.New("seq is not a sequence")
+	}
+	if item.Subject, ok = jsonString(fields["subject"]); !ok || item.Subject == "" || len(item.Subject) > SubjectMaxBytes {
+		return StoredReadItem{}, errors.New("subject is not a subject")
+	}
+	stamp, _ := jsonString(fields["stored_at"])
+	if item.StoredAt, ok = ParseNatsTimeStamp(stamp); !ok {
+		return StoredReadItem{}, errors.New("stored_at is not a Nats-Time-Stamp")
+	}
+	envelope, ok := jsonString(fields["envelope"])
+	if !ok {
+		return StoredReadItem{}, errors.New("envelope is not base64")
+	}
+	var err error
+	if item.Envelope, err = base64.StdEncoding.DecodeString(envelope); err != nil || base64.StdEncoding.EncodeToString(item.Envelope) != envelope {
+		return StoredReadItem{}, errors.New("envelope is not canonical standard base64")
+	}
+	return item, nil
 }
 
 // StoredReadItemBytes is the encoded bytes item takes in a page, before the comma between it and

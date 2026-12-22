@@ -201,12 +201,12 @@ func registrationWith(transfer *listenerwire.CatchupHeadTransfer, topics ...stri
 	identity := listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}
 	touches := []listenerwire.CatchupHeadTouch{}
 	for _, d := range digestsOf(topics...) {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d, Follows: true}})
 	}
 	return headRecord(listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Identity: identity, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, At: time.Now().UTC()}, Transfer: transfer,
+			ID: id, Identity: identity, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, ContextWatermark: native.ContextWatermark{At: time.Now().UTC()}}, Transfer: transfer,
 		},
 		Follows: digestsOf(topics...),
 		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
@@ -222,7 +222,7 @@ func followOf(rec protocol.ContextRecord, topics ...string) protocol.ContextReco
 	slices.Sort(followed)
 	touches := []listenerwire.CatchupHeadTouch{}
 	for _, d := range digestsOf(topics...) {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d, Follows: true}})
 	}
 	head.StatusBefore, head.Follows = head.Status, slices.Compact(followed)
 	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}, Kind: listenerwire.CatchupChangeFollow, Topics: touches}

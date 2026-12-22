@@ -27,7 +27,7 @@ type recordReader struct {
 	err    *error
 }
 
-// readRecord reads raw as one JSON object of text checkJSONText takes, of at most maxBytes bytes
+// readRecord reads raw as one JSON object of text CheckJSONText takes, of at most maxBytes bytes
 // when maxBytes is above 0.
 func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 	r := &recordReader{what: what, err: new(error)}
@@ -35,7 +35,7 @@ func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 		r.fail("an encoding of %d bytes, past %d", len(raw), maxBytes)
 		return r
 	}
-	if err := checkJSONText(raw); err != nil {
+	if err := CheckJSONText(raw); err != nil {
 		r.fail("%v", err)
 		return r
 	}
@@ -104,7 +104,7 @@ func (r *recordReader) decode(key string, v any, what string) bool {
 	if r.failed() != nil {
 		return false
 	}
-	if isJSONNull(r.fields[key]) || json.Unmarshal(r.fields[key], v) != nil {
+	if IsJSONNull(r.fields[key]) || json.Unmarshal(r.fields[key], v) != nil {
 		r.fail("%s is not %s", key, what)
 		return false
 	}
@@ -168,12 +168,12 @@ func (r *recordReader) session(key string) string {
 	return r.matching(key, ValidNativeSessionID, "a session id of the native path")
 }
 
-// integer reads a whole number from 0 to max (wholeNumber).
+// integer reads a whole number from 0 to max (WholeNumber).
 func (r *recordReader) integer(key string, max uint64) uint64 {
 	if r.failed() != nil {
 		return 0
 	}
-	value, ok := wholeNumber(r.fields[key], max)
+	value, ok := WholeNumber(r.fields[key], max)
 	if !ok {
 		r.fail("%s is not a whole number from 0 to %d", key, max)
 	}

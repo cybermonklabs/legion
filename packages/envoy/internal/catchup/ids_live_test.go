@@ -3,8 +3,10 @@
 package catchup_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -49,34 +52,61 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 // subject, which a session's send reaches, before each of catch-up's writes. The inventory walks
 // the closed list of context record kinds and fails for a kind catch-up writes that has no row
 // here; it walks only the context record kinds catch-up writes, so the owner's retirement, which
-// fan-out writes and catch-up never does, has none. The dead-letter record, a record type of its
-// own beside that list, is the inventory's last row.
+// fan-out writes and catch-up never does, has none. After each write, before its answer is
+// checked, catch-up has published no context record directly. The dead-letter record, a record
+// type of its own beside that list, is the inventory's next row. Each of catch-up's writes of the
+// context's head key, the creation record, the commits, the registration's confirmation and the
+// collection record among them, is an update on the key's revision with no Nats-Msg-Id, and so is
+// each write of a predecessor-progress key: the inherited read's create and the progress report's
+// update.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	const successor, predecessor = "ses_ids_successor", "ses_ids_predecessor"
+	r := newRig(t, rigConfig{sessions: []string{successor}})
+	chains := catchuptest.NewChains()
+	chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
+	clock := &collectionClock{}
+	headKey := catchuptest.HeadKey(t, rigSession, contextIDOf(t, rigSession, 0))
+	replaced := &recorder[bus.SubjectMessage]{}
+	// The bucket keeps one message of each key, so each message of the head key is read just
+	// before the write that replaces it.
+	beforeHeadWrite := func(ctx context.Context, subject string) {
+		if subject != headKey {
+			return
+		}
+		msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(ctx, catchuptest.ContextRecordsStream, subject)
+		switch {
+		case err == nil:
+			replaced.add(msg)
+		case !errors.Is(err, bus.ErrNoMessage):
+			t.Errorf("read the head key before a write of it: %v", err)
+		}
+	}
+	a := r.start("a", 0, replicaConfig{now: clock.now, chain: chains, hooks: catchup.Hooks{BucketWriting: beforeHeadWrite}})
 	c := r.contextOf(1, rigSession, 0)
-	writes := map[listenerwire.CatchupContextRecordKind]func(change string) uint64{
-		listenerwire.CatchupContextRegistration: func(change string) uint64 {
+	writes := map[listenerwire.CatchupContextRecordKind]func(change string) func() uint64{
+		listenerwire.CatchupContextRegistration: func(change string) func() uint64 {
 			request := c.registerRequest(alphaTopic)
 			request = acknowledging(request, challenged(t, "the registration of a new context", c.registerWith(request)).Challenge)
 			request.Change = change
-			return admitted(t, "the registration", c.registerWith(request)).Commit.Seq
+			answer := c.registerWith(request)
+			return func() uint64 { return admitted(t, "the registration", answer).Commit.Seq }
 		},
-		listenerwire.CatchupContextFollow: func(change string) uint64 {
+		listenerwire.CatchupContextFollow: func(change string) func() uint64 {
 			result, refusal := c.followAs(change, betaTopic)
-			return stored(t, "the follow", result, refusal)
+			return func() uint64 { return stored(t, "the follow", result, refusal) }
 		},
-		listenerwire.CatchupContextUnfollow: func(change string) uint64 {
+		listenerwire.CatchupContextUnfollow: func(change string) func() uint64 {
 			result, refusal := c.unfollowAs(change, alphaTopic)
-			return stored(t, "the unfollow", result, refusal)
+			return func() uint64 { return stored(t, "the unfollow", result, refusal) }
 		},
-		listenerwire.CatchupContextRetirement: func(change string) uint64 {
+		listenerwire.CatchupContextRetirement: func(change string) func() uint64 {
 			result, refusal := c.retireAs(change)
-			return stored(t, "the retirement", result, refusal)
+			return func() uint64 { return stored(t, "the retirement", result, refusal) }
 		},
 	}
 	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
 	subject := c.contextSubject()
+	var published, pinned int
 	for _, kind := range listenerwire.AllCatchupContextRecordKinds {
 		if kind == listenerwire.CatchupContextOwnerRetirement {
 			continue
@@ -90,7 +120,17 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		for _, id := range derivedIDs(t, rigSession, c.ctx, kind, change) {
 			c.sendUnderID(direct, id)
 		}
-		seq := write(change)
+		answered := write(change)
+		// A commit published in place of its head-key write leaves no head to answer from, so the
+		// replica's publishes are read before the answer's check can stop the test.
+		subjects, pinnedSubjects := a.subjects(t), a.pinnedSubjects(t)
+		for _, out := range slices.Concat(subjects[published:], pinnedSubjects[pinned:]) {
+			if strings.HasPrefix(out, native.ContextPrefix) {
+				t.Errorf("catch-up directly published a context record on %s", out)
+			}
+		}
+		published, pinned = len(subjects), len(pinnedSubjects)
+		seq := answered()
 		msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, subject, seq)
 		if errors.Is(err, jetstream.ErrMsgNotFound) || err == nil && msg.Sequence != seq {
 			t.Errorf("the %s was answered with the sequence %d, which holds no record of %s: its record was lost", kind, seq, subject)
@@ -105,11 +145,6 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		}
 		if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 			t.Errorf("the %s record carries the Nats-Msg-Id %v, want none", kind, ids)
-		}
-	}
-	for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
-		if strings.HasPrefix(published, native.ContextPrefix) {
-			t.Errorf("catch-up directly published a context record on %s", published)
 		}
 	}
 
@@ -133,9 +168,96 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	if ids := msg.Header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
 		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
 	}
+
+	cid, _ := r.registerContext(successor)
+	s := r.clientOf(1, successor, cid)
+	inherited := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: predecessor, ContextID: newContext()})
+	answer, frames := s.inherit("", nil)
+	requireInherited(t, answer, frames, inherited)
+	r.idleOf(successor, cid)
+	created := progressKey(t, r, successor, cid, predecessor)
+	writtenOn(t, "the inherited read's predecessor progress", created, 0)
+	requirePredecessorMail(t, s.tailProgress(native.ProgressReport{{Session: predecessor, LastSeq: inherited}}), false)
+	if reported := progressKey(t, r, successor, cid, predecessor); reported.Sequence <= created.Sequence {
+		t.Errorf("the progress report stored no predecessor progress: its key is at %d, as the inherited read left it", reported.Sequence)
+	} else {
+		writtenOn(t, "the progress report's predecessor progress", reported, created.Sequence)
+	}
+
+	clock.advance(73 * time.Hour)
+	attempt := collectionAttempt(t, passCollector(a), c.ctx)
+	if err := attempt.Collect(testnats.Context(t)); err != nil {
+		t.Fatalf("collect the retired context: %v", err)
+	}
+	collected, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, headKey)
+	if err != nil {
+		t.Fatalf("read the head key after its collection record: %v", err)
+	}
+	headWritesAreUpdates(t, append(replaced.all(), collected))
+
 	t.Run("a witness record", witnessRecordStoresWithNoMsgId)
 	t.Run("the generation key", generationKeyStoresWithNoMsgId)
-	t.Run("the fallback sync", fallbackSyncStoresWithNoMsgId)
+	t.Run("the sync record and the fallback sync", fallbackSyncStoresWithNoMsgId)
+}
+
+// headWritesAreUpdates fails t unless each of writes, the messages of one head key in the order the
+// bucket stored them, carries no Nats-Msg-Id and was stored on the condition that the key's last
+// revision was the one of the message before it, 0 for the first, and unless they hold a creation
+// record, a registration's confirmation and a collection record. A message read twice, before two
+// attempts at one write, counts once.
+func headWritesAreUpdates(t *testing.T, writes []bus.SubjectMessage) {
+	t.Helper()
+	var creation, confirmation, collection bool
+	last := uint64(0)
+	for _, msg := range writes {
+		if msg.Sequence == last {
+			continue
+		}
+		what := fmt.Sprintf("the head key's write at %d", msg.Sequence)
+		if value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data); err == nil {
+			switch {
+			case value.Collect != nil:
+				what, collection = fmt.Sprintf("the collection record at %d", msg.Sequence), true
+			case value.Change.Kind == listenerwire.CatchupChangeRegistration && value.Registration.ContextRetirementPair != nil:
+				what, confirmation = fmt.Sprintf("the registration's confirmation at %d", msg.Sequence), true
+			}
+		} else if created, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](msg.Data); err == nil && created.Create {
+			what, creation = fmt.Sprintf("the creation record at %d", msg.Sequence), true
+		}
+		writtenOn(t, what, msg, last)
+		last = msg.Sequence
+	}
+	if !creation || !confirmation || !collection {
+		t.Errorf("the head key's writes held a creation record %t, a registration's confirmation %t and a collection record %t, want each", creation, confirmation, collection)
+	}
+}
+
+// writtenOn fails t unless msg, a key's message in its bucket's stream, carries no Nats-Msg-Id and
+// was stored on the condition that the key's last revision was revision: an update on the key's
+// revision, or a create where revision is 0.
+func writtenOn(t *testing.T, what string, msg bus.SubjectMessage, revision uint64) {
+	t.Helper()
+	if ids := msg.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
+		t.Errorf("%s carries the Nats-Msg-Id %v, want none", what, ids)
+	}
+	if conditions := msg.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(revision, 10) {
+		t.Errorf("%s was stored on the condition %v, want its key's revision %d", what, conditions, revision)
+	}
+}
+
+// progressKey is the predecessor-progress key of session sid's context cid for pred as the
+// positions bucket's stream holds it.
+func progressKey(t *testing.T, r *rig, sid, cid, pred string) bus.SubjectMessage {
+	t.Helper()
+	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
+	if err != nil {
+		t.Fatalf("the predecessor-progress key: %v", err)
+	}
+	msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), "KV_"+native.PositionsBucket, subject)
+	if err != nil {
+		t.Fatalf("read the predecessor-progress key %s: %v", subject, err)
+	}
+	return msg
 }
 
 // witnessRecordStoresWithNoMsgId is item 41's witness row of
@@ -155,7 +277,7 @@ func witnessRecordStoresWithNoMsgId(t *testing.T) {
 		c.sendUnderID(direct, id)
 	}
 	a := r.start("a", 0, replicaConfig{})
-	answersPair(t, "the registration's retry", admitted(t, "the registration's retry", c.registerWith(registration)), registration.Change, listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()})
+	answersPair(t, "the registration's retry", admitted(t, "the registration's retry", c.registerWith(registration)), registration.Change, native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()})
 	key := catchuptest.HeadKey(t, c.sid, c.ctx)
 	stored, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
 	if err != nil {
@@ -190,12 +312,7 @@ func witnessRecordStoresWithNoMsgId(t *testing.T) {
 // Nats-Msg-Id on that condition is refused before publication.
 func storedWithNoMsgID(t *testing.T, r *rig, what string, msg bus.SubjectMessage, revision uint64) {
 	t.Helper()
-	if ids := msg.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
-		t.Errorf("%s carries the Nats-Msg-Id %v, want none", what, ids)
-	}
-	if conditions := msg.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(revision, 10) {
-		t.Errorf("%s was stored on the condition %v, want its key's revision %d", what, conditions, revision)
-	}
+	writtenOn(t, what, msg, revision)
 	withID := bus.SubjectWrite{Subject: msg.Subject, Header: map[string][]string{jetstream.MsgIDHeader: {newChangeID()}}, Data: msg.Data}
 	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, withID, "", msg.Sequence); !errors.Is(err, bus.ErrPublishCarriesMsgID) {
 		t.Errorf("%s sent with a Nats-Msg-Id was answered %v, want ErrPublishCarriesMsgID", what, err)
@@ -209,7 +326,9 @@ func storedWithNoMsgID(t *testing.T, r *rig, what string, msg bus.SubjectMessage
 // TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: with a message stored first under each id a
 // derived-id writer would give the key, a collection pass creates g.<generation> with an empty body
 // by a create at revision 0, with no Nats-Msg-Id, and the same create sent with one is refused before
-// publication.
+// publication. ENVOY_NOTIFICATIONS holds no copy of the key once a head written after it has landed
+// there: the bucket's one source delivers in the order the bucket stored, so a copy of the key would
+// have landed first.
 func generationKeyStoresWithNoMsgId(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -229,13 +348,33 @@ func generationKeyStoresWithNoMsgId(t *testing.T) {
 		t.Errorf("the generation key holds %q, want an empty body", created.Data)
 	}
 	storedWithNoMsgID(t, r, "the generation key", created, 0)
+	fence := newContext()
+	r.writer.Landed(rigSession, fence, r.writer.WriteHead(rigSession, fence, listenerwire.CatchupContextCreation{Create: true}, 0))
+	client := &bus.Client{Conn: r.operator}
+	for from := uint64(1); ; {
+		msg, err := client.NextBySubject(testnats.Context(t), bus.Stream, ">", from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read %s from %d: %v", bus.Stream, from, err)
+		}
+		from = msg.Sequence + 1
+		for _, source := range msg.Header["Nats-Stream-Source"] {
+			if origin, ok := contextstate.ReadSourceOrigin(source, catchuptest.ContextRecordsStream, ""); ok && origin.Revision == created.Sequence {
+				t.Errorf("%s holds a copy of the generation key at %d on %s (Nats-Stream-Source %q)", bus.Stream, msg.Sequence, msg.Subject, source)
+			}
+		}
+	}
 }
 
-// fallbackSyncStoresWithNoMsgId is item 41's fallback-sync row of
-// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: with a message stored first under each id a
-// derived-id writer would give h.sync, a pass whose due context no read proves puts its fallback sync
-// as an update conditional on the h.sync revision it read, with no Nats-Msg-Id, and the same update
-// sent with one is refused before publication.
+// fallbackSyncStoresWithNoMsgId is item 41's sync rows of
+// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId, with a message stored first under each id a
+// derived-id writer would give h.sync. A landing wait whose head's record has left
+// ENVOY_NOTIFICATIONS proves the head by a sync record, a put with no condition and no Nats-Msg-Id.
+// A pass whose due context no read proves puts its fallback sync as an update conditional on the
+// h.sync revision it read, with no Nats-Msg-Id, and the same update sent with one is refused before
+// publication.
 func fallbackSyncStoresWithNoMsgId(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -243,12 +382,32 @@ func fallbackSyncStoresWithNoMsgId(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	c.retired()
-	landedHead(t, r, c)
+	h := landedHead(t, r, c)
 	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
 	for _, id := range []string{native.ContextSyncKey, native.ContextSyncKeySubject, native.ContextSyncSubject} {
 		c.sendUnderID(direct, id)
 	}
-	before, _ := collectionKey(t, r, native.ContextSyncKey)
+	earlier, _ := collectionKey(t, r, native.ContextSyncKey)
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteMsg(testnats.Context(t), r.writer.Landed(c.sid, c.ctx, h.Revision)); err != nil {
+		t.Fatal(err)
+	}
+	if landed, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx); err != nil || stale || landed != 0 {
+		t.Fatalf("the landing wait of a head whose record left the stream answered %d, stale %v, %v; want it proved by a sync record", landed, stale, err)
+	}
+	before := collectionPresent(t, r, native.ContextSyncKey)
+	if before.Sequence <= earlier.Sequence {
+		t.Fatalf("the landing wait stored no sync record: h.sync is at %d, as before it", before.Sequence)
+	}
+	if ids := before.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
+		t.Errorf("the sync record carries the Nats-Msg-Id %v, want none", ids)
+	}
+	if conditions := before.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 0 {
+		t.Errorf("the sync record was stored on the condition %v, want a put on none", conditions)
+	}
 	dropContextRecords(t, r)
 	clock.advance(73 * time.Hour)
 	collectionPass(t, passCollector(a))

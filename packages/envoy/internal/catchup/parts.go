@@ -289,7 +289,7 @@ func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request
 		value.Follows = slices.Clone(value.Follows)
 		value.Change = listenerwire.CatchupHeadChange{ID: request.Change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: listenerwire.CatchupChangeUnfollow, Topics: make([]listenerwire.CatchupHeadTouch, 0, len(request.Topics))}
 		for _, topic := range request.Topics {
-			value.Change.Topics = append(value.Change.Topics, listenerwire.CatchupHeadTouch{T: topic.Digest, B: slices.Contains(h.value.Follows, topic.Digest)})
+			value.Change.Topics = append(value.Change.Topics, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: topic.Digest}, B: slices.Contains(h.value.Follows, topic.Digest)})
 			value.Follows = slices.DeleteFunc(value.Follows, func(digest string) bool { return digest == topic.Digest })
 		}
 		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Ordinary, decided.c.class.Pair); done || err != nil {

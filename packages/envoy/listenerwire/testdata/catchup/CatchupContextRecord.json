@@ -103,6 +103,14 @@
     {
       "name": "a request id in place of the change id",
       "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"kind\":\"follow\",\"request_id\":\"fedcba9876543210fedcba9876543210\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\",\"notifications.team.alpha\"],\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a registration with a named sequence",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"kind\":\"registration\",\"change\":\"0123456789abcdef0123456789abcdef\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\"],\"topics\":[\"notifications.agent.INFRA.ses_a\"],\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"named_seq\":4231}"
+    },
+    {
+      "name": "an owner's retirement with no named sequence",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"kind\":\"owner_retirement\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\"],\"topics\":[\"notifications.agent.INFRA.ses_a\"],\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"term\":7}"
     }
   ]
 }

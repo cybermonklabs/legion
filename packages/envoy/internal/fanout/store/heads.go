@@ -330,7 +330,7 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 	}
 	digests := slices.Concat(head.Follows, head.Registration.Accepted)
 	for _, touch := range head.Change.Topics {
-		digests = append(digests, touch.T)
+		digests = append(digests, touch.Digest)
 	}
 	rec.Texts = make(map[string]string, len(digests))
 	tried := make(map[string]bool, len(digests))

@@ -263,7 +263,6 @@ go_test(
         "publisher_stalled_write_test.go",
         "reader_live_test.go",
         "reader_startup_live_test.go",
-        "reader_subjects_live_test.go",
         "reconnect_err_test.go",
         "reconnect_writes_test.go",
         "reconnecting_test.go",

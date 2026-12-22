@@ -317,9 +317,10 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 
 // A retried registration answers its saved pair and captured triple ((24g) third run): a
 // registration captures its pair less than S after ENVOY_MAILBOXES was created, its answer is lost,
-// and the library retries it under its change id. The retry answers the pair and the triple its
-// descriptor holds, the mailbox_stream_id included, and the same first watermark, and writes
-// nothing; so does a retry after a restore of ENVOY_MAILBOXES has given that stream a new identity.
+// mail is stored, and the library retries it under its change id. The retry answers the pair and
+// the triple its descriptor holds, the mailbox_stream_id included, and the same first watermark,
+// not today's tail or clock, and writes nothing; so does a retry after a restore of ENVOY_MAILBOXES
+// has given that stream a new identity.
 func TestARetriedRegistrationAnswersItsSavedPairAndCapturedTriple(t *testing.T) {
 	for _, restore := range []bool{false, true} {
 		name := "captured less than S after the mailbox stream was created"
@@ -338,6 +339,7 @@ func TestARetriedRegistrationAnswersItsSavedPairAndCapturedTriple(t *testing.T) 
 					StreamID: "mailboxes-after-pair", RestoredThrough: r.writer.MailboxTail(),
 				})
 			}
+			r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: c.ctx})
 			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			retry := admitted(t, "the retried registration", c.registerWith(retryOf(request)))
 			if !sameCommit(retry.Commit, first.Commit) || retry.MailboxStreamID != first.MailboxStreamID ||
@@ -352,67 +354,85 @@ func TestARetriedRegistrationAnswersItsSavedPairAndCapturedTriple(t *testing.T) 
 
 // A changed pair computes the first watermark from the original captures ((24g) first run): a
 // registration R captures the triple (A, N, T) and is confirmed at old35; ENVOY_NOTIFICATIONS is
-// restored through 33 and ENVOY_MAILBOXES under a new identity, and a later context L registers with
-// the same numeric tail N under that new identity and takes it as its watermark; the new epoch then
-// lands R's head again after L's record. The registration again of R is answered with the changed
-// resolved pair and R's own captured triple, and since L's watermark is under another mailbox
-// identity, whose tails are not comparable with R's, the first watermark is accounted_seq 0 with
-// no accounted_at: the old watermark suppresses no retention gap, and nothing of today's clock or
-// tail takes part.
+// restored through 33 and ENVOY_MAILBOXES under a new identity; the new epoch then lands R's head
+// again. The registration again of R is answered with the changed resolved pair and R's own
+// captured triple. In the first run a later context L registers with the same numeric tail N under
+// the new mailbox identity and takes it as its watermark before R's head lands again, and since L's
+// watermark is under another mailbox identity, whose tails are not comparable with R's, the first
+// watermark is accounted_seq 0 with no accounted_at: the old watermark suppresses no retention gap.
+// In the second run no other context is registered and mail is stored after the restore, so today's
+// tail is past N, and the first watermark is R's captured N and T: nothing of today's clock or tail
+// takes part.
 func TestAChangedPairComputesTheFirstWatermarkFromTheOriginalCaptures(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	fillResolutionThrough(t, r, 33)
-	c := r.contextOf(1, rigSession, 0)
-	_, accepted, seq := unconfirmedRegistration(t, r, c)
-	h := *r.writer.Head(c.sid, c.ctx).Value
-	captured := h.Registration.Watermark
-	original := r.writer.NotificationsIdentity()
-	old := resolutionStream(t, original)
-	h.Registration.Identity.Revision, h.Change.Identity.Revision = new(accepted), new(accepted)
-	h.Registration.Seq, h.Registration.Stream = new(seq), old
-	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, Seq: seq, Stream: old}
-	revision := r.writer.WriteHead(c.sid, c.ctx, h, accepted)
-	confirmed := r.writer.Landed(c.sid, c.ctx, revision)
-	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for n := uint64(34); n <= confirmed; n++ {
-		if err := stream.DeleteMsg(testnats.Context(t), n); err != nil {
-			t.Fatal(err)
+	for _, earlier := range []bool{true, false} {
+		name := "an earlier context's watermark under another mailbox identity"
+		if !earlier {
+			name = "no earlier context, with mail stored since the capture"
 		}
-	}
-	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-changed-pair", PreviousStreamID: original, StreamID: "changed-pair-restored", RestoredThrough: 33})
-	r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-mailboxes", PreviousStreamID: captured.MailboxStreamID, StreamID: "mailboxes-after-restore", RestoredThrough: r.writer.MailboxTail()})
-	r.start("a", 0, replicaConfig{})
-	l := r.contextOf(1, rigSession, 1)
-	later := l.registered(alphaTopic)
-	if later.Commit.Watermark.Seq != captured.Seq || later.MailboxStreamID == captured.MailboxStreamID {
-		t.Fatalf("L captured the tail %d under %s, want R's numeric tail %d under another identity than %s", later.Commit.Watermark.Seq, later.MailboxStreamID, captured.Seq, captured.MailboxStreamID)
-	}
-	r.writer.Position(rigSession, l.ctx, native.NativePosition{
-		MailboxStreamID: later.MailboxStreamID, RegistrationSeq: later.Commit.RegistrationSeq, RegistrationStream: later.Commit.RegistrationStream,
-		AccountedSeq: later.Commit.Watermark.Seq, AccountedAt: later.Commit.Watermark.At,
-	})
-	last := r.streamInfo(bus.Stream).State.LastSeq
-	catchuptest.AttachHeadSource(t, r.cluster, 2, revision)
-	relanded := testwait.Until(t, "the new epoch to land R's head again", func() (uint64, bool) {
-		for _, record := range r.writer.Records(c.sid, c.ctx) {
-			if record.Revision == revision && record.Seq > last {
-				return record.Seq, true
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			fillResolutionThrough(t, r, 33)
+			c := r.contextOf(1, rigSession, 0)
+			_, accepted, seq := unconfirmedRegistration(t, r, c)
+			h := *r.writer.Head(c.sid, c.ctx).Value
+			captured := h.Registration.Watermark
+			original := r.writer.NotificationsIdentity()
+			old := resolutionStream(t, original)
+			h.Registration.Identity.Revision, h.Change.Identity.Revision = new(accepted), new(accepted)
+			h.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: old}
+			h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: old}}
+			revision := r.writer.WriteHead(c.sid, c.ctx, h, accepted)
+			confirmed := r.writer.Landed(c.sid, c.ctx, revision)
+			stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		return 0, false
-	})
-	result := admitted(t, "R's registration again", c.registerWith(listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: []string{}}))
-	if result.Commit.RegistrationSeq != relanded || result.Commit.RegistrationSeq <= later.Commit.RegistrationSeq {
-		t.Errorf("R's registration again answered the pair %d, want the changed pair %d after L's record %d", result.Commit.RegistrationSeq, relanded, later.Commit.RegistrationSeq)
-	}
-	if result.MailboxStreamID != captured.MailboxStreamID || result.Commit.Watermark.Seq != captured.Seq || !result.Commit.Watermark.At.Equal(captured.At) {
-		t.Errorf("R's registration again answered the triple %s/%+v, want its original capture %+v", result.MailboxStreamID, result.Commit.Watermark, captured)
-	}
-	if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
-		t.Errorf("R's first watermark is %d at %s, want accounted_seq 0 and no accounted_at: L's watermark of the same numeric tail is under another mailbox identity", result.AccountedSeq, result.AccountedAt)
+			for n := uint64(34); n <= confirmed; n++ {
+				if err := stream.DeleteMsg(testnats.Context(t), n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-changed-pair", PreviousStreamID: original, StreamID: "changed-pair-restored", RestoredThrough: 33})
+			r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-mailboxes", PreviousStreamID: captured.MailboxStreamID, StreamID: "mailboxes-after-restore", RestoredThrough: r.writer.MailboxTail()})
+			r.start("a", 0, replicaConfig{})
+			var later listenerwire.CatchupRegisterResult
+			if earlier {
+				l := r.contextOf(1, rigSession, 1)
+				later = l.registered(alphaTopic)
+				if later.Commit.Watermark.Seq != captured.Seq || later.MailboxStreamID == captured.MailboxStreamID {
+					t.Fatalf("L captured the tail %d under %s, want R's numeric tail %d under another identity than %s", later.Commit.Watermark.Seq, later.MailboxStreamID, captured.Seq, captured.MailboxStreamID)
+				}
+				r.writer.Position(rigSession, l.ctx, native.NativePosition{
+					MailboxStreamID: later.MailboxStreamID, RegistrationSeq: later.Commit.RegistrationSeq, RegistrationStream: later.Commit.RegistrationStream,
+					AccountedSeq: later.Commit.Watermark.Seq, AccountedAt: later.Commit.Watermark.At,
+				})
+			} else if mail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: c.ctx}); mail <= captured.Seq {
+				t.Fatalf("the mail stored since the capture took %d, want a tail past the captured %d", mail, captured.Seq)
+			}
+			last := r.streamInfo(bus.Stream).State.LastSeq
+			catchuptest.AttachHeadSource(t, r.cluster, 2, revision)
+			relanded := testwait.Until(t, "the new epoch to land R's head again", func() (uint64, bool) {
+				for _, record := range r.writer.Records(c.sid, c.ctx) {
+					if record.Revision == revision && record.Seq > last {
+						return record.Seq, true
+					}
+				}
+				return 0, false
+			})
+			result := admitted(t, "R's registration again", c.registerWith(listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: []string{}}))
+			if result.Commit.RegistrationSeq != relanded || result.Commit.RegistrationSeq <= later.Commit.RegistrationSeq {
+				t.Errorf("R's registration again answered the pair %d, want the changed pair %d after L's record %d", result.Commit.RegistrationSeq, relanded, later.Commit.RegistrationSeq)
+			}
+			if result.MailboxStreamID != captured.MailboxStreamID || result.Commit.Watermark.Seq != captured.Seq || !result.Commit.Watermark.At.Equal(captured.At) {
+				t.Errorf("R's registration again answered the triple %s/%+v, want its original capture %+v", result.MailboxStreamID, result.Commit.Watermark, captured)
+			}
+			switch {
+			case earlier && (result.AccountedSeq != 0 || !result.AccountedAt.IsZero()):
+				t.Errorf("R's first watermark is %d at %s, want accounted_seq 0 and no accounted_at: L's watermark of the same numeric tail is under another mailbox identity", result.AccountedSeq, result.AccountedAt)
+			case !earlier && (result.AccountedSeq != captured.Seq || !result.AccountedAt.Equal(captured.At)):
+				t.Errorf("R's first watermark is %d at %s, want its captured %d at %s: no earlier context lowers it, and today's tail %d is past it", result.AccountedSeq, result.AccountedAt, captured.Seq, captured.At, r.writer.MailboxTail())
+			}
+		})
 	}
 }
 

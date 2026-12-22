@@ -192,6 +192,19 @@ func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 	}
 }
 
+// RoleLeasesBucket is the role service's bucket of role leases: a store of the hub beside the
+// catch-up service's stores, which the service holds no grant on and never reads or writes.
+const RoleLeasesBucket = "envoy_role_leases"
+
+// RoleLeases is a test fixture of RoleLeasesBucket: one version for each key, and no age limit.
+func RoleLeases() topology.Store {
+	return topology.Store{
+		Bucket: &natsgo.KeyValueConfig{Bucket: RoleLeasesBucket, History: 1, Storage: natsgo.FileStorage, Replicas: 3},
+		Owner:  "test fixture",
+		Source: "the role service's bucket of role leases, which catch-up holds no grant on",
+	}
+}
+
 // EndpointSubjects are the subjects the catch-up endpoints take requests on, each as the wildcard
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs under the session account's import,
@@ -287,13 +300,20 @@ func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *cat
 func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
 	t.Helper()
 	service := NewWith(t, cluster, configure, extra...)
+	StartService(t, cluster, service)
+	return service
+}
+
+// StartService starts service, one NewWith made, and returns once it serves its endpoints and every
+// member of cluster holds the interest of each.
+func StartService(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service) {
+	t.Helper()
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the catch-up service: %v", err)
 	}
 	for _, subject := range EndpointSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
-	return service
 }
 
 // Histories is a test reader of the sessions' verified transition histories

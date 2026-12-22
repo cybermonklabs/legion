@@ -15,6 +15,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list: a
-// page short of the end that lists fewer than two subjects, so the next page could not start past
-// it (StoredKeys).
+// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list of
+// one stream: a page short of the end that lists fewer than two subjects, so the next page could
+// not start past it, or a page of another stream than the first page's (StoredKeys).
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
 
 // ErrKeyListBehind is a list of a bucket's keys from a copy of its stream that may lack a key the
@@ -33,14 +34,26 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
 // subjectsPage is one STREAM.INFO answer with its subject list (nats-server v2.15.1
-// jetstream_api.go:503-507): the page's place in the whole list, the stream's state with that page
-// of its subjects, and the cluster the answering copy names, with its leader.
+// jetstream_api.go:503-507): the page's place in the whole list, when the stream was created, the
+// leader's time of the answer and the stream's configuration, the stream's state with that page of
+// its subjects, and the cluster the answering copy names, with its leader.
 type subjectsPage struct {
-	Error   *jetstream.APIError    `json:"error,omitempty"`
-	Total   int                    `json:"total"`
-	Offset  int                    `json:"offset"`
-	State   *jetstream.StreamState `json:"state,omitempty"`
-	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Error      *jetstream.APIError    `json:"error,omitempty"`
+	Total      int                    `json:"total"`
+	Offset     int                    `json:"offset"`
+	Created    time.Time              `json:"created"`
+	ServerTime time.Time              `json:"ts"`
+	Config     *streamPageConfig      `json:"config,omitempty"`
+	State      *jetstream.StreamState `json:"state,omitempty"`
+	Cluster    *jetstream.ClusterInfo `json:"cluster,omitempty"`
+}
+
+// id is the identity the page's stream carries under StreamIDMetadataKey, "" for none.
+func (page *subjectsPage) id() string {
+	if page.Config == nil {
+		return ""
+	}
+	return page.Config.Metadata[StreamIDMetadataKey]
 }
 
 // HeldEntries reads every key under the KV key pattern keys that holds a value, with that value
@@ -231,7 +244,10 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // continues the list from it, since its subjects are contiguous in its own store. A page that
 // starts past it, or holds nothing, is asked again further back, one subject and then twice as far
 // each time, until it starts at or before it or is asked at offset 0, which starts at the store's
-// first subject. The list ends at a page that reaches the end of its own store.
+// first subject. The list ends at a page that reaches the end of its own store. Every page must be
+// of the stream the first page was, created at the same time and carrying the same identity
+// (everySubject): a page of a stream deleted and made again, or restored, between two pages lists
+// another store's subjects, and ends the list with ErrIncompleteKeyList.
 //
 // That list holds every key that held a record at through and still holds one, whose subject is in
 // every store from through on: each range of subjects is read from the store of the page that
@@ -363,17 +379,30 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 // subject taken, so it overlaps the page before by that subject; a page that starts past it, or
 // holds nothing, is asked again further back, one subject and then twice as far each time; and the
 // list ends at a page that reaches the end of its own store, as StoredKeys documents. A page short
-// of the end that lists fewer than two subjects cannot be a page of one sorted list: its error
-// wraps incomplete. read's error, a refusal of its page among them, ends the list with it.
+// of the end that lists fewer than two subjects cannot be a page of one sorted list, and neither
+// can a page of another stream than the first page's, created at another time or carrying another
+// identity, as a stream deleted and made again, or restored, between two pages is: the error of
+// each wraps incomplete. Created alone is no identity (StreamIDMetadataKey): a leader election
+// after a clustered restore can change it, so a list across one is refused too, and its caller
+// lists again. read's error, a refusal of its page among them, ends the list with it.
 func everySubject(read func(offset int) (subjectsPage, error), incomplete error, take func(subject string, count uint64) error) error {
 	listed := map[string]struct{}{}
 	// last is the greatest subject taken so far, offset the page asked next, and back how far
 	// before the overlap the page is asked again when it starts past last.
 	var last string
-	for offset, back := 0, 1; ; {
+	// created and id are the first page's stream's, which every later page's must be.
+	var created time.Time
+	var id string
+	for offset, back, asked := 0, 1, 0; ; asked++ {
 		page, err := read(offset)
 		if err != nil {
 			return err
+		}
+		if asked == 0 {
+			created, id = page.Created, page.id()
+		} else if !page.Created.Equal(created) || page.id() != id {
+			return fmt.Errorf("%w: the page at %d is of a stream created at %s with the identity %q, the first page of one created at %s with the identity %q",
+				incomplete, offset, page.Created.Format(time.RFC3339Nano), page.id(), created.Format(time.RFC3339Nano), id)
 		}
 		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {

@@ -82,11 +82,11 @@ func (w *digestWriter) hexSum() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// textDigest is SHA-256 over tag and texts, each a text input, in lowercase hexadecimal: the digest
+// TextDigest is SHA-256 over tag and texts, each a text input, in lowercase hexadecimal: the digest
 // a key names its inputs by, so that the key's length is the same whatever the inputs' lengths,
 // and two tuples whose plain concatenations are equal get two keys. The TypeScript twin is
 // textDigest in packages/contracts/src/envoy-native-digest.ts.
-func textDigest(tag string, texts ...string) (string, error) {
+func TextDigest(tag string, texts ...string) (string, error) {
 	w := newDigestWriter(tag)
 	for _, text := range texts {
 		w.text(text)
@@ -151,7 +151,7 @@ func StatedSender(body []byte) string {
 	}
 	var sender map[string]json.RawMessage
 	var sessionID string
-	if json.Unmarshal(raw, &sender) != nil || checkJSONText(sender["session_id"]) != nil ||
+	if json.Unmarshal(raw, &sender) != nil || CheckJSONText(sender["session_id"]) != nil ||
 		json.Unmarshal(sender["session_id"], &sessionID) != nil {
 		return ""
 	}
@@ -203,17 +203,17 @@ func ParsePublicationDigest(value string) (PublicationDigest, error) {
 // the form of every native digest, copy id and context id, and of a Cipher transition's link
 // digest.
 func isDigestHex(value string) bool {
-	return isLowerHex(value, digestHexLength)
+	return IsLowerHex(value, digestHexLength)
 }
 
 // isRandomID reports whether value is 128 random bits as 32 lowercase hexadecimal characters: a
 // catch-up request id, a retry nonce or a transfer id.
 func isRandomID(value string) bool {
-	return isLowerHex(value, randomIDHexLength)
+	return IsLowerHex(value, randomIDHexLength)
 }
 
-// isLowerHex reports whether value is exactly length lowercase hexadecimal characters.
-func isLowerHex(value string, length int) bool {
+// IsLowerHex reports whether value is exactly length lowercase hexadecimal characters.
+func IsLowerHex(value string, length int) bool {
 	if len(value) != length {
 		return false
 	}

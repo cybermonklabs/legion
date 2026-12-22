@@ -16,12 +16,20 @@ body: |-
   the open transfer key as the head's activation member (`CatchupHeadTransfer`), which its context
   record carries too. Catch-up uses the native session-id bound exported by the contracts; its
   largest queued request encodes to 12,139 bytes.
-  Every context head, creation record, sync record and owner retirement request carries version 2;
-  its decoder refuses every other version. Heads hold the registration's and newest change's
-  identities, a nullable registration witness, and the mailbox stream identity captured with the
-  registration's watermark. The head maximum is 83,154 bytes, and the least notifications source
-  limit is 87,762 bytes, including its 4,608-byte header allowance. Shared budget and pagination
-  vectors use that raised floor.
+  Every context head, creation record, sync record and owner retirement request carries `v` 2, and
+  its decoder refuses any other. Heads hold the registration's and newest change's identities, a
+  nullable registration witness, and the mailbox stream identity captured with the registration's
+  watermark. A head admits `CATCHUP_CONTEXT_HEAD_MAX_BYTES`, 83,154 bytes, so
+  `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, the least source limit of ENVOY_NOTIFICATIONS, is raised
+  from 87,197 to 87,762 bytes, which admits such a head under its 4,608-byte header allowance; the
+  shared budget and pagination vectors use that floor.
+  The catch-up types that hold a native piece's fields build on the native type: the head and tail
+  registrations, the head watermark and the head witness extend `EnvoyContextWatermark` or
+  `EnvoyContextRetirementPair`, with the head registration's birth pair nullable as one, and a head
+  change's touched topic (`CatchupHeadTouch`) extends `EnvoyContextManifestTopic`.
+  `envoy-native-context-records.ts` exports the decoders and encoders of the watermark and the
+  retirement pair and `jsonMembers`, and `envoy-native-records.ts` exports `isFollowedSubject`,
+  which the catch-up codec calls; `scripts/gen-go.ts` writes the Go types that embed them.
   A tail check's answer holds exactly one of its result, the native challenge answer (`challenge`)
   and a refusal, and its result may carry the registration in force (`registration`: its change
   id, resolved pair, captured watermark triple and first watermark, at most 417 bytes with its

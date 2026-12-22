@@ -65,12 +65,16 @@ go_test(
     name = "catchup_test",
     srcs = [
         "absence_anchor_live_test.go",
+        "absence_collection_scan_live_test.go",
         "absence_creation_live_test.go",
         "absence_index_anchor_live_test.go",
         "absence_live_test.go",
         "absence_reads_live_test.go",
         "absence_scans_live_test.go",
+        "acknowledges_at_live_test.go",
+        "activation_reads_live_test.go",
         "admission_live_test.go",
+        "answer_export_test.go",
         "challenge_live_test.go",
         "classify_export_test.go",
         "classify_live_test.go",
@@ -85,6 +89,9 @@ go_test(
         "dispatch_unfollow_live_test.go",
         "endpoints_live_test.go",
         "epochs_test.go",
+        "export_coll_test.go",
+        "export_land_test.go",
+        "export_res_test.go",
         "export_test.go",
         "frames_live_test.go",
         "heads_export_test.go",
@@ -92,8 +99,10 @@ go_test(
         "ids_live_test.go",
         "landing_recovery_export_test.go",
         "landing_recovery_live_test.go",
+        "long_session_live_test.go",
         "merged_live_test.go",
         "ops_live_test.go",
+        "owed_after_answer_live_test.go",
         "parts_export_test.go",
         "parts_live_test.go",
         "pinned_export_test.go",
@@ -102,6 +111,7 @@ go_test(
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_live_test.go",
+        "reader_attempts_live_test.go",
         "readers_live_test.go",
         "record_index_test.go",
         "records_live_test.go",
@@ -114,9 +124,14 @@ go_test(
         "retirements_live_test.go",
         "retirements_test.go",
         "rig_live_test.go",
+        "role_leases_live_test.go",
         "start_live_test.go",
         "storage_rows_live_test.go",
+        "stored_read_bound_live_test.go",
         "tail_live_test.go",
+        "touched_restore_live_test.go",
+        "touched_rule_live_test.go",
+        "transfer_activation_live_test.go",
         "transfer_live_test.go",
         "witness_live_test.go",
         "writerhold_live_test.go",
@@ -155,15 +170,15 @@ go_test(
 )
 
 # The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
-# in-process NATS cluster and dials it. They run one after another for longer than a 600 s deadline;
-# ten shards keep the slowest shard, the one holding the thousand-cycle collection test, near half
-# of it.
+# in-process NATS cluster and dials it. They run one after another for far longer than a 600 s
+# deadline; thirty-two shards keep the slowest shard, the one holding the thousand-cycle collection
+# test, under half of it, so a node twice as slow still finishes each shard.
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     of = "catchup_test",
     deadline = 600,
-    shard_count = 10,
+    shard_count = 32,
     tag = "natslive",
     tags = [
         "no-sandbox",

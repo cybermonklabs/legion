@@ -9,6 +9,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// RefusalOf is the refusal the service answered in place of err's operation, when it refused it.
+func RefusalOf(err error) (*listenerwire.CatchupRefusal, bool) {
+	var refused *refusedError
+	if !errors.As(err, &refused) {
+		return nil, false
+	}
+	return refused.refusal, true
+}
+
 // CollectionAgesForTest are the ages a test collector judges keys by, each zero for R7's.
 type CollectionAgesForTest struct {
 	Refresh, Delete, Every time.Duration

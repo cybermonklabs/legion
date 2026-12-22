@@ -66,31 +66,6 @@ type awaitingWrite struct {
 	later uint64
 }
 
-// contextRecordsOf holds each replica's contextRecords, made at its first use, since Service holds
-// no field for them.
-var contextRecordsOf sync.Map
-
-// records is the replica's contextRecords.
-func (s *Service) records() (*contextRecords, error) {
-	if r, ok := contextRecordsOf.Load(s); ok {
-		return r.(*contextRecords), nil
-	}
-	contextRecordsMu.Lock()
-	defer contextRecordsMu.Unlock()
-	if r, ok := contextRecordsOf.Load(s); ok {
-		return r.(*contextRecords), nil
-	}
-	r, err := newContextRecords(s)
-	if err != nil {
-		return nil, err
-	}
-	contextRecordsOf.Store(s, r)
-	return r, nil
-}
-
-// contextRecordsMu makes records make one contextRecords for a replica, so its series register once.
-var contextRecordsMu sync.Mutex
-
 // newContextRecords is a replica's admission of ENVOY_NOTIFICATIONS under its settings, reading the
 // stream's stored bytes at its leader through the storage client, and its landing series, the waits
 // declared under each landing path, so each path's series reads 0 before its first wait.
@@ -133,10 +108,7 @@ const (
 // one-second retry, and stores nothing. A reading that is missing or older than its age is read
 // again once before the write is refused for it, so a replica that runs no reading loop still admits.
 func (s *Service) admit(ctx context.Context, class softlimit.Class, size uint64) (*softlimit.Write, error) {
-	records, err := s.records()
-	if err != nil {
-		return nil, err
-	}
+	records := s.records
 	write, err := records.admission.Admit(class, "", size)
 	if errors.Is(err, softlimit.ErrNoReading) || errors.Is(err, softlimit.ErrStaleReading) {
 		if err := s.readAdmission(ctx, records); err != nil {
@@ -164,10 +136,7 @@ func (s *Service) settleOrdinary(write *softlimit.Write, err error, w ordinaryWr
 		write.NotStored()
 		return
 	}
-	records, rerr := s.records()
-	if rerr != nil {
-		return
-	}
+	records := s.records
 	a := &awaitingWrite{write: write, revision: revision}
 	if err != nil {
 		a.revision, a.ordinaryWrite = 0, w

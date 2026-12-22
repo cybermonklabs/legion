@@ -99,34 +99,17 @@ func again(request listenerwire.CatchupDispatchUnfollowRequest) listenerwire.Cat
 }
 
 // send sends body as Dispatch's request, with a reply under Dispatch's reply prefix, and decodes its
-// answer.
+// answer. A removal the replica will not answer fails the test as soon as the case's log says so
+// (answerOf).
 func (d *dispatchCase) send(body []byte) listenerwire.CatchupDispatchUnfollowAnswer {
 	d.t.Helper()
-	got := testwait.Receive(d.t, "the answer to Dispatch's removal", d.sendAsync(body))
-	if got.err != nil {
-		d.t.Fatalf("Dispatch's removal: %v", got.err)
-	}
-	return got.answer
+	return answerOf(d.t, d.logs, dispatchEndpoint(d.t), d.sendAsync(body))
 }
 
 // sendAsync is send off the test's goroutine.
 func (d *dispatchCase) sendAsync(body []byte) <-chan asked[listenerwire.CatchupDispatchUnfollowAnswer] {
 	d.t.Helper()
-	subject, ctx := dispatchEndpoint(d.t), testnats.Context(d.t)
-	out := make(chan asked[listenerwire.CatchupDispatchUnfollowAnswer], 1)
-	go func() {
-		msg, err := d.dispatch.RequestWithContext(ctx, subject, body)
-		if err != nil {
-			out <- asked[listenerwire.CatchupDispatchUnfollowAnswer]{err: err}
-			return
-		}
-		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowAnswer](msg.Data)
-		if err != nil {
-			err = fmt.Errorf("the answer %q does not decode: %w", msg.Data, err)
-		}
-		out <- asked[listenerwire.CatchupDispatchUnfollowAnswer]{answer: answer, err: err}
-	}()
-	return out
+	return requestAsync[listenerwire.CatchupDispatchUnfollowAnswer](d.t, d.dispatch, dispatchEndpoint(d.t), body)
 }
 
 // remove sends request and decodes its answer.
@@ -187,7 +170,7 @@ func unfollowedBy(t *testing.T, c *contextClient, change string, topics, left []
 	h := c.r.writer.Head(c.sid, c.ctx)
 	var want []listenerwire.CatchupHeadTouch
 	for _, digest := range slices.Sorted(slices.Values(topicDigests(t, topics))) {
-		want = append(want, listenerwire.CatchupHeadTouch{T: digest, F: false, B: true})
+		want = append(want, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: false}, B: true})
 	}
 	if h.Value == nil || h.Value.Change.ID != change || h.Value.Change.Kind != listenerwire.CatchupChangeUnfollow ||
 		!slices.Equal(h.Value.Change.Topics, want) || !slices.Equal(h.Value.Follows, slices.Sorted(slices.Values(topicDigests(t, left)))) {
@@ -256,7 +239,8 @@ func (l *logLines) refusalLogged(change string) bool {
 // commit's seq. The retry under a new request id answers the same and writes nothing to the bucket.
 // A removal while C2's follow of T1 has not landed answers unavailable, and its retry, whose landing
 // wait sees the source resume, finds C2 from its head and answers both contexts. A context whose
-// every record has left ENVOY_NOTIFICATIONS is found by its head key, and its unfollow commits.
+// every record has left ENVOY_NOTIFICATIONS is found by its head key, its lookup writes nothing to
+// the bucket, and its unfollow commits.
 func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *testing.T) {
 	t.Run("two contexts follow it and a third does not", func(t *testing.T) {
 		d := newDispatchCase(t, rigConfig{}, replicaConfig{})
@@ -343,16 +327,92 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 		if records := c4.records(); len(records) != 0 {
 			t.Fatalf("C4's head subject still holds %d records", len(records))
 		}
+		// The source runs on: a later bucket write lands, as the collector's fallback sync gives one
+		// each hour, while every record of C4's own head subject has left.
+		landSync(t, d.r)
+		before := d.bucketLast()
 		request := removal(rigSession, newChangeID(), alphaTopic)
 		answer := d.remove(request)
 		removedFrom(t, "the removal", request, answer, 1, unfollowedBy(t, c4, derivedOf(t, request.Change, c4), []string{alphaTopic}, []string{betaTopic}))
+		// No record of C4's head is left, so the commit's own step-2 landing wait syncs once before
+		// its head write; the lookup before it writes nothing.
+		if writes := bucketWritesBeforeHead(t, d, c4, before); len(writes) > 1 || len(writes) == 1 && writes[0] != native.ContextSyncKeySubject {
+			t.Errorf("the removal wrote %v to the bucket before C4's commit, want at most the commit's one landing sync", writes)
+		}
+	})
+}
+
+// bucketWritesBeforeHead is each write the bucket's stream stored after seq and before the first
+// write of c's head key: the subject of each message, or the sequence of one a later write of its
+// key has removed.
+func bucketWritesBeforeHead(t *testing.T, d *dispatchCase, c *contextClient, seq uint64) []string {
+	t.Helper()
+	head, err := native.ContextHeadKeySubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &bus.Client{Conn: d.r.operator}
+	var writes []string
+	for n, last := seq+1, d.bucketLast(); n <= last; n++ {
+		msg, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, n)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			writes = append(writes, fmt.Sprintf("a removed message at %d", n))
+		case err != nil:
+			t.Fatalf("read the bucket's message at %d: %v", n, err)
+		case msg.Subject == head:
+			return writes
+		default:
+			writes = append(writes, msg.Subject)
+		}
+	}
+	t.Fatalf("the bucket stored no write of %s after %d", head, seq)
+	return nil
+}
+
+// A lookup that cannot place a registered head by reads answers unavailable and writes nothing. With
+// the source held behind C2's fresh follow of T1, the removal of T1 cannot place C2, so it commits
+// no unfollow in C1 either. Where the bucket's restore began epoch 2, whose source is held, a head
+// written after the restore is below the revisions of epoch 1's newest records, and no record of
+// the current epoch places it.
+func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t *testing.T) {
+	t.Run("the source held behind a fresh head write", func(t *testing.T) {
+		d := newDispatchCase(t, rigConfig{}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=500ms", catchup.ClockSkewSetting + "=0s"}})
+		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
+		c1.registered(alphaTopic)
+		c2.registered(betaTopic)
+		pauseHeadSource(t, d.r, 1)
+		result, refusal := c2.followAs(newChangeID(), alphaTopic)
+		contextRefusedAs(t, "the follow while the source is paused", native.ContextRefusalUnavailable, result, refusal)
+		before := d.bucketLast()
+		request := removal(rigSession, newChangeID(), alphaTopic)
+		refusedRemoval(t, "the removal while the source holds C2's follow", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+		if after := d.bucketLast(); after != before {
+			t.Errorf("the removal that could not place C2 moved the bucket from %d to %d, want no write", before, after)
+		}
+	})
+	t.Run("the newest sourced records an earlier epoch's", func(t *testing.T) {
+		r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+		c := restoreHeadHistory(t, r, false)
+		h := r.writer.Head(c.sid, c.ctx)
+		following := *h.Value
+		following.Follows = slices.Sorted(slices.Values(topicDigests(t, []string{alphaTopic})))
+		r.writer.WriteHead(c.sid, c.ctx, following, h.Revision)
+		d := startDispatchCase(t, r, recoveryReplicaConfig())
+		before := d.bucketLast()
+		request := removal(rigSession, newChangeID(), alphaTopic)
+		refusedRemoval(t, "the removal whose head only the earlier epoch's records pass", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+		if after := d.bucketLast(); after != before {
+			t.Errorf("the removal under the earlier epoch's records moved the bucket from %d to %d, want no write", before, after)
+		}
 	})
 }
 
 // Dispatch's removal asked by the session itself names the session's own id: it commits. One whose
 // session asker names another session, and one whose sid is *, which another session's context
 // would match, are refused bad_request for their request id by the codec, before any read, and
-// write nothing.
+// write nothing, although the session's second context and the other session's context each follow
+// the topic they name.
 func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	const other = "ses_dispatch_other"
 	d := newDispatchCase(t, rigConfig{sessions: []string{other}}, replicaConfig{})
@@ -365,35 +425,46 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	answer := d.remove(request)
 	removedFrom(t, "the removal the session asked for", request, answer, 1, unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
 
-	last, others := d.bucketLast(), d.r.writer.Head(o.sid, o.ctx)
+	second := d.r.contextOf(1, rigSession, 1)
+	second.registered(alphaTopic)
+	last, others, own := d.bucketLast(), d.r.writer.Head(o.sid, o.ctx), d.r.writer.Head(second.sid, second.ctx)
 	anotherSession := removal(rigSession, newChangeID(), alphaTopic)
 	anotherSession.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: other}
 	wildcard := removal("*", newChangeID(), alphaTopic)
-	for _, row := range []struct {
+	rows := []struct {
 		name    string
 		request listenerwire.CatchupDispatchUnfollowRequest
 	}{
 		{"a session asker that names another session", anotherSession},
 		{"a sid of *", wildcard},
-	} {
+	}
+	answers := make([]listenerwire.CatchupDispatchUnfollowAnswer, len(rows))
+	for i, row := range rows {
 		body, err := json.Marshal(row.request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		refusedRemoval(t, row.name, row.request.RequestID, d.send(body), listenerwire.CatchupRefusalBadRequest)
+		answers[i] = d.send(body)
 	}
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the refused removals moved the bucket's last sequence from %d to %d", last, after)
 	}
+	if h := d.r.writer.Head(second.sid, second.ctx); h.Revision != own.Revision || !following(t, second, alphaTopic) {
+		t.Errorf("the refused removals moved the session's second head from %d to %d", own.Revision, h.Revision)
+	}
 	if h := d.r.writer.Head(o.sid, o.ctx); h.Revision != others.Revision || !following(t, o, alphaTopic) {
 		t.Errorf("the refused removals moved the other session's head from %d to %d", others.Revision, h.Revision)
+	}
+	for i, row := range rows {
+		refusedRemoval(t, row.name, row.request.RequestID, answers[i], listenerwire.CatchupRefusalBadRequest)
 	}
 }
 
 // The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
 // the dispatch kind, Dispatch's removal. A valid follow, registration and retirement under
 // dispatch.<identity>, each with a reply under Dispatch's reply prefix, get no responder, a stored
-// read on read.dispatch.<identity> is refused bad_request by read-other-kinds, and none writes.
+// read on read.dispatch.<identity> is refused bad_request by read-other-kinds, the one endpoint
+// whose request count in $SRV.STATS the read raises, and none writes.
 func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
 	c := d.r.contextOf(1, rigSession, 0)
@@ -441,6 +512,7 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	}
 	read := readAfter(alphaTopic, d.r.writer.NotificationsIdentity(), 0, 10)
 	subject := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDispatchKind + "." + dispatchIdentity
+	before := endpointRequests(t, operator)
 	msg, err = operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
 	if err != nil {
 		t.Fatalf("a stored read on %s: %v", subject, err)
@@ -450,16 +522,65 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 		t.Fatalf("the stored read on %s was answered %q (%v)", subject, msg.Data, err)
 	}
 	refusedWith(t, "a stored read on "+subject, answer, listenerwire.CatchupRefusalBadRequest)
+	// NATS Services counts a request once its handler returns, and the endpoint's handler returns
+	// once it has started the goroutine that answers, so the answer can come before the count.
+	total := func(requests map[string]int) (n int) {
+		for _, count := range requests {
+			n += count
+		}
+		return n
+	}
+	counted := testwait.Until(t, "an endpoint's count of the stored read in $SRV.STATS", func() (map[string]int, bool) {
+		counted := endpointRequests(t, operator)
+		return counted, total(counted) > total(before)
+	})
+	if _, ok := counted["read-other-kinds"]; !ok {
+		t.Errorf("$SRV.STATS lists the endpoints %v, and no read-other-kinds", counted)
+	}
+	for name, n := range counted {
+		took, want := n-before[name], 0
+		if name == "read-other-kinds" {
+			want = 1
+		}
+		if took != want {
+			t.Errorf("the endpoint %s took %d requests during the stored read on %s, want %d", name, took, subject, want)
+		}
+	}
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the requests under the dispatch kind moved the bucket's last sequence from %d to %d", last, after)
 	}
 }
 
+// endpointRequests is the request count of each endpoint, by name, in the replica's $SRV.STATS
+// answer, asked as conn.
+func endpointRequests(t *testing.T, conn *natsgo.Conn) map[string]int {
+	t.Helper()
+	msg, err := conn.RequestWithContext(testnats.Context(t), "$SRV.STATS."+catchup.ServiceName, nil)
+	if err != nil {
+		t.Fatalf("ask the replica for its $SRV.STATS: %v", err)
+	}
+	var stats struct {
+		Endpoints []struct {
+			Name        string `json:"name"`
+			NumRequests int    `json:"num_requests"`
+		} `json:"endpoints"`
+	}
+	if err := json.Unmarshal(msg.Data, &stats); err != nil {
+		t.Fatalf("decode the $SRV.STATS answer %q: %v", msg.Data, err)
+	}
+	requests := make(map[string]int, len(stats.Endpoints))
+	for _, endpoint := range stats.Endpoints {
+		requests[endpoint.Name] = endpoint.NumRequests
+	}
+	return requests
+}
+
 // Dispatch's removal acts only on a request whose reply is under Dispatch's reply prefix of the
 // subject's identity. A valid body with a reply under nats.go's _INBOX. from the operator, one a
 // writer's push consumer delivers with a $JS.ACK. reply, and one Dispatch's user publishes with no
-// reply each get no answer: the replica logs each refusal, and no head and no key of the bucket
-// moves. No subject the session account imports overlaps envoy.catchup.v1.*.dispatch.>.
+// reply each get no answer: the replica logs each refusal and publishes nothing on their replies,
+// and no head and no key of the bucket moves. No subject the session account imports overlaps
+// envoy.catchup.v1.*.dispatch.>.
 func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T) {
 	for _, export := range listenerwire.CatchupSessionExports {
 		if natsserver.SubjectsCollide(export.Subject, native.CatchupPrefix+"*."+listenerwire.CatchupDispatchKind+".>") {
@@ -472,7 +593,7 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 	head, last := d.r.writer.Head(c.sid, c.ctx), d.bucketLast()
 	subject := dispatchEndpoint(t)
 	body := encode(t, removal(rigSession, newChangeID(), alphaTopic))
-	mark := d.a.mark(t)
+	mark := d.r.mark(d.a)
 	kind := listenerwire.CatchupDispatchKind
 	drops := []sent{{kind, subject, "_INBOX.dispatch-test"}}
 	if err := d.r.operator.PublishMsg(&natsgo.Msg{Subject: subject, Reply: drops[0].reply, Data: body}); err != nil {
@@ -486,8 +607,9 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 		t.Fatalf("flush Dispatch's publish: %v", err)
 	}
 	drops = append(drops, sent{kind, subject, ""})
-	requireDropped(t, d.logs, d.a, mark, func(subject string) bool {
-		return strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
+	replies := repliesOf(drops)
+	requireDropped(t, d.r, d.logs, mark, func(subject string) bool {
+		return replies[subject] || strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
 	}, drops...)
 	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, alphaTopic) {
 		t.Errorf("the dropped removals moved the head from %d to %d", head.Revision, h.Revision)
@@ -694,7 +816,7 @@ func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T
 		{"the first part", func(catchuptest.StoredHead) uint64 { return 1 }},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			d := newDispatchCase(t, rigConfig{}, recoveryReplicaConfig())
+			d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
 			c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 			c1.registered(alphaTopic)
 			c2.registered(alphaTopic)

@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -114,9 +115,12 @@ func followedForms(h head, named map[string]string) []string {
 
 // dispatchContexts reads every head key of request's session on the replica's pinned connection and
 // looks in each, with no write, for its derived change id: the head's newest change, then the head
-// subject's records. It answers the contexts that hold their derived change and those whose head
-// follows a named form; errFoundOtherChange where a found change is not an unfollow whose every
-// touched topic is a named form left unfollowed.
+// subject's records. A registered head whose newest change is another, the one kind a removal
+// commits on, is first placed by reads (placedHead), so a scan of its subject that finds no record
+// of the id proves it is nowhere; a head in a recovery state commits nothing here. It answers the
+// contexts that hold their derived change and those whose head follows a named form;
+// errFoundOtherChange where a found change is not an unfollow whose every touched topic is a named
+// form left unfollowed.
 func (s *Service) dispatchContexts(ctx context.Context, request listenerwire.CatchupDispatchUnfollowRequest, named map[string]string) ([]dispatchContext, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
@@ -134,6 +138,11 @@ func (s *Service) dispatchContexts(ctx context.Context, request listenerwire.Cat
 		if err != nil {
 			return nil, err
 		}
+		if h.registered() && h.change() != derived {
+			if h.anchor, err = s.placedHead(ctx, conn, h); err != nil {
+				return nil, err
+			}
+		}
 		change, found, err := s.heldChange(ctx, conn, h, derived)
 		if err != nil {
 			return nil, err
@@ -146,6 +155,51 @@ func (s *Service) dispatchContexts(ctx context.Context, request listenerwire.Cat
 		}
 	}
 	return contexts, nil
+}
+
+// placedHead is the anchor at which a lookup of a change id on h's subject may end with no record
+// found. It is the newest record that the bucket's current source epoch stored
+// (headEpoch.lastSourced), once the revision it names is at or above h's, so every record of h's
+// subject through h's own revision is already in the stream; or, for a head the bucket's restore
+// holds (at or below restored_through), whose records were all stored before the restore, the
+// stream's last sequence under the identity the epoch read. The lookup writes nothing, not even a
+// sync, so it waits for the source by reads alone, at most landing_wait, and ends unavailable when
+// no read has placed h by then.
+func (s *Service) placedHead(ctx context.Context, conn *bus.Client, h head) (landingAnchor, error) {
+	subject, err := native.ContextSubject(h.sid, h.cid)
+	if err != nil {
+		return landingAnchor{}, err
+	}
+	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
+	defer cancel()
+	for {
+		s.hooks.landingReads(wait, subject, h.revision)
+		epoch, err := s.currentHeadEpoch(wait, conn)
+		if err != nil {
+			return landingAnchor{}, s.landingEnded(ctx, wait, err)
+		}
+		revision, anchor, err := epoch.lastSourced(wait, conn)
+		if err != nil {
+			return landingAnchor{}, s.landingEnded(ctx, wait, err)
+		}
+		if anchor.seq != 0 && revision >= h.revision {
+			return anchor, nil
+		}
+		if epoch.restored && h.revision <= epoch.restoredThrough {
+			status, err := conn.StreamStatus(wait, bus.Stream, "")
+			if err != nil {
+				return landingAnchor{}, s.landingEnded(ctx, wait, err)
+			}
+			if status.ID == epoch.notifications && status.LastSequence != 0 {
+				return landingAnchor{identity: status.ID, seq: status.LastSequence}, nil
+			}
+		}
+		select {
+		case <-time.After(landingPoll):
+		case <-wait.Done():
+			return landingAnchor{}, s.landingEnded(ctx, wait, wait.Err())
+		}
+	}
 }
 
 // heldChange is the change derived names in h's context, read as step 2 reads a change id: h's
@@ -170,8 +224,8 @@ func (s *Service) heldChange(ctx context.Context, conn *bus.Client, h head, deri
 // since a commit unfollows only the forms its head followed.
 func removalOf(change listenerwire.CatchupHeadChange, named map[string]string) bool {
 	return change.Kind == listenerwire.CatchupChangeUnfollow && !slices.ContainsFunc(change.Topics, func(touch listenerwire.CatchupHeadTouch) bool {
-		_, ok := named[touch.T]
-		return !ok || touch.F
+		_, ok := named[touch.Digest]
+		return !ok || touch.Follows
 	})
 }
 

@@ -90,6 +90,7 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 		case err != nil:
 			return fmt.Errorf("store the key %s: %w", key, err)
 		}
+		s.hooks.bucketStored(ctx, subject)
 		return nil
 	}
 }
