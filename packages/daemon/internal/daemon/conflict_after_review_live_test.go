@@ -28,13 +28,13 @@ const (
 	afterMergeHead  = "2222222222222222222222222222222222222222"
 )
 
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestAForwardMergeInAcceptingAsksNoReviewLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Accepting)
 }
 
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestAForwardMergeInRetroAsksNoReviewLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Retro)
 }
 

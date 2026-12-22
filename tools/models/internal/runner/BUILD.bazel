@@ -134,6 +134,8 @@ go_test_part(
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/webhook:github.go",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:nested_manifest_paths",
     ],
