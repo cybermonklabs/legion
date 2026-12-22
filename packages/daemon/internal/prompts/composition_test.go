@@ -52,6 +52,8 @@ var subOwnerRows = []subOwnerRow{
 	{claim.RoleImplementer, []string{"core/implementer.md", "implementer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 	{claim.RoleTester, []string{"core/tester.md", "tester.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 	{claim.RoleReviewer, []string{"core/reviewer.md", "reviewer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.RoleMerger, []string{"merger.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.Role("acceptance"), []string{"architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 }
 
 // controllerRows are the texts ControllerPromptPaths gives for each launch: the controller's role
@@ -195,21 +197,38 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 }
 
 // The text of the sub-owner of a task is the parts its row of subOwnerRows names, under the
-// sub-owner's own title: its task role's own parts, then the architect's part whatever that role,
-// then the sub-owner's part, then the pod part and the common part. Every role subOwnerRoles names
-// has a row, so a sub-owner's role added there with no row fails by its name.
+// sub-owner's own title. The other built-in rows and the configured role exercise the same
+// ordering so omitting or repeating a shared part fails the control for both forms.
 func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
-	for _, role := range subOwnerRoles {
+	for _, role := range ComposedRoles() {
 		if !slices.ContainsFunc(subOwnerRows, func(row subOwnerRow) bool { return row.role == role }) {
-			t.Errorf("subOwnerRoles names %q, and subOwnerRows has no row for it", role)
+			t.Errorf("role %q has no sub-owner composition row", role)
 		}
 	}
 	for _, row := range subOwnerRows {
 		t.Run(string(row.role), func(t *testing.T) {
 			parts, err := composer.ComposeSubOwner(row.role)
 			checkJoins(t, source, parts.RolePromptPaths, err, "sub-owner.md", row.parts)
+		})
+	}
+	// The configured role's file replaces, rather than follows, the built-in job text.
+	for _, role := range []claim.Role{"checker", claim.RoleTester} {
+		t.Run("configured "+string(role), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "configured.md")
+			const custom = "The defined role reads the contract."
+			if err := os.WriteFile(path, []byte(custom), 0600); err != nil {
+				t.Fatal(err)
+			}
+			parts, err := composer.ComposeSubOwnerWithPrompt(path)
+			if err != nil || len(parts.RolePromptPaths) != 2 {
+				t.Fatalf("compose the defined role: %v, %v", parts, err)
+			}
+			if text, err := os.ReadFile(parts.RolePromptPaths[0]); err != nil || string(text) != custom {
+				t.Fatalf("first prompt = %q, %v; want the defined role's text", text, err)
+			}
+			checkJoins(t, source, parts.RolePromptPaths[1:], nil, "sub-owner.md", []string{"architect.md", "sub-owner.md", "pod.md", "core/common.md"})
 		})
 	}
 }

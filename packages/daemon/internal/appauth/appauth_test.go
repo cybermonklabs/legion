@@ -197,6 +197,7 @@ func TestGenerateJWTSignsShippedClaims(t *testing.T) {
 	verifyAppJWT(t, token, &key.PublicKey, now, "12345")
 }
 
+// The inline sub-owner must write its task branch; the architect control still uses the review App.
 func TestAppRoleForEveryRole(t *testing.T) {
 	for _, tc := range []struct {
 		role claim.Role
@@ -209,7 +210,7 @@ func TestAppRoleForEveryRole(t *testing.T) {
 		{claim.RoleReviewer, Review},
 		{claim.RoleMerger, Implement},
 		{claim.RoleController, Review},
-		{claim.RoleSubOwner, Review},
+		{claim.RoleSubOwner, Implement},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			if got, err := AppRoleFor(tc.role, Planned{}); err != nil || got != tc.want {

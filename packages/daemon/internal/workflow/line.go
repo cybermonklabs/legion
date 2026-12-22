@@ -34,7 +34,9 @@ import (
 // record.TodaysSteps itself.
 type Walk struct {
 	// Stored says whether the run has plan rows.
-	Stored bool
+	Stored    bool
+	bound     bool
+	workReady bool
 	// Task is the id of the task: a task of the plan, or defaultTask where the run has none,
 	// which is the task its steps are recorded under (StepID).
 	Task string
@@ -164,14 +166,24 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	return walks
 }
 
+func walksForStanding(key string, stored *record.StoredPlan, bindings map[string]record.SubWorkflow) []Walk {
+	walks := walksOf(key, stored)
+	for i := range walks {
+		w := &walks[i]
+		w.workReady = record.TaskWorkReady(stored, w.Task, bindings)
+	}
+	return walks
+}
+
 // walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
 // that merges is merging (record.StoredPlan.MergingTask), "" for none, on the line its run's record
 // says the run walks (record.StoredPlan.RetroBesideMerge, walkLine). Each step runs as the phase
 // of its role (plan.RunsAs), so two steps of roles the issue's plan defines both run as step, at two
 // places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
+	_, bound := stored.SubWorkflowInputs[task.Task]
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		bound: bound, Merges: !bound && (task.Task == merging || stored.TaskMerges(task.Task)), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
 		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
 		Roles: stored.Roles}
@@ -421,6 +433,13 @@ func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bo
 	var hold *record.Hold
 	for i, w := range tasks {
 		if i == besides {
+			continue
+		}
+		if w.workReady {
+			continue
+		}
+		if w.bound && w.State == record.TaskDone {
+			waits = true
 			continue
 		}
 		at, held := taskStanding(w)

@@ -326,27 +326,29 @@ func composedVariant(role claim.Role, isRoot bool) roleVariant {
 	return workerRole
 }
 
-// subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
-// compositions: the one list of them, which ComposeSubOwner composes and its refusal names. A role
-// added to compositions is no sub-owner's role until it is added here too.
-var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-// ComposeSubOwner returns the assembled prompt for a sub-owner of the named task role.
-// It includes the task role and architect material as context. It includes neither of
-// the architect's issue variants. An unsupported role returns the allowed roles.
+// ComposeSubOwner joins a built-in role's text with the shared owner and sub-owner instructions.
+// An undefined role has no prompt. A role with a supplied prompt uses ComposeSubOwnerWithPrompt.
 func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
 	}
-	if _, composable := compositions[role]; !composable || !slices.Contains(subOwnerRoles, role) {
-		names := make([]string, len(subOwnerRoles))
-		for i, subOwner := range subOwnerRoles {
-			names[i] = string(subOwner)
-		}
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
-			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
+	// Acceptance is an owner's step, not a separate worker prompt.
+	if role == "acceptance" {
+		role = claim.RoleArchitect
+	}
+	if _, composable := compositions[role]; !composable {
+		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q is not defined", role)
 	}
 	return c.prompt(role, subOwnerRole), nil
+}
+
+// ComposeSubOwnerWithPrompt uses a deployment or plan's role prompt instead of a built-in job.
+func (c *Composer) ComposeSubOwnerWithPrompt(promptFile string) (Parts, error) {
+	base, err := c.ComposeSubOwner(claim.RoleArchitect)
+	if err != nil {
+		return Parts{}, err
+	}
+	return Parts{RolePromptPaths: []string{promptFile, base.RolePromptPaths[0]}}, nil
 }
 
 func subOwnerParts(role claim.Role) []string {

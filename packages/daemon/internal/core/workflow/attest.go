@@ -1166,7 +1166,10 @@ func (st *stepping) verifyUnmerged() {
 	}
 	for _, t := range st.s.Tasks {
 		needed := t.PartOf != "" || slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
-		done := t.State == TaskDone || t.Bound.Child != "" && t.BoundReady
+		done := t.State == TaskDone
+		if t.Bound.Child != "" {
+			done = t.BoundReady
+		}
 		if t.ID == "" || !done || Merges(t) || !needed && !noWork(t) && t.Bound.Child == "" {
 			return
 		}

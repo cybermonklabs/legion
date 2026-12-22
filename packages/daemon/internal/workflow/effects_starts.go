@@ -140,7 +140,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
 		return err
 	}
-	if role == claim.RoleArchitect {
+	if s.workPhase() == phase.Accepting {
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}

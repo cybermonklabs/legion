@@ -30,20 +30,16 @@ var ErrUnknownRoleType = errors.New("the role's type is none of Legion's five")
 // a role asks: a name of Legion's own acts as the App this switch names for it, which no plan
 // overrides; a role the issue's plan defines (planned) acts as the App of its type there, the
 // implement App for the type implementation and the review App for every other type, no type
-// among them; and a role nobody defines is ErrRoleNotDefined. Of Legion's names, the roles that
-// can write an issue branch use implement, and every role that writes no issue branch uses review:
-// each verdict-only role, the project controller, the sub-owner (claim.RoleSubOwner), which writes
-// the parts of a plan in Dispatch, and the role acceptance, the fresh agent that reads the whole of
-// a task's work (a review never comes from the App that wrote the change). Keep the switch
-// exhaustive over plan.LegionNames but the names an issue pod uses for itself (claim.PodNames),
-// which no claim is on: a name of Legion's it lacks is an error naming it, and acts as no App.
+// among them; and a role nobody defines is ErrRoleNotDefined. A sub-owner joins its parts on
+// the task branch and opens its pull request, so it uses the implement App. The architect
+// and acceptance keep the review App.
 func AppRoleFor(role claim.Role, planned Planned) (AppRole, error) {
 	switch plan.SourceOf(string(role), planned.Defines) {
 	case plan.SourceLegion:
 		switch role {
-		case claim.RoleArchitect, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleController, claim.RoleSubOwner, "acceptance":
+		case claim.RoleArchitect, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleController, "acceptance":
 			return Review, nil
-		case claim.RoleImplementer, claim.RoleMerger:
+		case claim.RoleImplementer, claim.RoleMerger, claim.RoleSubOwner:
 			return Implement, nil
 		}
 		return "", fmt.Errorf("the role %s is Legion's, and AppRoleFor names no App for it", role)

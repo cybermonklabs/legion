@@ -48,19 +48,20 @@ func everyComposition() []composition {
 		{"sub-owner of an implementer's task", subOwner(claim.RoleImplementer)},
 		{"sub-owner of a tester's task", subOwner(claim.RoleTester)},
 		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer)},
+		{"sub-owner of a merger's task", subOwner(claim.RoleMerger)},
 		{"controller in the operator's terminal", controller(false)},
 		{"controller launched by the daemon", controller(true)},
 	}
 }
 
-// Any role but those of subOwnerRoles has no sub-owner's prompt, and the error names it: a role
-// nobody defines, acceptance, the merger and the controller.
+// A role without a built-in composition needs a definition to supply its job text.
 func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
+	t.Parallel()
 	composer, err := New(t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
+	for _, role := range []string{"no-such-role", "controller"} {
 		t.Run("refuses "+role, func(t *testing.T) {
 			if parts, err := composer.ComposeSubOwner(claim.Role(role)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
 				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)

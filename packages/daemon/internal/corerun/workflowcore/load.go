@@ -125,16 +125,24 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
-		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
+		PartsOnly: stored != nil && stored.PartsOnly,
+		MovedAt:   TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
+	bindings, err := record.TaskBindings(ctx, tx, c.store, stored)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	lines := linesOf(stored)
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
+			return workflow.State{}, err
+		}
+		if err := setTaskOwnership(*issue, stored, bindings, l, &task); err != nil {
 			return workflow.State{}, err
 		}
 		if task.At > 0 && task.At <= int64(len(l.phases)) {
@@ -178,7 +186,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.LostWorkers, err = lostWorkers(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if err := c.tree(ctx, tx, *issue, &s); err != nil {
+	if err := c.tree(ctx, tx, *issue, bindings, &s); err != nil {
 		return workflow.State{}, err
 	}
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
@@ -343,6 +351,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
+	t.PartOf, t.Branch = l.task.PartOf, l.task.Branch
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
@@ -473,12 +482,23 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 
 // tree reads what the issue's tree holds of it: the open Dispatch children that hold a start, the
 // work beneath it still to happen, and the roots that rest on it.
-func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
+func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, bindings map[string]record.SubWorkflow, s *workflow.State) error {
 	open, err := c.flow.ChildrenOpen(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
+	bound := func(key string) bool {
+		for _, binding := range bindings {
+			if binding.Child == key {
+				return true
+			}
+		}
+		return false
+	}
 	for _, child := range open {
+		if bound(child.Key) {
+			continue
+		}
 		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle})
 	}
 	slices.SortFunc(s.OpenChildren, func(x, y workflow.OpenChild) int { return cmp.Compare(x.Key, y.Key) })
@@ -486,9 +506,12 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 	if err != nil {
 		return err
 	}
-	if beneath := record.WorkBeneath(issue, members); len(beneath) > 0 {
-		s.Beneath = slices.Sorted(slices.Values(beneath))
+	for _, key := range record.WorkBeneath(issue, members) {
+		if !bound(key) {
+			s.Beneath = append(s.Beneath, key)
+		}
 	}
+	slices.Sort(s.Beneath)
 	resting, err := record.RestingRoots(ctx, tx, c.store, issue.Key)
 	if err != nil {
 		return err
@@ -556,7 +579,7 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 // toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
 // input's head told to the tasks that need it, and a rejection that returns nothing told to the
 // reviewer (workflow's tellRejection).
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldPartsDone, workflow.KeptPartsReport}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {

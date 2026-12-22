@@ -996,6 +996,9 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	}
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
 		Verdict: n.Verdict, Reason: n.Why, Topic: n.Topic}
+	if _, agent, _ := claim.Token(n.To).Cut(); claim.IsSubOwnerAgent(agent) {
+		told.Claim = claim.Token(n.To)
+	}
 	if told.Role == "" {
 		told.Role = on.line.role(n.Place)
 	}
