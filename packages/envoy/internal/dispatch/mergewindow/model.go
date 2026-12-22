@@ -174,8 +174,8 @@ type StackPlace struct {
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
 // strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
 // whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. CheckRuns holds the latest run of each name and
-// its App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
+// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
+// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
 // says the stack was read at Head and
 // BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
@@ -234,11 +234,12 @@ type PullRequest struct {
 	ReviewDecision                    string
 }
 
-// CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name, as
-// the view the four lists of checks come from holds it: its name, the App that posted it (App, 0
-// where the CI record names none), GitHub's conclusion of it ("" while it runs), and whether the
-// view groups it failed or cancelled (Failed), which the conclusion alone can hide, as a skipped
-// run does when an older run of its name failed. A commit status is no check run.
+// CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
+// its App, as the view the four lists of checks come from holds it: its name, the App that posted
+// it (App, 0 where the CI record names none), GitHub's conclusion of it ("" while it runs), and
+// whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
+// each name and App, so a newer run of a name by another App hides no run of the App that the
+// rules pin the check to. A commit status is no check run.
 type CheckRun struct {
 	Name, Conclusion string
 	App              int64
