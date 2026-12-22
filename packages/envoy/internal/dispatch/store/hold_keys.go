@@ -155,3 +155,44 @@ func PersonMarksKey(login string, shared bool) AdvisoryKey {
 	}
 	return personMarksLock.key("marks of "+login, PersonMarksLockNamespace, login)
 }
+
+// A comment list's watermark row (comment_watermarks) is held from its upsert to the commit of
+// every write that marks the list (comment_list_mark), and a write marks a list only under that
+// row. A hold of lists waits for each row outside any transaction and takes them all without
+// waiting in the transaction's first round trip (AwaitingCommentWatermarks).
+// CommentWatermarkMade makes a list's row at 0, the watermark a missing row reads as, before the
+// wait: with no row the wait finds nothing to wait for, and the transaction's own upsert would wait
+// inside it for another writer's uncommitted insert of the row. CommentWatermarkWait waits for one
+// list's row, and CommentWatermarkRows takes the rows of every list named, by issue and by
+// artifact.
+const (
+	CommentWatermarkMade = `insert into comment_watermarks (issue_key, artifact_id, seq) values ($1, $2, 0) on conflict do nothing`
+	CommentWatermarkWait = `select 1 from comment_watermarks where issue_key = $1 or artifact_id = $2 for update`
+	CommentWatermarkRows = `select 1 from comment_watermarks
+		where issue_key = any($1::text[]) or artifact_id = any($2::uuid[])
+		for update nowait`
+)
+
+// AwaitingCommentWatermarks is s holding the watermark rows of the comment lists of lists, each an
+// issue's or an artifact's (OwnerIssue, OwnerArtifact): each row made where it is missing and waited
+// for outside the transaction, one row a wait, then every row taken without waiting in the
+// transaction's first round trip (AwaitingEachRow). A list of any other kind holds nothing.
+func (s HoldStep) AwaitingCommentWatermarks(lists ...Owner) HoldStep {
+	var issues, artifacts []string
+	var rows [][]any
+	for _, list := range lists {
+		switch list.Kind {
+		case OwnerIssue:
+			issues = append(issues, list.Key)
+			rows = append(rows, []any{list.Key, nil})
+		case OwnerArtifact:
+			artifacts = append(artifacts, list.Key)
+			rows = append(rows, []any{nil, list.Key})
+		}
+	}
+	if len(rows) == 0 {
+		return s
+	}
+	return s.AwaitingEachRow(CommentWatermarkMade, rows, "").
+		AwaitingEachRow(CommentWatermarkWait, rows, CommentWatermarkRows, issues, artifacts)
+}

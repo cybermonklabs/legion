@@ -990,28 +990,22 @@ func (s *server) mentionResolutionFor(
 // A mention sender that writes a comment's attempts holding no owner lock holds each attempt row
 // from its update to its commit, and their list's watermark row at its commit, where its deferred
 // trigger upserts that row (comment_list_mark). A comment is marked only under its list's watermark
-// row, so that row covers the list's marks too. commentAttemptWait and commentWatermarkWait wait for
-// one such row each, outside any transaction, and commentAttemptRows and commentWatermarkRows take
-// them all without waiting inside it. Such a sender's bulk update locks its rows in no order this
-// server knows, so a wait that kept one row while it waited for the next could deadlock with it.
+// row, so that row covers the list's marks too. commentAttemptWait and store.CommentWatermarkWait
+// wait for one such row each, outside any transaction, and commentAttemptRows and
+// store.CommentWatermarkRows take them all without waiting inside it. Such a sender's bulk update
+// locks its rows in no order this server knows, so a wait that kept one row while it waited for the
+// next could deadlock with it.
 //
 // A list that has no watermark row yet has it made first, outside the transaction
-// (commentWatermarkMade): with no row the waits find nothing to wait for, and the deferred upsert
-// would wait inside the transaction for such a sender's uncommitted insert of it. The row is made
-// at 0, the watermark a missing row reads as (commentListStampSQL), from which the upsert raises it
-// as from a missing row; only its xmin is new to a reader, whose kept list then no longer matches
-// the stamp (commentList.continuedBy) and is built whole once.
+// (store.CommentWatermarkMade), at 0, the watermark a missing row reads as (commentListStampSQL),
+// from which the upsert raises it as from a missing row; only its xmin is new to a reader, whose
+// kept list then no longer matches the stamp (commentList.continuedBy) and is built whole once.
 const (
 	commentAttemptWait = `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for no key update`
 	commentAttemptRows = `select 1 from comment_deliveries d
 		join unnest($1::uuid[], $2::text[], $3::int[]) as named(comment_id, target, attempt)
 		  on d.comment_id = named.comment_id and d.target = named.target and d.attempt = named.attempt
 		for no key update of d nowait`
-	commentWatermarkMade = `insert into comment_watermarks (issue_key, artifact_id, seq) values ($1, $2, 0) on conflict do nothing`
-	commentWatermarkWait = `select 1 from comment_watermarks where issue_key = $1 or artifact_id = $2 for update`
-	commentWatermarkRows = `select 1 from comment_watermarks
-		where issue_key = any($1::text[]) or artifact_id = any($2::uuid[])
-		for update nowait`
 )
 
 // The prefix of the application_name each writer of writeHoldingCommentOwners shows under the test
@@ -1036,12 +1030,12 @@ const (
 // mentions and attempts holds the list's owner through its commit, so the transaction holds the
 // owners of those lists from before it begins and takes their locks first inside it. A sender
 // that holds no owner is waited for on its rows: the transaction waits for each attempt row and
-// each list's watermark row (commentAttemptWait, commentWatermarkWait) before it begins, keeping the
-// owners, and takes them without waiting in its first round trip, and a row such a sender took
-// between the two rolls the attempt back to wait again (store.Pool.RunHolding). ctx bounds every
-// wait. Under the test hooks the call is one invocation of the writer prefix names: every wait,
-// retry and transaction of it shows the one name store.TestHookName gives it; production sends no
-// statement for it.
+// each list's watermark row (commentAttemptWait, store.HoldStep.AwaitingCommentWatermarks) before
+// it begins, keeping the owners, and takes them without waiting in its first round trip, and a row
+// such a sender took between the two rolls the attempt back to wait again (store.Pool.RunHolding).
+// ctx bounds every wait. Under the test hooks the call is one invocation of the writer prefix
+// names: every wait, retry and transaction of it shows the one name store.TestHookName gives it;
+// production sends no statement for it.
 func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
 	var zero T
 	pool, err := s.readyPool()
@@ -1054,22 +1048,9 @@ func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix str
 		comments[index], targets[index], numbers[index] = attempt.comment, attempt.target, int32(attempt.attempt)
 		attemptRows[index] = []any{attempt.comment, attempt.target, int32(attempt.attempt)}
 	}
-	var issues, artifacts []string
-	var lists [][]any
-	for _, owner := range owners {
-		switch owner.Kind {
-		case store.OwnerIssue:
-			issues = append(issues, owner.Key)
-			lists = append(lists, []any{owner.Key, nil})
-		case store.OwnerArtifact:
-			artifacts = append(artifacts, owner.Key)
-			lists = append(lists, []any{nil, owner.Key})
-		}
-	}
 	hold := store.HoldOwners(owners...).
 		AwaitingEachRow(commentAttemptWait, attemptRows, commentAttemptRows, comments, targets, numbers).
-		AwaitingEachRow(commentWatermarkMade, lists, "").
-		AwaitingEachRow(commentWatermarkWait, lists, commentWatermarkRows, issues, artifacts)
+		AwaitingCommentWatermarks(owners...)
 	holdCtx, name := ctx, ""
 	if s.deps.TestHooksEnabled {
 		name = store.TestHookName(prefix, s.deps.TestBootID)

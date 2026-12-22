@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -442,4 +444,59 @@ func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTriesTheRoomWithoutWaiti
 		}
 		return samples
 	})
+}
+
+// A settlement that restores a decided ask's wording writes the question part a reply names, and
+// writes the decided wording back into the room before its write phase marks the reply's comment
+// list (refs.ItemIndexing.Queue), whose watermark row a writer of the list holds to its commit. A
+// row held then could end the settlement only by failing the room, so the settlement holds the
+// watermark rows of the lists its asks' replies are in before its transaction begins
+// (settlementHold, replyListsOf). Here a transaction holds the list's row past five seconds, as a
+// mention sender of an earlier build holds it to its commit: the settlement waits for the row
+// outside its transaction and writes once it is let go (storetest.Invocation.MovedWait). Not
+// parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's
+// tests beside it could stretch.
+func TestASettlementWaitsForAHeldReplyListBeforeItsTransaction(t *testing.T) {
+	const application = "reply-list-settlement"
+	ctx := context.Background()
+	database := storetest.Open(t)
+	original := createDocument(t, database, "# First")
+	service := newTestServiceOnTo(t, storetest.InvocationStore(t, database, application), nil)
+	service.settle = time.Hour
+	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
+	settleCurrentGeneration(t, service, original)
+	answer, _ := decidedShip("answered")
+	if err := closeSource(ctx, service, original, "ship", blockAskOn(t, service, original, "ship"), answer, nil); err != nil {
+		t.Fatal(err)
+	}
+	source := blockAskOn(t, service, original, "ship")
+	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
+		return replaceRun("Yes: Monday.", "Tuesday: Ship it.")(replaceRun("Ship on Monday?", "Ship on Tuesday?")(tree))
+	})
+	rewordAsAnEarlierRelease(t, service, original, source)
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: source.ID}, testOrigins); err != nil || !indexed {
+		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
+	}
+	var issue string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, replies_to_block)
+		select d.issue_key, '{"kind":"user","id":"alice"}', 'On the question.', b.node_id
+		from artifacts d, ask_blocks b
+		where d.id = $1 and b.ask_id = $2 and b.block_id = 'b1'
+		returning issue_key
+	`, original, source.ID).Scan(&issue); err != nil {
+		t.Fatalf("reply to the question part of ask %s: %v", source.ID, err)
+	}
+	awaitRoomAppends(t, service, original, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, service, original, "become durable", service.waitForDurableAppends)
+	storetest.RecordInvocationWrites(t, database, "asks", "ask_blocks")
+	held := storetest.InvocationRows(`select 1 from comment_watermarks where issue_key = '` + issue + `' for update`)
+	_, invocation := storetest.WitnessInvocation(t, database, application, held, func(context.Context) struct{} {
+		settleNow(service, original)
+		return struct{}{}
+	})
+	invocation.RequireMovedWait(t)
+	if decided := blockAskOn(t, service, original, "ship"); decided.Question != "Ship on Monday?" {
+		t.Fatalf("the decided ask reads %q after its document's settlement, want the wording it was decided on", decided.Question)
+	}
 }

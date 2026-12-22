@@ -865,7 +865,12 @@ type raisedItem struct {
 // later: the state row of the next item the batch indexes, an item of another owner where no one
 // owner lock covers the batch, as at the boot's restoration, which holds the copy locks alone. So
 // the batch marks every reply once, in one statement sent after every other statement of the
-// batch (store.WriteBatch.QueueLast), in the order of the replies' lists.
+// batch (store.WriteBatch.QueueLast), in the order of the replies' lists. The reconciliation, the
+// re-index and the restoration hold no owner of those lists, and a request write holds no owner of
+// a list another owner's, so the mark is a try: a row another transaction holds rolls the write
+// back, to wait for that row outside its transaction and write again. A document's settlement,
+// which may write into its room before its write phase, could roll back only by failing the room,
+// so it holds those rows before its transaction begins (docs' settlementHold).
 func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return
@@ -1440,7 +1445,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
-	return indexOwedItemBlocksOnce(ctx, pool, item, origins)
+	return writeAgainAfterRefusal(ctx, pool, func() (bool, error) { return indexOwedItemBlocksOnce(ctx, pool, item, origins) })
 }
 
 // indexOwedItemBlocksOnce is IndexOwedItemBlocks' transaction.

@@ -1289,8 +1289,7 @@ func (s *server) storeArtifactIn(
 		responsePayload, err = answer(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
@@ -2286,8 +2285,7 @@ func (s *server) nameVersionIn(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), *event)
 	WriteJSON(w, http.StatusCreated, version)
@@ -2586,8 +2584,7 @@ func (s *server) applyEditsIn(w http.ResponseWriter, r *http.Request, input edit
 		)
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	release()
 	var version *model.Version

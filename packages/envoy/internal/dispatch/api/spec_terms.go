@@ -188,11 +188,22 @@ func (s *server) waitForSpecTerms(ctx context.Context, root string) error {
 // withSpecTermsTry does. Each time the attempt finds the lock held (specTermsBusy), it returns that
 // error without answering, having rolled back and discarded its ledger and reservations, and the
 // write waits for the lock with no transaction open (waitForSpecTerms) before it runs the attempt
-// again. The wait has no bound but ctx.
+// again. An attempt whose write phase met a try refused (store.ErrRowsBusy carrying it) returns
+// the same way, and the refused lock is waited for outside any transaction
+// (store.Pool.WaitForRefusedTry). The waits have no bound but ctx.
 func (s *server) retryingSpecTerms(ctx context.Context, attempt func(context.Context) error) error {
 	ctx = docs.WithCarryTry(ctx)
 	for {
 		err := attempt(ctx)
+		if errors.Is(err, store.ErrRowsBusy) {
+			refused, waitErr := s.deps.Store.Pool.WaitForRefusedTry(ctx, err)
+			if waitErr != nil {
+				return waitErr
+			}
+			if refused {
+				continue
+			}
+		}
 		var terms *specTermsBusy
 		if !errors.As(err, &terms) {
 			return err
@@ -213,11 +224,13 @@ func (s *server) withPreparedWrite(ctx context.Context, documents []string, atte
 }
 
 // documentWriteRetry is an error that a prepared attempt returns without answering: its
-// preparation was stale (docs.ErrPreparationStale), which WithPrepared runs it again for, or the
-// lock of a root's list of terms was held (specTermsBusy), which withPreparedWrite waits for.
+// preparation was stale (docs.ErrPreparationStale), which WithPrepared runs it again for, a try of
+// its write phase was refused (store.ErrRowsBusy), which WithPrepared waits for outside any
+// transaction before it runs it again, or the lock of a root's list of terms was held
+// (specTermsBusy), which withPreparedWrite waits for.
 func documentWriteRetry(err error) bool {
 	var terms *specTermsBusy
-	return errors.Is(err, docs.ErrPreparationStale) || errors.As(err, &terms)
+	return errors.Is(err, docs.ErrPreparationStale) || errors.Is(err, store.ErrRowsBusy) || errors.As(err, &terms)
 }
 
 // documentWriteError returns a retryable error (documentWriteRetry) without answering, and answers

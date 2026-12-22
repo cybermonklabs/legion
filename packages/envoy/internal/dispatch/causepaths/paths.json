@@ -1086,7 +1086,7 @@
       "api.recordPendingMessageDelivery",
       "api.recordResultUnderOwnerLocks",
       "api.recordWithdrawalsHeld",
-      "api.requestApproval",
+      "api.requestApprovalOnce",
       "api.respondWithExistingExternalIssue",
       "api.settleDeliveryAttemptOnce",
       "api.settleUndeliverableMentionOnce",

@@ -603,7 +603,8 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 
 // rewordAskPrepared is one attempt of rewordAsk's transaction. It answers
 // docs.ErrPreparationStale, having written nothing, where the document state prepared before it no
-// longer stands, and nil otherwise, where it has written the response.
+// longer stands, and the refusal, having written nothing, where a try of its writes was refused
+// (documentWriteRetry); nil otherwise, where it has written the response.
 func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, asThePerson *model.Actor, requestedUrgency string) (model.Ask, bool, error) {
 	tx, err := s.beginAskHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -679,13 +680,16 @@ func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input
 	}
 	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
 	if err != nil {
-		if errors.Is(err, docs.ErrPreparationStale) {
+		if documentWriteRetry(err) {
 			return model.Ask{}, false, err
 		}
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false, nil
 	}
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+		if documentWriteRetry(err) {
+			return model.Ask{}, false, err
+		}
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false, nil
 	}

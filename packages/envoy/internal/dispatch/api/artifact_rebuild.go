@@ -109,8 +109,7 @@ func (s *server) rebuildDocumentIn(w http.ResponseWriter, r *http.Request, actor
 		published = append(published, event)
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	WriteJSON(w, http.StatusOK, report)

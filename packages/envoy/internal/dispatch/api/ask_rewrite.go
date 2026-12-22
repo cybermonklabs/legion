@@ -817,8 +817,9 @@ func (s *server) writeRunRewritePrepared(ctx context.Context, run askRewriteRun,
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
 	}
-	if errors.Is(err, docs.ErrPreparationStale) {
-		// WithPrepared prepares again and retries; no refusal, and no handler error to log.
+	if errors.Is(err, docs.ErrPreparationStale) || errors.Is(err, store.ErrRowsBusy) {
+		// WithPrepared prepares again, or waits for the refused try's lock, and retries; no
+		// refusal, and no handler error to log.
 		return askRewriteWrite{}, "", err
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -69,6 +70,14 @@ type settlement struct {
 	// (waitForCarryHold), and the next attempt reads it again and holds it last before its
 	// transaction begins (settlementHold).
 	needsCarry bool
+	// lists is the comment lists whose watermark rows each attempt of this settlement holds before
+	// its transaction begins (settlementHold, replyListsOf): the lists of the replies naming a part
+	// of an ask whose index the settlement may write, whose mark takes those rows
+	// (refs.ItemIndexing.Queue). needsLists ends an attempt whose transaction read a list the hold
+	// did not cover (checkReplyLists), having written nothing into the room: the next attempt reads
+	// the lists again and holds them.
+	lists      []store.Owner
+	needsLists bool
 	// needsCatchUp ends the read-only attempt before waiting on the room's shared catch-up
 	// mutex or applying any remote history. The next attempt rechecks owner and document state.
 	// readCursor is what the room's cursor held when that attempt found it behind
@@ -314,7 +323,7 @@ func (settle *settlement) claimRoom(parent context.Context, mayLoad bool) settle
 		return outcome
 	}
 	for {
-		settle.needsCatchUp, settle.needsCopies, settle.needsCarry = false, false, false
+		settle.needsCatchUp, settle.needsCopies, settle.needsCarry, settle.needsLists = false, false, false, false
 		outcome := settle.inTransaction(parent)
 		if settle.needsCarry {
 			// inTransaction's deferred rollback has released every database lock and connection
@@ -325,9 +334,10 @@ func (settle *settlement) claimRoom(parent context.Context, mayLoad bool) settle
 			}
 			continue
 		}
-		if settle.needsCopies {
+		if settle.needsCopies || settle.needsLists {
 			// inTransaction's deferred rollback has released every database lock and connection;
-			// the next attempt holds the project's copy lock before it begins.
+			// the next attempt holds the project's copy lock, or the lists' watermark rows, before
+			// it begins.
 			continue
 		}
 		if !settle.needsCatchUp {
@@ -351,10 +361,11 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	// carry's take of the lock of the list of terms (WithCarryTry): an attempt whose carry finds it
 	// held ends with ErrFormGateBusy, and claimRoom waits for it before the next (waitForCarry).
 	ctx := WithCarryTry(withCopyTries(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)))
-	hold, err := s.settlementHold(ctx, room, settle.copies)
+	hold, lists, err := s.settlementHold(ctx, room, settle.copies)
 	if err != nil {
 		return settle.stoppedShort(err)
 	}
+	settle.lists = lists
 	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold...)
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
@@ -400,8 +411,12 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 		return settle.stoppedShort(err)
 	}
 	// Before anything is read or written into the room: the lock of the list of terms the carry
-	// of an approval is judged against, tried (tryCarry).
+	// of an approval is judged against, tried (tryCarry), and the comment lists the hold covered,
+	// read again (checkReplyLists).
 	if step, outcome := settle.tryCarry(ctx); step != settleOn {
+		return outcome
+	}
+	if step, outcome := settle.checkReplyLists(ctx); step != settleOn {
 		return outcome
 	}
 	// The owner is read under its lock in this transaction, so the repairs settlement injects
@@ -436,19 +451,22 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 // begins: the document owner's lock (artifactOwnerHold), then the document's room
 // (lockSettlementCursor), then, where an earlier attempt found it held elsewhere, the copy lock of
 // the document's project, copies (lockProjectCopies, waitForCopies), which the transaction takes
-// right after the room, and last the lock of the list of terms the carry of an approval of the
+// right after the room, then the lock of the list of terms the carry of an approval of the
 // document is judged against (Service.carryHold, read on the pool), which the transaction tries
-// before it writes anything into the room (tryCarry). Whether Shutdown has begun is read once the
-// owner is held: a Shutdown that begins while the hold waits for the owner ends the hold there
+// before it writes anything into the room (tryCarry), and last the watermark rows of the comment
+// lists the settlement may mark (replyListsOf, read on the pool), which the transaction takes
+// without waiting in its first round trip and holds to its mark in its write phase
+// (store.HoldStep.AwaitingCommentWatermarks). Whether Shutdown has begun is read once the owner is
+// held: a Shutdown that begins while the hold waits for the owner ends the hold there
 // (store.ErrHoldEnds). The transaction then tries the room, copy and form locks without waiting.
 // A document the read does not find takes no hold, and
 // the transaction's own read of it stops the settlement short. A read that fails answers its
 // error, and the settlement stops short before its transaction begins, with nothing written, for
-// its retry (settlement.stoppedShort).
-func (s *Service) settlementHold(ctx context.Context, room, copies string) ([]store.HoldStep, error) {
+// its retry (settlement.stoppedShort). It answers the lists it holds beside the steps.
+func (s *Service) settlementHold(ctx context.Context, room, copies string) ([]store.HoldStep, []store.Owner, error) {
 	owner, ok, err := s.artifactOwnerHold(ctx, room)
 	if err != nil || !ok {
-		return nil, err
+		return nil, nil, err
 	}
 	steps := []store.HoldStep{
 		owner.Then(func(context.Context, store.Queryer) error {
@@ -464,9 +482,54 @@ func (s *Service) settlementHold(ctx context.Context, room, copies string) ([]st
 	}
 	carry, err := s.carryHold(ctx, room)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append(steps, carry...), nil
+	steps = append(steps, carry...)
+	lists, err := replyListsOf(ctx, s.store.Pool, room)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(lists) > 0 {
+		steps = append(steps, store.HoldStep{}.AwaitingCommentWatermarks(lists...))
+	}
+	return steps, lists, nil
+}
+
+// replyListsRead is the comment lists of the replies naming a part of an ask whose index a
+// settlement of the document ($1, and $2 its id as text) may write: an ask whose block the
+// document holds, among them a copy's own and a decided ask whose wording it restores
+// (restoreDocumentDecidedWordings), and the open approval ask naming the document, which its
+// version moves or its carry answers (MoveApprovalAsk, answerApprovalAsk). Each list once, as an
+// issue key or an artifact id.
+const replyListsRead = `
+	select distinct reply.issue_key, reply.artifact_id::text
+	from (
+		select a.id from asks a where a.block_artifact_id = $1::uuid
+		union
+		select a.id from asks a
+		where a.kind = 'approval' and a.state = 'open' and ` + ApprovalDocumentsJSONPath + ` ? $2::text
+	) owned
+	join ask_blocks b on b.ask_id = owned.id
+	join comments reply on reply.replies_to_block = b.node_id
+	order by 1, 2`
+
+// replyListsOf reads, through q, the comment lists a settlement of room may mark (replyListsRead).
+func replyListsOf(ctx context.Context, q store.Queryer, room string) ([]store.Owner, error) {
+	rows, err := q.Query(ctx, replyListsRead, room, room)
+	if err != nil {
+		return nil, fmt.Errorf("read the comment lists replying to the asks of document %s: %w", room, err)
+	}
+	lists, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.Owner, error) {
+		var issue, artifact *string
+		if err := row.Scan(&issue, &artifact); err != nil {
+			return store.Owner{}, err
+		}
+		return *store.OwnerOf(issue, artifact), nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the comment lists replying to the asks of document %s: %w", room, err)
+	}
+	return lists, nil
 }
 
 // artifactOwnerRead is the read of a document's issue that artifactOwnerHold makes on the pool.
@@ -790,6 +853,59 @@ func (st *settlement) waitForCarry(err error) settleOutcome {
 	}
 	st.needsCarry = true
 	return settleOutcome{}
+}
+
+// checkReplyLists reads again, in the transaction and before it reads or writes anything of the
+// room, the comment lists the settlement may mark (replyListsOf), which its hold read on the pool
+// and holds the watermark rows of (settlementHold). The mark of a list the hold does not cover
+// would take that list's row in the write phase, after the settlement may have written into the
+// room, where a row another transaction holds could end it only by failing the room (abandon): a
+// reply written between the two reads ends the attempt here instead, having written nothing
+// (needsLists), and the next attempt holds the lists read afresh. Once Shutdown has begun the hold
+// ends at the owner (settlementHold), so the transaction tries the lists' rows itself, as it tries
+// the room's, the copy's and the form's locks; a list not held or a row another transaction holds
+// leaves the document to resume, as a form's lock held does (waitForCarry).
+func (st *settlement) checkReplyLists(ctx context.Context) (settleStep, settleOutcome) {
+	lists, err := replyListsOf(ctx, st.tx, st.room)
+	if err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	shuttingDown := st.service.shuttingDown(st.room)
+	for _, list := range lists {
+		if slices.Contains(st.lists, list) {
+			continue
+		}
+		if shuttingDown {
+			st.service.log().Warn("dispatch: skip shutdown document settlement while a comment list it marks is not held",
+				"room", st.room, "list", list.Key)
+			return settleDone, settleOutcome{}
+		}
+		st.needsLists = true
+		return settleDone, settleOutcome{}
+	}
+	if shuttingDown && len(lists) > 0 {
+		_, err := st.tx.Exec(ctx, store.CommentWatermarkRows, listKeys(lists, store.OwnerIssue), listKeys(lists, store.OwnerArtifact))
+		if store.IsLockNotAvailable(err) {
+			st.service.log().Warn("dispatch: skip shutdown document settlement while a comment list it marks is held",
+				"room", st.room, "error", err)
+			return settleDone, settleOutcome{}
+		}
+		if err != nil {
+			return settleDone, st.stoppedShort(fmt.Errorf("take the watermark rows of the comment lists document %s marks: %w", st.room, err))
+		}
+	}
+	return settleOn, settleOutcome{}
+}
+
+// listKeys is the keys of the lists of kind among lists.
+func listKeys(lists []store.Owner, kind store.OwnerKind) []string {
+	keys := []string{}
+	for _, list := range lists {
+		if list.Kind == kind {
+			keys = append(keys, list.Key)
+		}
+	}
+	return keys
 }
 
 // applyStamp stamps the block ids the settlement's read lacks into the room; a settlement whose
