@@ -7,6 +7,7 @@ go_library(
         "commands.go",
         "config.go",
         "outbox.go",
+        "session_evidence.go",
         "shim.go",
         "start_at_branch.go",
         "totals.go",
@@ -17,6 +18,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
@@ -41,6 +43,7 @@ go_test(
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",
+        "session_evidence_test.go",
         "shim_test.go",
         "socketpath_test.go",
         "start_at_branch_test.go",
@@ -54,6 +57,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":shim"],
+    services = ["postgres"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     # resources:memory: its processes held 2,929 MB at once (run 50601219288's test-x86_64 (3), its
     # leg's `ci-leg: machine` line at 08:35:28Z), with a tenth more (INFRA-6469).
@@ -78,9 +82,11 @@ go_test(
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testexec",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -254,8 +254,9 @@ type KubernetesSettings struct {
 	// SessionStore is the settled store's kind and nothing else of it: always one that keeps
 	// sessions in a database (ompsessions.Store.InDatabase), since `runtime: kubernetes` refuses
 	// "pvc" (readSessionStore).
-	SessionStore string                `json:"session_store"`
-	AgentSecrets *AgentSecretsSettings `json:"agent_secrets,omitempty"`
+	SessionStore           string                `json:"session_store"`
+	CaptureSessionEvidence bool                  `json:"capture_session_evidence,omitempty"`
+	AgentSecrets           *AgentSecretsSettings `json:"agent_secrets,omitempty"`
 	// Plugins is the settled pair, whatever its source, absent while the daemon knows none.
 	Plugins *PluginsSettings `json:"plugins,omitempty"`
 	// Setup is the argv every role runs before each start of its Oh My Pi, `[]` while the
@@ -800,10 +801,11 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore:     string(block.SessionStore.Kind),
-		Setup:            stringsOf(block.Setup),
-		TestPostgres:     block.TestPostgres,
-		TestPostgresDisk: block.TestPostgresDisk,
+		SessionStore:           string(block.SessionStore.Kind),
+		CaptureSessionEvidence: block.CaptureSessionEvidence,
+		Setup:                  stringsOf(block.Setup),
+		TestPostgres:           block.TestPostgres,
+		TestPostgresDisk:       block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
