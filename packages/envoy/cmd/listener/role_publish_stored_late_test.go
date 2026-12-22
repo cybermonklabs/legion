@@ -19,21 +19,22 @@ import (
 
 // A publish-route forward that the stream stores later than the fence and the route's own budget
 // after the resolution that chose its holder (roles.ForwardStoredTooLate) is answered by what its
-// withdrawal finds (withdrawLateForward): 504 when its withdrawal mark landed first, 200 when a
-// takeover's copy landed first, and 503 maybe_stored when no mark can be published at all. In each
-// row the route resolves A, passes the fence, and its forward waits inside the listener's forward
-// (holdForward) while B takes the role, the claim's own pass and handover end (crashRig.idle) and
-// the listener's clock moves on; released, the stream stores the forward on A's own subject,
-// where it stays. The claim's pass has ended before the release, so in no row does it copy the
-// forward: on a loaded machine it ran late, copied the forward first, and a "withdrawn" row read
-// the "taken first" answer.
+// withdrawal finds (withdrawLateForward): when its withdrawal mark landed first, the send forwards
+// the frame past the mark to the role's holder as it resolves it now and answers that forward 200;
+// 200 when a takeover's copy landed first; and 503 maybe_stored when no mark can be published at
+// all. A frame the stream stored is never answered 504, which would tell its sender nothing was
+// stored. In each row the route resolves A, passes the fence, and its forward waits inside the
+// listener's forward (holdForward) while B takes the role, the claim's own pass and handover end
+// (crashRig.idle) and the listener's clock moves on; released, the stream stores the forward on
+// A's own subject, where it stays. The claim's pass has ended before the release, so in no row
+// does it copy the forward: on a loaded machine it ran late, copied the forward first, and a
+// "withdrawn" row read the "taken first" answer.
 //
-//   - "withdrawn", at 56 and at 65 minutes: the mark stores first, the send is answered 504
-//     naming A and roles.ErrForwardStoredTooLate, and the mark stays on the kept lane. The
-//     sender's retry reaches B, and B receives the message exactly once through two sweeps after
-//     it. At 56 minutes B's takeover record still copies from A's subject, so a copy of the forward
-//     beside the retry would give B the message twice under two event ids: the head before the
-//     withdrawal did.
+//   - "withdrawn", at 56 and at 65 minutes: the mark stores first and stays on the kept lane, and
+//     the send forwards the frame to B itself, in a window of its own, and answers 200 naming B
+//     under the frame's own event id, with no retry. B receives the message exactly once through
+//     two sweeps after it. The head before this rule answered 504, and B received nothing until
+//     the sender retried.
 //   - "taken first": a sweep copies the forward to the kept lane and hands it to B before the
 //     withdrawal, which finds the copy there, so the send is answered 200, and B has it once.
 //   - "no answer to the mark publish" and "mark publish denied": the listener cannot withdraw
@@ -51,9 +52,10 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 		takenFirst bool
 		markError  error
 		wantStatus int
+		withdrawn  bool
 	}{
-		{name: "withdrawn at 56 minutes", stall: 56 * time.Minute, wantStatus: http.StatusGatewayTimeout},
-		{name: "withdrawn at 65 minutes", stall: 65 * time.Minute, wantStatus: http.StatusGatewayTimeout},
+		{name: "withdrawn at 56 minutes", stall: 56 * time.Minute, wantStatus: http.StatusOK, withdrawn: true},
+		{name: "withdrawn at 65 minutes", stall: 65 * time.Minute, wantStatus: http.StatusOK, withdrawn: true},
 		{name: "taken first", stall: 56 * time.Minute, takenFirst: true, wantStatus: http.StatusOK},
 		{name: "no answer to the mark publish", stall: 56 * time.Minute, markError: errors.New("the stream did not answer the mark"), wantStatus: http.StatusServiceUnavailable},
 		{name: "mark publish denied", stall: 56 * time.Minute, markError: bus.ErrPublishDenied, wantStatus: http.StatusServiceUnavailable},
@@ -101,15 +103,12 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			}
 			// The forward the answer judges stays on A's own subject in every row.
 			var eventID string
-			switch tc.wantStatus {
-			case http.StatusGatewayTimeout:
-				var failure listenerwire.RoleSendFailure
-				if err := json.Unmarshal(first.Body.Bytes(), &failure); err != nil || failure.Reason != string(sendDeliveryFailed) ||
-					failure.Holder != a || !strings.Contains(failure.Error, roles.ErrForwardStoredTooLate.Error()) {
-					t.Fatalf("the held publish answered %s, want delivery_failed naming %s and %q", first.Body.String(), a, roles.ErrForwardStoredTooLate)
-				}
-				eventID = failure.EventID
-			case http.StatusServiceUnavailable:
+			switch {
+			case tc.withdrawn:
+				// The send went on past the withdrawal to the role's holder, B: its answer names B,
+				// under the frame's own event id.
+				eventID = requireAnswered(t, "the held publish past its withdrawal", first, b).EventID
+			case tc.wantStatus == http.StatusServiceUnavailable:
 				var refusal listenerwire.APIError
 				if err := json.Unmarshal(first.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored ||
 					first.Header().Get("Retry-After") != "1" || !strings.Contains(refusal.Error, roles.ErrForwardStoredTooLate.Error()) {
@@ -130,7 +129,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			}
 			rig.awaitStored(contracts.LegacyAgentSubject(a), eventID, "the late forward on "+a+"'s own subject")
 			marks := withdrawalMarks(t, rig, role, eventID)
-			if wantMarks := map[bool]int{true: 1, false: 0}[tc.wantStatus == http.StatusGatewayTimeout]; marks != wantMarks {
+			if wantMarks := map[bool]int{true: 1, false: 0}[tc.withdrawn]; marks != wantMarks {
 				t.Fatalf("the kept lane holds %d withdrawal marks of %s, want %d", marks, eventID, wantMarks)
 			}
 			retryEventID := func(retry *httptest.ResponseRecorder) string {
@@ -141,10 +140,6 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 				return delivered.EventID
 			}
 			wantEvent := eventID
-			if tc.wantStatus == http.StatusGatewayTimeout {
-				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
-				wantEvent = retryEventID(retry)
-			}
 			rig.sweep(rig.cfg(), role)
 			rig.sweep(rig.cfg(), role)
 			got := rig.throughHandover(next, b, role)

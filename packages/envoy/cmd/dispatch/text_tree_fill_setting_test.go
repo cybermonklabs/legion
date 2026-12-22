@@ -65,9 +65,9 @@ func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 // stood. Stopped and booted again with it on, on the same database, a process takes the fill up at
 // the cursor: it stores the trees of the three below it and records the pass done, and stores none
 // of the three above it, which a fill that started again from the top would have.
+//
+//nolint:paralleltest // it holds a quiet window (the span below), which the parallel tests' load could stretch past a fill that started anyway and so pass with the defect present.
 func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testing.T) {
-	// Not parallel: it holds a quiet window (the span below), which the parallel tests' load could
-	// stretch past a fill that started anyway and so pass with the defect present.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	bodies := make([]string, 6)
