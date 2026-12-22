@@ -1,4 +1,4 @@
--- 20261222053334_delivery_job_observations.up.sql — the evidence a deploy names its job and attempt from.
+-- 20261222114800_delivery_job_observations.up.sql — the evidence a deploy names its job and attempt from.
 --
 -- delivery_run_jobs keeps one row per job name of a run, which a re-run's job replaces, so it cannot
 -- say which attempt ran a production job that passed. A re-run of the failed jobs alone also lists
