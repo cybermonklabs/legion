@@ -37,6 +37,8 @@ import (
 // the same pull request and its carrier. A carrier that holds the merge closes the child, after
 // its production check on that carrier's merge where the project runs one. No actor writes done
 // on the child.
+// The test also clears an intermediate merge row before the carrier lands, or the final
+// carrier's row after it queues the read. The same Git-backed compare must still prove the path.
 //
 // The faults it catches are a stacked child's merge that moves nothing, which leaves its close to
 // an actor's done (its control: ownMergeTakes reading a child's merge into another issue's branch
@@ -55,19 +57,22 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 		production bool
 		early      bool
 		rename     bool
+		cleared    bool
+		grandchild bool
 	}{
-		{"containing_without_production", "containing", false, false, false},
-		{"containing_with_production", "containing", true, false, false},
-		{"squash_landing_without_production", "squash", false, false, false},
-		{"squash_landing_with_production", "squash", true, false, false},
-		{"divergent_without_production", "divergent", false, false, false},
-		{"divergent_with_production", "divergent", true, false, false},
-		{"unavailable_without_production", "unavailable", false, false, false},
-		{"unavailable_with_production", "unavailable", true, false, false},
-		{"two_merges_into_the_same_intermediate_base", "converging", false, false, false},
-		{"carrier_event_before_the_childs_merge", "containing", false, true, false},
-		{"merge_event_under_the_partner_name", "containing", false, false, true},
-		{"carrier_event_after_the_childs_merge_row_is_cleared", "after_clear", false, false, false},
+		{name: "containing_without_production", carrier: "containing"},
+		{name: "containing_with_production", carrier: "containing", production: true},
+		{name: "squash_landing_without_production", carrier: "squash"},
+		{name: "squash_landing_with_production", carrier: "squash", production: true},
+		{name: "divergent_without_production", carrier: "divergent"},
+		{name: "divergent_with_production", carrier: "divergent", production: true},
+		{name: "unavailable_without_production", carrier: "unavailable"},
+		{name: "unavailable_with_production", carrier: "unavailable", production: true},
+		{name: "two_merges_into_the_same_intermediate_base", carrier: "converging"},
+		{name: "carrier_event_before_the_childs_merge", carrier: "containing", early: true},
+		{name: "merge_event_under_the_partner_name", carrier: "containing", rename: true},
+		{name: "carrier_and_child_merge_rows_cleared", carrier: "containing", cleared: true},
+		{name: "intermediate_merge_row_cleared", carrier: "containing", cleared: true, grandchild: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,7 +107,12 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			rootTip := repo.Commit(t, rootBranch, map[string]string{"root.txt": "root\n"}, "root work")
 			git(http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/stale-root", "sha": rootTip}, http.StatusCreated)
 			childHead := repo.Commit(t, childBranch, map[string]string{"child.txt": "child\n"}, "child work")
-			childMerge := merge(rootBranch, childBranch)
+			parent, childBase := root, rootBranch
+			if tc.grandchild {
+				parent, childBase = "LEGION-303", claim.IssueBranch("LEGION-303")
+				repo.Commit(t, childBase, map[string]string{"middle.txt": "middle\n"}, "middle work")
+			}
+			childMerge := merge(childBase, childBranch)
 			assertContains := func(candidate, want string) {
 				t.Helper()
 				answer := git(http.MethodGet, "/compare/"+childMerge+"..."+candidate+"?per_page=1", nil, http.StatusOK)
@@ -130,7 +140,11 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
 			putOutboxIssue(t, pool, records, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
 				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
-			putOutboxIssue(t, pool, records, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "LEGION", Repo: repoName,
+			if tc.grandchild {
+				putOutboxIssue(t, pool, records, record.Issue{Key: parent, Parent: new(root), Tree: root, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
+					DefaultBranch: "main", Title: "intermediate child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"})
+			}
+			putOutboxIssue(t, pool, records, record.Issue{Key: child, Parent: &parent, Tree: root, Project: "LEGION", Repo: repoName,
 				GitHubRepo: repoName, DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"})
 			putPull := func(pr record.PullRequest) {
 				t.Helper()
@@ -140,7 +154,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 				}
 			}
 			putPull(record.PullRequest{Issue: root, Number: 42, Branch: rootBranch, Base: "main", HeadSHA: rootTip})
-			putPull(record.PullRequest{Issue: child, Number: 43, Branch: childBranch, Base: rootBranch, HeadSHA: childHead})
+			putPull(record.PullRequest{Issue: child, Number: 43, Branch: childBranch, Base: childBase, HeadSHA: childHead})
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine); err != nil || result.Refusal != nil {
@@ -261,7 +275,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			}
 			childMerged := func(id string) {
 				t.Helper()
-				apply(id, intake.PullRequestMerged{Repo: childEventRepo, Number: 43, HeadSHA: childHead, MergeSHA: childMerge, Base: rootBranch,
+				apply(id, intake.PullRequestMerged{Repo: childEventRepo, Number: 43, HeadSHA: childHead, MergeSHA: childMerge, Base: childBase,
 					MergedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)})
 			}
 
@@ -283,27 +297,45 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			noCheck("before any merge carries its change on")
 			noDoneWritten("before any merge carries its change on")
 
-			if tc.carrier == "after_clear" {
+			clearMergeRow := func(issue string, number int) {
+				t.Helper()
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if err := records.ClearChangeGeneration(ctx, tx, child, 1); err != nil {
+					if err := records.ClearChangeGeneration(ctx, tx, issue, 1); err != nil {
 						return err
 					}
-					pr, err := records.PullRequestByNumber(ctx, tx, repoName, 43)
+					pr, err := records.PullRequestByNumber(ctx, tx, repoName, number)
 					if err != nil {
 						return err
 					}
 					if pr != nil {
-						t.Fatalf("premise: child's merge row still exists after clear: %+v", pr)
+						t.Fatalf("premise: #%d's merge row still exists after clear: %+v", number, pr)
 					}
-					_, err = tx.Exec(ctx, "delete from outbox where issue = $1 and kind = $2", child, record.OutboxKindCloseRead)
-					return err
+					return nil
 				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.cleared {
+				if tc.grandchild {
+					putPull(record.PullRequest{Issue: parent, Number: 44, Branch: childBase, Base: rootBranch, HeadSHA: childMerge})
+					carrierHead = merge(rootBranch, childBase)
+					now = now.Add(time.Minute)
+					apply("intermediate-merged", intake.PullRequestMerged{Repo: repoName, Number: 44, HeadSHA: childMerge,
+						MergeSHA: carrierHead, Base: rootBranch, MergedAt: now})
+					clearMergeRow(parent, 44)
+				} else {
+					clearMergeRow(child, 43)
+				}
+				if _, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind = $2", child, record.OutboxKindCloseRead); err != nil {
 					t.Fatal(err)
 				}
 			}
 			carrierMerged()
 			down.Store(tc.carrier == "unavailable")
-			if tc.carrier == "after_clear" {
+			if tc.cleared {
+				if !tc.grandchild {
+					clearMergeRow(root, carrier)
+				}
 				due, err := runner.listDue(ctx, child, []record.OutboxKind{record.OutboxKindCloseRead}, now)
 				if err != nil || len(due) != 1 {
 					t.Fatalf("the carrier's merge left %+v due reads for %s, want one: %v", due, child, err)

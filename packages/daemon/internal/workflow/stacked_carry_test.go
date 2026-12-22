@@ -141,6 +141,7 @@ func TestAStackedChildsProvenCarrierOutlivesTheCarriersRow(t *testing.T) {
 
 // A next change without a pull request does not replace the child's stacked merge. It must still
 // wait for a merge that contains its work, even when starting the next change clears its old row.
+// With the prior read finished, failing to wake the child on the carrier merge leaves no read due.
 func TestAStackedChildKeepsWaitingAfterItsOwnNextChange(t *testing.T) {
 	t.Parallel()
 	rig := stackedChildRig(t)
@@ -182,4 +183,27 @@ func TestAStackedChildKeepsWaitingAfterItsOwnNextChange(t *testing.T) {
 func (r *waitRig) proofOfRootCarrier() *record.WaitCarried {
 	return &record.WaitCarried{WaitMerge: record.WaitMerge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge,
 		Head: headOne, Base: "main", MergedAt: r.now}, Holds: waitChildMerge}
+}
+
+// A later own merge to the base supersedes the stacked merge, even if its row is then cleared.
+func TestANewerOwnMergeDoesNotReviveAnEarlierStackedWait(t *testing.T) {
+	t.Parallel()
+	rig := stackedChildRig(t)
+	rig.seedDefect(waitChild, "The page was blank after a save.")
+	rig.read(waitChild, answerOf(waitChild, nil, onRootsBranch(passing("c-child", waitChildMerge))))
+	rig.started(waitChild, changeGeneration, 1)
+	const direct = 50
+	rig.changeMerges(waitChild, direct, waitLaterMerge, headTwo)
+	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.holdsUncarried("after the next change merged to main", false)
+
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().ClearChangeGeneration(t.Context(), tx, waitChild, changeGeneration)
+	})
+	if pr := storedPullRequest(t, rig.pool, waitRepo, direct); pr != nil {
+		t.Fatalf("premise: the latest merge row still exists after clear: %+v", pr)
+	}
+	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-child", waitLaterMerge)))
+	rig.holdsUncarried("after the newer own merge's row was cleared", false)
+	closedOnChecks(t, rig, waitChild)
 }
