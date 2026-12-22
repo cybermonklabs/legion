@@ -238,6 +238,9 @@ func wtobV3TestWB12e(t *testing.T) {
 		o.b.actor = `{"kind":"session","id":"ar1os-1-person-scope-ordinary","owner":"bob@example.test"}`
 	})
 	named("W's actor not the person", func(o *wtobV3OwnRemoval) { o.w.actor, o.w.notify = wtobV3OwnSessionActor, false })
+	named("W's act naming a session, as a session parameter gives it", func(o *wtobV3OwnRemoval) {
+		o.w.actor = `{"kind":"user","id":"ada@example.test","act":{"token_id":"e3861fc3-d631-48cb-aff6-a8bb7c15ba0c","token_name":"idref-person","scopes":["person"],"session":"ar1os-1-person-scope-ordinary"},"proven":true}`
+	})
 	named("B's notify true", func(o *wtobV3OwnRemoval) { o.b.notify = true })
 	named("B's payload.by another session", func(o *wtobV3OwnRemoval) {
 		o.b.by = `{"kind":"session","id":"ar1os-1-person-scope-other","owner":"ada@example.test"}`
@@ -249,6 +252,25 @@ func wtobV3TestWB12e(t *testing.T) {
 	named("no W copy on the agent subject", func(o *wtobV3OwnRemoval) { o.w.subjects = o.w.subjects[:1] })
 	named("the agent subject in B's destinations", func(o *wtobV3OwnRemoval) {
 		o.b.dests = append(slices.Clone(o.b.dests), "notifications.agent."+o.session)
+	})
+	copied := func(name string, edit func(owner, call map[string]any)) {
+		t.Helper()
+		c := wtobV3RecordedOwnRemoval().build()
+		calls := c.W.RequestEffects.Calls["nats"]
+		owner, call := maps.Clone(calls[0]), maps.Clone(calls[1])
+		edit(owner, call)
+		calls[0], calls[1] = owner, call
+		wtobV3ExpectNamed(t, name, "WB-12e", wtobFxEffects(compareWToB, c, builders...))
+	}
+	copied("W's agent copy on another stream", func(_, call map[string]any) { call["stream"] = "T" })
+	copied("W's agent copy with another header", func(_, call map[string]any) {
+		headers := maps.Clone(call["headers"].(map[string]any))
+		headers["Nats-Expected-Stream"] = []any{wtobFxNotificationStream}
+		call["headers"] = headers
+	})
+	copied("W's agent copy stored before its owner publish", func(owner, call map[string]any) {
+		owner["stored_at"] = wtobFxLWin.Start.Add(time.Second).Format(time.RFC3339Nano)
+		call["stored_at"] = wtobFxLWin.Start.Format(time.RFC3339Nano)
 	})
 	named("an issue_sessions row of another issue", func(o *wtobV3OwnRemoval) {
 		o.b.sessions = []r4TableRow{wtobV3OwnSessionRow("ARB4C0C76E-2", o.session, wtobFxRWin.Start.Add(100*time.Millisecond))}
