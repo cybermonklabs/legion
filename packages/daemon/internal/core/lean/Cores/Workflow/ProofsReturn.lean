@@ -220,7 +220,7 @@ theorem entryRun_entry_eq {a b : List Run} {id : String} {place : Int64} {role :
       by_cases hx : (x.task == id && x.place == place && x.role == role) = true
       · simp only [hx, ↓reduceIte, List.map_cons, List.foldl_cons, scan, choose, project, Bool.true_and]
         split <;> rfl
-      · simp [Bool.of_not_eq_true hx, scan]
+      · simp only [Bool.of_not_eq_true hx, Bool.false_and, Bool.false_eq_true, ↓reduceIte, scan]
   have select_eq (runs : List Run) (old : Run × Bool) :
       Id.run (forIn runs old fun run p =>
         if run.task == id && run.place == place && run.role == role && (!p.2 || run.entry > p.1.entry)
@@ -231,6 +231,7 @@ theorem entryRun_entry_eq {a b : List Run} {id : String} {place : Int64} {role :
       rw [List.forIn_cons, List.foldl_cons]
       unfold scan
       split <;> simp only [Id.run_bind, Id.run_pure, ih]
+      all_goals rfl
   have eq (runs : List Run) : project (entryRun runs id place role) =
       (runEntries id place role runs).foldl choose (project (default, false)) := by
     rw [← scan_eq, ← select_eq]
@@ -272,9 +273,8 @@ theorem runEntries_put_other (runs : List Run) (run : Run) (id : String) (place 
     (compare x.role y.role).then (compare x.entry y.entry)
   have hf := @binarySearchFunc_found Run Run _ runs run cmp
   rcases he : binarySearchFunc runs run cmp with ⟨i, found⟩
-  change (if (binarySearchFunc runs run cmp).2 then runs.set (binarySearchFunc runs run cmp).1 run
-    else runs.take (binarySearchFunc runs run cmp).1 ++ run :: runs.drop (binarySearchFunc runs run cmp).1).filter p = _
-  rw [he] at hf ⊢
+  rw [he] at hf
+  dsimp only
   cases found
   · simp only [Bool.false_eq_true, ↓reduceIte, List.filter_append, List.filter_cons, hnew]
     rw [← List.filter_append, List.take_append_drop]
@@ -1171,6 +1171,10 @@ theorem retriesListedInput_congr {a b : State} (t : Task) (role : String)
       (entryRun b.runs t.id t.«at» role).1.entry) :
     retriesListedInput a t role = retriesListedInput b t role := by
   unfold retriesListedInput
+  change (!(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
+    (failedInputs a t t.«at» (entryRun a.runs t.id t.«at» role).1.entry).any (fun id => id != t.id)) =
+    (!(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
+      (failedInputs b t t.«at» (entryRun b.runs t.id t.«at» role).1.entry).any (fun id => id != t.id))
   rw [hentry, failedInputs_eq_filter, failedInputs_eq_filter, hids]
   simp only [failedEvidence, hevidence]
 
@@ -1213,7 +1217,7 @@ theorem ownFailure_false_of_nonimplementing {st : Stepping} {ti : Nat}
   have hm : id ∈ failedFor st ti := by rw [he]; simp
   have htarget := attestedInputs_target_mem (failedInputs_mem _ _ _ _ id hm)
   have hm' : id ∈ integrationAttestationTargets st.s.tasks (st.s.tasks.getD ti default) := by
-    simpa [attestationTargets, hi] using htarget
+    simpa only [attestationTargets, hi, Bool.false_eq_true, ↓reduceIte] using htarget
   change ((failedFor st ti).headD "" == (st.s.tasks.getD ti default).id) = false
   rw [he]
   exact beq_eq_false_iff_ne.mpr (integrationAttestationTargets_selected hm').2.1
@@ -1282,11 +1286,50 @@ def returnedInput (s : State) (id : String) : Task :=
 
 theorem clearAttestationReplay_id (t : Task) : (clearAttestationReplay t).id = t.id := by
   unfold clearAttestationReplay
-  split <;> rfl
+  dsimp only
+  rcases binarySearchFunc t.joinedInputs (attestationReplayKey t.id) (fun x key => compare x.key key) with ⟨i, found⟩
+  cases found <;> rfl
 
 theorem clearAttestationReplay_line (t : Task) : (clearAttestationReplay t).line = t.line := by
   unfold clearAttestationReplay
-  split <;> rfl
+  dsimp only
+  rcases binarySearchFunc t.joinedInputs (attestationReplayKey t.id) (fun x key => compare x.key key) with ⟨i, found⟩
+  cases found <;> rfl
+
+theorem clearAttestationReplay_pass (t : Task) : (clearAttestationReplay t).pass = t.pass := by
+  unfold clearAttestationReplay
+  dsimp only
+  rcases binarySearchFunc t.joinedInputs (attestationReplayKey t.id) (fun x key => compare x.key key) with ⟨i, found⟩
+  cases found <;> rfl
+
+/-- Replay can only keep the row or remove its replay marker. -/
+theorem fallbackReplayNext_task (s : State) (t : Task) :
+    (fallbackReplayNext s t).2.2 = t ∨ (fallbackReplayNext s t).2.2 = clearAttestationReplay t := by
+  unfold fallbackReplayNext
+  simp only [Id.run_bind, Id.run_pure]
+  split
+  · exact Or.inl rfl
+  split
+  · exact Or.inr rfl
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  generalize hLoop : Id.run (forIn _ _ _) = result
+  have h : ∀ x ∈ result, x.2.2 = t := by
+    rw [← hLoop]
+    refine forIn_invariant _ _ _ (fun r => ∀ x ∈ r, x.2.2 = t) (by simp) ?_
+    intro i old hOld
+    dsimp only
+    split
+    · simp
+    · exact hOld
+  cases result with
+  | none => exact Or.inr rfl
+  | some x => exact Or.inl (h x (by simp))
+
+theorem fallbackReplayNext_id (s : State) (t : Task) :
+    (fallbackReplayNext s t).2.2.id = t.id := by
+  rcases fallbackReplayNext_task s t with h | h
+  · rw [h]
+  · rw [h, clearAttestationReplay_id]
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,
@@ -1368,7 +1411,7 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
       returnInputStep st t row carried id := by
   rw [returnInputStep_moved st t row carried id h]
   unfold returnInput returnedInput
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, clearAttestationReplay_pass]
 
 /-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
 the withdrawal of the place it leaves, the entry of the moved task, the failure written into its owe, then the search
@@ -1385,7 +1428,7 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
       returnMoved st id why := by
   unfold returnInput returnMoved returnedInput
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, clearAttestationReplay_pass]
 
 theorem returnMoved_shape (st : Stepping) {id : String} (why : FailedInput) (hf : id ∈ st.s.tasks.map (·.id)) :
     ReturnStep st (returnMoved st id why) (taskIndex st.s.tasks id).1 id := by

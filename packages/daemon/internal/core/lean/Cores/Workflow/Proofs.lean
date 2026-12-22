@@ -2559,7 +2559,7 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
-    let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    let T₂ := { clearAttestationReplay T with wait := "", «at» := n', pass := T.pass + 1 }
     returnWork st ti rt c reason n w =
       (emit (enter { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
@@ -2575,7 +2575,7 @@ theorem returnWork_back_from {st p : Stepping} {ti : Nat} {rt : Int64} {c : Hand
     (h0 : targetOf (p.s.tasks.getD ti default) rt ≠ 0) :
     let T := p.s.tasks.getD ti default
     let n' := targetOf T rt
-    let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    let T₂ := { clearAttestationReplay T with wait := "", «at» := n', pass := T.pass + 1 }
     returnWork st ti rt c reason n w =
       (emit (enter { LeavesFor p T n' with s.tasks := p.s.tasks.set ti T₂ } T₂ true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
@@ -4309,13 +4309,21 @@ def keepEvidence (st : Stepping) (kept : List Attestation) : Stepping := Id.run 
     st := { st with s.evidence := putAttestation st.s.evidence a }
   return st
 
-/-- `keepAttestations`' second loop: the task's joined head and the inputs the report read. -/
-def joinedOf (t : Task) (r : Report) : Task := Id.run do
+/-- The report's ordinary read inputs and its joined head, before restoring replay metadata. -/
+private def joinedOfRead (t : Task) (r : Report) : Task := Id.run do
   let mut t := { t with joinedHead := r.commit, joinedInputs := [] }
   for «in» in r.read.inputs do
     if «in».key != t.id then
       t := { t with joinedInputs := t.joinedInputs ++ [«in»] }
   return t
+
+private def withReplayInput (old joined : Task) : Task :=
+  let key := attestationReplayKey old.id
+  let replay := headOf old.joinedInputs key
+  if replay != "" then { joined with joinedInputs := putInput joined.joinedInputs { key, head := replay } }
+  else joined
+
+def joinedOf (t : Task) (r : Report) : Task := withReplayInput t (joinedOfRead t r)
 
 theorem keepAttestations_eq (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
     keepAttestations st ti r kept =
@@ -4323,7 +4331,7 @@ theorem keepAttestations_eq (st : Stepping) (ti : Nat) (r : Report) (kept : List
       else { keepEvidence st kept with
         s.tasks := putTask (keepEvidence st kept).s.tasks ti
           (joinedOf ((keepEvidence st kept).s.tasks.getD ti default) r) } := by
-  unfold keepAttestations keepEvidence joinedOf
+  unfold keepAttestations keepEvidence joinedOf joinedOfRead withReplayInput
   split <;> rfl
 
 /-- What the evidence loop keeps of a stepping. -/
@@ -4342,12 +4350,14 @@ theorem keepEvidence_only (st : Stepping) (kept : List Attestation) : EvidenceKe
 def standOf (u : Task) : String × Int64 × String × String × Int64 := (u.id, u.«at», u.state, u.wait, u.pass)
 
 theorem joinedOf_stands (u : Task) (r : Report) : standOf (joinedOf u r) = standOf u := by
-  unfold joinedOf
-  refine forIn_yields (fun x : Task => standOf x = standOf u) _ (fun _ x hx => ?_) r.read.inputs _ rfl
+  unfold joinedOf withReplayInput
+  have h : standOf (joinedOfRead u r) = standOf u := by
+    unfold joinedOfRead
+    refine forIn_yields (fun x : Task => standOf x = standOf u) _ (fun _ x hx => ?_) r.read.inputs _ rfl
+    dsimp only
+    split <;> exact ⟨_, rfl, hx⟩
   dsimp only
-  split
-  · exact ⟨_, rfl, hx⟩
-  · exact ⟨_, rfl, hx⟩
+  split <;> exact h
 
 /-- Keeping a report's attestations moves no task, closes and emits nothing. -/
 theorem keepAttestations_frame (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
@@ -4452,11 +4462,11 @@ theorem joinedOf_loop (id : String) : ∀ (l : List Input) (u : Task), u.id = id
       rw [joinedOf_loop id l u hu]
       simp [hi']
 
-/-- `keepAttestations`' second loop is doc.go's: the joined head is r.Commit and the joined inputs the read's, `T`'s
-own left out. -/
+/-- The joined inputs are the report's reads, except its own, plus the prior nonempty replay marker. -/
 theorem joinedOf_eq (u : Task) (r : Report) :
-    joinedOf u r = { u with joinedHead := r.commit, joinedInputs := r.read.inputs.filter (fun i => i.key != u.id) } := by
-  unfold joinedOf
+    joinedOf u r =
+      withReplayInput u { u with joinedHead := r.commit, joinedInputs := r.read.inputs.filter (fun i => i.key != u.id) } := by
+  unfold joinedOf joinedOfRead
   simp only [Id.run_bind, Id.run_pure]
   rw [joinedOf_loop u.id r.read.inputs { u with joinedHead := r.commit, joinedInputs := [] } rfl]
   rfl
@@ -8203,13 +8213,15 @@ theorem returns_from_after_inputs {B P : Stepping} {i : Nat} {rt : Int64} {reaso
   rcases leavesFor_cases P T (targetOf T rt) with hB | hB
   · rw [hB]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := P)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (T' := { clearAttestationReplay T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 })
+      (clearAttestationReplay_id _) hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
     unfold preSettle at he
     exact he
   · rw [hB]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves P T.id T.«at»)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (T' := { clearAttestationReplay T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 })
+      (clearAttestationReplay_id _) hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
     unfold preSettle at he
     exact he
@@ -8538,11 +8550,15 @@ end
 
 
 theorem joinedOf_line (u : Task) (r : Report) : (joinedOf u r).line = u.line := by
-  unfold joinedOf
-  refine forIn_yields (fun x : Task => x.line = u.line) _ ?_ r.read.inputs _ rfl
-  intro _ x hx
+  unfold joinedOf withReplayInput
+  have h : (joinedOfRead u r).line = u.line := by
+    unfold joinedOfRead
+    refine forIn_yields (fun x : Task => x.line = u.line) _ ?_ r.read.inputs _ rfl
+    intro _ x hx
+    dsimp only
+    split <;> exact ⟨_, rfl, hx⟩
   dsimp only
-  split <;> exact ⟨_, rfl, hx⟩
+  split <;> exact h
 
 theorem keepAttestations_line (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation)
     (hi : ti < st.s.tasks.length) :
@@ -8556,11 +8572,15 @@ theorem keepAttestations_line (st : Stepping) (ti : Nat) (r : Report) (kept : Li
     rw [putTask, getD_set_self_proof (by rw [hE]; exact hi), joinedOf_line, hE]
 
 theorem joinedOf_onMain (u : Task) (r : Report) : onMain (joinedOf u r) = onMain u := by
-  unfold joinedOf
-  refine forIn_yields (fun x : Task => onMain x = onMain u) _ ?_ r.read.inputs _ rfl
-  intro _ x hx
+  unfold joinedOf withReplayInput
+  have h : onMain (joinedOfRead u r) = onMain u := by
+    unfold joinedOfRead
+    refine forIn_yields (fun x : Task => onMain x = onMain u) _ ?_ r.read.inputs _ rfl
+    intro _ x hx
+    dsimp only
+    split <;> exact ⟨_, rfl, hx⟩
   dsimp only
-  split <;> exact ⟨_, rfl, hx⟩
+  split <;> exact h
 
 theorem keepAttestations_onMain (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation)
     (hi : ti < st.s.tasks.length) :

@@ -286,7 +286,12 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
           by_cases hn : X.line = []
           · exact hn
           · have hlen : 0 < X.line.length := List.length_pos_iff.mpr hn
+            have hno : implements X = false := by
+              unfold rejoinsUnread at hq0
+              simp only [Bool.and_eq_true, Bool.not_eq_true'] at hq0
+              exact hq0.1.2
             have hv0 := Progress.Close.firstAttesting_ok X hlen (hc.2.2 X (getD_mem hj'))
+              (Or.inr (lastImplementation_of_implements hno))
             rw [hok] at hv0
             contradiction
         exact ⟨he, by simp [hempty], fun _ => rfl⟩

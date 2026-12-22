@@ -259,52 +259,92 @@ theorem phase_merging_merges {t : Task} (h : phaseAt t = Merging) : merges t = t
     · rw [hx] at h
       exact List.any_eq_true.mpr ⟨x, List.mem_of_getElem? hx, by simpa using h⟩
 
-/-- `firstAttesting`'s loop. -/
-def firstAttestingStep (step : LineStep) (r : Option Int64 × Int64) : Id (ForInStep (Option Int64 × Int64)) :=
-  if step.attests = true then pure (ForInStep.done (some r.snd, r.snd)) else pure (ForInStep.yield (none, r.snd + 1))
+private abbrev WindowState := Option (Int64 × Int64) × Int64 × Int64
 
-theorem firstAttesting_loop (t : Task) : ∀ (l : List LineStep) (k : Nat), k + l.length ≤ t.line.length →
-    (forIn (m := Id) l ((none : Option Int64), Int64.ofNat (k + 1)) firstAttestingStep).fst = none ∨
-    ∃ j, j < t.line.length ∧
-      (forIn (m := Id) l ((none : Option Int64), Int64.ofNat (k + 1)) firstAttestingStep).fst =
-        some (Int64.ofNat (j + 1)) := by
-  intro l
-  induction l with
-  | nil => intro _ _; exact Or.inl rfl
-  | cons x xs ih =>
-    intro k hk
-    simp only [List.length_cons] at hk
-    rw [List.forIn_cons]
-    by_cases hx : x.attests = true
-    · simp only [firstAttestingStep, hx, ↓reduceIte]
-      exact Or.inr ⟨k, by omega, rfl⟩
-    · simp only [firstAttestingStep, hx, Bool.false_eq_true, ↓reduceIte]
-      have e : Int64.ofNat (k + 1) + 1 = Int64.ofNat (k + 1 + 1) := by
-        rw [Int64.ofNat_add (k + 1) 1]; rfl
-      show (forIn xs ((none : Option Int64), Int64.ofNat (k + 1) + 1) firstAttestingStep).fst = none ∨ _
-      rw [e]
-      exact ih (k + 1) (by omega)
+private def windowStep (last : Int64) (step : LineStep) (a : WindowState) : Id (ForInStep WindowState) :=
+  let p := a.2.1
+  let first := a.2.2
+  if step.attests then
+    if p ≥ last then pure (.done (some (p, last), p, first))
+    else pure (.yield (none, p + 1, if first == 0 then p else first))
+  else pure (.yield (none, p + 1, first))
 
-/-- The first attesting place of a task with a line is a place of its line. -/
-theorem firstAttesting_ok (t : Task) (h0 : 0 < t.line.length) (hN : t.line.length < 2 ^ 62) :
+private def windowResult (last : Int64) (a : WindowState) : Int64 × Int64 :=
+  a.1.getD (a.2.2, last)
+
+private theorem window_eq (t : Task) :
+    attestationWindow t =
+      windowResult (lastImplementation t)
+        (Id.run (forIn t.line (none, 1, 0) (windowStep (lastImplementation t)))) := by
+  unfold attestationWindow windowStep windowResult
+  simp only [Id.run]
+  rfl
+
+private theorem window_scan {limit : Nat} (hbound : limit < 2 ^ 62) (last : Int64) :
+    ∀ (line : List LineStep) (k : Nat) (first : Int64), k + line.length ≤ limit →
+      (first = 0 ∨ ∃ j < k, first = Int64.ofNat (j + 1)) →
+      let w := windowResult last (Id.run (forIn line (none, Int64.ofNat (k + 1), first) (windowStep last)))
+      w.2 = last ∧ (w.1 = 0 ∨ ∃ j < limit, w.1 = Int64.ofNat (j + 1)) ∧
+      (first ≠ 0 ∨ line.any (·.attests) = true → w.1 ≠ 0) := by
+  intro line
+  induction line with
+  | nil =>
+      intro k first hk hf
+      refine ⟨rfl, hf.imp id ?_, ?_⟩
+      · rintro ⟨j, hj, he⟩
+        exact ⟨j, by simp at hk; omega, he⟩
+      · rintro (h | h)
+        · exact h
+        · contradiction
+  | cons step rest ih =>
+      intro k first hk hf
+      have hk' : k + 1 + rest.length ≤ limit := by simp only [List.length_cons] at hk; omega
+      have hklt : k < limit := by omega
+      have hfirst : first = 0 ∨ ∃ j < k + 1, first = Int64.ofNat (j + 1) :=
+        hf.imp id (fun ⟨j, hj, he⟩ => ⟨j, by omega, he⟩)
+      have hp : Int64.ofNat (k + 1) ≠ 0 := Rows.ofNat_ne_zero (by omega)
+      have hsuc : Int64.ofNat (k + 1) + 1 = Int64.ofNat (k + 1 + 1) := Rows.ofNat_succ _
+      simp only [List.forIn_cons, windowStep]
+      by_cases ha : step.attests = true
+      · by_cases hb : Int64.ofNat (k + 1) ≥ last
+        · simp only [ha, hb, ↓reduceIte, Id.run_pure, Id.run_bind]
+          exact ⟨rfl, Or.inr ⟨k, hklt, rfl⟩, fun _ => hp⟩
+        · by_cases hzero : first = 0
+          · simp only [ha, hb, hzero, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, hsuc]
+            obtain ⟨hl, hpos, hn⟩ := ih (k + 1) (Int64.ofNat (k + 1)) hk' (Or.inr ⟨k, by omega, rfl⟩)
+            exact ⟨hl, hpos, fun _ => hn (Or.inl hp)⟩
+          · simp only [ha, hb, beq_eq_false_iff_ne.mpr hzero, Bool.false_eq_true, ↓reduceIte,
+              Id.run_pure, Id.run_bind, hsuc]
+            obtain ⟨hl, hpos, hn⟩ := ih (k + 1) first hk' hfirst
+            exact ⟨hl, hpos, fun _ => hn (Or.inl hzero)⟩
+      · have hb : step.attests = false := Bool.of_not_eq_true ha
+        simp only [hb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, hsuc,
+          List.any_cons, Bool.false_or]
+        exact ih (k + 1) first hk' hfirst
+
+theorem attestationWindow_bounds (t : Task) (hN : t.line.length < 2 ^ 62) :
+    (attestationWindow t).2 = lastImplementation t ∧
+    ((attestationWindow t).1 = 0 ∨ ∃ j < t.line.length, (attestationWindow t).1 = Int64.ofNat (j + 1)) ∧
+    (t.line.any (·.attests) = true → (attestationWindow t).1 ≠ 0) := by
+  rw [window_eq]
+  obtain ⟨hl, hr, hp⟩ := window_scan hN (lastImplementation t) t.line 0 0 (by omega) (Or.inl rfl)
+  exact ⟨hl, hr, fun h => hp (Or.inr h)⟩
+
+/-- A selected attester is on its line. With no implementation and no attester, Go uses step 1. -/
+theorem firstAttesting_ok (t : Task) (h0 : 0 < t.line.length) (hN : t.line.length < 2 ^ 62)
+    (hfirst : (attestationWindow t).1 ≠ 0 ∨ lastImplementation t = 0) :
     (stepAt t (firstAttesting t)).2 = true := by
-  have hp : ∃ j, j < t.line.length ∧ firstAttesting t = Int64.ofNat (j + 1) := by
-    unfold firstAttesting
-    simp only [Id.run]
-    have hb : (fun step (r : Option Int64 × Int64) =>
-        if step.attests = true then (pure (ForInStep.done (some r.snd, r.snd)) : Id _)
-        else pure (ForInStep.yield (none, r.snd + 1))) = firstAttestingStep := rfl
-    rw [hb]
-    have hk := firstAttesting_loop t t.line 0 (by omega)
-    have e1 : Int64.ofNat (0 + 1) = 1 := rfl
-    rw [e1] at hk
-    generalize forIn (m := Id) t.line ((none : Option Int64), (1 : Int64)) firstAttestingStep = st at hk ⊢
-    rcases st with ⟨o, p⟩
-    rcases hk with h | ⟨j, hj, h⟩
-    · simp only at h; subst h; exact ⟨0, h0, rfl⟩
-    · simp only at h; subst h; exact ⟨j, hj, rfl⟩
-  obtain ⟨j, hj, he⟩ := hp
-  rw [he, Rows.stepAt_place t hj hN]
+  obtain ⟨hl, hz | ⟨j, hj, he⟩, _⟩ := attestationWindow_bounds t hN
+  · have hlast := hfirst.resolve_left (fun h => h hz)
+    have hh : attestationWindow t = (0, 0) := Prod.ext hz (hl.trans hlast)
+    simpa [firstAttesting, firstAttestingPlace, hh] using Rows.stepAt_place t h0 hN
+  · have hz : (attestationWindow t).1 ≠ 0 := by rw [he]; exact Rows.ofNat_ne_zero (by omega)
+    have hp : firstAttesting t = Int64.ofNat (j + 1) := by
+      unfold firstAttesting firstAttestingPlace
+      rcases hw : attestationWindow t with ⟨first, last⟩
+      simp only [hw] at hz he ⊢
+      simp [hz, he]
+    rw [hp, Rows.stepAt_place t hj hN]
 
 /-! ## An attestation that does not cover -/
 
@@ -861,14 +901,18 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
       have hws : SettleAttest.WaitsSettled Z.s v :=
         ⟨hrun, hwt, hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2) hns⟩
-      have hfaV : (stepAt v (firstAttesting v)).2 = true :=
+      have hfaV (hno : implements v = false) : (stepAt v (firstAttesting v)).2 = true :=
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
+          (Or.inr (lastImplementation_of_implements hno))
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here,
       -- nor is it held for a verifying, since it waits for its attestation
       have hmv : SettleAttest.MovesOn Z.s v := by
-        refine ⟨hws, fun h => ?_, fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
+        have hret : ¬ SettleAttest.ListedRetry Z.s v := by
+          unfold SettleAttest.ListedRetry retriesListedInput
+          simp [hon]
+        refine ⟨hws, ⟨fun h => ?_, hret⟩, fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
         rcases hrule.2.1 (SettleAttest.Rejoins.waiting ⟨h.1, hws, h.2⟩) with h' | h'
-        · exact Bool.false_ne_true (h'.symm.trans hfaV)
+        · exact Bool.false_ne_true (h'.symm.trans (hfaV h.1))
         · exact verifyingHeld_ne (holdable_of_attesting hv.2.2) hwv h'.2
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
@@ -1055,7 +1099,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
   have hOA : OpenAttesting S t := ⟨ht, hF0, ha⟩
   obtain ⟨r1, rI, rW, _, r3⟩ := rule t ht ha hwV
-  have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
+  have hfa (hno : implements t = false) : (stepAt t (firstAttesting t)).2 = true :=
+    firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
+      (Or.inr (lastImplementation_of_implements hno))
   have hattS := attests_of_attesting hI ht ha
   have joinZ := hF.joinInputs_eq hI ht
   by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
@@ -1275,7 +1321,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
             simp only [hattA, hlA, hOn, himp, hunr, hg]
             rfl
           have := hRJ hrj
-          rw [hfa] at this
+          rw [hfa himp] at this
           exact absurd this (by decide)
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking

@@ -302,31 +302,25 @@ def RejoinsListed (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (ListedRetry s t) := by unfold ListedRetry; infer_instance
 
-/-- The exact stale-head branch in `settlePass`: the running task has a stale listed join and can rejoin. -/
+/-- The exact stale-head branch admits a ready running task or a completed fallback. -/
 def RejoinsStaleListed (s : State) (t : Task) : Prop :=
-  JoinReady s t ∧ t.state = TaskRunning ∧ staleListedJoin s t = true
+  JoinReady s t ∧ staleListedJoin s t = true
 
 theorem RejoinsStaleListed.of_guard {s : State} {t : Task}
-    (h : ((joinInputs s.tasks t).2 && t.state == TaskRunning && staleListedJoin s t) = true) :
-    RejoinsStaleListed s t := by
-  simp only [Bool.and_eq_true, beq_iff_eq] at h
-  exact ⟨h.1.1, h.1.2, h.2⟩
+    (h : ((joinInputs s.tasks t).2 && staleListedJoin s t) = true) :
+    RejoinsStaleListed s t :=
+  Bool.and_eq_true.mp h
 
-theorem RejoinsStaleListed.implements {s : State} {t : Task} (h : RejoinsStaleListed s t) :
-    implements t = true := by
-  have hc := h.2.2
-  unfold staleListedJoin at hc
-  simp only [Bool.and_eq_true] at hc
-  exact hc.1.1.1.1.1
-
-theorem RejoinsStaleListed.wait {s : State} {t : Task} (h : RejoinsStaleListed s t) : t.wait = "" := by
-  have hc := h.2.2
-  unfold staleListedJoin at hc
-  simp only [Bool.and_eq_true, beq_iff_eq] at hc
-  exact hc.1.1.2
+theorem RejoinsStaleListed.window {s : State} {t : Task} (h : RejoinsStaleListed s t) :
+    (attestationWindow t).1 ≠ 0 ∧ (attestationWindow t).2 ≠ 0 := by
+  have hc := h.2
+  rcases hw : attestationWindow t with ⟨f, l⟩
+  rcases hs : stepAt t t.«at» with ⟨step, ok⟩
+  simp only [staleListedJoin, hw, hs, Bool.and_eq_true, bne_iff_ne] at hc
+  exact ⟨hc.1.1.1.1.1, hc.1.1.1.1.2⟩
 
 instance (s : State) (t : Task) : Decidable (RejoinsStaleListed s t) := by
-  unfold RejoinsStaleListed
+  unfold RejoinsStaleListed JoinReady
   infer_instance
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
@@ -385,6 +379,24 @@ def Rejoined (t : Task) : Task :=
 def AsksJoin (t : Task) (l : List Effect) : Prop :=
   ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = t.joinAttempt + 1 ∧
     f.join.place = rejoinPlace t
+
+/-- The row selected for a rejoin. A completed fallback saves the old place before replay. -/
+def rejoinPlaceIn (s : State) (t : Task) : Int64 :=
+  let (first, last) := attestationWindow t
+  if last != 0 && t.«at» <= last && !completedFallbackAttester s t first last then t.«at»
+  else firstAttestingPlace first last
+
+def RejoinedIn (s : State) (t : Task) : Task :=
+  let (first, last) := attestationWindow t
+  let u := if completedFallbackAttester s t first last then
+    { t with joinedInputs := putInput t.joinedInputs { key := attestationReplayKey t.id, head := toString t.«at» } }
+  else t
+  { u with «at» := rejoinPlaceIn s t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
+    joinAttempt := t.joinAttempt + 1 }
+
+def AsksJoinIn (s : State) (t : Task) (l : List Effect) : Prop :=
+  ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = t.joinAttempt + 1 ∧
+    f.join.place = rejoinPlaceIn s t
 
 /-- `t`'s step ended, passed, carrying its row's claim and record. -/
 def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=

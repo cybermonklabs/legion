@@ -229,7 +229,7 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
     returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default
       let P := returnPlace T rt
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+      tailOf (leftFrom st T P) ti { clearAttestationReplay T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
   unfold returnWork tailOf

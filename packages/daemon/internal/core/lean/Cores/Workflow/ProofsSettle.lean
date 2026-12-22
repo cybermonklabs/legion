@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.ProofsAttest
+import Cores.Workflow.ProofsReturn
 import Cores.Workflow.SettleRepeat
 
 /-!
@@ -857,29 +858,42 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
     have hl1 : j < st2.s.tasks.length := by rw [hM.1, hF.1.length]; exact hj
     have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1, hF.1.2.2.1]; exact hN
-    split
-    · have hX := (hF2.trans ((same_forgetRunningAgent st2 T.id).whole.frame j)).trans
-        ((frame_set _ j { T with state := doneState st2.s T } (by rw [forgetRunningAgent_tasks, hT2])).same
-          (same_tellEnded _ n))
-      exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
-    · have hY := hF2.trans (frame_set st2 j { T with «at» := T.«at» + 1 } (by rw [hT2]))
-      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
-        rw [putTask, map_id_set (by rw [hT2])]; exact hN1
-      have hti : taskIndex ({ st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } } :
-          Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
-        have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by
-          simpa [putTask] using hl1
-        have := taskIndex_nodup hN2 hl2
-        simp only [putTask, getD_set_self hl1] at this ⊢
-        exact this
-      have hE := frame_enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
-      rw [hti] at hE
+    have hId := fallbackReplayNext_id st2.s T
+    generalize fallbackReplayNext st2.s T = replay at hId ⊢
+    rcases replay with ⟨place, restore, u⟩
+    dsimp only at hId ⊢
+    have frameEnd (v : Task) (hid : v.id = T.id) :=
+      (hF2.trans ((same_forgetRunningAgent st2 v.id).whole.frame j)).trans
+        ((frame_set _ j v (by rw [forgetRunningAgent_tasks, hT2, hid])).same (same_tellEnded _ n))
+    cases restore
+    · simp only [Bool.false_eq_true, ↓reduceIte]
       split
-      · have hX := (hY.trans (frame_waitAttestation _ j)).same (same_tellEnded _ n)
-        exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
-      · have hX := hY.trans hE
-        exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
+      · have h := frameEnd { u with state := doneState st2.s u } hId
+        exact ⟨(end_frame_worked h w).1, Or.inr (end_frame_worked h w).2⟩
+      · let next := { u with «at» := place }
+        let B := { st2 with s.tasks := putTask st2.s.tasks j next }
+        have hY := hF2.trans (frame_set st2 j next (by rw [hT2]; exact hId.symm))
+        have hN2 : (B.s.tasks.map (·.id)).Nodup := by
+          change ((st2.s.tasks.set j next).map (·.id)).Nodup
+          rw [map_id_set (by rw [hT2]; exact hId.symm)]
+          exact hN1
+        have hti : taskIndex B.s.tasks next.id = (j, true) := by
+          have hjB : j < B.s.tasks.length := by simpa [B, putTask] using hl1
+          have h := taskIndex_nodup hN2 hjB
+          simpa only [B, putTask, getD_set_self hl1] using h
+        have hE := frame_enter B next false c "" n (by rw [hti]) hN2
+        rw [hti] at hE
+        split
+        · have h := (hY.trans (frame_waitAttestation B j)).same (same_tellEnded _ n)
+          exact ⟨(end_frame_worked h w).1, Or.inr (end_frame_worked h w).2⟩
+        · have h := hY.trans hE
+          exact ⟨(end_frame_worked h w).1, Or.inr (end_frame_worked h w).2⟩
+    · simp only [↓reduceIte]
+      split
+      · have h := frameEnd { u with «at» := place, wait := WaitAttestation } hId
+        exact ⟨(end_frame_worked h w).1, Or.inr (end_frame_worked h w).2⟩
+      · have h := frameEnd { u with «at» := place, state := TaskPassed } hId
+        exact ⟨(end_frame_worked h w).1, Or.inr (end_frame_worked h w).2⟩
   · simp only [↓reduceIte]
     split
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
@@ -942,7 +956,11 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
     · exact ⟨frame, Or.inr (Or.inr ⟨hv, hw, hjoin⟩)⟩
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
-  generalize firstAttesting (st.s.tasks.getD j default) = place
+  rcases attestationWindow (st.s.tasks.getD j default) with ⟨first, last⟩
+  dsimp only
+  generalize completedFallbackAttester st.s (st.s.tasks.getD j default) first last = restore
+  generalize (if last != 0 && (st.s.tasks.getD j default).«at» <= last && !restore
+    then (st.s.tasks.getD j default).«at» else firstAttestingPlace first last) = place
   split
   · exact ⟨Frame.refl _ _, Or.inl rfl⟩
   split
@@ -964,11 +982,11 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
   · rename_i _ hv
     have hf : aTaskVerifies st.s.tasks = false := Bool.eq_false_iff.mpr hv
     refine fromJoin _ hf ?_ ?_
-    · refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ trivial <;> rfl
+    · cases restore <;> refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ trivial <;> rfl
     · intro hj
       rw [(same_emit _ _).1, (same_clearRejoinedRound _ _ _ _).1]
       dsimp only
-      simp only [putTask, mootOwed_tasks, getD_set_self hj]
+      cases restore <;> simp only [putTask, mootOwed_tasks, getD_set_self hj, Bool.false_eq_true, ↓reduceIte]
 
 /-- A frame preserves the verifier unless it replaces that task. The finish can only replace passed tasks. -/
 theorem verifies_frame {x y : Stepping} {n : Nat} (hF : Frame n x y) (hv : aTaskVerifies x.s.tasks = true)
@@ -1001,7 +1019,7 @@ def StaleListedAt (st : Stepping) (j : Nat) : Prop :=
   let u := S.tasks.getD j default
   let t := st.s.tasks.getD j default
   j < S.tasks.length ∧ u.id = t.id ∧ u.line = t.line ∧
-    (joinInputs S.tasks u).2 = true ∧ u.state = TaskRunning ∧ staleListedJoin S u = true
+    (joinInputs S.tasks u).2 = true ∧ staleListedJoin S u = true
 
 def StaleJoinEffect (st : Stepping) (j : Nat) (m : List Effect) : Prop :=
   StaleListedAt st j ∧ ∃ f ∈ m, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id
@@ -1043,7 +1061,7 @@ theorem Moved.done {st0 x y : Stepping} {m : List Effect} {j : Nat} (h : Moved s
   rcases hd with hd | ⟨hp, hd⟩
   · unfold Moved
     rw [hd]
-    rcases h with h | h | ⟨hpre, h⟩ | h
+    rcases h with h | h | ⟨hpre, h⟩ | h | h
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
     · refine Or.inr (Or.inr (Or.inl ⟨hpre, ?_⟩))
@@ -1148,15 +1166,17 @@ theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h :
 theorem stale_rejoin_step {st0 x : Stepping} {n : Nat} {c : Bool}
     (h : Inv st0 (finishAttested st0).s.tasks n x) (hn : n < (finishAttested st0).s.tasks.length)
     (hj : (joinInputs (finishAttested st0).s.tasks ((finishAttested st0).s.tasks.getD n default)).2 = true)
-    (hr : ((finishAttested st0).s.tasks.getD n default).state = TaskRunning)
     (hs : staleListedJoin (finishAttested st0).s ((finishAttested st0).s.tasks.getD n default) = true)
     (hS : aTaskVerifies x.s.tasks = true → holdable (x.s.tasks.getD n default) = true →
       (x.s.tasks.getD n default).wait ≠ WaitVerifying →
       (rejoinAttester x n c).s.tasks.getD n default = { x.s.tasks.getD n default with wait := WaitVerifying } →
       DoneOrSame (st0.s.tasks.getD n default) ((finishAttested st0).s.tasks.getD n default)) :
     Inv st0 (finishAttested st0).s.tasks (n + 1) (rejoinAttester x n c) := by
-  have he := ((whole_finishAttested st0).2 n).of_ne (by rw [hr]; decide)
-  exact rejoin_step_of h (Or.inr ⟨hn, congrArg Task.id he, congrArg Task.line he, hj, hr, hs⟩) hS
+  have hp := (whole_finishAttested st0).2 n
+  have he : ((finishAttested st0).s.tasks.getD n default).id = (st0.s.tasks.getD n default).id ∧
+      ((finishAttested st0).s.tasks.getD n default).line = (st0.s.tasks.getD n default).line := by
+    rcases hp with he | ⟨-, he⟩ <;> rw [he] <;> exact ⟨rfl, rfl⟩
+  exact rejoin_step_of h (Or.inr ⟨hn, he.1, he.2, hj, hs⟩) hS
 
 theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
     (hS : ∀ k, DoneOrSame (st0.s.tasks.getD k default) (S.getD k default))
@@ -1230,7 +1250,7 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     split
     · rename_i hs
       simp only [Bool.and_eq_true, beq_iff_eq] at hs
-      exact ⟨_, rfl, stale_rejoin_step hx hn hs.1.1 hs.1.2 hs.2 (fun _ _ _ _ => hW.2 n)⟩
+      exact ⟨_, rfl, stale_rejoin_step hx hn hs.1 hs.2 (fun _ _ _ _ => hW.2 n)⟩
     split
     · exact ⟨_, rfl, hx.skip⟩
     rename_i hB

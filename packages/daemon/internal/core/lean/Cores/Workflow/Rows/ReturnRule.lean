@@ -282,13 +282,13 @@ theorem return_own_rule : ReturnRule returnWork := by
   rw [hTdef] at heq
   let P := returnPlace T rt
   have heq' : returnWork st ti rt c reason ended worked =
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+      tailOf (leftFrom st T P) ti { clearAttestationReplay T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := heq
   have hLt : (leftFrom st T P).s.tasks = st.s.tasks := leftFrom_tasks st T P
   generalize hLdef : leftFrom st T P = L at heq' hLt
   have hLs : ∀ id, count (isStart id) L = count (isStart id) st := fun id => by
     rw [← hLdef]; exact count_leftFrom _ (moot_not_start id) st T P
-  let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
+  let T2 : Task := { clearAttestationReplay T with wait := "", «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
@@ -336,7 +336,7 @@ def ListedReturnRule (rw : ReturnFn) : Prop :=
       let U := R.s.tasks.getD ti default
       let p := returnPlace U rt
       out = if p == 0 then R
-        else tailOf (leftFrom R U p) ti { U with wait := "", «at» := p, pass := U.pass + 1 }
+        else tailOf (leftFrom R U p) ti { clearAttestationReplay U with wait := "", «at» := p, pass := U.pass + 1 }
           c reason ended { worked with result := ResultFailed, returnedTo := p })
 
 theorem return_listed_rule : ListedReturnRule returnWork := by
