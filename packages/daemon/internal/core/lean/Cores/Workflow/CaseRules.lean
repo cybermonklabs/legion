@@ -496,7 +496,7 @@ row 3, option (iii)): it does not wait for its agent (a held start raises no run
 holds no start of it at that place and role above the Entry of its run of the highest Entry there, 0 where it has none
 (a refused start, whose run the record does not hold). A task with no run there and nothing owed there runs its step. -/
 def RunsItsStep (s : State) (u : Task) (place : Int64) (role : String) : Prop :=
-  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = u.id → o.place = place → o.role = role →
+  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.auxiliary = false → o.task = u.id → o.place = place → o.role = role →
     o.entry ≤ ((runThere s.runs u.id place role).getD default).entry
 
 instance (s : State) (u : Task) (place : Int64) (role : String) : Decidable (RunsItsStep s u place role) := by
@@ -637,10 +637,16 @@ theorem roleEntryRun_rule (runs : List Run) (role : String) :
     simp only [runCmp_gt]
     rw [Bool.eq_iff_iff]
     simp [q, List.all_eq_true]
-    intro _
-    exact ⟨fun h x hx =>
-        if hp : x.auxiliaryRead.isNone = true ∧ x.role = role then Or.inr (h x hx hp) else Or.inl hp,
-      fun h u hu hr => (h u hu).resolve_left fun hn => hn hr⟩
+    intro _ _
+    constructor
+    · intro h x hx
+      by_cases ha : x.auxiliaryRead = none
+      · by_cases hr : x.role = role
+        · exact Or.inr (h x hx ha hr)
+        · exact Or.inl (Or.inr hr)
+      · exact Or.inl (Or.inl (by cases h : x.auxiliaryRead <;> simp_all))
+    · intro h u hu ha hr
+      simpa [ha, hr] using h u hu
   have ht := forIn_top (q := q) weak_runCmp runs none rfl
   simp only [Option.toList_none, List.nil_append] at ht
   rw [hq, ← ht]
@@ -740,8 +746,6 @@ theorem reportedRun_rule (s : State) (r : Report) :
       topOf q (fun a b => decide (a.entry > b.entry)) s.runs := by
     rw [highest_eq]
     congr 1
-    funext run
-    simp [q]
   have htop := forIn_top (q := q) weak_entry s.runs none rfl
   simp only [Option.toList_none, List.nil_append] at htop
   unfold reportedRun ownRun
@@ -752,7 +756,11 @@ theorem reportedRun_rule (s : State) (r : Report) :
         s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry)
       else none) := by
     by_cases hp : 0 < r.entry
-    · simp [exactReportRun, hc, hp, and_assoc]
+    · simp [exactReportRun, hc, hp, Int64.not_le.mpr hp, and_assoc]
+      apply find?_congr
+      intro run _
+      rw [Bool.eq_iff_iff]
+      simp [and_assoc]
     · simp [exactReportRun, hc, hp, Int64.not_lt.mp hp]
   rw [if_neg hc, ← he, hh]
   have hc' : (r.claim == "") = false := by simpa using hc
