@@ -1109,6 +1109,11 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
+	if l.promptArms != "" {
+		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
+		files[name] = l.promptArms
+		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
+	}
 	slot := l.slot()
 	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {

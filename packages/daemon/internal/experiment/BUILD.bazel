@@ -21,6 +21,7 @@ go_test(
     name = "experiment_test",
     srcs = [
         "experiment_test.go",
+        "hash_test.go",
         "launch_test.go",
     ],
     deadline = 900,  # keep
