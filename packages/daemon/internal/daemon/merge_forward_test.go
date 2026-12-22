@@ -121,11 +121,11 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's first attempt")
-		// The implementer runs, so the core publishes to its topic and keeps nothing: the listener,
-		// which names no holder yet, refuses each try, and the row waits.
-		if attempts, stored := publisher.snapshot(); attempts == 0 || len(stored) != 0 || len(publisher.keptCopies()) != 0 || mergeForwardRowID(t, pool) != id {
-			t.Fatalf("the first attempt made %d publishes, stored %+v and kept %+v, want refused publishes and the original row %d still owed",
-				attempts, stored, publisher.keptCopies(), id)
+		// The listener names no holder yet: the core's tries are refused or kept for the role's
+		// next holder, nothing is stored, and the row waits.
+		if attempts, stored := publisher.snapshot(); attempts == 0 || len(stored) != 0 || mergeForwardRowID(t, pool) != id {
+			t.Fatalf("the first attempt made %d publishes and stored %+v, want unstored tries and the original row %d still owed",
+				attempts, stored, id)
 		}
 
 		publisher.setAbsent()
@@ -138,11 +138,14 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if mergeForwardRowID(t, pool) != id {
 			t.Fatalf("the original ask row %d did not wait for its take", id)
 		}
+		// The session takes the one copy the ask reached it by: the copy Envoy kept for it, or the
+		// one the core stored once the session held the role.
 		tries, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].key != key || delivered[0].topic != topic {
-			t.Fatalf("once the session holds the role the listener stored %+v, want the ask once under %q", delivered, key)
+		copies := append(publisher.keptCopies(), delivered...)
+		if len(copies) != 1 || copies[0].key != key || copies[0].topic != topic {
+			t.Fatalf("once the session holds the role the ask reached it as %+v, want one copy under %q", copies, key)
 		}
-		sessionsTakeDelivered(t, runner, delivered, time.Now().Add(10*time.Minute))
+		sessionsTakeDelivered(t, runner, copies, time.Now().Add(10*time.Minute))
 		drainAt(t, runner, 20*time.Minute, "a later pass after the take")
 		if attempts, _ := publisher.snapshot(); attempts != tries || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
 			t.Fatalf("after the take there were %d publish attempts (%d before it) or the ask is still queued; want no further publish and no ask row", attempts, tries)

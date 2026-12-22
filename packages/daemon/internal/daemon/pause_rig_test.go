@@ -266,12 +266,9 @@ func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 // listener before cybermonklabs/legion#4088 answered a role a release or a pause stopped: the
 // daemon keeps the message and tries again (notify.ErrHolderUnresponsive). The production listener
 // has answered such a role's session gone since #4088, which a test asks of a role's topic with
-// gone. A publish that asks the listener to keep it (keep, as the notice core's publishKeptNotice
-// sends for a role Legion can start) is kept for the role's next holder instead, as the listener of
-// cybermonklabs/legion#4079 keeps it: 202, and the copy is handed to the session once it holds the
-// topic (hold). Every other publish is taken, each recorded with the topic and the moment on the
-// test clock. A test says when a role's session holds its topic (hold). The registry read and the
-// clean session stop are answered as a listener with no record of the session answers them.
+// gone. Every other publish is taken, each recorded with the topic and the moment on the test
+// clock. A test says when a role's session holds its topic (hold). The registry read and the clean
+// session stop are answered as a listener with no record of the session answers them.
 type pauseEnvoy struct {
 	clock      *waveClock
 	url        string
@@ -279,8 +276,6 @@ type pauseEnvoy struct {
 	held       map[string]bool
 	goneTopics map[string]bool
 	sent       []pauseEnvoyPublish
-	// kept is each copy the listener keeps for a role topic's next holder, in order.
-	kept []pauseEnvoyPublish
 	// receipted is each dedupe key whose receipt the rig has applied (pauseDaemonRig.sendReceipts).
 	receipted map[string]bool
 }
@@ -308,7 +303,6 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			Topic     string `json:"topic"`
 			Message   string `json:"message"`
 			DedupeKey string `json:"dedupe_key"`
-			Keep      bool   `json:"keep"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -317,12 +311,6 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if strings.HasPrefix(body.Topic, notify.RoleTopicPrefix) && !e.held[body.Topic] && body.Keep {
-			e.kept = append(e.kept, pauseEnvoyPublish{topic: body.Topic, message: body.Message, key: body.DedupeKey, at: e.clock.Now()})
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = io.WriteString(w, `{"kept":true,"kept_reason":"holder_lapsed"}`)
-			return
-		}
 		if strings.HasPrefix(body.Topic, notify.RoleTopicPrefix) && !e.held[body.Topic] {
 			state := notify.StateUnresponsive
 			if e.goneTopics[body.Topic] {
@@ -342,23 +330,11 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// hold is token's session holding its role topic, as a role's process does once it is up. The
-// listener hands the session each copy it kept for the topic, as a publish it took.
+// hold is token's session holding its role topic, as a role's process does once it is up.
 func (e *pauseEnvoy) hold(token claim.Token) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	topic := notify.RoleTopicPrefix + string(token)
-	e.held[topic] = true
-	kept := e.kept[:0]
-	for _, kept1 := range e.kept {
-		if kept1.topic == topic {
-			kept1.at = e.clock.Now()
-			e.sent = append(e.sent, kept1)
-			continue
-		}
-		kept = append(kept, kept1)
-	}
-	e.kept = kept
+	e.held[notify.RoleTopicPrefix+string(token)] = true
 }
 
 // gone is token's role topic answering, while no session holds it, as the production listener
