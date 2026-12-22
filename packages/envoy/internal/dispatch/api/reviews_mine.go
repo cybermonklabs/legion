@@ -10,6 +10,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// myReviewRead is a person's document review made without an approval ask: the review as every
+// review read shapes it (artifactReviewRead), beside the document it was given on and that
+// document's address.
+type myReviewRead struct {
+	artifactReviewRead
+	Document model.MyReviewDocument `json:"document"`
+	Ref      string                 `json:"ref"`
+	Project  string                 `json:"project,omitempty"`
+	Root     string                 `json:"root,omitempty"`
+}
+
+// myReviewsRead is one offset page of direct document reviews.
+type myReviewsRead struct {
+	Rows   []myReviewRead `json:"rows"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
+}
+
 // listMyReviews complements /me/answers: approval asks already occur there, so
 // this list holds only reviews with no ask, not the same decision a second time.
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
@@ -27,6 +46,11 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range response.Rows {
+		response.Rows[index].shape(reader)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 
@@ -38,8 +62,8 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 // created_at) are ambiguous beside the joined artifacts and events, created_at here
 // is the time of the review's event where it has one, and docs.ScanReview scans no
 // joined column.
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (model.MyReviewsResponse, error) {
-	response := model.MyReviewsResponse{Rows: []model.MyReviewRow{}, Limit: limit, Offset: offset}
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
+	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
 		return response, err
@@ -69,7 +93,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row model.MyReviewRow
+		var row myReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,

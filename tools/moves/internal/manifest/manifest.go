@@ -251,22 +251,36 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 	if err != nil {
 		return nil, err
 	}
+	return ReadOrdered(ctx, r, target, target, base, AddedIDs(atBase, atTarget), func(tip, stop string) ([]byte, error) {
+		return r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
+			"--diff-filter=A", "--name-only", "-z", "--format=%x00%H %P", tip, "^"+stop, "--", RegistryDir+"/")
+	})
+}
+
+// AddedIDs finds target's new registry directories in tree order.
+func AddedIDs(atBase, atTarget []string) []string {
 	var added []string
 	for _, id := range atTarget {
 		if !slices.Contains(atBase, id) {
 			added = append(added, id)
 		}
 	}
+	return added
+}
+
+// ReadOrdered reads and validates the added maps from tree. log reads Git's NUL-delimited
+// first-parent additions log; a sandboxed caller can supply the same log as declared data.
+func ReadOrdered(ctx context.Context, r *gitx.Repo, tree, target, base string, added []string, log func(tip, stop string) ([]byte, error)) ([]Loaded, error) {
 	if len(added) == 0 {
 		return nil, nil
 	}
-	order, err := ordered(ctx, r, target, base, added)
+	order, err := ordered(target, base, added, log)
 	if err != nil {
 		return nil, err
 	}
 	var loaded []Loaded
 	for _, id := range order {
-		m, err := Read(ctx, r, target, id)
+		m, err := Read(ctx, r, tree, id)
 		if err != nil {
 			return nil, err
 		}
@@ -287,11 +301,10 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 // the order of its second parent's first-parent history after its first parent, read the same
 // way: a stacked parent's carry merge brings every map main added since the parent's base at
 // once. One commit that adds several and is no such merge gives them no order, and is refused.
-func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []string) ([]string, error) {
+func ordered(tip, stop string, wanted []string, log func(tip, stop string) ([]byte, error)) ([]string, error) {
 	// Each first-parent commit of tip after stop with the files it adds under the registry,
 	// against its first parent: "\x00<commit> <parents>\x00" then its paths, oldest first.
-	out, err := r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
-		"--diff-filter=A", "--name-only", "-z", "--format=%x00%H %P", tip, "^"+stop, "--", RegistryDir+"/")
+	out, err := log(tip, stop)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +342,7 @@ func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []strin
 		case len(c.adds) == 1:
 			order = append(order, c.adds[0])
 		case len(c.adds) > 1 && len(c.parents) == 2:
-			inner, err := ordered(ctx, r, c.parents[1], c.parents[0], c.adds)
+			inner, err := ordered(c.parents[1], c.parents[0], c.adds, log)
 			if err != nil {
 				return nil, err
 			}

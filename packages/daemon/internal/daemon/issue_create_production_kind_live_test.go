@@ -123,9 +123,9 @@ type issueCreateArm struct {
 
 // TestIssueCreateProductionKind runs the control, then the candidate. A control that does not fail
 // the check for its stated reason stops the run: the check could not have failed.
+//
+//nolint:paralleltest // each arm gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestIssueCreateProductionKind(t *testing.T) {
-	// Not parallel: each arm gives the process back the operator's own environment, as t.Setenv
-	// does (fixtureenv.Live, which startRig calls first).
 	in := readIssueCreateInputs(t)
 	arms := []issueCreateArm{
 		{name: "control", dispatch: in.controlDispatch, namespace: in.controlNamespace, control: true},
