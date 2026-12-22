@@ -344,9 +344,8 @@ type gatewayMark struct {
 }
 
 // reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
-// type review the deployment or the issue's plan defines (the plan's type decides for a name both
-// define), by the spec's one answer of whether the role commits in its phase
-// (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
+// type review the issue's plan defines, by the spec's one answer of whether the role commits in its
+// phase (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
 // recorded commits it reviews (issuePod.agentEnv) and starts only in a pod whose role-init prepares
 // them (reviewRoleAwaitsCommits).
 func (l launch) reviewRole() bool {
@@ -506,9 +505,8 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
 // A role the plan of the launch's issue defines takes none of the settings the deployment keys by
-// its name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays role_config_files
-// names for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds
-// one.
+// a role's name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays
+// role_config_files names, whether the launch keeps a pod (keptOverlays) or builds one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
@@ -808,7 +806,6 @@ func (l launch) claudeArgv() []string {
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	args := claudelaunch.Args{
 		Role:       l.spec.Role,
-		Type:       l.spec.Env[runtime.RoleTypeVariable],
 		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
 		Session:    l.claude.session,
 		Resume:     l.claude.resume,

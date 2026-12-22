@@ -56,8 +56,7 @@ function legionOnly(legion: readonly string[]): RoleSkills {
 }
 
 /**
- * The row a role of the deployment or of a plan takes by the type of its step: the row of Legion's
- * role of that type. The design type and a deployment's own types have none.
+ * A custom role takes the row of the built-in role of its plan step's type, when one exists.
  */
 const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
   planning: "planner",
@@ -67,10 +66,11 @@ const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
 };
 
 /**
- * Sessions get their role's row: the controller's in either launch form, the architect's for
- * either architect, and each phase worker's own role's. A role that is none of Legion's gets the
- * row of its step's type (`STEP_TYPE_ROWS`); with no such row, it gets the generic step's Legion
- * skills and no community row. Other sessions get Legion skills only.
+ * The controller, both architects and built-in phase workers use their own role's row.
+ * A custom role, whether defined in the plan or read from a repository file, uses the row
+ * of its pinned step type (`STEP_TYPE_ROWS`).
+ * Without a matching row it gets the generic step's Legion skills and no community skills.
+ * Other sessions get Legion skills only.
  */
 export function sessionSkills(kind: LegionSessionKind): SessionSkills {
   switch (kind.kind) {
@@ -85,8 +85,7 @@ export function sessionSkills(kind: LegionSessionKind): SessionSkills {
           ? STEP_TYPE_ROWS[kind.type]
           : undefined;
       if (typed !== undefined) return { key: typed, skills: roleSkills(typed) };
-      // A role with no row of its type has no community row. Match Claude's generic step plugin.
-      return { key: "deployment", skills: legionOnly(roleSkills("implementer").legion) };
+      return { key: "generic-step", skills: legionOnly(roleSkills("implementer").legion) };
     }
     case "not-legion":
       return { key: "session", skills: legionOnly(everyRowSkills().legion) };

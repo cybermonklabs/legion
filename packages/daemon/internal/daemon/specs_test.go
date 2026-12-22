@@ -46,25 +46,24 @@ func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 // A role an owner's plan defines launches with the plan's prompt, kept as the claim's own copy in
 // the secrets directory (planRolePromptName), between the pod part and the common part Legion puts
 // around it (prompts.Composer.ComposeStep), and with the model the plan gives it. The test plants
-// a marker of its own in Legion's pod part as the boot snapshotted it (roles/pod.md), the part
-// that tells a role of its own pod, and the prompt the launch composes (runtime.ComposePrompt)
-// holds that marker, then the plan's prompt after it; it reads no word of Legion's own texts. Two
-// launches of the claim read one file, written 0600. The plan is read for the claim's own issue: a
-// role nobody defines for that issue is refused, naming the issue and the role, with no prompt.
+// markers in the snapshotted pod and common parts; the composed launch prompt holds those
+// markers around the plan's prompt, and no built-in role's own text. Two launches of the claim
+// read one file, written 0600. An unrecognized custom role is refused, naming its issue and role.
 func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	const marker = "planted-pod-part-marker-3c9e"
-	podPart := composer.Part("pod.md")
-	body, err := os.ReadFile(podPart)
-	if err != nil {
-		t.Fatalf("read the snapshot's roles/pod.md: %v", err)
-	}
-	if err := os.WriteFile(podPart, append(body, []byte("\n"+marker+"\n")...), 0o600); err != nil {
-		t.Fatalf("plant the marker in the snapshot's roles/pod.md: %v", err)
+	const before, after = "planted-pod-part-marker-3c9e", "planted-common-part-marker-3c9e"
+	for path, marker := range map[string]string{composer.Part("pod.md"): before, composer.Part("common.md"): after} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the snapshot at %s: %v", path, err)
+		}
+		if err := os.WriteFile(path, append(body, []byte("\n"+marker+"\n")...), 0o600); err != nil {
+			t.Fatalf("plant the marker in the snapshot at %s: %v", path, err)
+		}
 	}
 	const prompt = "# Prober\n\nProbe the change."
 	stateDir := t.TempDir()
@@ -101,10 +100,9 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at := strings.Index(composed, prompt); at < 0 {
-		t.Errorf("the prober's composed prompt lacks the plan's prompt %q:\n%s", prompt, composed)
-	} else if !strings.Contains(composed[:at], marker) {
-		t.Errorf("the prober's composed prompt holds no marker planted in roles/pod.md before the plan's prompt %q:\n%s", prompt, composed)
+	start, own, end := strings.Index(composed, before), strings.Index(composed, prompt), strings.Index(composed, after)
+	if start < 0 || own <= start || end <= own {
+		t.Errorf("the prober's composed prompt does not put the plan's prompt between the pod and common parts:\n%s", composed)
 	}
 	again, err := launch("LEGION-43", "prober")
 	if err != nil || !slices.Equal(again.Prompt.RolePromptPaths, spec.Prompt.RolePromptPaths) {
@@ -115,7 +113,7 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 		issue string
 		role  claim.Role
 	}{{"LEGION-43", "ghost"}, {"LEGION-44", "prober"}} {
-		want := "neither the deployment nor the plan of " + tc.issue + " defines the role " + string(tc.role)
+		want := "the plan of " + tc.issue + " does not define the role " + string(tc.role)
 		if _, err := launch(tc.issue, tc.role); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the spawn spec of %s on %s = %v, want the refusal %q", tc.role, tc.issue, err, want)
 		}
@@ -186,77 +184,22 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 	}
 }
 
-// The launch resolves a role's harness for a claim of an issue (resolveClaimRole), and the
-// stale-plugin rule reads it from roleBackends (noPluginInstall); both answer the same. The
-// deployment defines prober on Claude Code, and the plan in force of LEGION-43 defines a prober of
-// its own. LEGION-43's prober launches on Oh My Pi, the harness of every role of a plan, and an
-// install can move it; LEGION-44's prober is the deployment's, launches on Claude Code and is the
-// claim no install moves under Kubernetes.
-//
-// The control is roleBackends reading worker_backends alone, run by hand: noPluginInstall then
-// finds LEGION-43's prober a claim no install moves, and its check fails.
-func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := filepath.Join(t.TempDir(), "prober.md")
-	if err := os.WriteFile(prompt, []byte("You are the deployment's prober.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		Roles:          []config.Role{{Name: "prober", Type: "testing", PromptFile: prompt, GitHubApp: config.RoleAppReview}},
-		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."})
-	backends := roleBackends(cfg.BackendFor, planRole)
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roleOf: cfg.RoleOf, planRole: planRole, backendFor: cfg.BackendFor, appOwners: noAppOwners}
-	for _, tc := range []struct {
-		issue     string
-		want      runtime.Backend
-		noInstall bool
-	}{{"LEGION-43", runtime.BackendOmp, false}, {"LEGION-44", runtime.BackendClaude, true}} {
-		token, err := claim.NewToken("s1", tc.issue, "prober")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := supervise.Claim{Token: token, Issue: tc.issue, Tree: "LEGION-42", Role: "prober"}
-		spec, err := s.SpawnSpec(context.Background(), c)
-		if err != nil {
-			t.Fatalf("the prober's spawn spec on %s: %v", tc.issue, err)
-		}
-		if spec.Backend != tc.want {
-			t.Errorf("the prober on %s launches on %q, want %q", tc.issue, spec.Backend, tc.want)
-		}
-		if got, err := noPluginInstall(context.Background(), cfg, backends, c); err != nil || got != tc.noInstall {
-			t.Errorf("noPluginInstall of the prober on %s = %t, %v; want %t", tc.issue, got, err, tc.noInstall)
-		}
-	}
-}
-
-// A role that is none of Legion's is told the type of its step (runtime.RoleTypeVariable), which
-// picks the skills it loads: a role the deployment defines is told its `type`, on Claude Code as
-// on Oh My Pi, and a role an issue's plan defines is told the plan's type. A role of the plan with
-// no type is told none, as is each of Legion's own roles, which loads its own row.
+// A custom role is told the type its plan gives it, which picks its skills. A plan role with no
+// type is told none, as is each of Legion's own roles, which loads its own row on either harness.
 func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{
-		Roles: []config.Role{
-			{Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview},
-			{Name: "sketcher", Type: "design", GitHubApp: config.RoleAppReview},
-		},
-		WorkerBackends: map[claim.Role]runtime.Backend{"checker": runtime.BackendClaude},
-	}
+	cfg := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
 	planned := map[claim.Role]record.PlanRole{
-		"prober":  {Issue: "S1-2", Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."},
-		"drafter": {Issue: "S1-2", Role: "drafter", Model: "m-one", Prompt: "# Drafter\n\nDraft the change."},
+		"prober":   {Issue: "S1-2", Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."},
+		"sketcher": {Issue: "S1-2", Role: "sketcher", Type: "design", Prompt: "# Sketcher\n\nDesign the change."},
+		"fuzzer":   {Issue: "S1-2", Role: "fuzzer", Type: "fuzzing", Prompt: "# Fuzzer\n\nExercise the parser."},
+		"drafter":  {Issue: "S1-2", Role: "drafter", Model: "m-one", Prompt: "# Drafter\n\nDraft the change."},
 	}
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-		roleOf: cfg.RoleOf, deployed: deploymentApps(cfg.Roles), backendFor: cfg.BackendFor,
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, backendFor: cfg.BackendFor,
 		planRole: func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
 			defined, found := planned[role]
 			return defined, found && issue == "S1-2", nil
@@ -264,87 +207,36 @@ func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
 	for _, tc := range []struct {
 		role    claim.Role
 		backend runtime.Backend
+		model   string
 		told    bool
 		want    string
 	}{
-		{role: "checker", backend: runtime.BackendClaude, told: true, want: "testing"},
+		{role: "prober", backend: runtime.BackendOmp, model: "m-one", told: true, want: "testing"},
 		{role: "sketcher", backend: runtime.BackendOmp, told: true, want: "design"},
-		{role: "prober", backend: runtime.BackendOmp, told: true, want: "testing"},
-		{role: "drafter", backend: runtime.BackendOmp},
+		{role: "fuzzer", backend: runtime.BackendOmp, told: true, want: "fuzzing"},
+		{role: "drafter", backend: runtime.BackendOmp, model: "m-one"},
 		{role: claim.RoleTester, backend: runtime.BackendOmp},
-		{role: claim.RoleImplementer, backend: runtime.BackendOmp},
+		{role: claim.RoleImplementer, backend: runtime.BackendClaude},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			token, err := claim.NewToken("s1", "S1-2", tc.role)
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: tc.role})
+			spec, err := s.SpawnSpec(t.Context(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: tc.role})
 			if err != nil {
 				t.Fatalf("the %s's spawn spec: %v", tc.role, err)
 			}
 			if spec.Backend != tc.backend {
 				t.Errorf("the %s launches on %q, want %q", tc.role, spec.Backend, tc.backend)
 			}
+			if spec.Model != tc.model {
+				t.Errorf("the %s's model = %q, want %q", tc.role, spec.Model, tc.model)
+			}
 			if got, told := spec.Env[runtime.RoleTypeVariable]; told != tc.told || got != tc.want {
 				t.Errorf("the %s is told %s=%q (told %t), want %q (told %t)", tc.role, runtime.RoleTypeVariable, got, told, tc.want, tc.told)
 			}
 		})
-	}
-}
-
-// A claim the cheap terms of the stale-plugin rule settle never asks whether its launch installs
-// a plugin, which under Kubernetes can read the plan of the claim's issue from the store
-// (noPluginInstall over roleBackends). A claim on this daemon's contract, one in an update round
-// and one on a daemon that can relaunch onto no plugin are each answered with no read of the plan.
-// The plan is read only where a role of the plan can change the answer: a role worker_backends
-// puts on Claude Code. The prober, which worker_backends puts there and the plan of LEGION-43
-// defines, reads it once on an older contract, under the context of the call that asks, and is
-// refused, since a role of a plan runs on Oh My Pi. The checker, on Oh My Pi, reads no plan on an
-// older contract and is refused all the same: no role of a plan can move it off Oh My Pi.
-func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		Roles:          []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}, {Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview}},
-		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	type callKey struct{}
-	call := context.WithValue(context.Background(), callKey{}, "the call's")
-	var reads []string
-	planRole := func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-		reads = append(reads, issue)
-		if ctx.Value(callKey{}) != "the call's" {
-			t.Errorf("the plan of %s was read under a context other than the call's", issue)
-		}
-		return record.PlanRole{Issue: issue, Role: string(role), Type: "testing", Prompt: "# Prober"}, issue == "LEGION-43" && role == "prober", nil
-	}
-	backends := roleBackends(cfg.BackendFor, planRole)
-	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
-		return noPluginInstall(ctx, cfg, backends, c)
-	}
-	older := api.DaemonAPIVersion() - 1
-	claimOf := func(role claim.Role, contract int, round string) supervise.Claim {
-		return supervise.Claim{Issue: "LEGION-43", Role: role, PluginContract: contract, UpdateRound: round}
-	}
-	for _, tc := range []struct {
-		name         string
-		claim        supervise.Claim
-		relaunchable bool
-		refused      bool
-		reads        int
-	}{
-		{"the prober on this daemon's contract", claimOf("prober", api.DaemonAPIVersion(), ""), true, false, 0},
-		{"the prober in an update round", claimOf("prober", older, "round-1"), true, false, 0},
-		{"the prober on a daemon that relaunches onto no plugin", claimOf("prober", older, ""), false, false, 0},
-		{"the prober on an older contract", claimOf("prober", older, ""), true, true, 1},
-		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
-	} {
-		reads = nil
-		if got, err := supervise.StaleRefusesCalls(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
-			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
-		}
-		if len(reads) != tc.reads {
-			t.Errorf("%s read the plan %d times, want %d", tc.name, len(reads), tc.reads)
-		}
 	}
 }
 
@@ -884,11 +776,9 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 // default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
 // role's own name (`architect` for a tree's root architect and a child's alike), and the
 // controller's through the controller's own read. A file whose mode is replace takes the place of
-// the role's own parts, and the launch keeps the parts its role shares
-// (prompts.Composer.ComposeReplaced, prompts.Composer.ControllerReplacedPromptPaths). A repository
-// holding no file adds nothing. A read that fails, which the reader answers only when it holds no
-// earlier copy, fails the launch naming the claim. A deployment-defined role and the sub-owner
-// read nothing.
+// the role's own parts, keeping its shared and runtime parts. A repository holding no file adds
+// nothing. A read that fails with no earlier copy fails the launch naming the claim. A custom
+// role runs the plan's stored prompt and does not read a repository role file at launch.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -905,15 +795,13 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		claim.RoleTester:    {Text: "the tester's file\n"},
 		claim.RoleArchitect: {Text: "the architect's file\n"},
 		claim.RoleReviewer:  {Mode: prompts.Replace, Text: "the reviewer's file\n"},
+		"designer":          {Text: "the designer's file\n"},
 	}
 	controllerFile := prompts.RepositoryRole{Text: "the controller's file\n"}
 	specsOf := func(t *testing.T) specs {
 		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 			repository: func(context.Context, string) (launchRepository, error) {
 				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
-			},
-			roleOf: func(name claim.Role) (config.Role, bool) {
-				return config.Role{Name: name, Type: "testing", GitHubApp: config.RoleAppReview}, name == "designer"
 			},
 			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
 				reads = append(reads, repositoryRoleRead{repo.String(), branch, role})
@@ -1010,20 +898,30 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("a worker's file whose mode is replace keeps only the parts the role shares", func(t *testing.T) {
-		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleReviewer)
-		if err != nil {
-			t.Fatalf("SpawnSpec: %v", err)
+	t.Run("a worker's replacement keeps its shared and backend parts", func(t *testing.T) {
+		for _, tc := range []struct {
+			backend runtime.Backend
+			extra   []string
+		}{
+			{backend: runtime.BackendOmp},
+			{backend: runtime.BackendClaude, extra: []string{composer.Part("claude-mechanics.md")}},
+		} {
+			t.Run(string(tc.backend), func(t *testing.T) {
+				s := specsOf(t)
+				cfg := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleReviewer: tc.backend}}
+				s.backendFor = cfg.BackendFor
+				_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+				if err != nil {
+					t.Fatalf("SpawnSpec: %v", err)
+				}
+				want := append([]string{composer.Part("composed/pod+common.md")}, tc.extra...)
+				if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
+					t.Fatalf("role text %q and repository role %q; want %q and the reviewer's file",
+						spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
+				}
+				composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
+			})
 		}
-		want, err := composer.ComposeReplaced(claim.RoleReviewer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the pod part and the common part in place of the reviewer's whole text, and the reviewer's file",
-				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
-		}
-		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
 	})
 	t.Run("the controller's file whose mode is replace keeps only the parts the controller shares", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
@@ -1032,24 +930,35 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := composer.ControllerReplacedPromptPaths(true)
-		if err != nil {
-			t.Fatal(err)
-		}
+		want := []string{composer.Part("composed/common+controller-headless.md")}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the common part and the headless part in place of the controller's whole text, and the controller's file",
+			t.Fatalf("role text %q and repository role %q; want %q and the controller's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("a role the deployment defines reads nothing", func(t *testing.T) {
+	t.Run("a role the issue's plan defines uses its stored prompt without a repository read", func(t *testing.T) {
 		reads = nil
-		_, spec, err := launch(t, specsOf(t), "S1-2", "designer")
-		if err != nil || spec.Prompt.RepositoryRole != "" {
-			t.Fatalf("the designer: repository role %q, %v; want none", spec.Prompt.RepositoryRole, err)
+		s := specsOf(t)
+		const pinned = "# Designer\n\nUse the pinned design instructions."
+		s.planRole = planRoleOn("S1-2", record.PlanRole{Role: "designer", Type: "testing", Prompt: pinned})
+		_, spec, err := launch(t, s, "S1-2", "designer")
+		if err != nil || !spec.PlanRole || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("the plan's designer: plan role %t, repository role %q, %v; want the plan's role with none", spec.PlanRole, spec.Prompt.RepositoryRole, err)
 		}
 		if len(reads) != 0 {
 			t.Fatalf("read %+v, want no read", reads)
+		}
+		prompt, err := runtime.ComposePrompt(spec.Prompt)
+		if err != nil || !strings.Contains(prompt, pinned) || strings.Contains(prompt, strings.TrimSpace(files["designer"].Text)) {
+			t.Fatalf("the designer's prompt = %q, %v; want the pinned text and no repository guidance", prompt, err)
+		}
+	})
+	t.Run("a role absent from the plan is refused without a repository read", func(t *testing.T) {
+		reads = nil
+		_, _, err := launch(t, specsOf(t), "S1-2", "designer")
+		if err == nil || !strings.Contains(err.Error(), "the plan of S1-2 does not define the role designer") || len(reads) != 0 {
+			t.Fatalf("the unpinned designer: error %v, reads %+v; want a refusal without a repository read", err, reads)
 		}
 	})
 }
@@ -1356,15 +1265,13 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	// `worker_backends: {implementer: claude}`: every other role, and the controller, on Oh My Pi.
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: "kubernetes", plugins: pair,
-		appOwners: noAppOwners,
-		backendFor: func(role claim.Role) runtime.Backend {
-			if role == claim.RoleImplementer {
-				return runtime.BackendClaude
-			}
-			return runtime.BackendOmp
-		}}
+	// worker_backends can put the built-in implementer on Claude Code, but not a plan role.
+	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: cfg.Runtime.Name, plugins: pair,
+		appOwners: noAppOwners, backendFor: cfg.BackendFor,
+		planRole: planRoleOn("S1-2", record.PlanRole{Role: "prober", Type: "testing", Prompt: "# Prober"})}
+	exempt := noPluginInstall(cfg)
 	worker := func(role claim.Role) supervise.Claim {
 		token, err := claim.NewToken("s1", "S1-2", role)
 		if err != nil {
@@ -1379,6 +1286,7 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 	}{
 		{"the Claude Code implementer", worker(claim.RoleImplementer), nil},
 		{"the Oh My Pi tester", worker(claim.RoleTester), pair},
+		{"the Oh My Pi prober of the plan", worker("prober"), pair},
 		{"the daemon's controller", supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1",
 			Role: claim.RoleController, Session: "sess-1", PluginContract: 23}, pair},
 	} {
@@ -1386,6 +1294,9 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 			spec, err := s.SpawnSpec(context.Background(), tc.claim)
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
+			}
+			if got := exempt(tc.claim); got != (tc.want == nil) {
+				t.Errorf("noPluginInstall = %t, want %t", got, tc.want == nil)
 			}
 			switch {
 			case tc.want == nil && spec.Plugins != nil:
