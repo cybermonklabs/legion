@@ -3916,6 +3916,28 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
+// PublishStoredEachWithin retains the envelope only on the notification stream. A nonzero TTL
+// shortens its broker lifetime; a refusal of that TTL fails the publish.
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
+	header := nats.Header{nats.ExpectedStreamHdr: {Stream}}
+	if ttl != 0 {
+		header.Set("Nats-TTL", ttl.String())
+	}
+	msgID := ""
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		// A GitHub delivery GUID is global, and only its canonical subject gets a receipt.
+		msgID = item.DedupeKey
+	}
+	ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+	if err != nil {
+		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, ack.Duplicate, ack.Resent)
+	}
+	return ack.Sequence, nil
+}
+
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
 // with the same refusal and acknowledgement for writes with or without a header.
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
@@ -4245,6 +4267,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			return StoredAck{}, denied
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
+	}
+	if msg.Header.Get(nats.ExpectedStreamHdr) == Stream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }

@@ -671,15 +671,43 @@ func TestAnEdgeSessionExplicitlyFollowingCIReceivesCopiesAndMarkersOfItsReposito
 	copy := storeScopeEvent(t, rig, ci, `{"repository":{"full_name":"acme/a.b"},"action":"completed","workflow_job":{"id":2}}`)
 	marker := storeScopeEvent(t, rig, ci, `{"repository":"acme/a.b","body_omitted":"too_large","event":"workflow_job","object_id":"3"}`)
 	ownerAndName := storeScopeEvent(t, rig, ci, `{"repository":{"owner":{"login":"acme"},"name":"a.b"},"action":"completed","workflow_job":{"id":5}}`)
+	storeReceipt := func(repository string) contracts.Envelope {
+		t.Helper()
+		const topic = "notifications.github.acme.a_b.ci.receipt"
+		item, err := contracts.GitHubCIReceiptFor(contracts.GithubEnvelopeInput{
+			Event: "workflow_job", Delivery: id.New(), EventID: id.New(), TraceID: id.New(),
+			Body: map[string]any{
+				"repository":   map[string]any{"full_name": repository},
+				"workflow_job": map[string]any{"id": float64(12), "head_sha": "abcdef1234567890abcdef1234567890abcdef12"},
+			},
+		}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.Topic != topic {
+			t.Fatalf("the fixture must use the colliding receipt subject, got %q", item.Topic)
+		}
+		if _, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, item)); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	otherReceipt := storeReceipt("acme/a_b")
+	otherReceipt.EventID = id.New()
+	otherReceipt.Payload = `{"repository":{},"kind":"workflow_job","object_id":12}`
+	if _, err := rig.harness.client.JS().Publish(otherReceipt.Topic, marshalListenerEnvelope(t, otherReceipt)); err != nil {
+		t.Fatal(err)
+	}
+	receipt := storeReceipt("acme/a.b")
 	pr := storeScopeEvent(t, rig, "notifications.github.acme.a_b.pr.7", `{"repo":"acme/a.b","kind":"pr","number":"7"}`)
-	for _, want := range []contracts.Envelope{copy, marker, ownerAndName, pr} {
+	for _, want := range []contracts.Envelope{copy, marker, ownerAndName, receipt, pr} {
 		got := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))[0].item
 		if got.EventID != want.EventID || got.Payload != want.Payload {
 			t.Fatalf("edge delivered %s (%s), want %s (%s)", got.EventID, got.Topic, want.EventID, want.Topic)
 		}
 	}
-	if got := rig.withheld(t, "not_in_project"); got != 1 {
-		t.Errorf("withheld on repository scope = %d, want only the other repository's copy", got)
+	if got := rig.withheld(t, "not_in_project"); got != 3 {
+		t.Errorf("withheld on repository scope = %d, want the other repository's copy and receipt, and the unnamed receipt", got)
 	}
 	if got := rig.withheld(t, withheldAmbiguousKey); got != 1 {
 		t.Errorf("withheld on ambiguous repository key = %d, want one", got)
