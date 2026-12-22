@@ -499,9 +499,13 @@ func requireAdded(t *testing.T, base, added map[string]string, admitted Admitted
 // change, a rename or schema move of a function, a rename of a schema, a temporary relation, a
 // relation, a schema or a function of another schema, a change of search_path or
 // standard_conforming_strings, a definition under a pg_catalog name and a backslash before a quote
-// in a body. A table the change creates takes every form a top-level statement runs; a trigger's
-// execute function and the alter role template run nothing the reader cannot read; and the forms
-// the open pull requests write pass. Above Dispatch's embedded set as the base, the forward
+// in a body. A table the change creates takes every form a top-level statement runs but a rewrite
+// and a cluster, which need the waiver on every table, since the run may fill a table it creates
+// before the statement: a volatile default after a fill from generate_series, a cluster, a type
+// change, set logged and an identity column are refused there without the waiver and pass with it,
+// while a primary key and a unique key there need none. A trigger's execute function and the alter
+// role template run nothing the reader cannot read, and the forms the open pull requests write
+// pass. Above Dispatch's embedded set as the base, the forward
 // migration of the revert of 20261221081302 that store/README.md names, the three down files in
 // its order, passes by its checksum on the list of landed texts, under a version of its own; with
 // no list, or with one byte more, it is refused. A table the change creates counts as the base's
@@ -528,6 +532,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		return map[string]string{ibF: "create function ib_f() returns int language plpgsql as $f$ begin create index t_f on t (c); return 1; end $f$;\n", "0003_call.up.sql": text}
 	}
 	execute := refusedAt + "runs an execute: "
+	const fillW = "create table w (c int);\ninsert into w select g from generate_series(1, 10) g;\n"
 	for _, row := range []struct {
 		name     string
 		base     map[string]string
@@ -572,6 +577,19 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a waived type change", added: one(waiver + "alter table t alter column c type bigint;\n")},
 		{name: "a waived volatile default", added: one(waiver + "alter table t add column v uuid default gen_random_uuid();\n")},
 		{name: "a waived cluster", added: one(waiver + "cluster t using t_pkey;\n")},
+		{name: "a volatile default on a table the change fills, with no waiver", added: one(fillW + "alter table w add column v uuid default gen_random_uuid();\n"),
+			refused: []string{refusedAt + "runs add column v with a default that calls gen_random_uuid on w, a table the change creates,", waiverRoute}},
+		{name: "a waived volatile default on a table the change fills", added: one(fillW + waiver + "alter table w add column v uuid default gen_random_uuid();\n")},
+		{name: "a cluster of a table the change creates, with no waiver", added: one("create table w (c int);\ncreate index w_c on w (c);\ncluster w using w_c;\n"),
+			refused: []string{refusedAt + "runs cluster on w, a table the change creates,", waiverRoute}},
+		{name: "a waived cluster of a table the change creates", added: one("create table w (c int);\ncreate index w_c on w (c);\n" + waiver + "cluster w using w_c;\n")},
+		{name: "a type change of a table the change creates, with no waiver", added: one("create table w (c int);\nalter table w alter column c type bigint;\n"),
+			refused: []string{refusedAt + "runs alter column c type int8 on w, a table the change creates,", waiverRoute}},
+		{name: "set logged on a table the change creates, with no waiver", added: one("create unlogged table w (c int);\nalter table w set logged;\n"),
+			refused: []string{refusedAt + "runs set logged on w, a table the change creates,", waiverRoute}},
+		{name: "an identity column added to a table the change creates, with no waiver", added: one("create table w (c int);\nalter table w add column i bigint generated always as identity;\n"),
+			refused: []string{refusedAt + "runs add column i an identity on w, a table the change creates,", waiverRoute}},
+		{name: "keys on tables the change creates, with no waiver", added: one("create table w (c int, k int);\nalter table w add primary key (c);\nalter table w add constraint w_k unique (k);\ncreate table w2 (c int);\nalter table w2 add column j int primary key;\n")},
 		{name: "a waived index alter", added: one(waiver + "alter index t_c set tablespace pg_default;\n")},
 		{name: "a default of now", added: one("alter table t add column w timestamptz default now();\n")},
 		{name: "a default of current_timestamp", added: one("alter table t add column w2 timestamptz default current_timestamp;\n")},

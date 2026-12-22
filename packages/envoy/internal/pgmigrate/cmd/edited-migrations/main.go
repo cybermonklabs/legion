@@ -29,11 +29,12 @@
 // deeper than one level; and, on a table of the base (one the change does not create, or one rows
 // of the base reach), an index build without concurrently that is not unique and a reindex, each
 // of which has a marked build as its route: a -- squawk-ignore line changes none of these. A
-// unique build without concurrently, a unique constraint or an inline unique, a rewrite of such a
-// table, a column type change, cluster, a primary-key or exclusion constraint, attach partition,
-// and an index alter other than set or reset of its index pass only with a
-// -- pgmigrate:large-table-reviewed <reason> line right before the statement. The broker's and the
-// event store's added migrations are not read.
+// rewrite (a column type change, set expression, set logged or unlogged, set access method, an
+// added column that rewrites its table) and cluster, on any table, one the change creates included,
+// and, on a table of the base, a unique build without concurrently, a unique constraint or an
+// inline unique, a primary-key or exclusion constraint, attach partition, and an index alter other
+// than set or reset of its index pass only with a -- pgmigrate:large-table-reviewed <reason> line
+// right before the statement. The broker's and the event store's added migrations are not read.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //	CI_COMPARISON_KIND=none ./edited-migrations
