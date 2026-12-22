@@ -1109,3 +1109,90 @@ func TestAStartedStepsTaskNamesItsRecordAsItsRequest(t *testing.T) {
 		t.Fatalf("the implementer's resume task = %q, want it to name once the request of its open run, step/%s", resume, again.ID)
 	}
 }
+
+// A relaunch on another role profile ends its agent's run and opens another attempt of the same
+// step, a record of its own (splitAtProfile). The entry the new run keeps names the new record as
+// its request in place of the ended run's, and so does a send of that entry to a claim behind it
+// (SendOwedEntry). Its control is 655e4dc0, where both name the ended run.
+func TestAProfileSplitNamesItsNewRunAsTheRequest(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, root, phase.Implementing)
+	bootBefore(t, pool, engine)
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		s, err := engine.scopeOf(ctx, tx, *issue, "default")
+		if err != nil {
+			return err
+		}
+		return engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{}, taskPull{})
+	})
+	var ended, opened record.Run
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		runs, err := engine.store.OpenRuns(ctx, tx, []string{root.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Ref.Kind() != record.PlaceStep || run.Ref.Position() != 2 {
+				continue
+			}
+			ended = run
+			if err := engine.store.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{Generation: 1, Live: true, FromZero: 2}); err != nil {
+				return err
+			}
+			if err := engine.store.KeepLaunch(ctx, tx, record.LaunchKey{Claim: run.Claim, Generation: 1}, "legacy"); err != nil {
+				return err
+			}
+			if err := engine.store.KeepLaunch(ctx, tx, record.LaunchKey{Claim: run.Claim, Generation: 2}, "rebuilt"); err != nil {
+				return err
+			}
+			if err := engine.splitAtProfile(ctx, tx, *issue, run.Claim, 2); err != nil {
+				return err
+			}
+			after, err := engine.store.OpenRuns(ctx, tx, []string{root.Key})
+			if err != nil {
+				return err
+			}
+			for _, next := range after {
+				if next.Ref.Place() == run.Ref.Place() {
+					opened = next
+				}
+			}
+			return nil
+		}
+		return nil
+	})
+	if ended.Kept.ID == "" || opened.Kept.ID == "" || opened.Ref.Starts() <= ended.Ref.Starts() {
+		t.Fatalf("the split ended %+v and opened %+v, want a later attempt of the implementer's step", ended.Ref, opened.Ref)
+	}
+	names := func(task, id string) bool {
+		return strings.Count(task, "request id is") == 1 && strings.Contains(task, "Your request id is `step/"+id+"`")
+	}
+	if !names(opened.Entry.Task, opened.Kept.ID) {
+		t.Errorf("the split run's entry task = %q, want it to name once its own record, step/%s, not the ended run's, step/%s", opened.Entry.Task, opened.Kept.ID, ended.Kept.ID)
+	}
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		s, err := engine.scopeOf(ctx, tx, *issue, "default")
+		if err != nil {
+			return err
+		}
+		return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, opened)
+	})
+	if task := newestStart(t, pool, root.Key, claim.RoleImplementer).Task; !names(task, opened.Kept.ID) {
+		t.Errorf("the owed entry's send = %q, want it to name once the split run's record, step/%s", task, opened.Kept.ID)
+	}
+}

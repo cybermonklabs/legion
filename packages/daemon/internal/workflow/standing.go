@@ -486,6 +486,17 @@ func WithRequest(task, request string) string {
 	return task + fmt.Sprintf(requestSentence, request)
 }
 
+// withRequestReplaced is task naming request in place of was, where task names was with the
+// sentence WithRequest writes, and task as it is otherwise, such as a task an earlier release
+// stored, which names no request.
+func withRequestReplaced(task, was, request string) string {
+	old := fmt.Sprintf(requestSentence, was)
+	if was == "" || !strings.Contains(task, old) {
+		return task
+	}
+	return strings.Replace(task, old, fmt.Sprintf(requestSentence, request), 1)
+}
+
 // ownersPart reads the owners part of task (ownersText): what stands before it, the owner's text
 // inside its fence, and the daemon's line after it, the task's last line, which the line end after
 // the closing fence starts: empty where the task ends with that line end, and otherwise each

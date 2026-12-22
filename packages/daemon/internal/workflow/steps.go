@@ -1104,7 +1104,9 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // startAgainAt restarts an open run's logical step under its stored claim, entry and pull request.
-// Its settle ends the old run with end; no other run of this fact inherits that end.
+// Its settle ends the old run with end; no other run of this fact inherits that end. The new run is
+// another attempt with a record of its own, so the entry it keeps names its request in place of
+// the ended run's (withRequestReplaced), and every later send of that entry names the new record.
 func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, end StepEnd) (record.StepRef, error) {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -1120,8 +1122,17 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
 	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
 	step := runStanding(run)
-	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull)); err != nil {
+	request, err := e.nextStepRequest(ctx, tx, issue, step.place)
+	if err != nil {
 		return record.StepRef{}, err
+	}
+	entry := run.Entry
+	entry.Task = withRequestReplaced(entry.Task, runRequest(run.Ref), request)
+	if err := e.startStep(ctx, tx, &s, step, run.Claim, entry, decidedPull(pull)); err != nil {
+		return record.StepRef{}, err
+	}
+	if opened := stepRequest(issue.Key, issue.Generation, step.place, s.run.Starts()); opened != request {
+		return record.StepRef{}, fmt.Errorf("start %s %s again: its entry names the request %s, but its start opened the run of %s", issue.Key, step.place.Task, request, opened)
 	}
 	return s.run, nil
 }
