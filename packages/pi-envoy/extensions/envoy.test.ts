@@ -24994,7 +24994,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test.each(["supported", "old", "rejected", "unavailable", "malformed"] as const)(
+  test.each(["supported", "old", "rejected", "unavailable", "malformed", "omitted"] as const)(
     "a task subagent advertises a shared direct address only after listener acceptance (%s)",
     async (mode) => {
       const fixture = transcriptFixture();
@@ -25017,6 +25017,9 @@ describe("envoy OMP extension", () => {
         if (url.pathname !== "/v1/interests/subscribe") return result;
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
         if (mode === "old") return result;
+        if (mode === "omitted" && registrations.at(-1)?.topics.includes(directTopic)) {
+          return result;
+        }
         if (mode === "unavailable" && registrations.at(-1)?.topics.includes(directTopic)) {
           return Response.json({ error: "registration unavailable" }, { status: 503 });
         }
@@ -25061,7 +25064,12 @@ describe("envoy OMP extension", () => {
             undefined,
             child.context
           );
-          if (mode === "rejected" || mode === "unavailable" || mode === "malformed") {
+          if (
+            mode === "rejected" ||
+            mode === "unavailable" ||
+            mode === "malformed" ||
+            mode === "omitted"
+          ) {
             expect(identity?.isError).toBe(true);
             expect(sent?.isError).toBe(true);
             expect(sent?.content[0]?.text).toContain(
@@ -25093,6 +25101,91 @@ describe("envoy OMP extension", () => {
       }
     }
   );
+
+  test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const writing = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    const topic = `notifications.agent.${alias}`;
+    let writes = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess("pending-child-write", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
+        () => {
+          writes++;
+          received.resolve();
+          return writing.promise;
+        }
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
+        expect(identity?.details.sessionID).toBe(alias);
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("no parent relay");
+        const send = (seq: number) => {
+          const inbox = `_INBOX.pending.${seq}`;
+          relay.push(
+            JSON.stringify({
+              event_id: "evt-pending",
+              source: "agent",
+              source_session: "ses_peer",
+              topic,
+              payload: "a direct reply still being written",
+              issued_at: 1,
+            }),
+            inbox,
+            {
+              [RelayHeader.subject]: topic,
+              [RelayHeader.streamSeq]: String(seq),
+              [RelayHeader.streamID]: TEST_STREAM_ID,
+              [RelayHeader.delivered]: "1",
+              [RelayHeader.storedAt]: new Date().toISOString(),
+            }
+          );
+          return inbox;
+        };
+        const settledAs = (inbox: string) =>
+          until(`${inbox} settles`, () =>
+            natsState.published
+              .filter(({ subject }) => subject === inbox)
+              .map(({ data }) => new TextDecoder().decode(data))
+              .find((value) => value === "done" || value.startsWith("nak"))
+          );
+        const original = send(11);
+        await received.promise;
+        expect(await settledAs(send(12))).toMatch(/^nak/);
+        await child.handlers.get("message_end")?.(
+          {
+            message: {
+              role: "custom",
+              customType: "envoy-message",
+              details: { subagentDelivery: `${TEST_STREAM_ID}:11` },
+            },
+          },
+          child.context
+        );
+        expect(await settledAs(original)).toBe("done");
+        expect(await settledAs(send(13))).toBe("done");
+        expect(writes).toBe(1);
+      } finally {
+        writing.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
 
   test("a late legacy registration answer cannot address a stopped parent", async () => {
     const fixture = transcriptFixture();

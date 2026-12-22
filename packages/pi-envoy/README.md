@@ -406,8 +406,8 @@ The host roster or transcript ancestry identifies the parent, including after it
 Worker threads ask the main thread to register the address and pass replies to them.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
-When the listener confirms it does not support direct subagent addresses, the tools continue to use the parent's address.
-If a listener supports direct addresses but cannot register the child, the tools return an error instead of using the parent's address.
+The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
+Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 
 `envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
