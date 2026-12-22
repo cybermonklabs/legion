@@ -597,6 +597,28 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	return http.StatusOK, "", stages
 }
 
+// expected is what a read of r answers at when: its status and code, and the stages it sends, its
+// gate stages and its own at the present, and what atCut gives at a cut.
+func (r roundTripRoute) expected(when string) (stages []readStage, status int, code string) {
+	if when == "cut" {
+		status, code, stages = r.atCut()
+		return stages, status, code
+	}
+	return slices.Concat(r.gateStages(), r.stages), http.StatusOK, ""
+}
+
+// requireStages holds a read of r at when that answered status to stages, as expected gives them:
+// at a cut an answered read to its gate stages and each of stages in its transaction
+// (requireCutStages), any other read to stages in order.
+func (r roundTripRoute) requireStages(t *testing.T, read readMeasurement, when string, status int, stages []readStage) {
+	t.Helper()
+	if when == "cut" && status == http.StatusOK {
+		requireCutStages(t, read, r.gateStages(), stages)
+		return
+	}
+	requireReadStages(t, read, stages)
+}
+
 // requireCutStages holds a read at a cut to the clock read first, then the gate stages its route
 // reads before the handler, then each of want in a read-only transaction of its own, except the
 // stages between a {beginSnapshot} and a {commitRead} of want: those run in that one transaction,
@@ -771,10 +793,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
-	stages, status, code := slices.Concat(row.gateStages(), row.stages), http.StatusOK, ""
-	if when == "cut" {
-		status, code, stages = row.atCut()
-	}
+	stages, status, code := row.expected(when)
 	// Leave one connection free for a request, then acquire that connection before releasing the
 	// other one. This warms both caches independently, including the statements bound to this cut.
 	held := rig.acquire(t)
@@ -788,11 +807,7 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 			if len(trips) != 0 {
 				seen[trips[0].Connection] = true
 			}
-			if when == "cut" && status == http.StatusOK {
-				requireCutStages(t, m, row.gateStages(), stages)
-			} else {
-				requireReadStages(t, m, stages)
-			}
+			row.requireStages(t, m, when, status, stages)
 			if lap == 1 {
 				compareRoundTripSizes(t, counts, fmt.Sprintf("%s (connection %d)", row.label(), lane+1), n, m)
 				requireDetailReadIDs(t, row, n, when, trips, names)
