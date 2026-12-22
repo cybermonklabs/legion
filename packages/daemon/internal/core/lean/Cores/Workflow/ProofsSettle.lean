@@ -1082,7 +1082,7 @@ theorem DoneOrSame.rejoinSource {a b : Task} (h : DoneOrSame a b)
   · rwa [e] at hb
   · rw [e] at hb
     rcases hb with h | h
-    · exact absurd h (by decide)
+    · exact absurd (show ("" : String) = WaitAttestation from h) (by decide)
     · exact Or.inr h
 
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h : Inv st0 S n x)
