@@ -133,6 +133,56 @@ func TestRefusalExistingPullRequestConflict(t *testing.T) {
 		r.pullRequest(), request["head"], resolved)
 }
 
+func TestExistingPullRequestConflictWakesItsNamedReviewer(t *testing.T) {
+	t.Parallel()
+	const task, reason = "t", "Merge conflict in x.txt: main and the dependency update change its only line."
+	r := newExistingPullRig(t, config.Project{}, true, map[string]string{"x.txt": "dependency update\n"})
+	r.registerExistingPullPlan(existingPullTask(task, r.pullRequest(), "reviewer:dependency acceptance:owner", ""))
+	r.openGate(phase.Reviewing)
+
+	reviewer, review := r.nextStep("review of " + task)
+	if review.task != task || review.phase != string(phase.Reviewing) || reviewer.token == r.token(claim.RoleReviewer) {
+		t.Fatalf("got task %q in %s on %s, want the keyed reviewer of %s", review.task, review.phase, reviewer.token, task)
+	}
+	r.notices.holds(string(reviewer.token), reviewer.session)
+	r.review(reviewer, review)
+	r.signOff(r.key)
+	retro, step := r.stepWhere("retro of "+task, func(s taskStep) bool {
+		return s.task == task && s.phase == string(phase.Retro)
+	})
+	r.retroOf(retro, step)
+	merger, step := r.nextStep("merge of " + task)
+	if step.task != task || step.phase != string(phase.Merging) {
+		t.Fatalf("got task %q in %s, want %s in merging", step.task, step.phase, task)
+	}
+
+	main := r.repo.Commit(t, "main", map[string]string{"x.txt": "main changes the line\n"}, "Change the same line on main")
+	r.reportExistingPullMerge(merger, r.head)
+	r.hub(task, http.MethodPost, "/repos/"+liveRepo+"/merges",
+		map[string]string{"base": "main", "head": r.head}, http.StatusConflict, nil)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward",
+		api.PhaseBackwardRequest{GrantID: merger.grant(), To: phase.Implementing, Reason: reason}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the merger's conflict return = %d %s, want 200", status, body)
+	}
+
+	topic := notify.RoleTopicPrefix + string(reviewer.token)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf(
+		"%s to wake on %s with %q", reviewer.token, r.pullRequest(), reason), func() bool {
+		return slices.ContainsFunc(r.notices.acceptedOn(topic), func(notice listenerPublish) bool {
+			return strings.Contains(notice.Message, r.pullRequest()) && strings.Contains(notice.Message, reason)
+		})
+	})
+	if tasks := r.d.state().Issues[r.key].Tasks; len(tasks) != 1 || tasks[0].ID != task || tasks[0].Phase != string(phase.Merging) {
+		t.Errorf("tasks after the conflict return = %+v, want only %s in merging", tasks, task)
+	}
+	if got := r.repo.Head(t, "main"); got != main {
+		t.Errorf("main after the conflict return = %s, want %s", got, main)
+	}
+	r.nothingWritten()
+	r.noImplementer()
+}
+
 func (r *importedRig) passExistingPullCheck(head string, run int64) {
 	r.t.Helper()
 	r.githubMu.Lock()
