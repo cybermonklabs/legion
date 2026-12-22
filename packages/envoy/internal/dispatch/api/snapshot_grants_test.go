@@ -27,14 +27,17 @@ type viewerReadKey struct{}
 // of what a caller sees returns (isViewerResolve): the sight gate's read, which every route makes
 // before its body is read and before its handler opens any snapshot. act runs in the test's own
 // goroutine, the one that serves the request, so it may write through the server and fail t.
+// reads counts every read of what a caller sees it traced.
 type afterTheViewerRead struct {
 	armed atomic.Bool
 	ran   atomic.Bool
 	act   func()
+	reads atomic.Int64
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if isViewerResolve(data.SQL) {
+		h.reads.Add(1)
 		return context.WithValue(ctx, viewerReadKey{}, true)
 	}
 	return ctx
@@ -44,6 +47,22 @@ func (h *afterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	if read, _ := ctx.Value(viewerReadKey{}).(bool); read && h.armed.CompareAndSwap(true, false) {
 		h.act()
 		h.ran.Store(true)
+	}
+}
+
+// requireTwoViewerReads fails t unless send's request reads what its caller sees exactly twice:
+// the sight gate's read, before the body, and the read of the snapshot the handler reads its rows
+// in (snapshotViewerOf). A third read, outside the snapshot, fails, and so does a snapshot that
+// reads none. It waits for the server's detached work before and after, so another request's read
+// is not counted.
+func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
+	t.Helper()
+	awaitBackgroundWrites(t, served)
+	before := hook.reads.Load()
+	code := send()
+	awaitBackgroundWrites(t, served)
+	if reads := hook.reads.Load() - before; reads != 2 {
+		t.Errorf("%s (status %d) read what its caller sees %d times, want 2: the gate's and its snapshot's", what, code, reads)
 	}
 }
 
@@ -131,6 +150,9 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 					t.Fatalf("control: %s as %s, who reads %s: %d %s, want the lender %s in the answer",
 						path, brokerTestPerson, privateTestProject, owner.Code, owner.Body.String(), lender)
 				}
+				requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+					return rig.asPerson(t, http.MethodPost, path, body).Code
+				})
 			})
 		}
 	}
@@ -174,6 +196,9 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 			if owner := rig.readController(t, brokerTestProject); owner.Session == nil || *owner.Session != after {
 				t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", brokerTestPerson, owner, after)
 			}
+			requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+				return rig.asPerson(t, http.MethodGet, path, nil).Code
+			})
 		})
 	}
 }
