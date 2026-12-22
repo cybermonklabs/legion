@@ -285,10 +285,10 @@ var holdSites = []holdSite{
 		return s.RefuseMerge(ctx, id, mergebot.RefusedByGitHub, "GitHub refused the merge")
 	}, `refused_reason = 'GitHub refused the merge'`),
 	mergeRowSite("confirm a merge", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
-		return s.ConfirmMerge(ctx, id, []string{"squash-1"}, false)
+		return s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{{Commit: "squash-1"}}, false)
 	}, `confirmed_at is not null`),
 	mergeRowSite("post a merge's failure", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
-		return s.PostedFailure(ctx, id, []string{""})
+		return s.PostedFailure(ctx, id, []mergebot.MergeLayer{{}})
 	}, `action = 'failure_posted'`),
 	{
 		name:     "fail a landing",
@@ -339,7 +339,7 @@ var holdSites = []holdSite{
 		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
 			g := landingInFlight(t, s)
 			id := intendedMerge(t, s, g)
-			if err := s.ConfirmMerge(t.Context(), id, []string{"squash-1"}, false); err != nil {
+			if err := s.ConfirmMerge(t.Context(), id, []mergebot.MergeLayer{{Commit: "squash-1"}}, false); err != nil {
 				t.Fatalf("confirm the unit: %v", err)
 			}
 			return holdRun{
