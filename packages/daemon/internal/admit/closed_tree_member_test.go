@@ -151,6 +151,37 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 	return member
 }
 
+// openRuns is every run of key the store holds open.
+func openRuns(t *testing.T, pool *pgxpool.Pool, key string) []record.Run {
+	t.Helper()
+	var open []record.Run
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if open, err = record.NewStore().OpenRuns(context.Background(), tx, []string{key}); err != nil {
+			t.Fatalf("read the open runs of %s: %v", key, err)
+		}
+	})
+	return open
+}
+
+// endOpenRuns ends each run of key the store holds open, as the settle of a fact that leaves no
+// step of it standing ends them: a seed at a working phase opens one (record/recordtest's SeedAt).
+func endOpenRuns(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		open, err := records.OpenRuns(context.Background(), tx, []string{key})
+		if err != nil {
+			t.Fatalf("read the open runs of %s: %v", key, err)
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(context.Background(), tx, run.Ref, ""); err != nil {
+				t.Fatalf("end the open run of %s: %v", key, err)
+			}
+		}
+	})
+}
+
 // A closed tree past its linger can give up its eligible member, not the whole
 // tree. The committed link must bring the member into a live tree without losing
 // the blocker the mirror read with that link or clearing the member's generation.
@@ -248,26 +279,91 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		assertWaiting(t, pool, nil)
 	})
 
-	t.Run("ineligible members stay in their old tree", func(t *testing.T) {
+	t.Run("a member nothing holds joins the tree at its link", func(t *testing.T) {
+		const moving = "LEGION-601"
+		for _, tc := range []struct {
+			name, from string
+			seed       func(t *testing.T, pool *pgxpool.Pool)
+		}{
+			{name: "a member of a tree that is live, with no run open", from: "the tree of LEGION-600",
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					// Another architect's tree, running on a slot of its own.
+					seedSlotted(t, pool, "LEGION-600", "E")
+					putIssue(t, pool, treeMember(moving, "LEGION-600", "LEGION-600", "E1", 1))
+				}},
+			{name: "a member of a tree that is live, past admitted, with no run open", from: "the tree of LEGION-600",
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					seedSlotted(t, pool, "LEGION-600", "E")
+					working := treeMember(moving, "LEGION-600", "LEGION-600", "E1", 2)
+					working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+					putIssue(t, pool, working)
+					endOpenRuns(t, pool, moving)
+				}},
+			{name: "a member of the closed tree that started a phase, with no change open", from: "the closed tree of " + closedTree,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					started := treeMember(moving, closedTree, closedTree, "E1", 2)
+					started.Phase, started.Status, started.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+					putIssue(t, pool, started)
+					endOpenRuns(t, pool, moving)
+				}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := quiet(t, 2)
+				adoptable := seedClosedTreeAndItsTaker(t, pool)
+				tc.seed(t, pool)
+				before := snapshot(t, pool, adoptable, moving)
+				observeParent(t, pool, admission, moving, liveTree)
+				if got, was := issue(t, pool, moving), before[moving]; got.Tree != liveTree || got.Generation != was.Generation {
+					t.Fatalf("%s after the parent link = %#v; want it in the tree of %s at its generation %d", moving, got, liveTree, was.Generation)
+				}
+				if want := moving + " joined the tree of " + liveTree + " from " + tc.from; !slices.Contains(joinedNotices(t, pool, moving), want) {
+					t.Fatalf("the placement notices of %s = %q, want %q", moving, joinedNotices(t, pool, moving), want)
+				}
+				if !reflect.DeepEqual(issue(t, pool, adoptable), before[adoptable]) {
+					t.Fatalf("%s changed although no link moved it", adoptable)
+				}
+			})
+		}
+	})
+
+	// The run is closed by its old owner's stop of its task.
+	t.Run("a member of a live tree with a run open joins the tree once that run closes", func(t *testing.T) {
+		const live, working = "LEGION-600", "LEGION-601"
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		seedClosedTreeAndItsTaker(t, pool)
+		seedSlotted(t, pool, live, "E")
+		member := treeMember(working, live, live, "E1", 2)
+		member.Phase, member.Status, member.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+		putIssue(t, pool, member)
+		seedOwnersPlan(t, pool, working, live, 2, record.PlanTask{State: record.TaskRunning})
+		if open := openRuns(t, pool, working); len(open) != 1 {
+			t.Fatalf("%s at implementing has %d runs open, want its implementer's one: the premise of this case", working, len(open))
+		}
+		observeParent(t, pool, admission, working, liveTree)
+		if got := issue(t, pool, working); got.Tree != live {
+			t.Fatalf("%s stands in the tree of %s while a run of it is open in %s, want it there", working, got.Tree, live)
+		}
+		if rows := joinedNotices(t, pool, working); len(rows) != 0 {
+			t.Fatalf("%s got a placement notice without moving: %v", working, rows)
+		}
+		applyFact(t, pool, admission, "stop", intake.TaskStopped{Issue: working, Task: "a", By: architectClaim(t, live), Generation: 2})
+		if got := issue(t, pool, working); got.Tree != liveTree || got.Generation != 2 {
+			t.Fatalf("%s once its run closed = %#v; want it in the tree of %s at its generation 2", working, got, liveTree)
+		}
+		if want := working + " joined the tree of " + liveTree + " from the tree of " + live; !slices.Contains(joinedNotices(t, pool, working), want) {
+			t.Fatalf("the placement notices of %s = %q, want %q", working, joinedNotices(t, pool, working), want)
+		}
+	})
+
+	t.Run("held members stay in their old tree", func(t *testing.T) {
 		const refused = "LEGION-601"
 		for _, tc := range []struct {
 			name string
 			seed func(t *testing.T, pool *pgxpool.Pool)
 			pass bool
 		}{
-			{name: "a member of a tree that is live",
-				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					// Another architect's tree, running on a slot of its own.
-					seedSlotted(t, pool, "LEGION-600", "E")
-					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
-				}},
-			{name: "a member of a tree that is live, past admitted",
-				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					seedSlotted(t, pool, "LEGION-600", "E")
-					working := treeMember(refused, "LEGION-600", "LEGION-600", "E1", 2)
-					working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
-					putIssue(t, pool, working)
-				}},
 			{name: "a member of a parked tree still in its linger",
 				pass: true,
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
@@ -285,12 +381,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 					lingering.LingerUntil = &until
 					putIssue(t, pool, lingering)
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
-				}},
-			{name: "a member of the closed tree that started a phase",
-				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					started := treeMember(refused, closedTree, closedTree, "E1", 2)
-					started.Phase, started.Status, started.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
-					putIssue(t, pool, started)
 				}},
 			{name: "a member the hand-over made a root of its own",
 				seed: func(t *testing.T, pool *pgxpool.Pool) {

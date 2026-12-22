@@ -133,55 +133,86 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	}
 }
 
-// Admission of a next change is not a first start, even if the record still says admitted.
-func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
+// A closed tree's member on its next change moves to the tree its own link names once that change
+// ends, not before: the link owes the move, and the end of the change decides it again. Its
+// controls: the same flow with the owed mark removed stays where it was, and a member with no
+// change of its own moves at its link.
+func TestAClosedTreesMemberOnItsNextChangeMovesWhenTheChangeEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		nextChange uint64
-		adoptable  bool
+		name   string
+		change bool
+		forget bool
+		moves  bool
 	}{
-		{name: "its next change waits", nextChange: changeGeneration},
-		{name: "control: no change of its own", adoptable: true},
+		{name: "its next change ends", change: true, moves: true},
+		{name: "control: the owed mark removed", change: true, forget: true},
+		{name: "control: no change of its own", moves: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Done, "done")
-			rig.seedChild(waitChild, phase.Admitted, "todo")
+			if tc.change {
+				startedChange(t, rig, waitChild)
+			} else {
+				rig.seedRoot(phase.Done, "done")
+				rig.seedChild(waitChild, phase.Admitted, "todo")
+				member := rig.issue(waitChild)
+				member.Generation = changeGeneration
+				seedIssue(t, rig.pool, member)
+				seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
+			}
 			closed := rig.issue(waitRoot)
+			closed.Status, closed.DispatchStatus = record.DoneStatus, record.DoneStatus
 			lingered := rig.now.Add(-time.Hour)
 			closed.LingerUntil = &lingered
-			seedIssue(t, rig.pool, closed)
+			seedAt(t, rig.pool, closed, phase.Done)
 			member := rig.issue(waitChild)
-			member.Generation, member.NextChange = changeGeneration, tc.nextChange
-			seedIssue(t, rig.pool, member)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
-			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
+			before, gates := member, gatesOf(t, rig.pool, waitChild)
 			other := otherRoot(t, rig.pool)
 
 			var moved bool
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				var err error
-				moved, err = rig.engine.AdoptMember(t.Context(), tx, &member, intake.DispatchIssue{Key: waitChild, Seq: 2, Parent: other.Key, ParentChanged: true})
+				moved, err = rig.engine.AdoptMember(t.Context(), tx, &member, intake.DispatchIssue{Key: waitChild, Seq: before.LastDispatchSeq + 1,
+					Parent: other.Key, ParentChanged: true})
 				return err
 			})
-			if moved != tc.adoptable {
-				t.Fatalf("%s moved = %t, want %t (next change %d)", waitChild, moved, tc.adoptable, tc.nextChange)
+			if !tc.change {
+				if got := rig.issue(waitChild); !moved || got.Tree != other.Key {
+					t.Fatalf("%s with no change of its own: moved %t, in the tree of %s, want it moved to %s", waitChild, moved, got.Tree, other.Key)
+				}
+				return
 			}
-			wantTree := before.Tree
-			if tc.adoptable {
-				wantTree = other.Key
+			got := rig.issue(waitChild)
+			if moved || got.Tree != waitRoot || got.Generation != before.Generation || got.NextChange != before.NextChange {
+				t.Fatalf("%s on its change after the link: moved %t, in the tree of %s at generation %d with change %d, want it in %s at %d with change %d",
+					waitChild, moved, got.Tree, got.Generation, got.NextChange, waitRoot, before.Generation, before.NextChange)
 			}
-			if got := rig.issue(waitChild); got.Tree != wantTree {
-				t.Fatalf("%s after the link stands in tree %s, want %s", waitChild, got.Tree, wantTree)
+			if now := gatesOf(t, rig.pool, waitChild); len(now) != len(gates) {
+				t.Fatalf("%s's gates after the link = %+v, want them as they were, %+v", waitChild, now, gates)
 			}
-			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
-				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",
-					waitChild, got.Generation, got.NextChange, before.Generation, before.NextChange)
+			// The parent the event showed, which admission records as the observation.
+			got.Parent = record.ParentOf(other.Key)
+			seedAt(t, rig.pool, got, got.Phase)
+			if tc.forget {
+				if _, err := rig.pool.Exec(t.Context(), `delete from processed_events where source = 'member-move-owed'`); err != nil {
+					t.Fatalf("delete the owed member moves: %v", err)
+				}
 			}
-			if got := gatesOf(t, rig.pool, waitChild); len(got) != len(gates) {
-				t.Fatalf("%s's gates after the refusal = %+v, want them as they were, %+v", waitChild, got, gates)
+
+			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			ended := rig.issue(waitChild)
+			if record.OnNextChange(ended) {
+				t.Fatalf("%s after a passing read stands on change %d, want its change ended: the premise of this case", waitChild, ended.NextChange)
+			}
+			want := waitRoot
+			if tc.moves {
+				want = other.Key
+			}
+			if ended.Tree != want || ended.Generation != before.Generation {
+				t.Fatalf("%s once its change ended stands in the tree of %s at generation %d, want the tree of %s at generation %d",
+					waitChild, ended.Tree, ended.Generation, want, before.Generation)
 			}
 		})
 	}

@@ -1603,6 +1603,9 @@ type Store interface {
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
 	// other.
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
+	// RetreeQueuedStarts points each start queued for an issue that joined another tree at its own
+	// generation at that tree, left being the issue before and moved after (Postgres.RetreeQueuedStarts).
+	RetreeQueuedStarts(ctx context.Context, tx pgx.Tx, left, moved Issue) error
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
 	// them, oldest first by creation time and then id — the waiting line's own ordering key for

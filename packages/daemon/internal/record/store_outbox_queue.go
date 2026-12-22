@@ -393,6 +393,26 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	return nil
 }
 
+// RetreeQueuedStarts points each supervise start queued for left in left's tree, at the generation
+// it serves there (Issue.GenerationOf), at moved's tree and the generation it serves there: left is
+// the issue before it joined another tree at its own generation, and moved the issue after, whose
+// architect's start may serve another generation (claim.StartGeneration). A row a lane holds now is
+// not touched, as EnqueueStart touches none: the lane runs what it read.
+func (s *Postgres) RetreeQueuedStarts(ctx context.Context, tx pgx.Tx, left, moved Issue) error {
+	if _, err := tx.Exec(ctx, `update outbox
+		set payload = payload || jsonb_build_object('tree', $3::text,
+			'generation', case when payload->>'role' = $4 then $7::bigint else $8::bigint end)
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'tree' = $2
+			and (payload->>'generation')::bigint = case when payload->>'role' = $4 then $5::bigint else $6::bigint end
+			and (lease_until is null or lease_until <= now())`,
+		left.Key, left.Tree, moved.Tree, string(claim.RoleArchitect),
+		int64(left.GenerationOf("start", claim.RoleArchitect)), int64(left.Generation),
+		int64(moved.GenerationOf("start", claim.RoleArchitect)), int64(moved.Generation)); err != nil {
+		return fmt.Errorf("move the starts queued for %s from tree %s to tree %s: %w", left.Key, left.Tree, moved.Tree, err)
+	}
+	return nil
+}
+
 // OwedStarts is every pending worker start of project's issues that waits for its issue's
 // admission slot and that no live lease holds, oldest first by the pair the waiting line orders
 // them on (OwedStart), with the write mark of the write that last set each row's payload, the

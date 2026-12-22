@@ -85,8 +85,12 @@ func TestAPlacedParkedMemberKeepsItsHeldTaskAndPosition(t *testing.T) {
 	pool := migratedPool(t)
 	live := seedAdmittedTree(t, pool, 1)
 	seedTreeLifecycle(t, pool, live.Key)
+	// The park armed the root's linger, and the close of that linger ended the run of the member's
+	// held step: an open run would hold the move until it ends.
+	lingered := time.Date(2026, 9, 22, 8, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: closedRoot, Project: "LEGION", Title: "Parked root", Phase: phase.Done, Generation: generation, Status: "backlog", Rank: "W"}, phase.Done)
+		Tree: closedRoot, Project: "LEGION", Title: "Parked root", Phase: phase.Done, Generation: generation, Status: "backlog", Rank: "W",
+		LingerUntil: &lingered}, phase.Done)
 	parent := closedRoot
 	adopted := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: closedRoot, Project: "LEGION", Title: "Closed tree's member", Parent: &parent, Phase: phase.Held,
@@ -96,7 +100,19 @@ func TestAPlacedParkedMemberKeepsItsHeldTaskAndPosition(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, member, generation, "a"), record.HoldEscalated)
+		if err := records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, member, generation, "a"), record.HoldEscalated); err != nil {
+			return err
+		}
+		open, err := records.OpenRuns(t.Context(), tx, []string{member})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -108,10 +124,12 @@ func TestAPlacedParkedMemberKeepsItsHeldTaskAndPosition(t *testing.T) {
 		return err
 	})
 
+	// The plan is read outside a fact: a boot pass before a fact would open a run of the held step,
+	// which the linger's close ended and the move does not start again.
 	var left *record.StoredPlan
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		left, err = engine.store.Plan(ctx, tx, member, generation)
+		left, err = engine.store.Plan(t.Context(), tx, member, generation)
 		return err
 	})
 	if left == nil || len(left.Tasks) != 1 {

@@ -112,8 +112,8 @@ func RunsAgain(issue Issue) bool {
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
 // nothing there, and while such a merge stands each start of a phase worker moves the working copy
 // to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started).
-// A next change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree
-// adoption rule also refuses it (workflow's closedTreesMember).
+// A next change takes no earlier generation's plan (workflow's planFirstStep). A closed tree's member
+// moves to another tree only once its change ends (workflow's adoptMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }

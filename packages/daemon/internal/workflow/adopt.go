@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -247,14 +246,18 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
 }
 
-// AdoptMember follows the committed Dispatch parent link without opening a run.
-// A parked tree past its linger gives up the member and its subtree. A closed tree
-// past its linger gives up only the member, if its first phase has not started and
-// it has no next change. A tree still lingering can resume with its members in place.
+// AdoptMember follows the committed Dispatch parent link without opening a run. A parked tree past
+// its linger gives up the member and its subtree; a closed tree past its linger, or a live tree,
+// gives up the member alone. The link is followed once nothing holds it: the old tree's linger,
+// which a reopen of its root ends with its members in place; a new tree that is not live yet; an
+// admission slot an issue of the move holds, since that work still belongs to the old tree; a run
+// of an issue of the move that is open in its old tree (JoinTree); and, for a closed tree's member,
+// its open next change. A link held back is owed (memberMoveOwed), and decided again when the hold
+// ends: the linger's end, admission's pass after its slot releases, and a fact that ends a run of
+// the member or its next change (joinDue).
 //
-// No moving issue may hold an admission slot: that work still belongs to the old
-// tree. The moved issues keep their generations and plans, and the source tree's
-// pause follows any member that was in the workflow, so the move does not resume it.
+// The moved issues keep their generations and plans, and the source tree's pause follows any
+// member that was in the workflow, so the move does not resume it.
 func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.Parent == "" || fact.Parent == member.Tree || claim.IsTreeRoot(member.Key, member.Tree) {
 		return false, nil
@@ -263,11 +266,10 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 }
 
 // memberMoveOwed is the processed-event source of a parent link a member's own event moved that
-// AdoptMember could not follow then: its old tree still lingered, its new tree was not live, or an
-// issue of the moving subtree held an admission slot. Its event id is owedMoveID's. The mark is
-// what lets a closed tree give up the member once the hold ends: a closed tree gives up only a
-// member whose own link moved, never one that stands beneath a member it gave up, and the record
-// alone cannot tell the two apart.
+// AdoptMember could not follow then. Its event id is owedMoveID's. The mark is what lets a later
+// decision follow the link once the hold ends: with no event of its own, a member moves only where
+// its own link moved, never where it stands beneath a member its tree handed over or gave up, and
+// the record alone cannot tell the two apart.
 const memberMoveOwed = "member-move-owed"
 
 // owedMoveID names member's owed move to parent at member's placement
@@ -278,7 +280,8 @@ func owedMoveID(member record.Issue, parent string) string {
 }
 
 // FollowOwedMoves decides again the move of each of members whose record's parent stands in another
-// tree than its own and whose own link moved there and was held back (memberMoveOwed).
+// tree than its own and whose own link moved there and was held back (memberMoveOwed), and answers
+// whether any member moved. held, where given, holds back a member, or a move into a tree, by key.
 func (e *Engine) FollowOwedMoves(ctx context.Context, tx pgx.Tx, members []record.Issue, held func(key string) bool) (bool, error) {
 	byKey := make(map[string]record.Issue, len(members))
 	for _, member := range members {
@@ -338,20 +341,17 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		return false, err
 	}
 	now := e.now()
-	parked := record.ParkedPastLinger(*source, now)
-	closedTree := source.Status == record.DoneStatus && !record.Lingering(*source, now)
-	if !parked && !closedTree {
-		if !record.Lingering(*source, now) {
-			return false, nil
-		}
+	if record.Lingering(*source, now) {
 		return false, e.oweMove(ctx, tx, *member, parentKey, relinked)
 	}
+	parked := record.ParkedPastLinger(*source, now)
+	closedTree := source.Status == record.DoneStatus
 	parent, err := e.store.Issue(ctx, tx, parentKey)
 	if err != nil || parent == nil || parent.Project != member.Project || parent.Tree == member.Tree {
 		return false, err
 	}
-	if !parked && (member.Phase != phase.Admitted || record.OnNextChange(*member)) {
-		return false, nil
+	if closedTree && record.OnNextChange(*member) {
+		return false, e.oweMove(ctx, tx, *member, parentKey, relinked)
 	}
 	// With no event of the member's own, only its own link held back moves it: a member left beneath
 	// one its tree handed over or gave up has a parent in another tree and moved nothing. A parked
@@ -395,38 +395,31 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 			return false, e.oweMove(ctx, tx, *member, parentKey, relinked)
 		}
 	}
-
-	keys := make([]string, 0, len(moving))
-	for i := range moving {
-		keys = append(keys, moving[i].Key)
+	moving[0].Parent = record.ParentOf(parentKey)
+	if parked {
+		for i := range moving {
+			if !record.OutOfWorkflow(moving[i].Status) {
+				moving[i].Status = source.Status
+			}
+		}
 	}
-	if err := e.store.ResetDesignNewsPlacement(ctx, tx, keys); err != nil {
+	joined, err := e.JoinTree(ctx, tx, moving, *root)
+	if err != nil {
 		return false, err
 	}
-	moving[0].Parent = record.ParentOf(parentKey)
-	for i := range moving {
-		issue := &moving[i]
-		if err := e.StopLeftTree(ctx, tx, *issue); err != nil {
-			return false, err
-		}
-		if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
-			return false, err
-		}
-		issue.Tree, issue.Ancestry = root.Tree, nil
-		if parked && !record.OutOfWorkflow(issue.Status) {
-			issue.Status = source.Status
-		}
-		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
-			return false, err
-		}
+	if !joined {
+		return false, e.oweMove(ctx, tx, *member, parentKey, relinked)
 	}
 	*member = moving[0]
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, *root); err != nil {
 		return false, err
 	}
-	from := "the closed tree of " + source.Key
-	if parked {
+	from := "the tree of " + source.Key
+	switch {
+	case parked:
 		from = "the parked tree of " + source.Key
+	case closedTree:
+		from = "the closed tree of " + source.Key
 	}
 	notice := joinedTheTree(member.Key, root.Key, from)
 	if err := e.notice(ctx, tx, member.Key, notice); err != nil {
@@ -439,13 +432,66 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	return true, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
 }
 
+// JoinTree moves issues into root's tree, each at its own generation with its plan, claims and pods,
+// once no run of any of them is open but one a start of this fact opened, and answers whether it
+// moved them. A claim runs in one tree, and a start in another stops it there first, so a run open
+// in the old tree would lose its agent; a start of this fact has reached no lane, and its queued row
+// moves with the issue (record.Store.RetreeQueuedStarts). Each issue stops what its old tree runs of
+// it (StopLeftTree), loses that tree's hand-over fence and its design news placement, and is written
+// as its caller set it with root's tree and project, no ancestry and no linger; issues is left as
+// written. An issue's admission slot and slot binding stay as they are. An issue already in root's
+// tree stays as it is.
+func (e *Engine) JoinTree(ctx context.Context, tx pgx.Tx, issues []record.Issue, root record.Issue) (bool, error) {
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if issue.Tree != root.Tree {
+			keys = append(keys, issue.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return true, nil
+	}
+	open, err := e.store.OpenRuns(ctx, tx, keys)
+	if err != nil {
+		return false, err
+	}
+	started := startedInFact(ctx)
+	if slices.ContainsFunc(open, func(run record.Run) bool { return !slices.Contains(started, run.Ref) }) {
+		return false, nil
+	}
+	if err := e.store.ResetDesignNewsPlacement(ctx, tx, keys); err != nil {
+		return false, err
+	}
+	for i := range issues {
+		issue := &issues[i]
+		if issue.Tree == root.Tree {
+			continue
+		}
+		left := *issue
+		if err := e.StopLeftTree(ctx, tx, left); err != nil {
+			return false, err
+		}
+		if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
+			return false, err
+		}
+		issue.Tree, issue.Project, issue.Ancestry, issue.LingerUntil = root.Tree, root.Project, nil, nil
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return false, err
+		}
+		if err := e.store.RetreeQueuedStarts(ctx, tx, left, *issue); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // moverOf is what the controller's notice of a parked tree's move says of who moved the member,
 // where fact is the member's own event, or nil for a move that waited (FollowOwedMoves).
 func moverOf(fact *intake.DispatchIssue) string {
 	switch {
 	case fact == nil:
-		return " The move waited until its old tree's linger had ended, its new tree was live and no issue of it held an admission slot. " +
-			"Decide whether to resume paused work before setting any issue to todo."
+		return " The move waited until its old tree's linger had ended, its new tree was live, no issue of it held an admission slot and " +
+			"no run of it was open. Decide whether to resume paused work before setting any issue to todo."
 	case fact.ParentChanged && fact.DispatchUser() != "":
 		return fmt.Sprintf(" %s moved it. Set paused issues to todo separately to resume them.", fact.DispatchUser())
 	case fact.ParentChanged && fact.PersonsOwnStatus() && fact.ActorSession != "":

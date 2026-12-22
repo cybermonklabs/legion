@@ -236,3 +236,178 @@ func TestAMergedParkedMembersParentLinkKeepsItsMergeUntilASeparateTodo(t *testin
 		t.Fatalf("person's todo on the moved member = %+v; want its next change based on the original merge", got)
 	}
 }
+
+// seedOwnersPlanOfTaskA writes the plan the architect of tree gave key at generation: version 1 of
+// doc, its one task a, a planner then an implementer, waiting. Dispatch serves that version as a
+// document of key, so a register_plan of version 1 gives the plan in force again.
+func (a *adoptionHarness) seedOwnersPlanOfTaskA(key, tree string, generation uint64, doc string) {
+	a.t.Helper()
+	giver, err := claim.NewToken(testProject, tree, claim.RoleArchitect)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if err := store.Transact(a.t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: doc, Source: record.PlanSourceOwner, GivenBy: giver, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Original plan.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: "planner"},
+			{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		}
+		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+	}); err != nil {
+		a.t.Fatalf("seed the plan of %s at generation %d: %v", key, generation, err)
+	}
+	original := taskBlock("a", "planner implementer")
+	original.Text = "Original plan."
+	a.statuses.documents = map[string]string{doc: key}
+	a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 1}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
+	a.statuses.givePlan(doc, 1, original)
+}
+
+// forgetOwedMoves deletes every member move the workflow holds owed (its memberMoveOwed marks).
+func (a *adoptionHarness) forgetOwedMoves() {
+	a.t.Helper()
+	if _, err := a.store.Pool().Exec(a.t.Context(), `delete from processed_events where source = 'member-move-owed'`); err != nil {
+		a.t.Fatalf("delete the owed member moves: %v", err)
+	}
+}
+
+// openRuns is the number of runs of key the store holds open.
+func (a *adoptionHarness) openRuns(key string) int {
+	a.t.Helper()
+	var runs []record.Run
+	if err := store.Transact(a.t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		runs, err = a.records.OpenRuns(ctx, tx, []string{key})
+		return err
+	}); err != nil {
+		a.t.Fatalf("read the open runs of %s: %v", key, err)
+	}
+	return len(runs)
+}
+
+// A person moves a member of a live tree under another live tree while a run of it is open in its
+// old tree. The move is owed, and made once that run closes, here at its old owner's stop_task.
+// Until then the new tree's architect's register_plan of the plan in force is refused 403
+// ISSUE_OUTSIDE_TREE; after it, the same registration is taken. The control is the same flow with
+// the owed mark removed: nothing decides the move again, and the registration stays refused.
+func TestALiveTreesMemberAPersonMovesJoinsTheNewTreeOnceItsOpenRunCloses(t *testing.T) {
+	const live, member = "LEGION-600", "LEGION-601"
+	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04"
+	for _, tc := range []struct {
+		name   string
+		forget bool
+	}{
+		{name: "the move is made when the run closes"},
+		{name: "control: the owed mark removed", forget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdoptionHarness(t, 2)
+			a.recordIssue(record.Issue{Key: live, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: live,
+				Project: testDispatchProject, Title: live, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+				HandedOver: true, Rank: "C", LastDispatchSeq: 1})
+			a.openTree(t, testDispatchProject, live)
+			a.shows(live, "in_progress", "", 1, true)
+			working := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: live,
+				Project: testDispatchProject, Title: member, Parent: record.ParentOf(live), Phase: phase.Admitted, Generation: 1,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1}
+			a.recordIssue(working)
+			a.shows(member, "in_progress", live, 1, false)
+			// The plan is written before the member stands at planning, so that planning stands on
+			// its one task a, whose planner's step the seed opens a run of.
+			a.seedOwnersPlanOfTaskA(member, live, 1, doc)
+			working.Phase = phase.Planning
+			a.recordIssue(working)
+			if open := a.openRuns(member); open != 1 {
+				t.Fatalf("%s at planning has %d runs open, want its planner's one: the premise of this case", member, open)
+			}
+			owner := newLiveClaim(t, a.harness, live, claim.RoleArchitect)
+
+			a.observe(intake.DispatchIssue{Key: member, Seq: 2, Status: "in_progress", Parent: adoptionTree, ParentChanged: true})
+			if got := a.record(member); got.Tree != live {
+				t.Fatalf("%s stands in the tree of %s while its planner's run is open in %s, want it there", member, got.Tree, live)
+			}
+			refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+			if tc.forget {
+				a.forgetOwedMoves()
+			}
+			if stopped := stopTask(a.harness, owner.grant(t), member, "a"); stopped.Code != http.StatusOK {
+				t.Fatalf("the stop_task of %s's task a by the architect of %s = %d %s, want 200", member, live, stopped.Code, stopped.Body)
+			}
+			if open := a.openRuns(member); open != 0 {
+				t.Fatalf("%s has %d runs open after its task stopped, want none: the premise of this case", member, open)
+			}
+			if tc.forget {
+				refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+				if got := a.record(member); got.Tree != live {
+					t.Fatalf("%s with no owed move stands in the tree of %s after its run closed, want %s", member, got.Tree, live)
+				}
+				return
+			}
+			if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, 1); recorder.Code != http.StatusOK {
+				t.Fatalf("register_plan of %s by the architect of %s once its run closed = %d %s, want it taken", member, adoptionTree, recorder.Code, recorder.Body)
+			}
+			if got := a.record(member); got.Tree != adoptionTree || got.Generation != 1 {
+				t.Fatalf("%s once its run closed = %+v, want it in %s at its generation 1", member, got, adoptionTree)
+			}
+		})
+	}
+}
+
+// A person moves a member of a closed tree whose next change is open under a live tree. The move
+// is owed, and made once that change ends, here at a person's done, which ends the change. Until
+// then the new tree's architect's register_plan of the plan in force is refused 403
+// ISSUE_OUTSIDE_TREE; after it, the same registration is taken. The control is the same flow with
+// the owed mark removed, which stays refused.
+func TestAClosedTreesMemberOnItsNextChangeJoinsTheNewTreeWhenTheChangeEnds(t *testing.T) {
+	const closed, member = "LEGION-700", "LEGION-701"
+	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05"
+	for _, tc := range []struct {
+		name   string
+		forget bool
+	}{
+		{name: "the move is made when the change ends"},
+		{name: "control: the owed mark removed", forget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdoptionHarness(t, 2)
+			linger := time.Now().Add(-time.Hour)
+			a.recordIssue(record.Issue{Key: closed, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: closed,
+				Project: testDispatchProject, Title: closed, Phase: phase.Done, Generation: 3, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
+				HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &linger})
+			a.shows(closed, record.DoneStatus, "", 1, true)
+			a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: closed,
+				Project: testDispatchProject, Title: member, Parent: record.ParentOf(closed), Phase: phase.Admitted, Generation: 2,
+				NextChange: 2, NextChanges: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 1})
+			a.shows(member, "todo", closed, 1, false)
+			a.seedOwnersPlanOfTaskA(member, closed, 2, doc)
+
+			a.observe(intake.DispatchIssue{Key: member, Seq: 2, Status: "todo", Parent: adoptionTree, ParentChanged: true})
+			if got := a.record(member); got.Tree != closed || !record.OnNextChange(got) {
+				t.Fatalf("%s after its parent link = %+v, want it in %s on its next change", member, got, closed)
+			}
+			refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+			if tc.forget {
+				a.forgetOwedMoves()
+			}
+			a.observe(intake.DispatchIssue{Key: member, Seq: 3, Status: record.DoneStatus, Parent: adoptionTree, StatusChanged: true})
+			if got := a.record(member); record.OnNextChange(got) {
+				t.Fatalf("%s after a person's done stands on change %d at generation %d, want its change ended: the premise of this case", member, got.NextChange, got.Generation)
+			}
+			if tc.forget {
+				refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+				if got := a.record(member); got.Tree != closed {
+					t.Fatalf("%s with no owed move stands in the tree of %s after its change ended, want %s", member, got.Tree, closed)
+				}
+				return
+			}
+			if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, 1); recorder.Code != http.StatusOK {
+				t.Fatalf("register_plan of %s by the architect of %s once its change ended = %d %s, want it taken", member, adoptionTree, recorder.Code, recorder.Body)
+			}
+			if got := a.record(member); got.Tree != adoptionTree || got.Generation != 2 {
+				t.Fatalf("%s once its change ended = %+v, want it in %s at its generation 2", member, got, adoptionTree)
+			}
+		})
+	}
+}

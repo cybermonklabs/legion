@@ -379,6 +379,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	s.run = run.Ref
+	if fact, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		fact.started = append(fact.started, run.Ref)
+	}
 	if step.place.Kind == record.PlaceRetro {
 		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
 			return err
@@ -430,7 +433,8 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // ending completion's commit), else the head of the pull request the run names (runHead), none
 // where it names none — and the session and the model of one read of the run's claim now, the only
 // write that names either (startStep). It also carries the role profile, set model and answers
-// of the run's own launches (writeCounts).
+// of the run's own launches (writeCounts). The fact's settle then decides again an owed move of the
+// run's issue (joinDue), which the open run held.
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -444,6 +448,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if err != nil || !ok {
 		return false, err
 	}
+	joinDue(ctx, ended.Ref.Issue())
 	write := identity(ended)
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)

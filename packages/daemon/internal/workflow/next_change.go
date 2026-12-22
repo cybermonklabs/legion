@@ -590,11 +590,13 @@ func productionRecovered(issue record.Issue, defect record.Defect, checks []reco
 // verifying once each task is done, so the issue stands in verifying over the done of its tasks
 // (derivedStanding), whatever the change's plan's count of tasks. The close's wait is read on the
 // issue as that write puts it (writeIssue), standing in verifying, so the issues beneath it are
-// read with the issue already there, and the issue is written again with the wait stored.
+// read with the issue already there, and the issue is written again with the wait stored. The
+// change held a move of the issue to another tree, which the fact's settle decides again (joinDue).
 func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	ended := issue
 	ended.NextChange = 0
+	joinDue(ctx, ended.Key)
 	// The change's held start goes with it, whichever phase held it: the hold, which the end of
 	// each task ends on its row (endTasks), a wait on a person, and a start held on the wait on open
 	// children (ChildrenWait), owner and all, whose task the end of the change ends, as
@@ -648,9 +650,10 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 
 // changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and
 // each reason that change carries is marked merged (record.Store.MergeDefects), so a reason a
-// merged change carried holds the close no more and starts no change after it. It answers the
-// issue as the end left it and what the stored wait says of that end. A merge of a generation
-// that is no open change of the issue ends nothing.
+// merged change carried holds the close no more and starts no change after it, and a move of the
+// issue the change held is decided again at the fact's settle (joinDue). It answers the issue as the
+// end left it and what the stored wait says of that end. A merge of a generation that is no open
+// change of the issue ends nothing.
 func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	carried := issue.Generation
 	if issue.NextChange != carried {
@@ -665,6 +668,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return issue, nil, err
 	}
 	issue.NextChange = 0
+	joinDue(ctx, issue.Key)
 	number := 0
 	if pr != nil {
 		number = pr.Number
