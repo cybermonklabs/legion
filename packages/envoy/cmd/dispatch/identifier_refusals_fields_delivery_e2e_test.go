@@ -722,7 +722,7 @@ func fieldRowBuildInterrupt(t *testing.T, env *identifierCaseEnv, entry identifi
 		}
 	}
 	// The stop reaches the session as an agent stream frame with no event, so B marks the answer's
-	// audience unknown (partialWriteRecipients, api/agent_interrupts.go:158-161 at 58d974a3).
+	// audience unknown (partialWriteRecipients, api/agent_interrupts.go:158-161 at da72fb0f).
 	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }

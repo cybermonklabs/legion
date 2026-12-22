@@ -266,7 +266,7 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 	}
 	if entry.Method == http.MethodPut && entry.Version == 2 && !isComment {
 		// The person's follow is a person's event, which notifies (events.Broker.Notify,
-		// events/broker.go:634-646 at 58d974a3), on an issue the case made with no route and no
+		// events/broker.go:634-646 at da72fb0f), on an issue the case made with no route and no
 		// claim; its author route names the session it added, the path value as B trims it, and no
 		// other rule reaches anyone (addAuthorRoutes, outbox/publisher.go:1802-1897).
 		req.RecipientSeeds = &identifierRecipientSeeds{

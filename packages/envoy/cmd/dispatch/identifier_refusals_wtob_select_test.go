@@ -13,14 +13,14 @@ type identifierSelectActor struct {
 }
 
 // sameSession reports whether a is the session id: model.Actor.SameAs of a and that session
-// (model/model.go:370-378 at 58d974a3), which compares the kind and then the id.
+// (model/model.go:370-378 at da72fb0f), which compares the kind and then the id.
 func (a identifierSelectActor) sameSession(id string) bool {
 	return a.Kind == "session" && a.ID == id
 }
 
 // identifierSelectEvent is one event a write's answer names, as B's selection reads it: its type;
 // events.notify; whether it has an owner (an issue, document or project: a write event with none
-// gets no route, outbox/write_recipients.go:50-51,87-90 at 58d974a3) and whether that owner is an
+// gets no route, outbox/write_recipients.go:50-51,87-90 at da72fb0f) and whether that owner is an
 // issue; a message.created or message.answered whose payload names a target (targeted); an
 // ask.edited or ask.resolved whose payload is quiet; and a comment event whose payload names an
 // ask_id (on an ask).
