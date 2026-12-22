@@ -399,8 +399,11 @@ curl -fsSL -o prom.tgz https://github.com/prometheus/prometheus/releases/downloa
 echo '68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34  prom.tgz' | sha256sum -c -
 tar -xzf prom.tgz
 
-# The listener and its NATS server, built from the listener commit.
-git -C "$SRC" fetch -q --depth 1 origin "$LISTENER_SHA"
+# The listener and its NATS server, built from the listener commit. fetch_base_commit fetches it
+# one commit deep into a shallow checkout, and with its history into a whole one, which a depth
+# would make shallow for every worktree of its clone.
+. "$SRC/scripts/e2e/lib/merge-base.sh"
+fetch_base_commit "$SRC" "$LISTENER_SHA"
 git -C "$SRC" worktree add -q "$W/listener-src" "$LISTENER_SHA"
 (cd "$W/listener-src/packages/envoy" && go build -o "$W/listener" ./cmd/listener && go build -o "$W/natsd" ./internal/testnats/cmd/natsd)
 

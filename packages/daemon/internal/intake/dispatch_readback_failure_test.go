@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // errFeedUnanswered is the failure of a read of Dispatch's event feed: neither a hit nor a miss.
@@ -71,7 +72,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
 		// The server's own transport, so no other test's server closes its connections
-		// (docs/testing.md, "A request on http.DefaultTransport beside other tests' servers").
+		// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on http.DefaultTransport beside other tests' servers").
 		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -346,7 +347,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
-		if _, err := ApplyFact(context.Background(), countedFixturePool(r.raw), "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
+		if _, err := ApplyFact(context.Background(), testpg.ForProject(r.raw), "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
 			t.Fatalf("record %s as applied: %v", pair.eventID(), err)
 		}
 		given := r.givenUp(pair.subject, pair.envelope, 10)

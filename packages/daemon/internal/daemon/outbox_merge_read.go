@@ -228,6 +228,11 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	}
 	r.mergeReads.spend(now)
 	sending, cancel := context.WithTimeout(ctx, mergeReadStageBound)
+	// The results stage is the one call of this read that Dispatch counts on the route a close read
+	// also calls, so an operator can tell the two apart in Dispatch's count of that route.
+	if request.stage == mergeStageResults {
+		r.log.Info("outbox merge read reads the issue's results", "row", row.ID, "issue", row.Issue)
+	}
 	answer, sendErr := reader.send(sending, payload.Issue, progress, request)
 	cancel()
 	slot.Release(ctx)
@@ -574,8 +579,9 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 
 // judgeCandidateBase judges the pull request whose read request just answered, a candidate's or an
 // ANSWERED issue's known merge's (stage metadata): a merged pull request whose base is another
-// issue's branch is no merge of the issue, so it never answers the read, and its answer is kept as
-// one that does not (record.MergeReadAnswer.Names), with nothing more to store. The base is judged
+// issue's branch, or any join branch, is no merge of the issue, so it never answers the read, and
+// its answer is kept as one that does not (record.MergeReadAnswer.Names), with nothing more to
+// store. The base is judged
 // by engine's OtherIssueBase (workflow's Engine.OtherIssueBase), the one judge of that question,
 // which the merge itself records its answer by (record.PullRequest.MergedIntoIssueBase), over the
 // issue's default branch and the pull request's repository, in a read-only transaction of its own

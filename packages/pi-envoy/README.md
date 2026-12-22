@@ -395,15 +395,30 @@ streams, moves to that place once the journal holds it.
 
 ## A `task` subagent
 
-A `task` subagent runs its own instance of this extension inside its parent's process and shares
-the parent's Envoy identity (`subagentSessionCheck` in `@legion/pi-shared/subagent-session`): the
-instance skips its `session_start` and its session switches, so it registers nothing and opens no
-relay subject. Its reply address is its parent's session, found through the sessions each
-top-level instance publishes under `Symbol.for("legion.pi-envoy.envoy-session")`
-(`src/envoy-session.ts`); when none of them is its parent, it has no reply address. The listener
-forwards a role message to no holder that is the message's own source, so a subagent's
-`envoy_publish` to a role its parent holds reaches no session: the subagent reaches its parent
-with a `write` to the parent's `agent://` address.
+A `task` subagent runs its own instance of this extension inside its parent's process.
+When it runs on the main thread, it can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
+The parent's listener registration carries those topics, but a matching event reaches the
+subagent's conversation, not the parent's unless the parent also follows it.
+The subagent's subscriptions end when its session shuts down.
+
+The subagent opens no relay subject and has no Envoy identity of its own.
+Its reply address is its parent's session, found through the sessions each top-level instance
+publishes under `Symbol.for("legion.pi-envoy.envoy-session")` (`src/envoy-session.ts`).
+The host's roster records the id the main session of the tree had when the subagent was spawned
+or restored (`history.rootSessionId`). Each top-level session's record keeps the ids it has held
+in this process, so the subagent's reply address follows its parent through a `/fork`, `/new` or
+resume. If the roster does not identify a recorded session, the extension walks the subagent's
+transcript path to a transcript the parent holds now or held before a switch. Otherwise the
+subagent has no reply address.
+
+Oh My Pi can run a subagent on a worker thread, by default once nine or more run at once.
+A worker has its own `globalThis`, so the subagent asks the main thread for the reply address over
+a `BroadcastChannel`. It has no reply address if no answer comes within two seconds. This channel
+resolves addresses only; a worker-thread subagent cannot subscribe to the parent's relay.
+
+The listener forwards a role message to no holder that is the message's own source, so a
+subagent's `envoy_publish` to a role its parent holds reaches no session.
+The subagent reaches its parent with a `write` to the parent's `agent://` address.
 
 ## Session identity
 
@@ -625,7 +640,7 @@ From this directory:
 
 ```sh
 bun run test
-bun test extensions/envoy.test.ts -t "<name>"   # one test
+bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
 bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bun run lint
 bun run build

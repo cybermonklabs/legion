@@ -31,7 +31,7 @@ import (
 // socket path must fit its sockaddr_un's sun_path less the terminating zero, or Go answers
 // `invalid argument` at bind, listen or dial (SockaddrUnix.sockaddr in the syscall package's
 // syscall_linux.go and syscall_bsd.go), and a tmux server socket `Filename too long`
-// (docs/testing.md). Linux's sun_path holds 108 bytes (UNIX_PATH_MAX in the kernel's
+// (docs/testing/unix-sockets-in-go-tests.md). Linux's sun_path holds 108 bytes (UNIX_PATH_MAX in the kernel's
 // include/uapi/linux/un.h), so linux gets 107; macOS's holds 104 (xnu's bsd/sys/un.h), so macOS
 // gets 103. Any other system also gets 103: a cap that is safe wherever sun_path holds at least
 // 104 bytes, not that system's measured maximum. Dir asks for runtime.GOOS's.
@@ -61,7 +61,7 @@ const fallbackBase = "/tmp"
 // the directory, such as "g9/.s.PGSQL.5432". A test that binds a unix socket under a temporary
 // directory takes it from here rather than from t.TempDir(), whose path spells the whole of the
 // test's name under TMPDIR and so passes the socket bound on a machine whose temporary directory
-// is itself long (docs/testing.md).
+// is itself long (docs/testing/unix-sockets-in-go-tests.md).
 //
 // Dir measures the directory it made rather than predicting one, so a caller gets one of four
 // answers:

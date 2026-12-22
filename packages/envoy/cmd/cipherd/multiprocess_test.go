@@ -347,17 +347,29 @@ func backstopReloads(t *testing.T, process *brokerProcess) int {
 	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
 }
 
-// requireNoBackstopReload fails t once process has taken more whole-namespace loads than before
-// (backstopReloads). A row that waits for what the fan-out did to a peer reads them on every turn
-// of the wait: a whole-namespace load does what the fan-out does and more, so once one has run,
-// what the peer serves no longer says that the fan-out reached it. It is what tells the fan-out's
-// work from a load's, which no span of the test's could: a span says only that the backstop was
-// probably not due yet, and says nothing of a catch-up load.
-func requireNoBackstopReload(t *testing.T, process *brokerProcess, before int, waitingFor string) {
+// waitForPeerReread records what process has done so far. Call the returned wait
+// after triggering the peer's notification, before making any requests to process.
+// The listener must log a completed fan-out for secret, and the broker must have
+// described a secret in the store. A whole-namespace list is neither observation.
+func waitForPeerReread(t *testing.T, process *brokerProcess, secret string) func() {
 	t.Helper()
-	if reloads := backstopReloads(t, process); reloads > before {
-		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: a load (its backstop reload, or a fenced request's or a reread's catch-up) narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
-			process.Addr, reloads, before, waitingFor, process.Log())
+	fields := map[string]any{"secret": secret, "cause": reread.CauseFanOut}
+	logged := len(recordsWith(process.Log(), reread.ReadMessage, fields))
+	describes := func() float64 {
+		return scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="describe"`]
+	}
+	before := describes()
+	return func() {
+		t.Helper()
+		log := testwait.Until(t, fmt.Sprintf("the broker at %s to log its reread of %s on a peer's fan-out", process.Addr, secret),
+			func() (string, bool) {
+				log := process.Log()
+				return log, len(recordsWith(log, reread.ReadMessage, fields)) > logged
+			})
+		if after := describes(); after <= before {
+			t.Fatalf("the broker at %s logged a fan-out reread of %s without describing a secret in the store (read count %g, before %g):\n%s",
+				process.Addr, secret, after, before, log)
+		}
 	}
 }
 
@@ -685,8 +697,9 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 // their own. What a pod derives from the pods it counts is in none of them: a pair is two pods
 // for ever, so TestABrokerFleetDerivesItsRereadRate drives that at fleets of its own. The binary
 // is built once for every row here.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 func TestTwoBrokers(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 	binary := buildBroker(t)
 	pair := startBrokerPair(t, binary)
 	conn := pair.database(t)
@@ -847,22 +860,12 @@ func TestTwoBrokers(t *testing.T) {
 	// read (its 200 here), tells every other pod serving the same database to do the same, over
 	// Postgres LISTEN/NOTIFY (internal/cipher/reread).
 	//
-	// The row is the production story with its control placed before the act: the store is
-	// retagged, a fresh session is STILL granted the secret by B, and only then is A told to
-	// reread. So the one step that can account for B's answer changing is the notification —
-	// not the write, which both processes could see at any moment and neither reads until
-	// something makes it.
+	// Retagging the store alone does not make B read it. The row checks that B still grants the
+	// secret after the write, before it asks A to reread.
 	//
-	// The wait for B has no span of its own: it waits for B to log that it has reread the secret
-	// on a peer's fan-out (reread.ReadMessage), the line B writes once that reread has published,
-	// and only then asks B. It asks nothing of B before that line, because an ask can narrow the
-	// secret on B by a path other than the notification: A's reread commits a policy revision
-	// before A notifies, and an ask whose fenced Create (requests.Machine) finds the committed head
-	// ahead of the set B serves takes its own catch-up load (policy.Current.CatchUp), a
-	// whole-namespace load that reads the retag without the notification. The five-minute reload
-	// that is the fan-out's documented backstop would do the same. So every turn of the wait, and
-	// the ask after it, reads B's whole-namespace loads (requireNoBackstopReload), and one taken
-	// fails the row: a pass here is the notification and nothing else.
+	// Wait for B to report the peer-triggered reread and describe a secret in the store.
+	// A whole-namespace load is not evidence of either. B must also serve at least the revision
+	// A committed with the retag before the next ask, since asking could make B catch up on its own.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
@@ -900,9 +903,7 @@ func TestTwoBrokers(t *testing.T) {
 
 		// A's reread is a session's, so its answer says what A now serves: one enrolled on A,
 		// under the machine login B approved, since the two share one database.
-		backstops := backstopReloads(t, pair.Processes[1])
-		fanOut := map[string]any{"secret": multiprocessSecret, "cause": reread.CauseFanOut}
-		fannedOut := len(recordsWith(pair.Processes[1].Log(), reread.ReadMessage, fanOut))
+		waitForB := waitForPeerReread(t, pair.Processes[1], multiprocessSecret)
 		rereaderID, rereaderKey := a.EnrollSession(t, machineKey, credentialID, host+"-rereader")
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		signed, err := proof.Sign(rereaderKey, rereaderID, http.MethodPost, a.PublicURL+path, time.Now())
@@ -918,24 +919,30 @@ func TestTwoBrokers(t *testing.T) {
 				multiprocessSecret, a.Addr, status, body)
 		}
 		rereadAt := time.Now()
+		// A's response follows the commit and publication of the policy with the new tags.
+		committed := gauge(t, &fleetProcess{brokerProcess: pair.Processes[0]}, "broker_policy_revision")
+		if committed == 0 {
+			t.Fatalf("A (%s) answered its reread of %s with 200 but exports broker_policy_revision 0; want the revision it committed",
+				a.Addr, multiprocessSecret)
+		}
 
-		// Each turn reads B's log before its whole-namespace loads, so a load B took before it
-		// wrote the line is one the turn that finds the line counts too.
-		testwait.Until(t, fmt.Sprintf("B (%s) to log its reread of %s on the fan-out of A's (%s)", b.Addr, multiprocessSecret, a.Addr),
-			func() (string, bool) {
-				log := pair.Processes[1].Log()
-				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to reread "+multiprocessSecret+" on A's fan-out")
-				return log, len(recordsWith(log, reread.ReadMessage, fanOut)) > fannedOut
-			})
+		waitForB()
 		t.Logf("B (%s) logged its reread of %s on A's fan-out %s after A (%s) answered its own",
 			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), a.Addr)
+
+		// The record means the listener returned success. Check the revision before the ask,
+		// because the ask itself can load the namespace when B is behind. A reload cannot lower
+		// B's served revision, so it does not invalidate this check.
+		if served := gauge(t, &fleetProcess{brokerProcess: pair.Processes[1]}, "broker_policy_revision"); served < committed {
+			t.Fatalf("B (%s) logged its reread of %s on A's fan-out but publishes policy revision %v; want at least %v, the revision A (%s) committed with the retag:\n%s",
+				b.Addr, multiprocessSecret, served, committed, a.Addr, pair.Processes[1].Log())
+		}
 
 		// What B answers a fresh session now is pinned, not merely "something other than
 		// granted": the secret is now another person's agent-tier secret, so the policy turns
 		// the ask into an approval request to that person and releases nothing
 		// (internal/cipher/policy).
 		answer := ask()
-		requireNoBackstopReload(t, pair.Processes[1], backstops, "B to answer a fresh session's ask for "+multiprocessSecret)
 		if answer.Status != http.StatusOK || answer.State != "pending" || answer.GrantID != nil ||
 			answer.Approver == nil || *answer.Approver != multiprocessNewOwner {
 			t.Fatalf("once the retag had reached B (%s) it answered %d %s; want 200 with state pending, no grant, and %s to approve",
@@ -1204,15 +1211,15 @@ func TestTwoBrokers(t *testing.T) {
 	// narrows who may have a secret must be in force there too, or the one pod the load balancer
 	// is still choosing goes on releasing the secret under the old tags.
 	//
-	// Its control is row 4: the same two processes, the same fixture and the same call, with
-	// neither of them signalled, put the retag on the peer within milliseconds. What this row
-	// changes is the signal, and nothing else.
+	// As in row 4, wait for the receiving broker to complete a fan-out reread and
+	// read the store, rather than treating any store read as evidence of the notification.
+	// This row checks the reread itself; it does not change the tags or ask for the secret.
 	t.Run("7_ADrainingPodStillTakesAPeersReread", func(t *testing.T) {
 		// drain is long enough to hold the whole observation inside the window in which the pod
 		// is still being sent traffic, which is what the row is about.
 		const drain = 30 * time.Second
 		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
-		serving, draining := stopping.Processes[0], stopping.Processes[1]
+		draining := stopping.Processes[1]
 
 		signalled := draining.Terminate(t)
 		testwait.Until(t, fmt.Sprintf("GET /healthz at the signalled process %s to answer 503 SHUTTING_DOWN", draining.Addr),
@@ -1225,24 +1232,13 @@ func TestTwoBrokers(t *testing.T) {
 				draining.Addr, status, body)
 		}
 
-		backstops := backstopReloads(t, draining)
-		before := [2]int{storeReads(t, serving), storeReads(t, draining)}
+		waitForDraining := waitForPeerReread(t, draining, multiprocessSecret)
 		status, body := stopping.Clients[0].Req(t, http.MethodPost, "/v1/secrets/"+multiprocessSecret+"/reread", nil, nil)
 		if status != http.StatusAccepted {
 			t.Fatalf("POST /v1/secrets/%s/reread at %s = %d %s; want the 202 whose reread fans out",
 				multiprocessSecret, stopping.Clients[0].Addr, status, body)
 		}
-		// A pod is still being sent requests for the whole of its drain, so a retag that narrows
-		// who may have the secret is unenforced on a draining pod that misses the fan-out until
-		// it stops accepting. The reading names both pods' reads since the call, so a wait that
-		// gives up says whether the process that served it read the store at all.
-		testwait.Until(t, fmt.Sprintf("the draining process %s to reread %s on the fan-out of %s's reread", draining.Addr, multiprocessSecret, stopping.Clients[0].Addr),
-			func() (string, bool) {
-				servingReads, drainingReads := storeReads(t, serving), storeReads(t, draining)
-				requireNoBackstopReload(t, draining, backstops, "its peer's fan-out of "+multiprocessSecret)
-				return fmt.Sprintf("the serving process read the store %d times since the call, the draining one %d", servingReads-before[0], drainingReads-before[1]),
-					drainingReads != before[1]
-			})
+		waitForDraining()
 		t.Logf("the draining process %s reread %s %s after its SIGTERM, told by %s",
 			draining.Addr, multiprocessSecret, time.Since(signalled).Round(time.Millisecond), stopping.Clients[0].Addr)
 	})

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -36,7 +37,7 @@ const (
 	inAccepting  = "LEGION-6" // waiting on its architect's acceptance: handed over
 	finished     = "LEGION-7" // done: stays
 	parked       = "LEGION-8" // parked by a person: stays
-	unstarted    = "LEGION-9" // still admitted, held there by its accepted root: handed over
+	unstarted    = "LEGION-9" // still admitted: handed over
 	lingerOfRoot = uint64(1)
 )
 
@@ -47,17 +48,9 @@ const (
 // label and the todo do when a person sets them. Before, the child stayed suspended, unlabelled
 // and with no architect, and nothing ran it again (LEGION-624). Every phase carries into the new
 // generation, since re-planning a child that is past its review would lose completed work. A
-// child that is finished or parked stays with the tree: what a person took out of the workflow
-// is what a closed tree keeps. The child still at admitted is handed over with the rest — its
-// tree closed and it never started, so nothing would start it where it stands — and this one was
-// the daemon's own to hold besides, since the root stands in merging, a phase the daemon has
-// already accepted (record.AcceptedAncestor). The linger hands it over whether the close followed
-// the merge or a person made it by hand (the workflow's unfinishedHandOvers). The close itself
-// hands nothing over, so
-// a root that comes back inside its linger resumes its children where they stood and hands none
-// over. The close here is a person's — parked, then closed — where a merged root's close waits
-// for the rest of its tree instead (the workflow's closeMerged) and leaves no child mid-run to
-// hand over.
+// child that is finished or parked stays with the tree.
+// The child still at admitted is handed over too. Its closed tree will not offer it a slot.
+// The close writes no hand-over itself: a reopen within the linger can still resume the members.
 func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -97,11 +90,7 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 // then, so the linger's end hands no child over. A pull request opened from the root's branch
 // while it waits is new work and leaves the merge it waits on standing.
 //
-// The released child that has never started a phase holds the close too. A root in verifying is
-// not accepted (record.Accepted), so the daemon no longer holds the child at admitted beneath it:
-// the child is an issue beneath the root in the workflow, and the root waits for it (D10). Before
-// verifying, a root waiting in merging was accepted and left such a child out of its wait, the one
-// recorded departure from the spec of dispatch://INFRA-980.
+// The released child that has never started a phase holds the close too.
 func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -148,7 +137,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 			t.Fatalf("seed the root's recorded production check: %v", err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: finishedRoot}}}, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
 	}
@@ -928,14 +917,14 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1}); err != nil {
 			t.Fatalf("seed the old root's unopened gate: %v", err)
 		}
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open old tree lifecycle: %v", err)
 		}
-		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
+		lifecycle, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			t.Fatalf("reserve old tree cleanup: %v", err)
 		}
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root.Key, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", root.Key, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm old tree cleanup: %v", err)
 		}
 	})
