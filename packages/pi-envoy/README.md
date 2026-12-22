@@ -754,7 +754,13 @@ and hands the session's envoy.json on as `ENVOY_CONFIG_FILE`; each session start
 branch sets `DISPATCH_SESSION_ID` to the session's id, so a command acts as the session whose shell
 ran it and reads the file that session reads. It also sets `DISPATCH_STATE_DIR` when it is not
 set, so a command that changes `HOME` or `XDG_STATE_HOME` still finds the session's state
-directory.
+directory. On Linux it sets `OMP_SERVICE_REQUESTER` at load to name its own process
+(`<boot id>:<pid>:<start ticks>`), over any value the process inherited, so the `bash` services
+Oh My Pi's service broker runs for the session name this process, and agent-secrets-helper signs
+them as this session, within the limits `packages/envoy/cmd/cipher/README.md` lists under
+`register` (a project `.env` that declares the variable, a service started with its own value, a
+requester that exits); where `/proc` cannot name the process the value is empty, which the helper
+refuses, and the extension logs why.
 
 A session reads one envoy.json, with a section for Dispatch and one for Envoy:
 

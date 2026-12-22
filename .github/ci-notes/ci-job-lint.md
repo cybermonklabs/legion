@@ -11,7 +11,8 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 Each lint check is a Bazel test selected by the build graph.
 On a pull request the legs run the reached checks that are sandboxed and whose timeout is short or moderate, and `pr-title` runs Biome itself ([lint that decides](#lint-that-decides)); a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), whole-tree ShellCheck (`//.github/scripts:shellcheck_tree`, one cached ShellCheck action for each shell file, `bazel/shellcheck.bzl`), the check that refuses a new `time.Sleep` in an in-scope Envoy test file (`//.github/scripts:check_test_sleeps`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
-Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
+The Go formatting targets run `bazel/go/gofmt-check.sh` with Bazel's Go SDK formatter over the declared Go files of daemon, envoy, envoy infra, tools, the skill-scenario rig, the e2e library and the GitHub actions.
+The formatter is a Bazel input; the tests do not use the runner's `gofmt`.
 The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
 

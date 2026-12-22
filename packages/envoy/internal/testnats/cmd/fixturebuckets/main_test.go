@@ -14,6 +14,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// The optional private-projects row is provisioned from topology only when requested.
+func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-url", uri}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("unrequested bucket: %v, want stream not found", err)
+	}
+	if err := run([]string{"-url", uri, "-private-projects"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo("KV_envoy_private_projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
+		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	}
+}
+
 // withPassword is the NATS URL raw with the user name "user" and the password "s3cret" in it, as
 // a URL an operator gives can carry them.
 func withPassword(t *testing.T, raw string) string {

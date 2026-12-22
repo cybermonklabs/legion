@@ -1384,7 +1384,7 @@ func ListenOn(opts *natsserver.Options, host string) {
 // every address (natsserver.DEFAULT_HOST) when they name none either. With keepShortFirstPing a
 // server with an auth callout keeps its short first PING (KeepShortFirstPing), which the rig
 // otherwise turns off on such a server. Omitting settings keeps those defaults, including for
-// ServeHubProcess.
+// ServeHub.
 func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
 	var settings startSettings
 	if len(options) != 0 {
