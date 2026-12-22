@@ -1597,9 +1597,9 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 	}
 	cold := fmt.Sprintf("subscribe=%d interest_read=%d listed_raw=%v listed_trimmed=%v pending=%d",
 		sub.status, read.status, listedRaw, listedTrimmed, pending)
-	scope := fmt.Sprintf("this classification covers W 6cece6d2 and B 9021eea7 (this stack: %s at %s). %s", stack.Role, stack.Health.Commit, actorOwnSessHDiffCheck)
+	scope := fmt.Sprintf("this classification covers W 6cece6d2 and B da72fb0f (this stack: %s at %s). %s", stack.Role, stack.Health.Commit, actorOwnSessHDiffCheck)
 	if stack.Role == actorOwnSessRoleH {
-		scope = fmt.Sprintf("the source classification covers W 6cece6d2 and B 9021eea7; this stack runs H at %s. This record alone does not classify H: its writer and exact-key diff check must be recorded separately. %s", stack.Health.Commit, actorOwnSessHDiffCheck)
+		scope = fmt.Sprintf("the source classification covers W 6cece6d2 and B da72fb0f; this stack runs H at %s. This record alone does not classify H: its writer and exact-key diff check must be recorded separately. %s", stack.Health.Commit, actorOwnSessHDiffCheck)
 	}
 	for _, st := range []struct {
 		name    string
