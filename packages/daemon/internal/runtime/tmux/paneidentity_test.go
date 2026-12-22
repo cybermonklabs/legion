@@ -488,6 +488,32 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	}
 }
 
+// An adopted broker pane that a later sweep no longer names (adoptExactly lets it go, as for a
+// claim retired between two sweeps) ends the registration the runtime keeps for it: its renewal
+// stops and the broker is told to release it, as when a watched pane is found gone.
+func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	first, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := first.spec(t, claim.RoleTester)
+	loc, err := first.Spawn(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
+	if err := restarted.ReconcileOrphans(context.Background(), []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatalf("ReconcileOrphans: %v", err)
+	}
+	testwait.Eventually(t, "the adopted pane's registration written", func() bool { return len(b.received("register")) == 2 })
+
+	restarted.adoptExactly(nil)
+
+	releases := b.received("release")
+	if len(releases) != 1 || releases[0].body["session"] != b.received("register")[0].body["session"] {
+		t.Errorf("the broker received the releases %+v after the adopted pane was let go, want one of its session", releases)
+	}
+}
+
 // A runtime under dispatch_token_broker that has no box identity to give its panes is refused when
 // it is built, naming what is missing, rather than at each launch: no machine identity, no broker,
 // and no Dispatch to trade for.
