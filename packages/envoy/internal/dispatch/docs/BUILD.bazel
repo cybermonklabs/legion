@@ -143,7 +143,6 @@ go_library(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -780,6 +779,8 @@ go_test_part(
     of = "docs_test",
     args = BENCH_ONCE,
     deadline = 600,
+    # Use the runtime the performance gates measure. The race tests keep the cleanup detector.
+    env = {"GODEBUG": "checkfinalizers=0"},
     tags = [
         "cpu:3",
         "resources:memory:2000",

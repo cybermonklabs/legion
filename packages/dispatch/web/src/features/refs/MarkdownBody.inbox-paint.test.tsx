@@ -37,6 +37,7 @@ import {
 } from "./painted-holders-fixture";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { ReferenceHostIs } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
@@ -198,16 +199,20 @@ for (const { name, preserve, sliced } of PATHS) {
   });
 }
 
-// A body that keeps its painted nodes is the agent live view's, which no Inbox scope draws, so only
-// a replacing paint is ever selected again.
-for (const { name, sliced } of PATHS.filter(({ preserve }) => !preserve)) {
+// A preserving body is selected again too: an Inbox thread's replies keep their painted nodes.
+for (const { name, preserve, sliced } of PATHS) {
   test(`a result selected again in ${name} builds every text holder again tagged anew, keeps a wide table's sideways offset and draws its code block whole`, async () => {
     const markdown = sliced ? `${HOLDERS}\n\n${LONG_LIST}` : HOLDERS;
     const tree = displayTree(markdown);
     const want = await plainPaint(markdown, tree);
     const draw = (generation: string) => (
       <Selected generation={generation}>
-        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+        <MarkdownBody
+          markdown={markdown}
+          preservePaintedNodes={preserve}
+          taskComments={WHOLE_TEXT}
+          tree={tree}
+        />
       </Selected>
     );
     let watch: PaintWatch | undefined;
@@ -237,6 +242,88 @@ for (const { name, sliced } of PATHS.filter(({ preserve }) => !preserve)) {
     }
   });
 }
+
+test("a preserving body selected again keeps the blocks it swapped in, and its reference's drawing, through its next paint", async () => {
+  const read = spyOn(api, "getAsk").mockResolvedValue(thread(answeredAsk()));
+  const markdown = `${HOLDERS}\n\nSee ${REF} here.`;
+  const edited = `${markdown}\n\nAn edit's new words.`;
+  const draw = (generation: string, source: string) => (
+    <Selected generation={generation}>
+      <MarkdownBody
+        markdown={source}
+        preservePaintedNodes
+        taskComments={WHOLE_TEXT}
+        tree={displayTreeOnce(source)}
+      />
+    </Selected>
+  );
+  const prefix = inboxOpenPrefix("2", "thread-1");
+  const view = render(draw("1", markdown));
+  try {
+    const body = bodyOf(view.container);
+    await waitFor(() => expect(referenceLink(body)?.textContent ?? "").not.toBe(""));
+    view.rerender(draw("2", markdown));
+    await waitFor(() =>
+      expect(referenceLink(body)?.closest("p")?.getAttribute("elementtiming")).toStartWith(prefix)
+    );
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = wideTable(body);
+    const link = referenceLink(body);
+    await waitFor(() => expect(link?.textContent ?? "").not.toBe(""));
+    const name = link?.textContent;
+    view.rerender(draw("2", edited));
+    const added = await waitFor(() => {
+      const found = [...body.querySelectorAll("p")].find(
+        (paragraph) => paragraph.textContent === "An edit's new words."
+      );
+      if (found === undefined) throw new Error("The edit is not drawn.");
+      return found;
+    });
+    expect({
+      added: added.getAttribute("elementtiming")?.startsWith(prefix),
+      link: referenceLink(body) === link,
+      name: link?.textContent,
+      table: wideTable(body) === table,
+    }).toEqual({ added: true, link: true, name, table: true });
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("a held body selected again builds its picture without its source until the hold ends", async () => {
+  const src = "https://example.test/held-picture.png";
+  const markdown = `![Held picture](${src})`;
+  const draw = (generation: string, held: boolean) => (
+    <Selected generation={generation}>
+      <ReferenceReadsHeld.Provider value={held}>
+        <MarkdownBody
+          markdown={markdown}
+          preservePaintedNodes
+          taskComments={WHOLE_TEXT}
+          tree={displayTreeOnce(markdown)}
+        />
+      </ReferenceReadsHeld.Provider>
+    </Selected>
+  );
+  const prefix = inboxOpenPrefix("2", "thread-1");
+  const view = render(draw("1", true));
+  try {
+    const body = bodyOf(view.container);
+    const picture = () => body.querySelector("img");
+    await waitFor(() => expect(picture()).not.toBeNull());
+    view.rerender(draw("2", true));
+    await waitFor(() =>
+      expect(picture()?.closest("p")?.getAttribute("elementtiming")).toStartWith(prefix)
+    );
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    expect(picture()).not.toHaveAttribute("src");
+    view.rerender(draw("2", false));
+    await waitFor(() => expect(picture()).toHaveAttribute("src", src));
+  } finally {
+    view.unmount();
+  }
+});
 
 test("the painter tags every text holder of a body the parse worker formats as it builds it", async () => {
   const worker = installFakeParseWorker();

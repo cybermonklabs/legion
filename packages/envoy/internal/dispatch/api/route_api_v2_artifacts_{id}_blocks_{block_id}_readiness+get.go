@@ -14,7 +14,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}/readiness", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistoryNoted(docsCompactionNote),
+		Sight: sightPath,
+		Read:  readNoHistoryNoted(docsCompactionNote),
 		Description: "What a page draws of one block before it places the document, read from one tree of the live " +
 			"document with no room and no socket: node, the block as ProseMirror's JSON writes it, with every " +
 			"attribute the document holds, server-owned ones such as an ask's invalid and its reason included, " +

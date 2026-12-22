@@ -73,6 +73,7 @@ import {
 import { isInboxOpenIdentifier } from "../../lib/inbox-open-end";
 import { dangerText } from "../../theme/shell-classes";
 import { drawnSources } from "./drawn-sources";
+import { decorationWouldInterrupt } from "./idle-decoration";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
@@ -271,7 +272,11 @@ const waitingBlocks = new WeakMap<HTMLPreElement, string>();
  *  `pre` carries an Inbox open's identifier (`isInboxOpenIdentifier`), the figure's own words, its
  *  disclosure's summary and a refusal's reason, carry it too: they are what the reader sees in
  *  place of the words `pre` showed. */
-function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+function drawBlock(
+  pre: HTMLPreElement,
+  drawn: MermaidDrawing,
+  key: string
+): HTMLElement | undefined {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
   const marked = pre.getAttribute("elementtiming");
@@ -311,11 +316,28 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     figure.append(status);
     details.open = true;
   }
+  if (decorationWouldInterrupt(pre)) {
+    pre.after(figure);
+    return figure;
+  }
+  const scrollLeft = pre.scrollLeft;
   drawnSources.set(figure, pre);
   drawnBlocks.add(pre);
   pre.replaceWith(figure);
   details.append(summary, pre);
   figure.append(details);
+  if (scrollLeft !== 0) {
+    if (details.open) pre.scrollLeft = scrollLeft;
+    else {
+      details.addEventListener(
+        "toggle",
+        () => {
+          if (details.open) pre.scrollLeft = scrollLeft;
+        },
+        { once: true }
+      );
+    }
+  }
 }
 
 /** The key a source is drawn, cached and remembered under. A code block keeps its source's line
@@ -385,22 +407,25 @@ export function drawMermaidDiagrams(
   for (const pre of blocks) {
     if (drawnBlocks.has(pre)) continue;
     let answered = false;
+    let adjacent: HTMLElement | undefined;
     const source = pre.textContent ?? "";
     const cancel = requestMermaidDrawing(source, (drawn, key) => {
       answered = true;
       waitingBlocks.delete(pre);
       pre.removeAttribute(MERMAID_PENDING_ATTRIBUTE);
-      drawBlock(pre, drawn, key);
+      adjacent = drawBlock(pre, drawn, key);
     });
-    if (answered) continue;
-    waitingBlocks.set(pre, source);
-    if (isInboxOpenIdentifier(pre.getAttribute("elementtiming") ?? "")) {
-      pre.setAttribute(MERMAID_PENDING_ATTRIBUTE, "");
+    if (!answered) {
+      waitingBlocks.set(pre, source);
+      if (isInboxOpenIdentifier(pre.getAttribute("elementtiming") ?? "")) {
+        pre.setAttribute(MERMAID_PENDING_ATTRIBUTE, "");
+      }
     }
     cancels.push(() => {
       cancel();
       waitingBlocks.delete(pre);
       pre.removeAttribute(MERMAID_PENDING_ATTRIBUTE);
+      adjacent?.remove();
     });
   }
   return () => {

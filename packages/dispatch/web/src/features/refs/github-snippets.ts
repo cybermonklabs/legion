@@ -45,6 +45,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { codeLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
+import { decorationWouldInterrupt } from "./idle-decoration";
 import { decodedSegment } from "./page-routes";
 import { rememberUpTo } from "./worker-queue";
 
@@ -543,8 +544,16 @@ export function drawGitHubSnippets(
   ): void => {
     let figure = drawn;
     let stopHighlighting = drawn === undefined ? undefined : drawCodeHighlights(drawn);
+    const discardAdjacentPreview = () => {
+      if (figure !== undefined && !drawnSources.has(figure)) {
+        stopHighlighting?.();
+        figure.remove();
+        figure = undefined;
+      }
+    };
     cancels.push(
       request(link, (snippet) => {
+        discardAdjacentPreview();
         if (snippet === null) {
           stopHighlighting?.();
           if (figure !== undefined && root.contains(figure)) figure.replaceWith(replaced);
@@ -556,27 +565,36 @@ export function drawGitHubSnippets(
         const drawnFrom = drawnAnswers.get(standing);
         if (drawnFrom !== undefined && sameSnippet(drawnFrom, snippet)) return;
         stopHighlighting?.();
-        figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
+        const preview = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
+        figure = preview;
+        const caption = preview.querySelector("figcaption");
         const paragraph = replaced.nodeName === "P";
-        if (paragraph && box !== undefined) {
-          figure.querySelector("figcaption")?.prepend(box.cloneNode(true));
-        }
+        if (paragraph && box !== undefined) caption?.prepend(box.cloneNode(true));
         const timing = (paragraph ? replaced : standing.parentElement)?.getAttribute(
           "elementtiming"
         );
         // A caller's own mark outside an Inbox scope times only the text block it tagged.
         if (timing !== null && timing !== undefined && isInboxOpenIdentifier(timing)) {
-          for (const part of figure.querySelectorAll("pre, [data-snippet-part]")) {
+          for (const part of preview.querySelectorAll("pre, [data-snippet-part]")) {
             part.setAttribute("elementtiming", timing);
           }
         }
-        drawnSources.set(figure, replaced);
-        drawnAnswers.set(figure, snippet);
-        standing.replaceWith(figure);
-        stopHighlighting = drawCodeHighlights(figure);
+        if (standing === replaced && decorationWouldInterrupt(replaced)) {
+          // Keep this layout until a source repaint; tabbing out must not move the next link.
+          caption?.remove();
+          replaced.after(preview);
+        } else {
+          drawnSources.set(preview, replaced);
+          drawnAnswers.set(preview, snippet);
+          standing.replaceWith(preview);
+        }
+        stopHighlighting = drawCodeHighlights(preview);
       })
     );
-    cancels.push(() => stopHighlighting?.());
+    cancels.push(() => {
+      discardAdjacentPreview();
+      stopHighlighting?.();
+    });
   };
   for (const figure of root.querySelectorAll<HTMLElement>("figure[data-github-snippet]")) {
     const source = drawnSources.get(figure);
