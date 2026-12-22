@@ -7,6 +7,7 @@ import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../th
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
 import { PriorityTag } from "./priority";
+import { compactAgeWords } from "./relative-time";
 import { UrgencyBadge } from "./urgency";
 
 /** Everything inside a short row that answers a click itself: its links, its checkbox, and
@@ -19,6 +20,12 @@ const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
 /** The age's classes in either form: the row head's flex item, in the muted words. */
 const AGE_CLASS = `shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+
+/** The compact form for a memoized ask row, measured on the list's shared clock. Other rows
+ * use `Timestamp` and do not need a precomputed label. */
+export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
+  return at === undefined ? undefined : compactAgeWords(at, clock);
+}
 
 /** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
  *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
@@ -112,6 +119,7 @@ export function InboxRowShell({
  */
 export function ShortRowFrame({
   age,
+  ageWords,
   approval,
   at,
   check,
@@ -132,6 +140,8 @@ export function ShortRowFrame({
   /** Which age form reads the row's last-activity instant: `compact` for an ask row,
    *  `relative` for a thread row. */
   age: "compact" | "relative";
+  /** The compact age the Inbox calculates using its shared clock reading for the list. */
+  ageWords?: string;
   /** The row's approval mark, the first of line two's Marks; null for a row with none. */
   approval: ReactNode;
   /** The row's last-activity instant (`rowLastActivityAt`), which its age reads. */
@@ -178,7 +188,12 @@ export function ShortRowFrame({
           {kind}
           {title}
           {age === "compact" ? (
-            <CompactAge at={at} className={AGE_CLASS} elementTiming="inbox-content" />
+            <CompactAge
+              at={at}
+              className={AGE_CLASS}
+              elementTiming="inbox-content"
+              words={ageWords}
+            />
           ) : (
             <Timestamp at={at} className={AGE_CLASS} elementTiming="inbox-content" />
           )}

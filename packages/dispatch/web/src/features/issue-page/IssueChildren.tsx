@@ -8,7 +8,8 @@ import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { PAGE_WORDS } from "./NoTooltips";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /**
  * What a child issue's row of the outline draws beside its title (R12, the

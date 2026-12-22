@@ -376,7 +376,7 @@ export function ThreadPaneHead({
           sectionBlockId ?? questionDocument.blockId
         );
   return (
-    <PaneHead>
+    <PaneHead key={thread.thread_id}>
       {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
