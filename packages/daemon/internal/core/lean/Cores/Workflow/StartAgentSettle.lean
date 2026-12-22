@@ -403,12 +403,22 @@ theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (endOverRuns (releaseBlockingAttesters (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns
-      (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none))))) none).s
-  exact endOverRuns_keeps _ _ (releaseBlockingAttesters_keeps _ (returnLacking_keeps _ (joinCarried_keeps _
-    (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-      (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))))
+  unfold settle
+  dsimp only
+  have hA := settleAttestations_keeps_of hmove (releaseVerifying { s, effects := [], «at» := at_ })
+    (calm_keeps (releaseVerifying_calm { s, effects := [], «at» := at_ }) h)
+  generalize settleAttestations (releaseVerifying { s, effects := [], «at» := at_ }) = sa at hA ⊢
+  have hB := endOverRuns_keeps sa none hA
+  generalize endOverRuns sa none = sb at hB ⊢
+  have hC := releaseHeldRetro_keeps sb hB
+  generalize releaseHeldRetro sb = sc at hC ⊢
+  have hD := joinCarried_keeps sc hC
+  generalize joinCarried sc = sd at hD ⊢
+  have hE := returnLacking_keeps sd hD
+  generalize returnLacking sd = se at hE ⊢
+  have hF := releaseBlockingAttesters_keeps se hE
+  generalize releaseBlockingAttesters se = sf at hF ⊢
+  exact endOverRuns_keeps sf none hF
 
 end StartAgentSettle
 
