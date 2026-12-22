@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -12,7 +12,11 @@ function fixture() {
   const bin = join(root, "bin");
   const temp = join(root, "temp");
   const reports = join(root, "reports");
-  for (const dir of [e2e, bin, temp, reports]) mkdirSync(dir);
+  const postgres = join(root, "pgbin");
+  for (const dir of [e2e, bin, temp, reports, postgres]) mkdirSync(dir);
+  for (const program of ["initdb", "pg_ctl", "psql", "pg_dump", "pg_restore"]) {
+    writeFileSync(join(postgres, program), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
   copyFileSync(join(import.meta.dir, "../multiprocess-run.sh"), join(e2e, "multiprocess-run.sh"));
   return {
     root,
@@ -21,13 +25,45 @@ function fixture() {
     reports,
     env: {
       PATH: `${bin}:${process.env.PATH ?? ""}`,
-      PGBIN: join(root, "pgbin"),
+      PGBIN: postgres,
       TEST_TMPDIR: temp,
       TEST_UNDECLARED_OUTPUTS_DIR: reports,
       RECORD: join(root, "calls"),
     },
   };
 }
+
+test.each([
+  { image: "fixture-postgres", binaries: "", tool: false, missing: "", code: 0 },
+  { image: "", binaries: "/explicit/pg bin", tool: false, missing: "", code: 0 },
+  { image: "", binaries: "", tool: true, missing: "", code: 0 },
+  { image: "", binaries: "", tool: true, missing: "pg_restore", code: 2 },
+  { image: "", binaries: "", tool: false, missing: "", code: 2 },
+])("multiprocess provider: image=$image binaries=$binaries tool=$tool missing=$missing", (row) => {
+  const { root, bin, env } = fixture();
+  if (row.missing) unlinkSync(join(env.PGBIN, row.missing));
+  writeFileSync(join(bin, "bunx"), '#!/bin/bash\nprintf "%s\\n" "$DISPATCH_E2E_PG_IMAGE" "$DISPATCH_E2E_PG_BIN"\n', { mode: 0o755 });
+  const result = Bun.spawnSync(
+    ["bash", "e2e/multiprocess-run.sh", "sign-in", "--project=chromium"],
+    {
+      cwd: root,
+      env: {
+        ...env,
+        DISPATCH_E2E_PG_IMAGE: row.image,
+        DISPATCH_E2E_PG_BIN: row.binaries,
+        PGBIN: row.tool ? env.PGBIN : "",
+      },
+    },
+  );
+  expect(result.exitCode).toBe(row.code);
+  if (row.code === 0) {
+    const binaries = row.image ? "" : row.binaries || env.PGBIN;
+    expect(result.stdout.toString()).toBe(`${row.image}\n${binaries}\n`);
+  } else {
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).toContain(row.missing || "run with the Bazel tool (PGBIN)");
+  }
+});
 
 test.each([
   { web: "/runfiles/dispatch web/dist", expected: "/runfiles/dispatch web/dist", status: 0 },

@@ -15,8 +15,19 @@ project=$2
 shift 2
 
 : "${TEST_TMPDIR:?e2e/multiprocess-run.sh keeps its retention pair and stall directory under TEST_TMPDIR, which Bazel sets}"
-: "${PGBIN:?e2e/multiprocess-run.sh starts each stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
-export DISPATCH_E2E_PG_BIN=$PGBIN
+if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
+  if [[ -z "${PGBIN:-}" ]]; then
+    echo "e2e/multiprocess-run.sh: set DISPATCH_E2E_PG_IMAGE or DISPATCH_E2E_PG_BIN, or run with the Bazel tool (PGBIN)" >&2
+    exit 2
+  fi
+  for program in initdb pg_ctl psql pg_dump pg_restore; do
+    if [[ ! -f "$PGBIN/$program" || ! -x "$PGBIN/$program" ]]; then
+      echo "e2e/multiprocess-run.sh: declared PostgreSQL executable is missing or not executable: $PGBIN/$program" >&2
+      exit 2
+    fi
+  done
+  export DISPATCH_E2E_PG_BIN=$PGBIN
+fi
 output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_multiprocess}
 
