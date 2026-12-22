@@ -156,8 +156,10 @@ const (
 // as for a rule, which the reader does not classify and so no migration of a test can create;
 // then the run's pending migrations, each of landed, a migration file of the embedded set under its
 // own name and version, and each of after, under versions above every landed one, under bound.
-// refused is what the refusal must name, nil where the run applies. admitted, where set, is the
-// store's list of landed texts its guard admits as written in place of AdmittedAnySize.
+// refused is what the refusal must name, nil where the run applies. measured says the runner
+// refuses the run at a statement it measures, after the run's first applied migrations applied,
+// where each of stands, a SQL boolean, is false. admitted, where set, is the store's list of landed
+// texts its guard admits as written in place of AdmittedAnySize.
 type guardRow struct {
 	name     string
 	before   []string
@@ -167,6 +169,9 @@ type guardRow struct {
 	after    []string
 	bound    guardBound
 	refused  []string
+	measured bool
+	applied  int
+	stands   []string
 	admitted pgmigrate.AdmittedTexts
 }
 
@@ -180,11 +185,13 @@ func afterName(i int) string {
 	return fmt.Sprintf("%d_after_%d.up.sql", 29991231000000+i, i)
 }
 
-// guardOutcome is what a row's run left: its store, the run's error, and the relfilenode of things
-// and of each of its indexes just before the run, by oid.
+// guardOutcome is what a row's run left: its store, the run's error, and things' oid and the
+// relfilenode of things and of each of its indexes just before the run, by oid, so a rename of
+// things the run keeps changes none of them.
 type guardOutcome struct {
 	store  *Store
 	err    error
+	things uint32
 	before map[uint32]uint32
 }
 
@@ -229,19 +236,23 @@ func (r guardRig) run(t *testing.T, row guardRow) guardOutcome {
 	case guardAtThings:
 		store.largeTableBytes = thingsBytes(t, store)
 	}
-	before := thingsFiles(t, store)
-	return guardOutcome{store: store, err: store.migrate(ctx, set), before: before}
+	things := thingsOID(t, store)
+	before := thingsFiles(t, store, things)
+	return guardOutcome{store: store, err: store.migrate(ctx, set), things: things, before: before}
 }
 
-// check holds o to row: refused before any migration of the run applies, naming what row says,
-// or applied, every version of the run recorded.
+// check holds o to row: refused before any migration of the run applies, or at the statement the
+// runner measures, naming what row says, or applied, every version of the run recorded.
 func (o guardOutcome) check(t *testing.T, row guardRow) {
 	t.Helper()
-	if row.refused != nil {
+	switch {
+	case row.measured:
+		o.requireRefusedAtTheStatement(t, row.applied, row.stands, row.refused...)
+	case row.refused != nil:
 		o.requireRefused(t, row.refused...)
-		return
+	default:
+		o.requireApplied(t, len(row.pending)+len(row.landed)+len(row.after))
 	}
-	o.requireApplied(t, len(row.pending)+len(row.landed)+len(row.after))
 }
 
 // guardBeforeMerge is what a refusal at any size says of its fix in place of the superseded list.
@@ -251,12 +262,16 @@ const guardBeforeMerge = "the fix, before the merge, since the guard refuses the
 // *LargeTableRefusal and whose text holds each of want, each refusal in it naming either
 // store.SupersededMigrations or its fix before the merge (guardBeforeMerge), never both, and the
 // run applied nothing: no version of its pending migrations recorded, no marker table created, and
-// things and each of its indexes on the files they had.
+// things and each of its indexes on the files they had, which it checks whatever the run returned.
 func (o guardOutcome) requireRefused(t *testing.T, want ...string) {
 	t.Helper()
 	var refusal *LargeTableRefusal
 	if !errors.As(o.err, &refusal) {
-		t.Fatalf("the run returned %v, want a *LargeTableRefusal", o.err)
+		t.Errorf("the run returned %v, want a *LargeTableRefusal", o.err)
+		if after := thingsFiles(t, o.store, o.things); !reflect.DeepEqual(after, o.before) {
+			t.Errorf("things and its indexes are on files %v after the run, want %v as before it", after, o.before)
+		}
+		return
 	}
 	for _, text := range append(want, "migrations refused, none applied") {
 		if !strings.Contains(o.err.Error(), text) {
@@ -286,7 +301,7 @@ func (o guardOutcome) requireRefused(t *testing.T, want ...string) {
 	if len(markers) != 0 {
 		t.Errorf("the refused run left %q, which its first migration creates", markers)
 	}
-	if after := thingsFiles(t, o.store); !reflect.DeepEqual(after, o.before) {
+	if after := thingsFiles(t, o.store, o.things); !reflect.DeepEqual(after, o.before) {
 		t.Errorf("things and its indexes are on files %v after the refused run, want %v as before it", after, o.before)
 	}
 }
@@ -310,7 +325,7 @@ func (o guardOutcome) requireApplied(t *testing.T, versions int) {
 // it had before o's run.
 func (o guardOutcome) requireFilesKept(t *testing.T) {
 	t.Helper()
-	after := thingsFiles(t, o.store)
+	after := thingsFiles(t, o.store, o.things)
 	for oid, file := range o.before {
 		if now, ok := after[oid]; ok && now != file {
 			t.Errorf("relation %d of things moved from file %d to %d: the run rewrote it", oid, file, now)
@@ -321,11 +336,22 @@ func (o guardOutcome) requireFilesKept(t *testing.T) {
 	}
 }
 
-// thingsFiles is the relfilenode of things and of each of its indexes, by oid.
-func thingsFiles(t *testing.T, store *Store) map[uint32]uint32 {
+// thingsOID is the oid of things before a run, whatever name the run gives it.
+func thingsOID(t *testing.T, store *Store) uint32 {
+	t.Helper()
+	var oid uint32
+	if err := store.Pool.QueryRow(context.Background(), "select 'things'::regclass::oid").Scan(&oid); err != nil {
+		t.Fatalf("read the oid of things: %v", err)
+	}
+	return oid
+}
+
+// thingsFiles is the relfilenode of things, the table of oid things, and of each of its indexes, by
+// oid.
+func thingsFiles(t *testing.T, store *Store, things uint32) map[uint32]uint32 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select c.oid, c.relfilenode from pg_class c
-		where c.oid = to_regclass('things') or c.oid in (select indexrelid from pg_index where indrelid = to_regclass('things'))`)
+		where c.oid = $1 or c.oid in (select indexrelid from pg_index where indrelid = $1)`, things)
 	if err != nil {
 		t.Fatalf("read the files of things: %v", err)
 	}
@@ -366,10 +392,16 @@ func runGuardRows(t *testing.T, rows []guardRow) {
 // rebuilds an index of a table above the bound, or rewrites it, is refused before either applies,
 // naming the table, the statement, the fix and the superseded list, and the same run applies at
 // the default bound, but for a call of a function whose body, replaced outside the runner, builds:
-// a called body runs data statements alone, so that call is refused at any size. A default that
-// calls a function of public the catalog holds as immutable, its own or its domain's, or
-// pg_catalog's table_to_xml, which the catalog holds as stable and which reads a relation, counts
-// as volatile. The check's rows run with the bound at things' size less one byte; a table they name
+// a called body runs data statements alone, so that call is refused at any size. Where an earlier
+// statement of the run sets a fact or a size the statement's entry reads, the build on a
+// partitioned table after the attach, the default after the redefinition, the column after the
+// domain's new check and the attach to the keyed parent the run creates among them, the runner
+// reads it from the catalog right before the statement and refuses it there, the run's earlier
+// migrations staying applied and the refused one leaving nothing. A default that calls a function
+// of public the catalog holds as immutable, its own or its domain's, or pg_catalog's table_to_xml,
+// which the catalog holds as stable and which reads a relation, counts as volatile, and the default
+// of a domain whose immutable pi() the run sets to the volatile random() is read volatile at the
+// statement. The check's rows run with the bound at things' size less one byte; a table they name
 // other than things is above it, as guardBig makes one.
 func TestAPendingMigrationThatRebuildsALargeTablesIndexesIsRefusedBeforeAnyApplies(t *testing.T) {
 	t.Parallel()
@@ -394,7 +426,8 @@ create unique index pk1_id on pk1 (id);`
 	)
 	// rebuild is a row's run at a bound that makes its table large, and atDefault, at the default
 	// bound, where anySize is what the refusal names of a run refused at any size, nil where it
-	// applies.
+	// applies. measured says the runner refuses the statement at its measure, after the run's
+	// earlier migrations applied, where each of stands is false.
 	type rebuild struct {
 		name      string
 		before    []string
@@ -405,6 +438,8 @@ create unique index pk1_id on pk1 (id);`
 		want      []string
 		atDefault bool
 		anySize   []string
+		measured  bool
+		stands    []string
 	}
 	checks := []rebuild{
 		{name: "create index", bound: guardBelowThings, run: []string{"create index things_n on things (n)"}, want: []string{"create index", "-- pgmigrate:non-transactional"}, atDefault: true},
@@ -424,17 +459,21 @@ create unique index pk1_id on pk1 (id);`
 			run: []string{"alter table ih_parent add column z uuid default gen_random_uuid()"}, table: "ih_parent", want: []string{"add column z"}, atDefault: true},
 		{name: "alter table set tablespace of an index of things", bound: guardBelowThings, run: []string{"alter table things_note set tablespace pg_default"}, table: "things_note", want: []string{"set tablespace"}, atDefault: true},
 		{name: "a build on a partitioned table the run creates, after the run attaches a large table to it", bound: guardBelowThings, before: []string{guardBig("big2")},
-			run: []string{"create table pr2 (id integer not null, c integer) partition by range (id)", "alter table pr2 attach partition big2 for values from (0) to (100000)", "create index pr2_c on pr2 (c)"}, table: "pr2", want: []string{"create index", "new work"}, atDefault: true},
-		{name: "add column default of a catalog immutable function the run redefines as volatile", bound: guardBelowThings, before: []string{guardImmutableFunction},
-			run: []string{"create or replace function ib_imm() returns integer language sql volatile as $i$ select 1 $i$", "alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "volatility"}, atDefault: true},
+			run:   []string{"create table pr2 (id integer not null, c integer) partition by range (id);\nalter table pr2 attach partition big2 for values from (0) to (100000);\ncreate index pr2_c on pr2 (c)"},
+			table: "pr2", want: []string{"create index", "new work"}, atDefault: true, measured: true, stands: standing("pr2", "pr2_c")},
+		{name: "add column default of a catalog immutable function a migration redefines as volatile and then adds the column", bound: guardBelowThings, before: []string{guardImmutableFunction},
+			run:  []string{"create or replace function ib_imm() returns integer language sql volatile as $i$ select 1 $i$;\nalter table things add column z integer default ib_imm()"},
+			want: []string{"add column z", "ib_imm", "outside pg_catalog"}, atDefault: true, measured: true,
+			stands: []string{"(select provolatile <> 'i' from pg_proc where proname = 'ib_imm')"}},
 		{name: "add column of an earlier migration's domain the run gives a check", bound: guardBelowThings, before: []string{"create domain d_run as text"},
 			run:  []string{"alter domain d_run add constraint d_run_check check (value is distinct from '');\nalter table things add column z d_run"},
-			want: []string{"add column z", "d_run", "constraints and defaults"}, atDefault: true},
+			want: []string{"add column z", "d_run", "constraint"}, atDefault: true, measured: true,
+			stands: []string{"exists (select from pg_constraint where conname = 'd_run_check')"}},
 		{name: "type varchar(5) of an unindexed varchar(40) whose values fit", bound: guardBelowThings, run: []string{"alter table things alter column v type varchar(5)"}, want: []string{"alter column v type", "new column"}, atDefault: true},
 		{name: "attach to a keyed parent the run creates a large table whose unique index backs no constraint", bound: guardBelowThings,
 			before: []string{"create table pkb (id integer not null);\ninsert into pkb select g from generate_series(1, 20000) g;\ncreate unique index pkb_id on pkb (id)"},
-			run:    []string{"create table pkr (id integer not null, primary key (id)) partition by range (id)", "alter table pkr attach partition pkb for values from (0) to (100000)"},
-			table:  "pkb", want: []string{"attach partition", "using index the marked build's index"}, atDefault: true},
+			run:    []string{"create table pkr (id integer not null, primary key (id)) partition by range (id);\nalter table pkr attach partition pkb for values from (0) to (100000)"},
+			table:  "pkb", want: []string{"attach partition", "using index the marked build's index"}, atDefault: true, measured: true, stands: standing("pkr")},
 		{name: "reindex (concurrently false) table", run: []string{"reindex (concurrently false) table things"}, want: []string{"reindex table"}, atDefault: true},
 		{name: "cluster verbose using its index", run: []string{"cluster verbose things using things_note"}, want: []string{"cluster", "Rolling releases"}, atDefault: true},
 		{name: "cluster (verbose) using its index", run: []string{"cluster (verbose) things using things_note"}, want: []string{"cluster"}, atDefault: true},
@@ -448,11 +487,11 @@ create unique index pk1_id on pk1 (id);`
 		{name: "add column of a domain with a check", before: []string{"create domain d_pos as integer check (value > 0)"}, run: []string{"alter table things add column z d_pos"}, want: []string{"add column z", "d_pos", "backfill"}, atDefault: true},
 		{name: "add column of a domain whose default is random()", before: []string{"create domain d_rand as double precision default random()"}, run: []string{"alter table things add column z d_rand"}, want: []string{"add column z", "d_rand"}, atDefault: true},
 		{name: "add column default of a catalog immutable function the run alters as volatile", before: []string{guardImmutableFunction},
-			run: []string{"alter function ib_imm() volatile", "alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "volatility"}, atDefault: true},
+			run: []string{"alter function ib_imm() volatile", "alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "outside pg_catalog"}, atDefault: true, measured: true},
 		{name: "add column default of a catalog immutable function the run drops and defines again", before: []string{guardImmutableFunction},
-			run: []string{"drop function ib_imm()", "create function ib_imm() returns integer language sql volatile as $i$ select 1 $i$", "alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "volatility"}, atDefault: true},
+			run: []string{"drop function ib_imm()", "create function ib_imm() returns integer language sql volatile as $i$ select 1 $i$", "alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "outside pg_catalog"}, atDefault: true, measured: true},
 		{name: "add column of a domain whose default is gen_random_uuid()", before: []string{"create domain d_uuid as uuid default gen_random_uuid()"}, run: []string{"alter table things add column z d_uuid"}, want: []string{"add column z", "d_uuid"}, atDefault: true},
-		{name: "add column default of a function the run's first migration creates", run: []string{"create function ib_now() returns integer language sql as $$ select 1 $$", "alter table things add column z integer default ib_now()"}, want: []string{"add column z", "ib_now"}, atDefault: true},
+		{name: "add column default of a function the run's first migration creates", run: []string{"create function ib_now() returns integer language sql as $$ select 1 $$", "alter table things add column z integer default ib_now()"}, want: []string{"add column z", "ib_now"}, atDefault: true, measured: true},
 		{name: "add column default of a function of public the catalog holds as immutable", before: []string{guardImmutableFunction},
 			run: []string{"alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "outside pg_catalog"}, atDefault: true},
 		{name: "add column of a domain, made outside the runner, whose default calls a function of public the catalog holds as immutable", before: []string{guardImmutableFunction},
@@ -471,38 +510,41 @@ create unique index pk1_id on pk1 (id);`
 		{name: "type char, which is char(1), of a varchar(40)", run: []string{"alter table things alter column v type char"}, want: []string{"alter column v type"}},
 		{name: "add constraint exclude", run: []string{"alter table things add constraint things_x exclude using btree (n with =)"}, want: []string{"exclusion constraint", "Rolling releases"}, atDefault: true},
 		{name: "attach to a parent's primary key a partition whose unique index backs no constraint", before: []string{pkParts}, run: []string{"alter table pk attach partition pk1 for values from (0) to (100000)"}, table: "pk1", want: []string{"attach partition", "using index the marked build's index"}, atDefault: true},
-		// The domain and swap rows: each changes, earlier in the run, something the catalog's facts
-		// say about the table, a column, a type or a function, which the guard read before the run.
-		{name: "(a) alter domain then add column of it in one migration", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null); alter table things add column z d_any"}, want: []string{"add column z", "d_any"}},
-		{name: "(a) alter domain then add column of it in the next migration", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null)", "alter table things add column z d_any"}, want: []string{"add column z", "d_any"}},
-		{name: "(b) alter domain then add column of a domain over it", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null)", "alter table things add column z d_child"}, want: []string{"add column z", "d_any"}},
-		{name: "(c) redefine a stable default's function volatile", before: []string{"create function ib_v() returns integer language plpgsql stable as $v$ begin return 1; end $v$"}, run: []string{"create or replace function ib_v() returns integer language plpgsql volatile as $v$ begin return 1; end $v$", "alter table things add column z integer default ib_v()"}, want: []string{"add column z", "ib_v"}},
-		{name: "(c) alter a stable default's function volatile", before: []string{"create function ib_v() returns integer language plpgsql stable as $v$ begin return 1; end $v$"}, run: []string{"alter function ib_v() volatile", "alter table things add column z integer default ib_v()"}, want: []string{"add column z", "ib_v"}},
+		// The domain and swap rows: each changes, earlier in the run, something the catalog says about
+		// the table, a column, a type or a function, which the runner reads at the statement.
+		{name: "(a) alter domain then add column of it in one migration", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null); alter table things add column z d_any"}, want: []string{"add column z", "d_any"}, measured: true},
+		{name: "(a) alter domain then add column of it in the next migration", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null)", "alter table things add column z d_any"}, want: []string{"add column z", "d_any"}, measured: true},
+		{name: "(b) alter domain then add column of a domain over it", before: []string{"create domain d_any as integer", "create domain d_child as d_any"}, run: []string{"alter domain d_any add constraint c check (value is not null)", "alter table things add column z d_child"}, want: []string{"add column z", "d_any"}, measured: true},
+		{name: "(c) set the default of a domain of pi() to random(), then add a column of it", before: []string{"create domain d_pi as double precision default pi()"},
+			run: []string{"alter domain d_pi set default random()", "alter table things add column z d_pi"}, want: []string{"add column z", "d_pi", "random"}, atDefault: true, measured: true},
+		{name: "(c) set the default of a domain of pi() to random() and add a column of it in one migration", before: []string{"create domain d_pi as double precision default pi()"},
+			run: []string{"alter domain d_pi set default random();\nalter table things add column z d_pi"}, want: []string{"add column z", "d_pi", "random"}, atDefault: true, measured: true,
+			stands: []string{"(select typdefault <> 'pi()' from pg_type where typname = 'd_pi')"}},
 		{name: "(c) type bit of a varbit", run: []string{"alter table things alter column vb type bit"}, want: []string{"alter column vb type"}},
-		{name: "(e) swap a column's name with an indexed one's then change its type", run: []string{"alter table things rename column a to tmp; alter table things rename column b to a; alter table things alter column a type oid"}, want: []string{"alter column a type"}},
-		{name: "(e) swap a text column's name with an indexed C-collated one's then change its type", before: []string{`alter table things add column ta text, add column tb text collate "C"`, "create index things_tb on things (tb)"}, run: []string{"alter table things rename column ta to tmp; alter table things rename column tb to ta; alter table things alter column ta type text"}, want: []string{"alter column ta type"}},
-		{name: "(f) swap a type's name with a checked domain's then add a column of it", before: []string{"create type plain as enum ('x')", "create domain dcon as integer check (value > 0)"}, run: []string{"alter type plain rename to plain_old; alter type dcon rename to plain; alter table things add column z plain"}, want: []string{"add column z", "plain"}},
-		{name: "(f) the same through alter domain rename", before: []string{"create type plain as enum ('x')", "create domain dcon as integer check (value > 0)"}, run: []string{"alter type plain rename to plain_old; alter domain dcon rename to plain; alter table things add column z plain"}, want: []string{"add column z", "plain"}},
-		{name: "(g) drop the partition's matching index then attach it", before: []string{guardPartitions}, run: []string{"drop index p1_k; alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition"}},
+		{name: "(e) swap a column's name with an indexed one's then change its type", run: []string{"alter table things rename column a to tmp; alter table things rename column b to a; alter table things alter column a type oid"}, want: []string{"alter column a type"}, measured: true},
+		{name: "(e) swap a text column's name with an indexed C-collated one's then change its type", before: []string{`alter table things add column ta text, add column tb text collate "C"`, "create index things_tb on things (tb)"}, run: []string{"alter table things rename column ta to tmp; alter table things rename column tb to ta; alter table things alter column ta type text"}, want: []string{"alter column ta type"}, measured: true},
+		{name: "(f) swap a type's name with a checked domain's then add a column of it", before: []string{"create type plain as enum ('x')", "create domain dcon as integer check (value > 0)"}, run: []string{"alter type plain rename to plain_old; alter type dcon rename to plain; alter table things add column z plain"}, want: []string{"add column z", "plain"}, measured: true},
+		{name: "(f) the same through alter domain rename", before: []string{"create type plain as enum ('x')", "create domain dcon as integer check (value > 0)"}, run: []string{"alter type plain rename to plain_old; alter domain dcon rename to plain; alter table things add column z plain"}, want: []string{"add column z", "plain"}, measured: true},
+		{name: "(g) drop the partition's matching index then attach it", before: []string{guardPartitions}, run: []string{"drop index p1_k; alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition"}, measured: true, stands: []string{"to_regclass('p1_k') is null"}},
 		{name: "(g) drop the partition's matching unique constraint then attach it", before: []string{`create table p (id integer not null, k varchar(40), constraint p_u unique (id, k)) partition by list (id);
 create table p0 partition of p for values in (0);
 create table p1 (id integer not null, k varchar(40), constraint p1_u unique (id, k));
-insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, run: []string{"alter table p1 drop constraint p1_u; alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition"}},
-		{name: "(e2) the swap through alter view", run: []string{"alter view things rename column a to tmp; alter view things rename column b to a; alter table things alter column a type oid"}, want: []string{"alter column a type"}},
-		{name: "(e2) the swap through alter materialized view", run: []string{"alter materialized view things rename column a to tmp; alter materialized view things rename column b to a; alter table things alter column a type oid"}, want: []string{"alter column a type"}},
-		{name: "(e3) drop and add a column then change its type", run: []string{"alter table things drop column a; alter table things add column a int8; alter table things alter column a type oid"}, want: []string{"alter column a type"}},
-		{name: "(g2) attach a small partition then change the parent's column type", before: []string{guardPartitions}, run: []string{"create table p2 (id integer not null, k varchar(40), c integer)", "alter table p attach partition p2 for values in (2); alter table p alter column c type oid"}, table: "p", want: []string{"alter column c type"}},
-		{name: "(h2) swap a small table's name with things' then build on it", bound: guardBelowThings, before: []string{"create table small_t (c integer)", "create index small_t_c on small_t (c)"}, run: []string{"alter index small_t rename to small_old; alter index things rename to small_t; create index i on small_t (c)"}, table: "small_t", want: []string{"create index"}},
-		{name: "(h2) swap a small table's name with things' then change an indexed column's type", bound: guardBelowThings, before: []string{"create table small_t (c integer)", "create index small_t_c on small_t (c)"}, run: []string{"alter index small_t rename to small_old; alter index things rename to small_t; alter table small_t alter column c type oid"}, table: "small_t", want: []string{"alter column c type"}},
+insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, run: []string{"alter table p1 drop constraint p1_u; alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition"}, measured: true, stands: []string{"to_regclass('p1_u') is null"}},
+		{name: "(e2) the swap through alter view", run: []string{"alter view things rename column a to tmp; alter view things rename column b to a; alter table things alter column a type oid"}, want: []string{"alter column a type"}, measured: true},
+		{name: "(e2) the swap through alter materialized view", run: []string{"alter materialized view things rename column a to tmp; alter materialized view things rename column b to a; alter table things alter column a type oid"}, want: []string{"alter column a type"}, measured: true},
+		{name: "(e3) drop and add a column then change its type", run: []string{"alter table things drop column a; alter table things add column a int8; alter table things alter column a type oid"}, want: []string{"alter column a type"}, measured: true},
+		{name: "(h2) swap a small table's name with things' then build on it", bound: guardBelowThings, before: []string{"create table small_t (c integer)", "create index small_t_c on small_t (c)"}, run: []string{"alter index small_t rename to small_old; alter index things rename to small_t; create index i on small_t (c)"}, table: "small_t", want: []string{"create index"}, measured: true, stands: standing("small_old")},
+		{name: "(h2) swap a small table's name with things' then change an indexed column's type", bound: guardBelowThings, before: []string{"create table small_t (c integer)", "create index small_t_c on small_t (c)"}, run: []string{"alter index small_t rename to small_old; alter index things rename to small_t; alter table small_t alter column c type oid"}, table: "small_t", want: []string{"alter column c type"}, measured: true, stands: standing("small_old")},
 		{name: "(i) attach a large table to a small partitioned table then build on it", before: []string{"create table ps (id integer not null, c integer) partition by list (id)", "create table ps0 partition of ps for values in (0)",
 			"create table ps_big (id integer not null, c integer)", "insert into ps_big select 1, g from generate_series(1, 100) g"},
-			run: []string{"alter table ps attach partition ps_big for values in (1); create index on ps (c)"}, table: "ps", want: []string{"create index", "new work"}, atDefault: true},
+			run: []string{"alter table ps attach partition ps_big for values in (1); create index on ps (c)"}, table: "ps", want: []string{"create index", "new work"}, atDefault: true, measured: true,
+			stands: []string{"exists (select from pg_inherits where inhrelid = 'ps_big'::regclass)"}},
 		{name: "(j) build on only the parent then change a column's type", before: []string{`create table pj (id integer not null, k varchar(40)) partition by list (id);
 create table pj0 partition of pj for values in (0);
-insert into pj select 0, 'k ' || g from generate_series(1, 50) g;`}, run: []string{"create index pj_k on only pj (k); alter table pj alter column k type text"}, table: "pj", want: []string{"alter column k type"}},
-		{name: "(k) create table if not exists over things then build on it", run: []string{"create table if not exists things (c integer); create index i on things (c)"}, want: []string{"create index"}},
-		{name: "(h) rename a created table away and an index's name onto it then build on it", run: []string{"create table s (c integer); alter table s rename to s_old; alter index things rename to s; create index i on s (c)"}, table: "s", want: []string{"create index"}},
-		{name: "(d) drop and create a domain then add a column of it", before: []string{"create domain d_any as integer"}, run: []string{"drop domain d_any; create domain d_any as integer check (value > 0)", "alter table things add column z d_any"}, want: []string{"add column z", "d_any"}},
+insert into pj select 0, 'k ' || g from generate_series(1, 50) g;`}, run: []string{"create index pj_k on only pj (k); alter table pj alter column k type text"}, table: "pj", want: []string{"alter column k type"}, measured: true, stands: standing("pj_k")},
+		{name: "(k) create table if not exists over things then build on it", run: []string{"create table if not exists things (c integer); create index i on things (c)"}, want: []string{"create index"}, measured: true, stands: standing("i")},
+		{name: "(h) rename a created table away and an index's name onto it then build on it", run: []string{"create table s (c integer); alter table s rename to s_old; alter index things rename to s; create index i on s (c)"}, table: "s", want: []string{"create index"}, measured: true, stands: standing("s_old", "i")},
+		{name: "(d) drop and create a domain then add a column of it", before: []string{"create domain d_any as integer"}, run: []string{"drop domain d_any; create domain d_any as integer check (value > 0)", "alter table things add column z d_any"}, want: []string{"add column z", "d_any"}, measured: true},
 		{name: "attach a partition of one index to a parent of two of its definition", before: []string{`create table p2i (id integer not null, k integer) partition by list (id);
 create table p2i0 partition of p2i for values in (0);
 create index p2i_a on p2i (id);
@@ -510,8 +552,8 @@ create index p2i_b on p2i (id);
 create table p2i1 (id integer not null, k integer);
 insert into p2i1 select 1, g from generate_series(1, 50) g;
 create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach partition p2i1 for values in (1)"}, table: "p2i1", want: []string{"attach partition"}},
-		{name: "attach a large partition to a parent the run creates", before: []string{"create table big1 (id integer not null, k integer)", "insert into big1 select g, g from generate_series(0, 99) g"}, run: []string{"create table pc (id integer not null, k integer, primary key (id)) partition by range (id)", "alter table pc attach partition big1 for values from (0) to (1000)"}, table: "big1", want: []string{"attach partition"}},
-		{name: "attach a partition to a parent the run builds an index on only", before: []string{guardPartitions}, run: []string{"create index p_c on only p (c)", "alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition"}},
+		{name: "attach a large partition to a parent the run creates", before: []string{"create table big1 (id integer not null, k integer)", "insert into big1 select g, g from generate_series(0, 99) g"}, run: []string{"create table pc (id integer not null, k integer, primary key (id)) partition by range (id)", "alter table pc attach partition big1 for values from (0) to (1000)"}, table: "big1", want: []string{"attach partition"}, measured: true},
+		{name: "attach a partition to a parent the run builds an index on only", before: []string{guardPartitions}, run: []string{"create index p_c on only p (c)", "alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition", "p_c", "PostgreSQL would build one"}, measured: true},
 	}
 	var rows []guardRow
 	for i, check := range checks {
@@ -524,7 +566,11 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 		if table == "" {
 			table = "things"
 		}
-		rows = append(rows, guardRow{name: check.name, before: check.before, direct: check.direct, pending: pending, bound: bound, refused: append([]string{table}, check.want...)})
+		row := guardRow{name: check.name, before: check.before, direct: check.direct, pending: pending, bound: bound, refused: append([]string{table}, check.want...)}
+		if check.measured {
+			row.measured, row.applied, row.stands = true, len(check.run), check.stands
+		}
+		rows = append(rows, row)
 		if check.atDefault {
 			rows = append(rows, guardRow{name: check.name + " at the default bound", before: check.before, direct: check.direct, pending: pending, refused: check.anySize})
 		}
@@ -533,8 +579,19 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 		guardRow{name: "the plain create index refusal names a marked build", pending: []string{"create table marker_marked (x integer)", "create index things_n on things (n)"}, bound: guardEveryTable,
 			refused: []string{"things", "a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"}},
 		guardRow{name: "(k) create table if not exists over things then add a column applies", pending: []string{"create table if not exists things (c integer)", "alter table things add column z integer"}, bound: guardEveryTable},
+		guardRow{name: "(g2) attach a small partition then change the parent's unindexed column binary-coercibly applies, since PostgreSQL rewrites and builds nothing", before: []string{guardPartitions},
+			pending: []string{"create table p2 (id integer not null, k varchar(40), c integer)", "alter table p attach partition p2 for values in (2); alter table p alter column c type oid"}, bound: guardEveryTable},
 	)
 	runGuardRows(t, rows)
+}
+
+// standing is each relation of names as a SQL boolean that is true where it stands.
+func standing(names ...string) []string {
+	stands := make([]string, len(names))
+	for i, name := range names {
+		stands[i] = "to_regclass('" + name + "') is not null"
+	}
+	return stands
 }
 
 // c-index-guard-forms part (1b): each form the guard refuses at any size is refused on the large
@@ -544,13 +601,18 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 // in a branch, a loop or an exception handler included; an execute of a format template of such a
 // statement, or of a placeholder for a keyword or a whole constraint; a temporary relation, a
 // relation or a definition of another schema, a change of search_path or
-// standard_conforming_strings, by set local, set_config, a function's set option or alter role, and
-// a definition under a pg_catalog name; a body's plain string that holds a backslash right before a
+// standard_conforming_strings, by set local, set_config, a function's set option or alter role, a
+// set local of enable_partition_pruning, and a definition under a pg_catalog name; a body's plain
+// string that holds a backslash right before a
 // quote; an execute of a string literal; an execute template whose on conflict table is a
 // placeholder; a domain whose check calls public.fill_t(); an operator whose function, public.imm,
 // calls public.fill_t(), a cast, an aggregate, an operator class and a range type whose
 // subtype_diff is a function, through each of which a later statement runs a function it does not
-// name; and a partition tree deeper than one level, in whichever order the run builds it.
+// name; and a partition tree deeper than one level, in whichever order the run builds it. Where an
+// earlier statement of the run wrote a name the tree's check reads, as a large table's attach to a
+// partitioned table does before that table's attach to a partitioned root, the runner reads the
+// catalog right before the statement and refuses it there, the earlier migrations staying applied
+// and the refused one recording no version and leaving nothing.
 func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *testing.T) {
 	t.Parallel()
 	// The alter role row's setting is the role's in every database of the server, so a guard that
@@ -573,11 +635,13 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		t.Fatal(err)
 	}
 	type anySize struct {
-		name    string
-		before  []string
-		direct  []string
-		pending []string
-		want    []string
+		name     string
+		before   []string
+		direct   []string
+		pending  []string
+		want     []string
+		measured bool
+		stands   []string
 	}
 	inBody := guardBeforeMerge + fixInBody
 	rows := []anySize{
@@ -617,6 +681,7 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		{name: "a table of another schema", direct: []string{"create schema s"}, pending: []string{"create table s.t (c integer)"}, want: []string{"create table s.t", guardBeforeMerge + fixPublicNames}},
 		{name: "a drop of a table of another schema", pending: []string{"drop table if exists s.t"}, want: []string{"drop table s.t", guardBeforeMerge + fixPublicNames}},
 		{name: "set local search_path", pending: []string{"set local search_path = public, pg_temp"}, want: []string{guardBeforeMerge + fixPublicNames}},
+		{name: "set local enable_partition_pruning", pending: []string{"set local enable_partition_pruning = off"}, want: []string{"enable_partition_pruning"}},
 		{name: "a select of set_config of search_path", pending: []string{"select set_config('search_path', 's, public', true)"}, want: []string{guardBeforeMerge + fixPublicNames}},
 		{name: "a do body's perform of set_config of search_path", pending: []string{"do $$ begin perform set_config('search_path', 's, public', true); end $$"}, want: []string{guardBeforeMerge + fixPublicNames}},
 		{name: "a do body's perform of set_config of standard_conforming_strings", pending: []string{"do $$ begin perform set_config('standard_conforming_strings', 'off', true); end $$"}, want: []string{guardBeforeMerge + fixPublicNames}},
@@ -653,12 +718,16 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 			direct: []string{"create table r (id integer not null, k integer not null) partition by list (id)", "create table q (id integer not null, k integer not null) partition by list (k)",
 				"create table qb (id integer not null, k integer not null)", "insert into qb select 1, 1 from generate_series(1, 20000)"},
 			pending: []string{"alter table q attach partition qb for values in (1)", "alter table r attach partition q for values in (1)"},
-			want:    []string{"alter table r attach partition q", "is itself partitioned", guardBeforeMerge + fixNestedPartition}},
+			want:    []string{"alter table r attach partition q", "is itself partitioned", guardBeforeMerge + fixNestedPartition}, measured: true,
+			stands: []string{"exists (select from pg_inherits where inhrelid = 'q'::regclass)"}},
 	}
 	for _, row := range rows {
 		for _, bound := range []guardBound{guardBelowThings, guardDefault} {
 			run := guardRow{name: row.name + ", above the bound", before: row.before, direct: row.direct, bound: bound,
 				pending: append([]string{"create table marker_any (x integer)"}, row.pending...), refused: append([]string{guardBeforeMerge}, row.want...)}
+			if row.measured {
+				run.measured, run.applied, run.stands = true, len(row.pending), row.stands
+			}
 			if bound == guardDefault {
 				run.name = row.name + ", at the default bound"
 			}
@@ -674,11 +743,12 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 // and then runs a statement on it that the guard judges by size. The guard's read before the run
 // admits it, the table being small or the run's own at the step, and the runner measures the table
 // right before the statement, in the second migration's transaction: it applies the first
-// migration and refuses the second at that statement, which records no version, leaves nothing,
-// and builds no index on the filled table. The fills: a create table as, a trigger of the run that
-// copies things' rows, a create table as of a view, a cross join of constant rows, and an insert
-// into a table the first migration created, then a waived unique key on it. With the bound above
-// things' size, at the default bound, each run applies.
+// migration and refuses the second at that statement, which records no version, leaves nothing of
+// the second migration (the tables it creates are gone, and the table the first created holds no
+// row), and builds no index on the filled table. The fills: a create table as, a trigger of the run
+// that copies things' rows, a create table as of a view, a cross join of constant rows, and an
+// insert into a table the first migration created, then a waived unique key on it. With the bound
+// above things' size, at the default bound, each run applies.
 func TestARunFillingATableIsRefusedAtTheStatementTheTableReachesTheBoundBefore(t *testing.T) {
 	t.Parallel()
 	seed := "create table seed (x integer);\ninsert into seed values (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11), (12)"
@@ -686,31 +756,32 @@ func TestARunFillingATableIsRefusedAtTheStatementTheTableReachesTheBoundBefore(t
 		name          string
 		first, second string
 		bound         guardBound
-		absent        string
+		stands        []string
 		want          []string
 	}{
 		{name: "create table t2 as select from things, then a build on t2", first: "create table marker_1c (x integer)",
-			second: "create table t2 as select * from things;\ncreate index t2_n on t2 (n)", bound: guardEveryTable, absent: "t2_n", want: []string{"create index", "t2"}},
+			second: "create table t2 as select * from things;\ncreate index t2_n on t2 (n)", bound: guardEveryTable, stands: standing("t2_n", "t2"), want: []string{"create index", "t2"}},
 		{name: "a trigger of the run copies things' rows into t3 at an update, then a build on t3", first: "create table marker_1c (x integer)",
 			second: "create table t3 (id integer);\n" +
 				"create function ib_copy() returns trigger language plpgsql as $c$ begin insert into t3 values (new.id); return new; end $c$;\n" +
 				"create trigger ib_copy after update on things for each row execute function ib_copy();\n" +
 				"update things set n = n;\n" +
-				"create index t3_id on t3 (id)", bound: guardEveryTable, absent: "t3_id", want: []string{"create index", "t3"}},
+				"create index t3_id on t3 (id)", bound: guardEveryTable,
+			stands: append(standing("t3_id", "t3"), "exists (select from pg_trigger where tgname = 'ib_copy')"), want: []string{"create index", "t3"}},
 		{name: "create table t4 as select from a view of things, then a build on t4", first: "create view ib_v4 as select * from things",
-			second: "create table t4 as select * from ib_v4;\ncreate index t4_n on t4 (n)", bound: guardEveryTable, absent: "t4_n", want: []string{"create index", "t4"}},
+			second: "create table t4 as select * from ib_v4;\ncreate index t4_n on t4 (n)", bound: guardEveryTable, stands: standing("t4_n", "t4"), want: []string{"create index", "t4"}},
 		{name: "create table t5 as a cross join of constant rows, then a build on t5", first: seed,
-			second: "create table t5 as select a.x from seed a, seed b, seed c, seed d;\ncreate index t5_x on t5 (x)", bound: guardBelowThings, absent: "t5_x", want: []string{"create index", "t5"}},
+			second: "create table t5 as select a.x from seed a, seed b, seed c, seed d;\ncreate index t5_x on t5 (x)", bound: guardBelowThings, stands: standing("t5_x", "t5"), want: []string{"create index", "t5"}},
 		{name: "insert into s from things, then a waived unique key on s", first: "create table s (id integer, n integer)",
 			second: "insert into s (id, n) select id, n from things;\n-- pgmigrate:large-table-reviewed s stays below the bound in production\nalter table s add constraint s_id unique (id)",
-			bound:  guardEveryTable, absent: "s_id", want: []string{"unique", "s"}},
+			bound:  guardEveryTable, stands: append(standing("s_id"), "exists (select from s)"), want: []string{"unique", "s"}},
 	}
 	rig := newGuardRig(t)
 	for _, fill := range fills {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
 			outcome := rig.run(t, guardRow{pending: []string{fill.first, fill.second}, bound: fill.bound})
-			outcome.requireRefusedAtTheStatement(t, 1, fill.absent, fill.want...)
+			outcome.requireRefusedAtTheStatement(t, 1, fill.stands, fill.want...)
 		})
 		t.Run(fill.name+", at the default bound", func(t *testing.T) {
 			t.Parallel()
@@ -721,33 +792,46 @@ func TestARunFillingATableIsRefusedAtTheStatementTheTableReachesTheBoundBefore(t
 }
 
 // requireRefusedAtTheStatement fails t unless o's run returned a *LargeTableRefusal that names each
-// of want and that the runner measured right before its statement, after it recorded applied of the
-// run's versions and none after them, with no relation of the name absent, which the refused
-// statement would have built, and things and each of its indexes on the files they had.
-func (o guardOutcome) requireRefusedAtTheStatement(t *testing.T, applied int, absent string, want ...string) {
+// of want and that the runner read right before its statement, after it recorded applied of the
+// run's versions and none after them, with each of stands, a SQL boolean of what the refused
+// migration would have left, false, and things and each of its indexes on the files they had, which
+// it checks whatever the run returned. A refusal for the table's size says the runner measured the
+// table above the bound and names store.SupersededMigrations; one at any size, whose want names its
+// fix before the merge, names neither.
+func (o guardOutcome) requireRefusedAtTheStatement(t *testing.T, applied int, stands []string, want ...string) {
 	t.Helper()
+	if after := thingsFiles(t, o.store, o.things); !reflect.DeepEqual(after, o.before) {
+		t.Errorf("things and its indexes are on files %v after the run, want %v as before it", after, o.before)
+	}
 	var refusal *LargeTableRefusal
 	if !errors.As(o.err, &refusal) {
 		t.Fatalf("the run returned %v, want a *LargeTableRefusal", o.err)
 	}
-	for _, text := range append(want, "the runner measured the table right before the statement", "above the store's large-table bound", "store.SupersededMigrations") {
+	read := []string{"right before the statement"}
+	if !slices.ContainsFunc(want, func(w string) bool { return strings.Contains(w, guardBeforeMerge) }) {
+		read = append(read, "the runner measured the table right before the statement", "above the store's large-table bound", "store.SupersededMigrations")
+	}
+	for _, text := range append(want, read...) {
 		if !strings.Contains(o.err.Error(), text) {
 			t.Errorf("the refusal does not name %q:\n%v", text, o.err)
 		}
 	}
+	ctx := context.Background()
 	var recorded int
-	var built bool
-	if err := o.store.Pool.QueryRow(context.Background(), `select (select count(*) from schema_migrations where version >= 200), to_regclass($1) is not null`, absent).Scan(&recorded, &built); err != nil {
+	if err := o.store.Pool.QueryRow(ctx, `select count(*) from schema_migrations where version >= 200`).Scan(&recorded); err != nil {
 		t.Fatalf("read what the refused run left: %v", err)
 	}
 	if recorded != applied {
 		t.Errorf("the run recorded %d of its versions, want the %d before the refused one", recorded, applied)
 	}
-	if built {
-		t.Errorf("the refused statement's %s stands", absent)
-	}
-	if after := thingsFiles(t, o.store); !reflect.DeepEqual(after, o.before) {
-		t.Errorf("things and its indexes are on files %v after the refused run, want %v as before it", after, o.before)
+	for _, stand := range stands {
+		var left bool
+		if err := o.store.Pool.QueryRow(ctx, "select "+stand).Scan(&left); err != nil {
+			t.Fatalf("read what the refused run left (%s): %v", stand, err)
+		}
+		if left {
+			t.Errorf("after the refused migration, %s", stand)
+		}
 	}
 }
 
@@ -779,10 +863,12 @@ func TestAMeasuredMigrationKeepsItsOwnSettings(t *testing.T) {
 // not on the list meets the rules: 20261221081300's text under another version is refused at any
 // size. A new text's entry lifts only its do bodies' DDL, which the guard judges as top-level
 // statements: a check constraint whose bound b the body counts from rows applies with its entry and
-// is refused with an earlier text's checksum; with their entries, a top-level waived unique key, a
-// body's unique key and, with public.dn created with no constraint by an earlier migration, a
-// body's alter domain that gives dn a check, before a column of dn, are refused on the large table
-// and apply on the small one, and a template whose %I stands for the table is refused on the small
+// is refused with an earlier text's checksum; with their entries, a top-level waived unique key and
+// a body's unique key are refused on the large table before any migration applies, and, with
+// public.dn created with no constraint by an earlier migration, a body's alter domain that gives dn
+// a check is followed by a column of dn that the runner refuses at its statement on the large
+// table, where it reads the check from the catalog, the body's migration staying applied; each
+// applies on the small table, and a template whose %I stands for the table is refused on the small
 // table too; a body that attaches a small table through a template whose bound's %s is an integer
 // variable applies. The runner measures things inside the body, right before the unique key, so
 // with things at the bound before the run, public.fill_t(), which inserts into things, defined by
@@ -795,7 +881,8 @@ func TestAMeasuredMigrationKeepsItsOwnSettings(t *testing.T) {
 // applied, and applies at the default bound. A body that passes public.fill_t() to a %L, that
 // executes the key's template with using public.fill_t(), that passes public.d '1' to a %L, that
 // is written in a '…' literal, or whose key stands in a block with an exception clause is refused
-// on either table before any migration applies. The measure leaves FOUND as the body set it.
+// before any migration applies with things above the bound before the run, at it and below it. The
+// measure leaves FOUND as the body set it.
 func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 	t.Parallel()
 	const (
@@ -816,7 +903,7 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 		t.Parallel()
 		outcome := rig.run(t, guardRow{before: []string{textTrees}, landed: []string{check, validate, partitioned},
 			after: []string{"create index text_trees_x on text_trees (version)"}, bound: guardEveryTable})
-		outcome.requireRefusedAtTheStatement(t, 3, "text_trees_x", "create index", "text_trees")
+		outcome.requireRefusedAtTheStatement(t, 3, standing("text_trees_x"), "create index", "text_trees")
 	})
 	const (
 		key         = "alter table things add constraint u unique (c)"
@@ -874,7 +961,8 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 			guardRow{name: "a listed text whose template's %I stands for the table" + on, pending: []string{placeholder}, admitted: listed(placeholder), bound: bound,
 				refused: []string{"which an execute's format template runs", guardBeforeMerge}},
 			guardRow{name: "a listed text whose do body gives public.dn a check, then a column of public.dn" + on, before: []string{"create domain dn as integer"},
-				pending: []string{alterDomain, "alter table things add column z public.dn default 1"}, admitted: listed(alterDomain), bound: bound, refused: refusedOnLarge("add column z", "dn")},
+				pending: []string{alterDomain, "alter table things add column z public.dn default 1"}, admitted: listed(alterDomain), bound: bound,
+				refused: refusedOnLarge("add column z", "dn", "constraint"), measured: large, applied: 1},
 		)
 	}
 	found := "do $$ begin perform 1 where false; " + key + "; if found then raise exception 'the measure set found'; end if; end $$"
@@ -905,12 +993,15 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 				t.Parallel()
 				outcome := rig.run(t, row)
 				if crosses {
-					outcome.requireRefusedAtTheStatement(t, 1, "u", "unique", "things", "inside its do body")
+					outcome.requireRefusedAtTheStatement(t, 1, standing("u"), "unique", "things", "inside its do body")
 					return
 				}
 				outcome.check(t, row)
 			})
 		}
+	}
+	for _, bound := range []guardBound{guardBelowThings, guardAtThings, guardDefault} {
+		on := map[guardBound]string{guardBelowThings: ", with things above the bound before the run", guardAtThings: ", with things at the bound before the run", guardDefault: ", with things below the bound"}[bound]
 		for name, body := range unmeasured {
 			runs = append(runs, guardRow{name: "a listed text whose do body " + name + on, before: []string{guardFillT}, direct: []string{domainD}, pending: []string{fillsThings, body.text},
 				admitted: listedAt(201, body.text), bound: bound, refused: []string{body.want, guardBeforeMerge}})
@@ -981,13 +1072,13 @@ func TestTheGuardAdmitsOnlyTheAllowListOnALargeTable(t *testing.T) {
 	}
 	type refusedRow struct {
 		name, statement string
-		before          []string
+		before, direct  []string
 		want            []string
 		anySize         bool
 	}
 	refuses := []refusedRow{
 		{name: "alter type attribute over a typed table", before: []string{"create type ib_comp as (a integer)", "create table ib_typed of ib_comp"}, statement: "alter type ib_comp alter attribute a type bigint cascade", want: []string{"attribute"}, anySize: true},
-		{name: "refresh materialized view", before: []string{"create materialized view ib_mv as select id from things"}, statement: "refresh materialized view ib_mv", want: []string{"refresh materialized"}, anySize: true},
+		{name: "refresh materialized view", direct: []string{"create materialized view ib_mv as select id from things"}, statement: "refresh materialized view ib_mv", want: []string{"refresh materialized"}, anySize: true},
 		{name: "alter index set tablespace", statement: "alter index things_note set tablespace pg_default", want: []string{"things", "alter index"}},
 		{name: "a plain build", statement: "create index things_x on things (n)", want: []string{"things", "create index"}},
 		{name: "a build on only an ordinary table", statement: "create index things_x on only things (n)", want: []string{"things", "create index"}},
@@ -1011,9 +1102,9 @@ func TestTheGuardAdmitsOnlyTheAllowListOnALargeTable(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pending := []string{"create table marker_allow (x integer)", row.statement}
-			large := guardRow{before: row.before, pending: pending, bound: guardEveryTable, refused: row.want}
+			large := guardRow{before: row.before, direct: row.direct, pending: pending, bound: guardEveryTable, refused: row.want}
 			rig.run(t, large).check(t, large)
-			small := guardRow{before: row.before, pending: pending}
+			small := guardRow{before: row.before, direct: row.direct, pending: pending}
 			if row.anySize {
 				small.refused = row.want
 			}
@@ -1022,26 +1113,31 @@ func TestTheGuardAdmitsOnlyTheAllowListOnALargeTable(t *testing.T) {
 	}
 }
 
-// A conditional entry is refused on a large table wherever an earlier statement of the run gave a
-// touch of what its condition reads, and passes where the run touched something else of the table:
-// a rename of a partition or of one of its indexes, however spelled, changes no definition an
-// attach compares, and a constraint subcommand that builds and drops no index changes none of the
-// partition's indexes but to make one back a constraint, which only a parent's constraint asks for.
-func TestAConditionalEntryRefusesWhereTheRunTouchedWhatItReads(t *testing.T) {
+// A conditional entry whose facts an earlier statement of the run named is decided at its statement
+// from the catalog: it is refused there where PostgreSQL would rebuild or build, the run's earlier
+// migrations staying applied, and it applies with things and each of its indexes on their files
+// where PostgreSQL rewrites and builds nothing, whatever the run changed before it: a domain's
+// default set to a constant, a domain dropped and created again with no constraint, things renamed
+// away and back, a column dropped and added again of a type that casts to the target
+// binary-coercibly, a rename of a partition or of an index, however spelled, a drop of an index of
+// no table, a constraint subcommand that builds and drops no index, and a column change of the
+// partition. A run that touches something else of the table applies too.
+func TestAConditionalEntryIsDecidedAtItsStatementWhereTheRunNamedWhatItReads(t *testing.T) {
 	t.Parallel()
 	attach := "alter table p attach partition p1 for values in (1)"
 	marker := "create table marker_touch (x integer)"
 	refused := func(name string, before []string, table string, pending ...string) guardRow {
-		return guardRow{name: name, before: before, pending: append([]string{marker}, pending...), bound: guardEveryTable, refused: []string{table}}
+		return guardRow{name: name, before: before, pending: append([]string{marker}, pending...), bound: guardEveryTable, refused: []string{table},
+			measured: true, applied: len(pending)}
 	}
 	applied := func(name string, before []string, pending ...string) guardRow {
 		return guardRow{name: name, before: before, pending: pending, bound: guardEveryTable}
 	}
 	rows := []guardRow{
-		refused("add column of a domain an earlier statement altered", []string{"create domain d as integer"}, "things", "alter domain d set default 1", "alter table things add column z d"),
-		refused("add column of a domain the run dropped and created", []string{"create domain d as integer"}, "things", "drop type d; create domain d as integer", "alter table things add column z d"),
-		refused("add column after an earlier migration renamed things away and back", nil, "things", "alter table things rename to t2; alter table t2 rename to things", "alter table things add column z integer"),
-		refused("type text of a column the same migration dropped and added", []string{"alter table things add column c2 integer"}, "things", "alter table things drop column c2; alter table things add column c2 varchar(10); alter table things alter column c2 type text"),
+		applied("add column of a domain an earlier statement gave a constant default", []string{"create domain d as integer"}, "alter domain d set default 1", "alter table things add column z d"),
+		applied("add column of a domain the run dropped and created with no constraint", []string{"create domain d as integer"}, "drop type d; create domain d as integer", "alter table things add column z d"),
+		applied("add column after an earlier migration renamed things away and back", nil, "alter table things rename to t2; alter table t2 rename to things", "alter table things add column z integer"),
+		applied("type text of a column the same migration dropped and added as a varchar", []string{"alter table things add column c2 integer"}, "alter table things drop column c2; alter table things add column c2 varchar(10); alter table things alter column c2 type text"),
 		applied("attach after a rename of the partition's index", []string{guardPartitions}, "alter index p1_k rename to p1_k2", attach),
 		applied("attach after a rename of the partition", []string{guardPartitions}, "alter table p1 rename to p1b", "alter table p attach partition p1b for values in (1)"),
 		refused("attach after a drop of the partition's constraint", []string{`create table p (id integer not null, k varchar(40), constraint p_k unique (id, k)) partition by list (id);
@@ -1049,13 +1145,13 @@ create table p0 partition of p for values in (0);
 create table p1 (id integer not null, k varchar(40), constraint p1_k unique (id, k));
 insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, "p1", "alter table p1 drop constraint p1_k", attach),
 		applied("attach after an index's rename spelled as a table's", []string{guardPartitions}, "alter table p1_k rename to p1_k2", attach),
-		refused("type text of an unindexed varchar after a rename of an index of things spelled as a table's", nil, "things", "alter table things_note rename to things_k2", "alter table things alter column v type text"),
-		refused("attach after a drop of an index the guard cannot place", []string{guardPartitions}, "p1", "drop index if exists ib_nowhere", attach),
+		applied("type text of an unindexed varchar after a rename of an index of things spelled as a table's", nil, "alter table things_note rename to things_k2", "alter table things alter column v type text"),
+		applied("attach after a drop of an index of no table", []string{guardPartitions}, "drop index if exists ib_nowhere", attach),
 		applied("attach after a check added to the partition not valid, then validated", []string{guardPartitions},
 			"alter table p1 add constraint p1_id check (id = 1) not valid", "alter table p1 validate constraint p1_id", attach),
 		applied("attach after a unique constraint added to the partition using its index", []string{guardPartitions, "create unique index p1_idk on p1 (id, k)"},
 			"alter table p1 add constraint p1_idk unique using index p1_idk", attach),
-		refused("attach after a column change of the partition", []string{guardPartitions}, "p1", "alter table p1 alter column c set not null", attach),
+		applied("attach after a column change of the partition", []string{guardPartitions}, "alter table p1 alter column c set not null", attach),
 		applied("two migrations that each add a nullable column", nil, "alter table things add column z1 integer", "alter table things add column z2 integer"),
 		applied("add column after an update", nil, "update things set note = note", "alter table things add column z integer"),
 		applied("a check dropped and added back not valid, then a column added", nil, "alter table things drop constraint things_kind_check; alter table things add constraint things_kind_check check (kind <> '') not valid; alter table things add column covers text[]"),
@@ -1078,8 +1174,8 @@ insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, "p1", "alte
 }
 
 // allowListRow is what the large-table allow-list says of a statement kind on a table above the
-// bound (00-global's "Lists named before code"), written here apart from largeTableRule, so a
-// change to either fails this test.
+// bound (00-global's "Lists named before code"), written here apart from sizeCheck, so a change to
+// either fails this test.
 type allowListRow int
 
 const (
@@ -1088,11 +1184,12 @@ const (
 	allowRefused
 )
 
-// The guard's whole decision on a large table, its table extraction and largeTableRule together,
-// admits each statement kind exactly where the allow-list admits it: the zero value of every kind
-// pgmigrate names, an instance of each refused kind on things, and an instance of each conditional
-// kind that meets its condition. A kind the allow-list here does not name fails the test, so a kind
-// the reader adds is classified before it merges.
+// The guard's whole decision on a large table, its table extraction, sizeCheck and the verdict its
+// measure reads from the catalog together, with the bound at one byte, admits each statement kind
+// exactly where the allow-list admits it: the zero value of every kind pgmigrate names, an instance
+// of each refused kind on things, and an instance of each conditional kind that meets its
+// condition. A kind the allow-list here does not name fails the test, so a kind the reader adds is
+// classified before it merges.
 func TestTheAllowListAdmitsExactlyItsEntries(t *testing.T) {
 	t.Parallel()
 	allowList := map[string]allowListRow{
@@ -1174,7 +1271,20 @@ func TestTheAllowListAdmitsExactlyItsEntries(t *testing.T) {
 		t.Fatalf("read the catalog's facts: %v", err)
 	}
 	for _, c := range cases {
-		refusal := newRunGuard(1, facts).judge(c.migration, c.statement)
+		g := newRunGuard(1, facts)
+		refusal, planned := g.judge(c.migration, c.statement, nil)
+		if refusal == nil && len(planned) > 0 {
+			for _, m := range planned {
+				g.atStep = append(g.atStep, stepMeasure{measure: m})
+			}
+			refused, err := g.stepRefusals(ctx, conn, store.locking, "the allow-list test")
+			if err != nil {
+				t.Fatalf("%s: read its verdict: %v", c.what, err)
+			}
+			if len(refused) > 0 {
+				refusal = refused[0].(*LargeTableRefusal)
+			}
+		}
 		switch {
 		case c.admitted && refusal != nil:
 			t.Errorf("%s on a large table is refused, and the allow-list admits it: %v", c.what, refusal)
@@ -1273,8 +1383,8 @@ func TestTheGuardRefusesABodyThatRebuildsOrMovesAtAnySize(t *testing.T) {
 // statement the reader does not know, dynamic SQL it cannot read, a template's statement other than
 // a data statement, a template's placeholder for a whole constraint (above the bound, and on a
 // table the run creates, as well), a composite type's attribute change, a rename of a function (a
-// new function, and a drop of the old one later) or of a schema (no migration route), a table it
-// cannot resolve, a marked build on a partitioned table (above the bound as well), a definition
+// new function, and a drop of the old one later) or of a schema (no migration route), a marked
+// build on a partitioned table (above the bound as well), a definition
 // whose body builds, a do body's rename, a call of a body that builds, a partition tree deeper than
 // one level, and an alter table subcommand the reader does not classify, which fails the store's
 // classification test. A plain build refused for its table's size names the superseded list: every
@@ -1286,7 +1396,7 @@ func TestARefusalAtAnySizeNamesItsFixBeforeTheMerge(t *testing.T) {
 		guardRow
 		superseded bool
 	}{
-		{guardRow: guardRow{name: "a statement the reader does not know", before: []string{"create materialized view ib_mv as select id from things"},
+		{guardRow: guardRow{name: "a statement the reader does not know", direct: []string{"create materialized view ib_mv as select id from things"},
 			pending: []string{"refresh materialized view ib_mv"}, refused: []string{"refresh materialized", guardBeforeMerge + fixUnclassified}}},
 		{guardRow: guardRow{name: "dynamic SQL the reader cannot read",
 			pending: []string{"do $$ declare q text := 'select 1'; begin execute q; end $$"}, refused: []string{guardBeforeMerge + fixDynamic}}},
@@ -1307,11 +1417,9 @@ func TestARefusalAtAnySizeNamesItsFixBeforeTheMerge(t *testing.T) {
 			pending: []string{"alter function ib_f() rename to ib_g"}, refused: []string{"ib_f", "and drop the old one in a later migration", guardBeforeMerge + fixRename}}},
 		{guardRow: guardRow{name: "a schema's rename", direct: []string{"create schema ib"},
 			pending: []string{"alter schema ib rename to ib2"}, refused: []string{"alter schema ib rename to ib2", "no migration route renames a schema", guardBeforeMerge + fixSchemaRename}}},
-		{guardRow: guardRow{name: "a table the guard cannot resolve",
-			pending: []string{"create index ib_x on ib_missing (c)"}, refused: []string{"ib_missing", guardBeforeMerge + fixUnresolved}}},
 		{guardRow: guardRow{name: "a marked build on a partitioned table above the bound", before: []string{guardPartitions}, bound: guardEveryTable,
 			pending: []string{"-- pgmigrate:non-transactional\ncreate index concurrently if not exists p_c on p (c)"},
-			refused: []string{"above the store's large-table bound", guardBeforeMerge + fixPartitioned}}},
+			refused: []string{"create index concurrently", guardBeforeMerge + fixPartitioned}}},
 		{guardRow: guardRow{name: "a definition whose body builds",
 			pending: []string{"create function ib_b() returns void language plpgsql as $b$ begin create index things_b on things (n); end $b$"},
 			refused: []string{"create index, in the body of ib_b", guardBeforeMerge + fixInBody}}},
@@ -1660,12 +1768,13 @@ insert into pq select g % 2, g from generate_series(1, 2000) g;`}}
 		t.Fatalf("pq reads %d bytes, its partitions %d and %d: the partitions do not pass the bound %d together", whole, sizes[0], sizes[1], bound)
 	}
 	store.largeTableBytes = bound
-	before := thingsFiles(t, store)
+	things := thingsOID(t, store)
+	before := thingsFiles(t, store, things)
 	set := guardBase()
 	set["migrations/0100_before_0.up.sql"] = &fstest.MapFile{Data: []byte(row.before[0])}
 	set["migrations/"+pendingName(0)] = &fstest.MapFile{Data: []byte("create table marker_pq (x integer)")}
 	set["migrations/"+pendingName(1)] = &fstest.MapFile{Data: []byte("create index pq_c on pq (c)")}
-	guardOutcome{store: store, err: store.migrate(ctx, set), before: before}.requireRefused(t, "pq", "create index", "each partition", "new work")
+	guardOutcome{store: store, err: store.migrate(ctx, set), things: things, before: before}.requireRefused(t, "pq", "create index", "each partition", "new work")
 }
 
 // guardTextTrees is text_trees as 20261105121325 creates it, with its primary key on (sum, mode,
@@ -1714,16 +1823,18 @@ alter table public.text_trees attach partition public.text_trees_legacy for valu
 }
 
 // An attach of a partition above the bound under a parent the same run creates, 20261221081302's
-// shape, compares the partition's indexes with those the run gives the parent: its create table's
-// primary key and unique constraints and its builds, followed through the renames of the parent and
-// of its primary key. It applies where the partition holds each, also as the landed 20261221081300,
-// 20261221081301 and 20261221081302 run in one run under their own versions, which AdmittedAnySize
-// admits as written, and PostgreSQL then attaches the partition's own indexes and builds none. It is
-// refused, with nothing applied, where the partition lacks one, holds it only as a plain index or
-// backs no constraint of its kind with it, wherever the guard cannot compare a definition, and where
-// an earlier statement changed the parent otherwise; a do body's build of the parent's index is
-// refused at any size.
-func TestAnAttachUnderAParentTheRunCreatesComparesTheIndexesTheRunGivesIt(t *testing.T) {
+// shape, is decided right before it from the catalog: the parent's indexes, its primary key and
+// unique constraints and its builds under whatever names the run's renames gave them, against the
+// partition's valid indexes and the constraints they back. It applies where the partition holds
+// each, an index of an expression, of an include or of a sort order among them, also as the landed
+// 20261221081300, 20261221081301 and 20261221081302 run in one run under their own versions, which
+// AdmittedAnySize admits as written, and PostgreSQL then attaches the partition's own indexes and
+// builds none. It is refused at that statement, the run's first migration staying applied and the
+// parent gone with its migration, where the partition lacks one, holds it only as a plain index or
+// backs no constraint of its kind with it, where two indexes of the parent share a definition, and
+// where an earlier statement gave the parent a constraint the partition lacks; a do body's build of
+// the parent's index is refused at any size.
+func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *testing.T) {
 	t.Parallel()
 	const marker = "create table marker_attach (x integer)"
 	const sumConstraint = ",\n    constraint text_trees_partitioned_sum unique (sum, version)"
@@ -1740,28 +1851,33 @@ func TestAnAttachUnderAParentTheRunCreatesComparesTheIndexesTheRunGivesIt(t *tes
 		{guardRow{name: "20261221081300, 20261221081301 and 20261221081302 in one run", before: []string{guardTextTrees("create table text_tree_builds (version integer)")},
 			landed: []string{"20261221081300_text_trees_legacy_check.up.sql", "20261221081301_text_trees_legacy_validate.up.sql", "20261221081302_text_trees_partitioned.up.sql"}},
 			[]string{"text_trees_legacy_pkey", "text_trees_version"}},
+		{guardRow{name: "a parent index of an expression the partition holds too", before: []string{guardTextTrees("create index text_trees_version_next on text_trees ((version + 1))")},
+			pending: []string{textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_next on public.text_trees_partitioned ((version + 1))")}},
+			[]string{"text_trees_legacy_pkey", "text_trees_version", "text_trees_version_next"}},
+		{guardRow{name: "a parent index with include the partition holds too", before: []string{guardTextTrees("create index text_trees_version_mode on text_trees (version) include (mode)")},
+			pending: []string{textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_mode on public.text_trees_partitioned (version) include (mode)")}},
+			[]string{"text_trees_legacy_pkey", "text_trees_version", "text_trees_version_mode"}},
+		{guardRow{name: "a parent index of a sort order the partition holds too", before: []string{guardTextTrees("create index text_trees_version_desc on text_trees (version desc)")},
+			pending: []string{textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_desc on public.text_trees_partitioned (version desc)")}},
+			[]string{"text_trees_legacy_pkey", "text_trees_version", "text_trees_version_desc"}},
 	}
 	refused := func(name, before, pending string, why ...string) guardRow {
 		return guardRow{name: name, before: []string{before}, pending: []string{marker, pending}, bound: guardEveryTable,
-			refused: append([]string{"alter table text_trees attach partition text_trees_legacy", fixAttach}, why...)}
+			refused: append([]string{"alter table text_trees attach partition text_trees_legacy", fixAttach}, why...), measured: true, applied: 1,
+			stands: standing("text_trees_partitioned", "text_trees_legacy")}
 	}
 	refusals := []guardRow{
 		refused("the partition's version index dropped first", guardTextTrees("drop index text_trees_version"),
 			textTreesPartitioned("", textTreesByVersion), "text_trees_by_version", "PostgreSQL would build one"),
-		refused("a parent index of an expression the partition holds too", guardTextTrees("create index text_trees_version_next on text_trees ((version + 1))"),
-			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_next on public.text_trees_partitioned ((version + 1))"), "expression"),
 		refused("a parent unique index the partition holds only as a plain index", guardTextTrees("create index text_trees_sum on text_trees (sum, version)"),
 			textTreesPartitioned("", textTreesByVersion, "create unique index text_trees_by_sum on public.text_trees_partitioned (sum, version)"), "text_trees_by_sum"),
 		refused("a unique constraint the partition holds only as a unique index", guardTextTrees("create unique index text_trees_sum on text_trees (sum, version)"),
 			textTreesPartitioned(sumConstraint, textTreesByVersion), "text_trees_partitioned_sum"),
-		refused("a parent index with include the partition holds too", guardTextTrees("create index text_trees_version_mode on text_trees (version) include (mode)"),
-			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_mode on public.text_trees_partitioned (version) include (mode)"), "include"),
-		refused("a parent index of a sort order the partition holds too", guardTextTrees("create index text_trees_version_desc on text_trees (version desc)"),
-			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_desc on public.text_trees_partitioned (version desc)"), "sort order"),
 		refused("two parent indexes of one definition the partition holds twice", guardTextTrees("create index text_trees_version_again on text_trees (version)"),
 			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_again on public.text_trees_partitioned (version)"), "one definition"),
 		refused("a unique constraint added to the parent after its create table", guardTextTrees(),
-			textTreesPartitioned("", textTreesByVersion, "alter table public.text_trees_partitioned add constraint text_trees_partitioned_sum unique (sum, version)"), "changed the parent"),
+			textTreesPartitioned("", textTreesByVersion, "alter table public.text_trees_partitioned add constraint text_trees_partitioned_sum unique (sum, version)"),
+			"text_trees_partitioned_sum", "PostgreSQL would build one"),
 		{name: "the parent's version index built in a do block", before: []string{guardTextTrees()}, bound: guardEveryTable,
 			pending: []string{marker, textTreesPartitioned("", "do $$ begin "+textTreesByVersion+"; end $$")},
 			refused: []string{"create index, in a do body", "text_trees_partitioned", guardBeforeMerge + fixInBody}},
@@ -1803,122 +1919,94 @@ func TestAnAttachUnderAParentTheRunCreatesComparesTheIndexesTheRunGivesIt(t *tes
 	}
 }
 
-// The guard reads, from a create table's text, the index of each primary-key and unique constraint
-// it gives a table, column-level and table-level, the primary key first, and from a build's text the
-// index it builds, each only as a btree index of columns alone, and names why it reads no other form
-// or no text of a body; it reads a catalog definition as such an index only where PostgreSQL writes
-// btree and the columns and nothing more. It reads 20261221081302's own create table as its primary
-// key, under the name the file's rename names, and its build as its index on version.
-func TestTheGuardReadsTheIndexesTheRunGivesATableItCreates(t *testing.T) {
+// pendingLanded is each version of the embedded set after 20261220122548, up to the newest this
+// branch held when TestThePendingLandedMigrationsPassTheGuardAtOneByte was written.
+var pendingLanded = []int{
+	20261220151619, 20261221001222, 20261221010251, 20261221015400, 20261221015401, 20261221015402, 20261221015403,
+	20261221015404, 20261221015405, 20261221015406, 20261221015407, 20261221015408, 20261221015409, 20261221015410,
+	20261221015411, 20261221015412, 20261221052955, 20261221052956, 20261221052957, 20261221052958, 20261221052959,
+	20261221081300, 20261221081301, 20261221081302, 20261221082654, 20261221100612, 20261221120305, 20261221211037,
+	20261221220000, 20261221220100, 20261221234500, 20261222010748, 20261222010749, 20261222010750, 20261222023259,
+	20261222051742, 20261222054128, 20261222072730, 20261222114300,
+}
+
+// The guard refuses no landed migration at production's sizes: over a database migrated through
+// 20261220122548, the guard's read before the run of the landed migrations after it
+// (pendingLanded), with the bound at one byte so every table that existed at 20261220122548 with
+// storage counts as large, refuses no statement the catalog decides, and the plan it returns holds
+// no measure on such a table, so each statement on one, each added column among them, is decided
+// before the run, where one byte stands for production's size; Migrate at the default bound then
+// applies the same versions. A measure on such a table would be a statement the read left to its
+// statement, since an earlier statement of the run sets a fact it reads, which no run of the test
+// judges at production's size, so the test fails naming it. 20261221081300 and 20261221081302 the
+// guard admits by their AdmittedAnySize checksum, without judging them; 20261221081301 it judges as
+// any other. The measure right before each statement is not part of it: a table the run creates is
+// empty but reads 16384 bytes with its primary key, so in a test database, where the tables of
+// 20261220122548 are empty too, no bound counts the old tables as large and the new ones as small.
+// An old table with no storage at all, no page and no index, reads 0 bytes and counts as small at
+// one byte too, so the test checks it as no large table. guardRun reads the whole set with every
+// version through 20261220122548 recorded, so it follows calls to the catalog's bodies. The list is
+// fixed: each later migration meets added_migrations_test in its own pull request.
+func TestThePendingLandedMigrationsPassTheGuardAtOneByte(t *testing.T) {
 	t.Parallel()
-	index := func(name, constraint string, columns ...string) writtenIndex {
-		return writtenIndex{name, indexDefinition{unique: true, constraint: constraint, columns: columns}}
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if err := store.MigrateThrough(ctx, 20261220122548); err != nil {
+		t.Fatalf("migrate through 20261220122548: %v", err)
 	}
-	for _, row := range []struct {
-		text string
-		want []writtenIndex
-		why  string
-	}{
-		{text: "create table t (a int, b int, primary key (a, b)) partition by range (a)", want: []writtenIndex{index("", "p", "a", "b")}},
-		{text: "create table public.t (a int unique, b int constraint t_b primary key not null) partition by list (b);",
-			want: []writtenIndex{index("t_b", "p", "b"), index("", "u", "a")}},
-		{text: "create unlogged table if not exists t (\n  a int, -- primary key (z)\n  b text default 'unique (a)' /* unique (b) */,\n" +
-			"  c int[] default array[1, 2] check (c <> '{}') unique,\n  d text default $d$ primary key $d$,\n  constraint t_k unique (a, \"B\")\n) partition by range (a)",
-			want: []writtenIndex{index("", "u", "c"), index("t_k", "u", "a", "B")}},
-		{text: "create table t (a int not null, check (a > 0), foreign key (a) references r (id)) partition by range (a)"},
-		{text: "create table t (a int references r deferrable, b int unique) partition by range (a)", want: []writtenIndex{index("", "u", "b")}},
-		{text: "create table t (like s including all) partition by range (a)", why: "like"},
-		{text: "create table t (a int, exclude using gist (a with =)) partition by range (a)", why: "exclusion"},
-		{text: "create table t (a int, unique nulls not distinct (a)) partition by range (a)", why: "nulls distinct"},
-		{text: "create table t (a int, b int, primary key (a) include (b)) partition by range (a)", why: "include"},
-		{text: "create table t (a int unique with (fillfactor = 70)) partition by range (a)", why: "with"},
-		{text: "create table t (a int unique references r deferrable) partition by range (a)", why: "deferrable"},
-		{text: "create table t partition of p for values in (1) partition by range (a)", why: "typed table or a partition"},
-		{text: "create table t (a int default U&'\\0061' primary key) partition by range (a)", want: []writtenIndex{index("", "p", "a")}},
-		{text: "create table t (U&\"\\0061\" int primary key) partition by range (a)", why: "form"},
-		{text: "create table t (a text default 'x primary key) partition by range (a)", why: "does not lex"},
-		{text: "do $$ begin create table t (a int primary key) partition by range (a); end $$", why: "do block"},
-		{text: "", why: "do block"},
-	} {
-		got, why := tableIndexes(row.text, pgmigrate.RelationName{Name: "t"})
-		if !reflect.DeepEqual(got, row.want) || (row.why == "") != (why == "") || !strings.Contains(why, row.why) {
-			t.Errorf("tableIndexes(%q) = %v, %q; want %v and a reason naming %q", row.text, got, why, row.want, row.why)
-		}
-	}
-	build := pgmigrate.IndexBuildStatement{Table: pgmigrate.RelationName{Name: "t"}}
-	for _, row := range []struct {
-		text string
-		want indexDefinition
-		why  string
-	}{
-		{text: "create index i on t (a)", want: indexDefinition{columns: []string{"a"}}},
-		{text: "create unique index concurrently if not exists i on only public.t using btree (a, \"B\");", want: indexDefinition{unique: true, columns: []string{"a", "B"}}},
-		{text: "create index on t (a)", want: indexDefinition{columns: []string{"a"}}},
-		{text: "create index i on t using hash (a)", why: "hash"},
-		{text: "create index i on t ((a + 1))", why: "expression"},
-		{text: "create index i on t (a desc)", why: "sort order"},
-		{text: "create index i on t (a nulls first)", why: "nulls order"},
-		{text: "create index i on t (a text_pattern_ops)", why: "operator class"},
-		{text: "create index i on t (a collate \"C\")", why: "collation"},
-		{text: "create index i on t (a) where a > 0", why: "where"},
-		{text: "create index i on t (a) include (b)", why: "include"},
-		{text: "create unique index i on t (a) nulls not distinct", why: "nulls"},
-		{text: "create index i on other (a)", why: "form"},
-		{text: "", why: "do block"},
-	} {
-		got, why := buildDefinition(row.text, build)
-		if !reflect.DeepEqual(got, row.want) || (row.why == "") != (why == "") || !strings.Contains(why, row.why) {
-			t.Errorf("buildDefinition(%q) = %v, %q; want %v and a reason naming %q", row.text, got, why, row.want, row.why)
-		}
-	}
-	for written, want := range map[string]bool{
-		"CREATE UNIQUE INDEX USING btree (sum, mode, version)":                       true,
-		`CREATE INDEX USING btree ("Mode", version)`:                                 true,
-		"CREATE INDEX USING btree (lower(note))":                                     false,
-		"CREATE INDEX USING btree (version) WHERE (version > 1)":                     false,
-		"CREATE INDEX USING btree (version DESC)":                                    false,
-		"CREATE INDEX USING btree (version) INCLUDE (mode)":                          false,
-		"CREATE INDEX USING hash (version)":                                          false,
-		"CREATE INDEX text_trees_version ON public.text_trees USING btree (version)": false,
-	} {
-		if _, ok := plainDefinition(written); ok != want {
-			t.Errorf("plainDefinition(%q) reads it as a btree index of columns alone: %t, want %t", written, ok, want)
-		}
-	}
-	text, err := migrationFiles.ReadFile("migrations/20261221081302_text_trees_partitioned.up.sql")
+	migrations := shippedMigrations(t)
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := map[string]bool{}
-	pieces, err := pgmigrate.StatementTexts(string(text))
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	rows, err := conn.Query(ctx, "select version from schema_migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, piece := range pieces {
-		statements, err := pgmigrate.ReadStatements(piece)
-		if err != nil || len(statements) != 1 {
-			continue
-		}
-		switch s := statements[0].(type) {
-		case pgmigrate.CreateTable:
-			got, why := tableIndexes(piece, s.Table)
-			want := []writtenIndex{index("", "p", "sum", "mode", "version")}
-			if !reflect.DeepEqual(got, want) || why != "" {
-				t.Errorf("20261221081302's create table reads as %v, %q; want %v", got, why, want)
-			} else if name := implicitIndexName(s.Table.Name, got[0].definition); name != "text_trees_partitioned_pkey" || !strings.Contains(string(text), "alter index public."+name+" rename") {
-				t.Errorf("the guard names 20261221081302's primary key %q, which the file's rename does not name", name)
+	recorded := map[int]bool{}
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = true
+		return nil
+	}); err != nil {
+		t.Fatalf("read the recorded versions: %v", err)
+	}
+	rows, err = conn.Query(ctx, `select c.oid from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'm')
+			and case c.relkind when 'p' then (select coalesce(sum(pg_total_relation_size(t.relid)), 0) from pg_partition_tree(c.oid) t)
+				else pg_total_relation_size(c.oid) end > 0`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := map[uint32]bool{}
+	var oid uint32
+	if _, err := pgx.ForEachRow(rows, []any{&oid}, func() error {
+		old[oid] = true
+		return nil
+	}); err != nil {
+		t.Fatalf("read the tables of 20261220122548: %v", err)
+	}
+	store.largeTableBytes = 1
+	plan, err := store.guardRun(ctx, conn, store.locking, migrations, recorded, func(v int) bool { return slices.Contains(pendingLanded, v) })
+	if err != nil {
+		t.Fatalf("the guard's read before the run refused a landed migration with every table of 20261220122548 above the bound: %v", err)
+	}
+	for _, planned := range plan.migrations {
+		for _, m := range planned.measures {
+			var table *uint32
+			if err := conn.QueryRow(ctx, `select coalesce((select i.indrelid from pg_index i where i.indexrelid = to_regclass($1)), to_regclass($1))::oid`,
+				pgx.Identifier{"public", m.relation}.Sanitize()).Scan(&table); err != nil {
+				t.Fatalf("resolve %s: %v", m.relation, err)
 			}
-			read["create table"] = true
-		case pgmigrate.IndexBuildStatement:
-			got, why := buildDefinition(piece, s)
-			if want := (indexDefinition{columns: []string{"version"}}); !reflect.DeepEqual(got, want) || why != "" {
-				t.Errorf("20261221081302's build reads as %v, %q; want %v", got, why, want)
+			if table != nil && old[*table] {
+				t.Errorf("migration %s: %s on %s, a table of 20261220122548, carries a measure: the guard's read before the run left it to its statement", m.refusal.Migration, m.refusal.Statement, m.relation)
 			}
-			read["build"] = true
 		}
 	}
-	if !read["create table"] || !read["build"] {
-		t.Errorf("20261221081302 holds no create table or no build of its own, as a piece alone: read %v", read)
+	store.largeTableBytes = 0
+	if err := store.MigrateThrough(ctx, pendingLanded[len(pendingLanded)-1]); err != nil {
+		t.Fatalf("apply the landed migrations after 20261220122548 at the default bound: %v", err)
 	}
 }
 
@@ -1950,10 +2038,11 @@ func TestATableTheRunCreatesIsNotLarge(t *testing.T) {
 	}})
 }
 
-// The guard's read of things' size waits for a lock behind a session that holds ACCESS EXCLUSIVE on
-// things, as each size read does, up to the run's lock_timeout of 1 s; it gives up, the runner
-// pauses on the store's clock, and its next read, after the holder committed, reads, and the run
-// applies. The timed-out attempt is logged as the guard's.
+// The guard's read at the step of things' size, for a statement it judges by size, waits for a
+// lock behind a session that holds ACCESS EXCLUSIVE on things, as each size read does, up to the
+// run's lock_timeout of 1 s; it gives up, the runner pauses on the store's clock, and its next
+// read, after the holder committed, reads, and the run applies. The timed-out attempt is logged as
+// the guard's.
 func TestTheGuardsReadWaitsOutAShortLockAndRetries(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the guard's attempt line.
 	ctx := context.Background()
@@ -1975,7 +2064,7 @@ func TestTheGuardsReadWaitsOutAShortLockAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := guardBase()
-	set["migrations/"+pendingName(0)] = &fstest.MapFile{Data: []byte("alter table things add column z integer")}
+	set["migrations/"+pendingName(0)] = &fstest.MapFile{Data: []byte("alter table things alter column v type text")}
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, set) }()
 	awaitThePause(t, fake, 1)

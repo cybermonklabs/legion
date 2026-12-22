@@ -1,0 +1,103 @@
+package store
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// A statement that writes an index's name is judged by the table PostgreSQL resolves that name to
+// right before the statement. A create index if not exists under the name of an index of things,
+// on a table the run creates, builds nothing in PostgreSQL, so a reindex index or an alter index …
+// set tablespace of that name after it reaches things_note on things, above the bound: the runner
+// refuses it at its statement, the run's first migration staying applied, the refused migration
+// leaving nothing and things_note on its file. The same reindex of things_note alone is refused
+// before the run applies anything, and a reindex of an index the run builds on the new table
+// applies.
+func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
+	t.Parallel()
+	const skipped = "create table ib_new (c integer);\ncreate index if not exists things_note on ib_new (c);\n"
+	runGuardRows(t, []guardRow{
+		{name: "reindex index of things' index after a build if not exists of its name on a new table", bound: guardBelowThings,
+			pending: []string{"create table marker_names (x integer)", skipped + "reindex index things_note"},
+			refused: []string{"reindex index", "things_note", "things"}, measured: true, applied: 1, stands: standing("ib_new")},
+		{name: "alter index set tablespace of things' index after a build if not exists of its name on a new table", bound: guardBelowThings,
+			pending: []string{"create table marker_names (x integer)", skipped + "alter index things_note set tablespace pg_default"},
+			refused: []string{"alter index", "things_note", "things"}, measured: true, applied: 1, stands: standing("ib_new")},
+		{name: "reindex index things_note alone", bound: guardBelowThings,
+			pending: []string{"create table marker_names (x integer)", "reindex index things_note"}, refused: []string{"reindex index", "things_note"}},
+		{name: "reindex index of the run's own build on the new table", bound: guardBelowThings,
+			pending: []string{"create table marker_names (x integer)", "create table ib_new (c integer);\ncreate index if not exists ib_new_c on ib_new (c);\nreindex index ib_new_c"}},
+	})
+}
+
+// A build on only a name is judged by the relation PostgreSQL resolves the name to right before
+// it: a listed do body renames the partitioned p away and things to p, and a build on only p after
+// it builds an index of things, which the runner refuses at the build, the body's migration staying
+// applied and no p_n standing; a plain build on p after the same body is refused there too.
+func TestABuildOnOnlyIsJudgedByWhatItsNameIsAtTheStatement(t *testing.T) {
+	t.Parallel()
+	const body = "do $$ begin alter table p rename to p_old; alter table things rename to p; end $$"
+	listed := pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "renames whose order the review reads"}}
+	runGuardRows(t, []guardRow{
+		{name: "a build on only p after a listed body renamed things to p", before: []string{guardPartitions}, pending: []string{body, "create index p_n on only p (n)"},
+			admitted: listed, bound: guardBelowThings, refused: []string{"create index on only", "p", "not partitioned at the statement"}, measured: true, applied: 1, stands: standing("p_n")},
+		{name: "a plain build on p after the same listed body", before: []string{guardPartitions}, pending: []string{body, "create index p_n on p (n)"},
+			admitted: listed, bound: guardBelowThings, refused: []string{"create index", "p"}, measured: true, applied: 1, stands: standing("p_n")},
+	})
+}
+
+// A new entry of the list lifts a body's DDL only where its format template names each relation
+// and object literally, so a placeholder stands only for a value: a template whose %I stands for
+// the constrained table, for the index of a unique using index, or for the table a foreign key
+// references is refused at any size, with things below the bound.
+func TestAListedBodyTemplateThatNamesAnObjectByAPlaceholderIsRefused(t *testing.T) {
+	t.Parallel()
+	listed := func(text string) pgmigrate.AdmittedTexts {
+		return pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, text), Reason: "DDL whose run the do body decides from things' rows"}}
+	}
+	const (
+		tableHole      = "do $$ declare b bigint; begin select count(*) into b from things; execute format('alter table %I add constraint k check (n between 0 and %s)', 'things', b); end $$"
+		usingIndexHole = "do $$ declare b bigint; begin select count(*) into b from things; if b > 0 then execute format('alter table things add constraint things_id_u unique using index %I', 'things_id_u'); end if; end $$"
+		referencesHole = "do $$ declare b bigint; begin select count(*) into b from things; if b > 0 then execute format('alter table things add constraint things_refs foreign key (n) references %I (id) not valid', 'ib_refs'); end if; end $$"
+	)
+	runGuardRows(t, []guardRow{
+		{name: "a listed body whose template's %I stands for the constrained table", pending: []string{tableHole}, admitted: listed(tableHole),
+			refused: []string{"which an execute's format template runs", guardBeforeMerge}},
+		{name: "a listed body whose template's %I stands for the index of unique using index",
+			before: []string{"create unique index things_id_u on things (id)"}, pending: []string{usingIndexHole}, admitted: listed(usingIndexHole), refused: []string{guardBeforeMerge}},
+		{name: "a listed body whose template's %I stands for the table a foreign key references",
+			before: []string{"create table ib_refs (id integer primary key)"}, pending: []string{referencesHole}, admitted: listed(referencesHole), refused: []string{guardBeforeMerge}},
+	})
+}
+
+// A relation the catalog does not hold before the run is not refused as unresolved: the runner
+// measures it at its statement. A build on a table a listed do body creates applies, and a build on
+// a table nothing creates meets PostgreSQL's own error at its statement, no refusal of the guard.
+func TestARelationTheCatalogLacksBeforeTheRunIsMeasuredAtItsStatement(t *testing.T) {
+	t.Parallel()
+	const body = "do $$ begin create table ib_body (c integer); end $$"
+	rig := newGuardRig(t)
+	t.Run("a build on a table a listed do body creates", func(t *testing.T) {
+		t.Parallel()
+		row := guardRow{pending: []string{body, "create index ib_body_c on ib_body (c)"}, bound: guardBelowThings,
+			admitted: pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "a table whose creation the review reads"}}}
+		rig.run(t, row).check(t, row)
+	})
+	t.Run("a build on a table nothing creates", func(t *testing.T) {
+		t.Parallel()
+		outcome := rig.run(t, guardRow{pending: []string{"create index ib_x on ib_missing (c)"}, bound: guardBelowThings})
+		var refusal *LargeTableRefusal
+		var pgErr *pgconn.PgError
+		switch {
+		case errors.As(outcome.err, &refusal):
+			t.Errorf("the guard refused the build: %v; want PostgreSQL's error at the statement", outcome.err)
+		case !errors.As(outcome.err, &pgErr) || pgErr.Code != pgerrcode.UndefinedTable:
+			t.Errorf("the run returned %v, want PostgreSQL's undefined table (42P01)", outcome.err)
+		}
+	})
+}
