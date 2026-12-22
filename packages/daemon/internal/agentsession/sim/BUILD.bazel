@@ -14,7 +14,7 @@ go_library(
 # toolwrap is this test binary itself, which the linux-sandbox lets it start.
 go_test(
     name = "sim_test",
-    size = "enormous",
+    size = "large",
     srcs = [
         "check_test.go",
         "fork_test.go",

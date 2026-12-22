@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "agentsession_test",
+    size = "small",
     srcs = ["step_test.go"],
     data = ["//packages/daemon/internal/core/agentsession/leancopy:testdata/slice-a-state.bin"],
     embed = [":agentsession"],

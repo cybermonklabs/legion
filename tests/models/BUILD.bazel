@@ -153,7 +153,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_agentsession_fork",
-    size = "enormous",
+    size = "medium",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -162,7 +162,7 @@ step_test(
         "agentsession-fork",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    deadline = 1500,
+    deadline = 300,
     env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
         "cpu:16",
@@ -174,7 +174,7 @@ step_test(
 
 step_test(
     name = "formal_model_agentsession_task_fence",
-    size = "enormous",
+    size = "small",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -183,7 +183,7 @@ step_test(
         "agentsession-task-fence",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    deadline = 1500,
+    deadline = 60,
     env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
         "cpu:16",

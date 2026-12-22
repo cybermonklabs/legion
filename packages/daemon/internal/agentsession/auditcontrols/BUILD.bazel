@@ -261,10 +261,12 @@ _CORE = "//packages/daemon/internal/core/agentsession"
 [
     audit_control(
         name = "control_audit_" + patch.replace("-", "_"),
+        size = "small",
         filter = case,
         library = _HARNESS + library,
         message = message,
-        size = "enormous",
+        # Leave room for Postgres startup and the Go wait margin inside the short timeout.
+        outer_deadline = 55,
         test = test,
     )
     for patch, library, test, case, message in [
@@ -428,6 +430,15 @@ _CORE = "//packages/daemon/internal/core/agentsession"
     ]
 ]
 
+_FORK_REWIND_THEOREMS = [
+    "rewindStopsTurn",
+    "rewindOnlyWhenIdle",
+    "rewoundDropsAbandoned",
+    "oneTurnEnds",
+    "endedHasNoPendingRewind",
+    "rewindWithdrawsStarting",
+]
+
 [
     audit_control(
         name = "control_audit_drop_registered_theorem_" + theorem,
@@ -438,6 +449,10 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         message = "a listed theorem is not registered: " + theorem,
         patch = "drop-registered-theorem-" + theorem + ".patch",
         test = "leancopy",
+        **({
+            "outer_deadline": 15,
+            "size": "small",
+        } if theorem in _FORK_REWIND_THEOREMS else {})
     )
     for theorem in [
         "noSecondRun",
@@ -449,16 +464,10 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         "endsTurnAfterAllResults",
         "limitKillsRunning",
         "noLostInput",
-        "rewindStopsTurn",
-        "rewindOnlyWhenIdle",
-        "rewoundDropsAbandoned",
-        "oneTurnEnds",
-        "endedHasNoPendingRewind",
-        "rewindWithdrawsStarting",
         "state_get_put",
         "event_get_put",
         "effect_get_put",
-    ]
+    ] + _FORK_REWIND_THEOREMS
 ]
 
 [

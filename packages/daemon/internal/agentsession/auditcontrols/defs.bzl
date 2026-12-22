@@ -19,7 +19,7 @@ _E2E_ENV = {
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
-    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 300, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(
@@ -32,7 +32,7 @@ _TESTS = {
                 "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
             },
             "services": ["postgres"],
-            "tags": ["requires-docker", "x86_64"],
+            "tags": ["no-remote-exec", "requires-docker", "x86_64"],
         },
         images = CREDENTIAL_IMAGES,
     ),

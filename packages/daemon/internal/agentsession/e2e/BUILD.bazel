@@ -50,7 +50,7 @@ exports_files(
 
 go_test(
     name = "e2e_test",
-    size = "enormous",
+    size = "medium",
     srcs = [
         "acp_test.go",
         "actors_test.go",
@@ -74,7 +74,7 @@ go_test(
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = E2E_DATA,  # keep
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     env = E2E_ENV,  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
@@ -126,6 +126,7 @@ go_test(
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
     tags = [
+        "no-remote-exec",
         "requires-docker",
         "x86_64",
     ],
@@ -136,7 +137,7 @@ go_test(
 # keep
 go_test_part(
     name = "e2e_steps_test",
-    size = "enormous",
+    size = "large",
     of = "e2e_test",
     args = [
         "-test.run",
@@ -347,7 +348,7 @@ go_control_test(
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
     size = "enormous",
-    deadline = 900,
+    deadline = 300,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
     library = "//packages/daemon/internal/agentsession/gateway",
@@ -389,7 +390,7 @@ _A18_CONTROLS = [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
         size = "enormous",
-        deadline = 900,
+        deadline = 300,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,
         library = "//packages/daemon/internal/agentsession/" + library,

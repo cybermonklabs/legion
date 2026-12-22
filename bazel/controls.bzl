@@ -17,6 +17,8 @@ binary the driver links.
 
 go_control_run_test: link a patched library into a test and its data binaries in a separate
 configuration, then require the named test to run and fail with its expected assertion.
+`deadline` repeats the source test's deadline. `outer_deadline` replaces it for the control
+run, including service startup and cleanup, without changing the source test.
 
 ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
 and the mutant type-checked.
@@ -239,7 +241,7 @@ _mutant_transition = transition(
     outputs = [_LIBRARY_SETTING, _PATCH_SETTING],
 )
 
-_TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
+_TestInvocationInfo = provider(fields = ["args", "env", "services", "tags", "timed"])
 _ControlRunInfo = provider(fields = ["name", "test"])
 
 def _test_invocation_impl(_target, ctx):
@@ -254,6 +256,7 @@ def _test_invocation_impl(_target, ctx):
             env = inner.env,
             services = inner.services,
             tags = tags,
+            timed = True,
         )]
     if kind not in ("go_test", "sh_test", "service_test"):
         fail("%s: control runner cannot invoke a %s" % (ctx.label, kind))
@@ -264,11 +267,13 @@ def _test_invocation_impl(_target, ctx):
     if kind == "service_test" and args[:1] == ["--shard"]:
         # A mutation runs its named witness regardless of which public shard owns it.
         args = args[3:]
+    timed = False
     if kind == "sh_test":
         wrapped = ["bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"]
         paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]
         if "bazel/sh/deadline.sh" in paths and len(args) >= 2:
             paths.append(args[1])
+            timed = True
         if any([path in wrapped for path in paths]):
             fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % ctx.label)
     return [_TestInvocationInfo(
@@ -276,6 +281,7 @@ def _test_invocation_impl(_target, ctx):
         env = getattr(attr, "env", {}),
         services = sorted([str(service.label) for service in getattr(attr, "services", [])]),
         tags = tags,
+        timed = timed,
     )]
 
 _test_invocation = aspect(
@@ -295,7 +301,8 @@ def _control_run_impl(ctx):
     info = test[DefaultInfo]
     invocation = test[_TestInvocationInfo]
     actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
-    _compare(ctx, test, "tags", sorted([tag for tag in ctx.attr.tags if tag not in ("manual", "nightly-harness-control")]), sorted(invocation.tags))
+    source_tags = ctx.attr.source_tags if ctx.attr.outer_deadline else ctx.attr.tags
+    _compare(ctx, test, "tags", sorted([tag for tag in source_tags if tag not in ("manual", "nightly-harness-control")]), sorted(invocation.tags))
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
     _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))
@@ -313,8 +320,16 @@ def _control_run_impl(ctx):
         patched = apply_control(ctx, patch, [src])[src]
         runfiles.append(patched)
         body += "export %s=\"$PWD/\"%s\n" % (ctx.attr.data_override_env, _quote(patched.short_path))
-    args = [ctx.file._runner.short_path, control, ctx.attr.run_line, ctx.attr.message, exe.short_path] + invocation.args + ctx.attr.test_args
-    body += "exec bash %s\n" % " ".join([_quote(arg) for arg in args])
+    command = [exe.short_path] + invocation.args
+    if ctx.attr.outer_deadline and invocation.timed:
+        # Skip the source deadline wrapper, not the command and service setup it runs.
+        command = invocation.args[1:]
+    args = ["bash", ctx.file._runner.short_path, control, ctx.attr.run_line, ctx.attr.message] + command + ctx.attr.test_args
+    if ctx.attr.outer_deadline:
+        deadline = ctx.file._deadline
+        runfiles.append(deadline)
+        args = ["bash", deadline.short_path, str(ctx.attr.outer_deadline)] + args
+    body += "exec %s\n" % " ".join([_quote(arg) for arg in args])
     ctx.actions.write(script, body, is_executable = True)
     return [
         DefaultInfo(executable = script, runfiles = ctx.runfiles(files = runfiles).merge(info.default_runfiles)),
@@ -332,11 +347,14 @@ _CONTROL_RUN_ATTRS = {
     "run_line": attr.string(mandatory = True),
     "message": attr.string(mandatory = True),
     "data_override": attr.label(allow_single_file = True),
+    "outer_deadline": attr.int(),
+    "source_tags": attr.string_list(),
     "data_override_env": attr.string(),
     "service_labels": attr.string_list(),
     "expected_env": attr.string_dict(),
     "expected_env_inherit": attr.string_list(),
     "_runner": attr.label(default = "//bazel:control_run.sh", allow_single_file = True),
+    "_deadline": attr.label(default = "//bazel/sh:deadline.sh", allow_single_file = True),
     "_pins": attr.label(default = "//:bazel_pins"),
     "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
 }
@@ -358,7 +376,7 @@ _go_control_run = rule(
     executable = True,
 )
 
-def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
+def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, outer_deadline = None, **kwargs):
     """Run the named test against the mutant, accepting only its named failure."""
     if not filter or not message:
         fail("%s: filter and message must not be empty" % name)
@@ -390,6 +408,12 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         env_inherit = [key for key in job_url_inherit(env_inherit, normalized_tags) if key not in env]
     if deadline != None:
         normalized_tags = normalized_tags + ["deadline:" + str(deadline)]
+    source_tags = []
+    if outer_deadline != None:
+        source_tags = normalized_tags
+        normalized_tags = [tag for tag in source_tags if not tag.startswith("deadline:")] + ["deadline:" + str(outer_deadline)]
+        timeout = deadline_timeout(outer_deadline, timeout, size)
+    elif deadline != None:
         timeout = deadline_timeout(deadline, timeout, size)
     runner = _go_control_run_test
     budget = {"size": size, "timeout": timeout}
@@ -411,6 +435,8 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         data_override_env = data_override_env,
         tags = normalized_tags,
         service_labels = service_labels,
+        outer_deadline = outer_deadline,
+        source_tags = source_tags,
         expected_env = env,
         expected_env_inherit = env_inherit,
         **(budget | kwargs)

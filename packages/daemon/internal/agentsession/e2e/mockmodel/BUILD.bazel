@@ -21,6 +21,7 @@ go_binary(
 
 go_test(
     name = "mockmodel_test",
+    size = "small",
     srcs = [
         "anthropic_test.go",
         "streams_test.go",

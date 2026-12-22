@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -124,21 +125,29 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 	return u.String(), blocked
 }
 
-// One turn of `legion harness run` against a real model through the model gateway, which a person
-// runs by hand and records in the pull request: the model runs a bash command and reports what it
-// printed. It skips unless the environment names the gateway's Anthropic Messages URL, the file of
-// its key, and the model:
+// One turn of `legion harness run` through the Anthropic Messages API. Bazel always uses the
+// local model fixture; so does plain Go unless the live gateway is configured. To run the live
+// smoke, set LEGION_TEST_PG_DSN to a scratch Postgres server and set the three variables below.
 //
 //	LEGION_HARNESS_E2E_GATEWAY_URL=http://api.model-gateway.internal:4000
 //	LEGION_HARNESS_E2E_GATEWAY_KEY_FILE=/var/run/model-gateway-key/key
 //	LEGION_HARNESS_E2E_GATEWAY_MODEL=claude-sonnet-5-5
+//
+// From packages/daemon:
+//
+//	go test -count=1 -v -run '^TestASmokeTurnAgainstTheModelGateway$' ./internal/agentsession/e2e
 func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
+	testdb.RequireUnderBazel(t)
 	url, key, model := os.Getenv("LEGION_HARNESS_E2E_GATEWAY_URL"), os.Getenv("LEGION_HARNESS_E2E_GATEWAY_KEY_FILE"), os.Getenv("LEGION_HARNESS_E2E_GATEWAY_MODEL")
-	if url == "" || key == "" || model == "" {
-		t.Skip("LEGION_HARNESS_E2E_GATEWAY_URL, _KEY_FILE and _MODEL name no model gateway: this smoke turn is run by hand")
+	live := os.Getenv("TEST_SRCDIR") == "" && (url != "" || key != "" || model != "")
+	if live && (url == "" || key == "" || model == "" || os.Getenv("LEGION_TEST_PG_DSN") == "") {
+		t.Fatal("live smoke needs LEGION_HARNESS_E2E_GATEWAY_URL, LEGION_HARNESS_E2E_GATEWAY_KEY_FILE, LEGION_HARNESS_E2E_GATEWAY_MODEL, and LEGION_TEST_PG_DSN")
 	}
 	r := newRig(t, together)
-	r.file("models.yaml", fmt.Sprintf(`providers:
+	prompt, wantOutput := "audit-transfer", "transferred"
+	if live {
+		prompt, wantOutput = "Run the bash command `echo legion-smoke-$((6*7))`, then tell me exactly what it printed.", "legion-smoke-42"
+		r.file("models.yaml", fmt.Sprintf(`providers:
   gateway:
     api: anthropic-messages
     base_url: %s
@@ -148,11 +157,14 @@ func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 roles:
   default: [gateway/%s]
 `, url, key, model))
-	r.file("agents/worker.md", fmt.Sprintf("---\nname: worker\ndescription: The smoke turn's agent.\nmodel: gateway/%s\n---\nYou are a careful assistant. Use the tools you are given.\n", model))
+		r.file("agents/worker.md", fmt.Sprintf("---\nname: worker\ndescription: The smoke turn's agent.\nmodel: gateway/%s\n---\nYou are a careful assistant. Use the tools you are given.\n", model))
+	} else {
+		r.file("work/audit-transfer-go", "")
+	}
 	r.startAll()
 	c := r.dial()
 	sid := r.session(c)
-	end := c.prompt(sid, "Run the bash command `echo legion-smoke-$((6*7))`, then tell me exactly what it printed.", "").wait(t, 5*time.Minute)
+	end := c.prompt(sid, prompt, "").wait(t, 5*time.Minute)
 	evs := r.events(sid)
 	var replies []string
 	for _, ev := range ofKind(evs, event.KindModelReply) {
@@ -165,11 +177,25 @@ roles:
 		plan := decode[event.ToolPlanned](t, ev)
 		_, res, ok := resultOf(t, evs, plan.CallID)
 		t.Logf("%s %s: %s %q", plan.Name, plan.Args, res.Status, resultText(res))
-		ran = ran || (ok && plan.Name == "bash" && strings.Contains(resultText(res), "legion-smoke-42"))
+		ran = ran || (ok && plan.Name == "bash" && strings.Contains(resultText(res), wantOutput))
 	}
 	t.Logf("the turn ended %+v; the model said: %q", end, replies)
-	if end.Code != string(event.CodeDone) || !ran || !strings.Contains(strings.Join(replies, "\n"), "legion-smoke-42") {
+	if end.Code != string(event.CodeDone) || !ran || !strings.Contains(strings.Join(replies, "\n"), wantOutput) {
 		t.Fatalf("the smoke turn ended %s, ran bash with the expected output: %v; want done, the command run, and its output reported", end.Code, ran)
+	}
+	if !live {
+		// The fixture's answer is scripted. Check that the harness sent the actual Bash output
+		// back to the model rather than relying on that answer to prove it received the result.
+		testwait.Eventually(t, "the model to receive the Bash output", func() bool {
+			for _, req := range r.model.forRule(t, prompt) {
+				for _, result := range req.toolResults() {
+					if !result.isError && strings.Contains(result.text, wantOutput) {
+						return true
+					}
+				}
+			}
+			return false
+		})
 	}
 }
 
