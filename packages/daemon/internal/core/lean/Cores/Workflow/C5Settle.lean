@@ -1,4 +1,5 @@
 import Cores.Workflow.C5
+import Cores.Workflow.SignOffRest
 
 /-!
 # C5 at a run's end, over a whole `Settle`
@@ -150,6 +151,10 @@ theorem AddsOwes.keeps {a x y : Stepping} (hk : Keeps x y) (h : AddsOwes a x) : 
 theorem AddsOwes.forgetRunningAgent {a x : Stepping} {task : String} (h : AddsOwes a x) :
     AddsOwes a (forgetRunningAgent x task) :=
   AddsOwes.keeps (keeps_forgetRunningAgent x task) h
+
+theorem AddsOwes.clearSignOff {a x : Stepping} {t : Task} (h : AddsOwes a x) : AddsOwes a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
 
 theorem AddsOwes.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : AddsOwes a x) : AddsOwes a (rememberRunningAgent x t step claim) :=
@@ -448,7 +453,12 @@ elab "adds_step" : tactic => withMainContext do
       else if c == ``Workflow.mootOwed then `(tactic| refine AddsOwes.mootOwed (by decide) ?_)
       else if c == ``Workflow.moveOn then
         `(tactic| refine AddsOwes.moveOn
-          (by first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption) ?_)
+          (by first
+            | decide
+            | (dsimp only; decide)
+            | apply endingOf_not_stopped
+            | (dsimp only [Workflow.moveEnding]; apply endingOf_not_stopped)
+            | assumption) ?_)
       else do
         let lemma := mkIdent (Name.str `Workflow.AddsOwes c.componentsRev.head!.toString)
         `(tactic| apply $lemma)
@@ -489,8 +499,9 @@ theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim 
   repeat' adds_step
 
 theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : AddsOwes a x) :
+    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   gen_pre
@@ -500,19 +511,30 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
   clear hpre
   repeat' adds_step
 
-theorem AddsOwes.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterMember x t p mb c reason told fa fd) := by
+private theorem addsOwes_enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff}
+    {reason : String} {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool} (h : AddsOwes a x) :
+    AddsOwes a (enterMember x t p mb c reason told fa fd fresh) := by
   ok_unfold [Workflow.enterMember]
   repeat' adds_step
 
-theorem AddsOwes.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+theorem AddsOwes.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : AddsOwes a x) :
+    AddsOwes a (enterMember x t p mb c reason told fa fd) :=
+  addsOwes_enterMember h
+
+private theorem addsOwes_enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {fresh : Bool} :
     ∀ {ps : List Int64} {x : Stepping} {told : Notice}, AddsOwes a x →
-      AddsOwes a (enterMembers x t mb c reason ps told)
+      AddsOwes a (enterMembers x t mb c reason ps told fresh)
   | [], _, _, h => h
   | _ :: _, _, _, h => by
     simp only [Workflow.enterMembers]
-    exact AddsOwes.enterMembers (AddsOwes.enterMember h)
+    exact addsOwes_enterMembers (addsOwes_enterMember h)
+
+theorem AddsOwes.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, AddsOwes a x →
+      AddsOwes a (enterMembers x t mb c reason ps told) :=
+  addsOwes_enterMembers
 
 private theorem AddsOwes.ofRunEnds {a b : Stepping} (h : RunEndSoFar none a b) : AddsOwes a b := by
   obtain ⟨l, hl, _, ho, hend⟩ := h
@@ -544,17 +566,21 @@ private theorem entryRuns_pass (st : Stepping) (t : Task) (last : Int64) :
   -- The final write filters openRuns and keeps effects and owed rows unchanged.
   simpa only [RunEndSoFar] using go _ st (RunEndSoFar.refl none st)
 
-theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n) := by
+private theorem addsOwes_enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n fresh) := by
   unfold Workflow.enterGroup
   let R := Workflow.endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
   have hR : AddsOwes a R := h.trans (AddsOwes.ofRunEnds (entryRuns_pass x t _))
-  exact AddsOwes.enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk hR rfl rfl))
+  exact addsOwes_enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk hR rfl rfl))
+
+theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n) :=
+  addsOwes_enterGroup h
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
-  repeat' adds_step
+  repeat' first | adds_step | apply addsOwes_enterGroup
 
 theorem AddsOwes.waitAttestation {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
     AddsOwes a (waitAttestation x ti) := by
@@ -628,14 +654,35 @@ theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 
+/-- The sign-off mark only changes the accepted place on start effects. It leaves their order and the owed tasks
+unchanged. -/
+theorem AddsOwes.acceptedMove {a x y : Stepping} {p : Phase} {t : Task} (hx : AddsOwes a x) (h : AddsOwes a y) :
+    AddsOwes a (Workflow.acceptedMove p t x.effects.length y) := by
+  obtain ⟨l0, e0, -, -⟩ := hx
+  have hn : a.effects.length ≤ x.effects.length := by rw [e0, List.length_append]; exact Nat.le_add_right _ _
+  obtain ⟨l, el, nl, ol⟩ := h
+  obtain ⟨m', em, hm⟩ := acceptedMove_append (p := p) (t := t) el hn
+  have hs : l.map strip = m'.map strip := (strip_of_unaccepted hm).symm
+  refine ⟨m', em, ?_, fun o ho => ?_⟩
+  · simpa only [EndsThenOwes, acceptedMove_s] using (EndsThenOwes.strip nl hs)
+  · rw [acceptedMove_s] at ho
+    exact (ol o ho).imp (fun h => h) (OwedBy.strip hs)
+
 /-- An attestation pass justifies each owed task and each retired run's later owe. -/
 theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
   repeat' adds_step
 
-/-- Repeating the attestation pass preserves the order between a stopped end and any later owe for its run. -/
+/-- A sign-off can move a task into a group, whose old runs retire before its member starts. -/
+theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_concrete (AddsOwes a)
+    (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
+
+/-- The sign-off pass precedes the attestation pass in each round; both preserve the order from a stopped end to
+any later owe for its run. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
+  SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
+    (fun _ hx => AddsOwes.settleSignOffs hx) x h
 
 /-- A release may re-enter a group: its retirement precedes the new entry's owes. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
@@ -770,6 +817,8 @@ theorem settle_run_end_coverage :
 
 /-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.settleAttestations
+/-- info: 'Workflow.AddsOwes.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AddsOwes.settleSignOffs
 /-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.releaseHeldRetro
 /-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/

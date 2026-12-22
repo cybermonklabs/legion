@@ -208,6 +208,7 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 		if tp.Kind == record.PlaceStep && found {
 			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
 			read.Together = step.Together
+			read.Key = step.AgentKey
 		}
 		steps[i] = read
 	}

@@ -256,6 +256,141 @@ func joinedBranchCases() []stepCase {
 				}
 			}})
 	}
+	retry := s6Witness(3)
+	retry.Runs = retry.Runs[:2]
+	retry.RunningAgentsKnown = true
+	retry.Tasks[0].Line[3].Together = true
+	cases = append(cases, stepCase{
+		name: "fresh_retry_enters_both_joined_members", start: retry,
+		events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Task: "a", Role: workflow.Tester, Claim: "t", Fresh: true})},
+		check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+			var places []int64
+			for _, e := range effects[0] {
+				if e.Kind == workflow.EffectOweTask && e.Owe.Fresh && e.Owe.Entry == 1 {
+					places = append(places, e.Owe.Place)
+				}
+			}
+			if !slices.Equal(places, []int64{3, 4}) {
+				t.Fatalf("fresh joined retry did not owe both new workers: %+v", effects[0])
+			}
+		},
+	})
+
+	back := s6Witness(4)
+	back.Tasks[0].Line[3].Together = true
+	back.OpenRuns = []workflow.OpenRun{{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: "v", Entry: 1, Generation: 3}}
+	back.Rows = []workflow.Row{{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: "v"}}
+	cases = append(cases, stepCase{
+		name: "backward_ends_the_named_run_before_joined_reentry", start: back,
+		events: []workflow.Event{workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Reviewer,
+			To: workflow.Testing, ReturnTo: 3, Reason: "run the test again", By: "v", Entry: 1})},
+		check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+			end := slices.IndexFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectEndStep && e.Step.Task == "a" && e.Step.Place == 4 &&
+					e.Step.Entry == 1 && e.Step.Generation == 3 && e.Step.Result == workflow.ResultFailed
+			})
+			start := slices.IndexFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectOweTask && e.Owe.Place == 3
+			})
+			if end < 0 || start <= end {
+				t.Fatalf("the named failed run did not end before the new start: %+v", effects[0])
+			}
+		},
+	})
+
+	for _, waiting := range []bool{false, true} {
+		s := back
+		s.Tasks = slices.Clone(back.Tasks)
+		s.Tasks[0].At = 3
+		name := "loss_reowes_the_free_joined_suffix"
+		if waiting {
+			name = "loss_keeps_the_joined_suffixs_owned_wait"
+			s.AgentWaiters = []workflow.AgentWaiter{{Task: "a", Place: 4, Role: workflow.Reviewer,
+				Claim: "v", ClaimAgent: "v", Generation: 3, Episode: 1,
+				Start: workflow.Owe{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: "v", Phase: workflow.Reviewing}}}
+			s.LastEffect = 1
+		}
+		cases = append(cases, stepCase{
+			name: name, start: s,
+			events: []workflow.Event{workflow.NewWorkerLost(200, workflow.WorkerLost{Claim: "v", Role: workflow.Reviewer, Limit: 3})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if waiting {
+					if len(effects[0]) != 0 || len(states[0].LostWorkers) != 0 {
+						t.Fatalf("loss restarted a held member: %+v", effects[0])
+					}
+					return
+				}
+				wantKinds(t, "loss of the unreported suffix", effects[0], workflow.EffectOweEntry, workflow.EffectOpen)
+				if e := effects[0][0].Owe; e.Place != 4 || e.Entry != 1 || e.Claim != "v" {
+					t.Fatalf("loss re-owed the wrong member: %+v", e)
+				}
+			},
+		})
+	}
+	for _, tc := range []struct {
+		name                            string
+		ownerLeads, testerFirst, pushes bool
+	}{
+		{name: "joined_owner_signs_before_the_tester"},
+		{name: "joined_owner_signs_after_the_tester", ownerLeads: true, testerFirst: true},
+		{name: "joined_owner_signs_again_on_the_new_head", pushes: true},
+	} {
+		tester := step(workflow.Tester, workflow.Testing, tc.ownerLeads)
+		owner := step(workflow.Architect, workflow.Accepting, !tc.ownerLeads)
+		owner.Owner = true
+		members := []workflow.LineStep{tester, owner}
+		testerPlace, ownerPlace := int64(2), int64(3)
+		if tc.ownerLeads {
+			members[0], members[1] = members[1], members[0]
+			testerPlace, ownerPlace = ownerPlace, testerPlace
+		}
+		s := start(2, impl, members[0], members[1], step(workflow.Merger, workflow.Merging, false))
+		s.Runs = []workflow.Run{caseRun("a", testerPlace, tester.Role, 1), caseRun("a", ownerPlace, owner.Role, 0)}
+		report := caseReport("same-head-test", tester.Role, 1, workflow.VerdictPass, "passed", "{}")
+		events := []workflow.Event{workflow.NewSignOff(200, "a"), workflow.NewReport(300, report)}
+		first := ownerPlace
+		if tc.testerFirst {
+			first = testerPlace
+			events = []workflow.Event{workflow.NewReport(200, report), workflow.NewSignOff(300, "a")}
+		}
+		if tc.pushes {
+			pull := s.PullRequest
+			pull.Head, report.Commit = "h3", "h3"
+			events = []workflow.Event{events[0],
+				workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "a", Own: true, PullRequest: pull}),
+				workflow.NewReport(300, report), workflow.NewSignOff(400, "a")}
+		}
+		cases = append(cases, stepCase{
+			name: tc.name, start: s, events: events,
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if got := states[0].Tasks[0]; got.At != 2 || !slices.Equal(got.GroupTaken, []int64{first}) {
+					t.Fatalf("first report moved the group or took the wrong place: %+v, effects %+v", got, effects[0])
+				}
+				if tc.pushes {
+					if got := states[2].Tasks[0]; got.At != 2 || !slices.Equal(got.GroupTaken, []int64{testerPlace}) {
+						t.Fatalf("the old sign-off stood on the new head: %+v, effects %+v", got, effects[2])
+					}
+					if !slices.ContainsFunc(effects[2], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticeOwnerStepStart && e.Notice.Place == ownerPlace
+					}) {
+						t.Fatalf("the new head did not request another sign-off: %+v", effects[2])
+					}
+				}
+				last := len(states) - 1
+				if got := states[last].Tasks[0]; got.At != 4 || len(got.GroupTaken) != 0 {
+					t.Fatalf("matching reports did not move the group as one: %+v, effects %+v", got, effects[last])
+				}
+				if !slices.ContainsFunc(effects[last], func(e workflow.Effect) bool {
+					o := e.Owe
+					return e.Kind == workflow.EffectOweTask && o.Place == 4 && o.Accepted == 2 &&
+						len(o.GroupReports) == 2 && o.GroupReports[0].Place == 2 && o.GroupReports[1].Place == 3 &&
+						o.GroupReports[0].Head == report.Commit && o.GroupReports[1].Head == report.Commit
+				}) {
+					t.Fatalf("the merger's start did not name the carried member and both reports: %+v", effects[last])
+				}
+			},
+		})
+	}
 	return cases
 }
 

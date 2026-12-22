@@ -264,6 +264,12 @@ theorem opensSince_forget {issue owner : String} {pre : List Effect} (st : Stepp
   · dsimp only
     split <;> exact h
 
+theorem opensSince_clearSignOff {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task)
+    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]
+  exact h
+
 theorem opensSince_remember {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (rememberRunningAgent st t step claim) := by
@@ -401,10 +407,11 @@ words it. -/
 theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enter st t mb c reason ended) := by
-  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c reason ended (opensSince_forget _ _ h)
+  have h1 := opensSince_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
+    (opensSince_clearSignOff _ _ (opensSince_forget _ _ h))
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_since
@@ -426,7 +433,7 @@ theorem entered_exact (st : Stepping) (u : Task) (c : Handoff) (reason : String)
     ∃ A, (enter st u true c reason ended).effects = st.effects ++ A ∧ EnteredAs st u c reason ended A := by
   obtain ⟨-, -, -, -, hC, hB, hR⟩ := enter_exact st u c reason ended k hkk hkl hget hG ha hr hm
   by_cases hc : ChildrenHold st.s u ended.phase
-  · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, h3, h4, h5⟩ := hC hc
+  · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, -, h3, h4, h5⟩ := hC hc
     exact ⟨[aw, n], he, fun _ => ⟨aw, n, rfl, h1, h2, h3, h4, h5⟩, fun hn => absurd hc hn, fun hn => absurd hc hn⟩
   · by_cases hb : Busy st.s u
     · obtain ⟨-, ms, aa, op, tail, -, he, hms, h1, h2, h3, h4, -⟩ := hB hc hb

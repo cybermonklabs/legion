@@ -159,3 +159,23 @@ func TestLean_C5Frames_linked_forIn(t *testing.T) {
 func TestLean_OpenOnResend_refutes_open_once(t *testing.T) {
 	c5ResendFault.Check(t, "Workflow.Faults.OpenOnResend.refutes_open_once")
 }
+
+var c5MemberReads = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
+	"Workflow.member_taken_at_view_witness", "Workflow.member_taken_at_view_control",
+	"Workflow.late_member_taken_witness", "Workflow.late_member_taken_control")
+
+func TestLean_member_taken_at_view_witness(t *testing.T) {
+	c5MemberReads.Check(t, "Workflow.member_taken_at_view_witness")
+}
+
+func TestLean_member_taken_at_view_control(t *testing.T) {
+	c5MemberReads.Check(t, "Workflow.member_taken_at_view_control")
+}
+
+func TestLean_late_member_taken_witness(t *testing.T) {
+	c5MemberReads.Check(t, "Workflow.late_member_taken_witness")
+}
+
+func TestLean_late_member_taken_control(t *testing.T) {
+	c5MemberReads.Check(t, "Workflow.late_member_taken_control")
+}

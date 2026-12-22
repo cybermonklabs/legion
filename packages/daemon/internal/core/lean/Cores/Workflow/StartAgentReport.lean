@@ -68,7 +68,7 @@ theorem behind_keeps {st : Stepping} (h : AgentInv st.s) (r : Report) :
   · rename_i hfree
     split
     · exact keeps_emit _ h
-    · exact keeps_owe_free h (runsFree_wait h.2.2 hfree)
+    · exact keeps_owe_free h (fun u hu hid _ => runsFree_wait h.2.2 hfree u hu hid)
   · exact h
 
 

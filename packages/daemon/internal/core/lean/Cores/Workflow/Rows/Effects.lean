@@ -88,6 +88,15 @@ theorem count_forget (p : Effect → Bool) (st : Stepping) (task : String) :
   · dsimp only
     split <;> rfl
 
+theorem count_clearSignOff (p : Effect → Bool) (st : Stepping) (t : Task) :
+    count p (clearSignOff st t) = count p st := by
+  simp only [count, clearSignOff_effects]
+
+/-- The first step of `enter` emits nothing. -/
+theorem count_enterFirst (p : Effect → Bool) (st : Stepping) (t : Task) :
+    count p (clearSignOff (forgetRunningAgent st t.id) t) = count p st :=
+  (count_clearSignOff _ _ _).trans (count_forget _ _ _)
+
 theorem count_remember (p : Effect → Bool) (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     count p (rememberRunningAgent st t step claim) = count p st := by
   unfold rememberRunningAgent
@@ -389,14 +398,14 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enter st t mb c reason ended) := by
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c reason ended hr hm
-  rw [show starts t.id (forgetRunningAgent st t.id) = starts t.id st from count_forget _ _ _] at hs
+  have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at hf
+  have hs := holdsStart_starts (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended hr hm
+  rw [show starts t.id (clearSignOff (forgetRunningAgent st t.id) t) = starts t.id st from count_enterFirst _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hs ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hf hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hs ⊢
   -- the task `enter` finds again is `t`'s id, place and line
@@ -442,11 +451,11 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
-  have h1 := starts_holdsStart_ge id (forgetRunningAgent st t.id) t mb c reason ended
-  rw [show starts id (forgetRunningAgent st t.id) = starts id st from count_forget _ _ _] at h1
+  have h1 := starts_holdsStart_ge id (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
+  rw [show starts id (clearSignOff (forgetRunningAgent st t.id) t) = starts id st from count_enterFirst _ _ _] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hw := fun x a b c d => starts_waitAgent_eq id x a b c d
@@ -506,8 +515,8 @@ set_option maxHeartbeats 2000000 in
 /-- An entry opens at most one obligation: the step obligation of the task it owes. Its moots, the merge it may
 take and the notices it tells open none. -/
 theorem opens_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    opens (enterReady st t step claim mb c reason ended fromAgent failed) ≤ opens st + 1 := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool := false) :
+    opens (enterReady st t step claim mb c reason ended fromAgent failed fresh) ≤ opens st + 1 := by
   have htm : ∀ x : Stepping, count (fun e => e.kind == EffectOpen) (takeMerge x t step claim ended) =
       count (fun e => e.kind == EffectOpen) x := fun x => opens_takeMerge x t step claim ended
   unfold enterReady
@@ -541,8 +550,9 @@ theorem owes_owe (st : Stepping) (o : Owe) :
 set_option maxHeartbeats 2000000 in
 /-- An entry at a step that is no merge owes its task: one `owe_task` more than it was handed. -/
 theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    count (fun e => e.kind == EffectOweTask) (enterReady st t step claim mb c reason ended fromAgent failed) =
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) :
+    count (fun e => e.kind == EffectOweTask) (enterReady st t step claim mb c reason ended fromAgent failed fresh) =
       count (fun e => e.kind == EffectOweTask) st + 1 := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   have hmo : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectOweTask) e = false := by
@@ -565,8 +575,8 @@ theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : St
 set_option maxHeartbeats 2000000 in
 /-- An entry at a step that is no merge opens one obligation: the step obligation of the task it owes. -/
 theorem opens_enterReady_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    opens (enterReady st t step claim mb c reason ended fromAgent failed) = opens st + 1 := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) : opens (enterReady st t step claim mb c reason ended fromAgent failed fresh) = opens st + 1 := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
@@ -584,8 +594,8 @@ set_option maxHeartbeats 2000000 in
 /-- An entry writes no `await_agent`: it owes the start, or takes a merge already made, or tells the phase; it
 never holds the start in a wait. -/
 theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    count (fun e => e.kind == EffectAwaitAgent) (enterReady st t step claim mb c reason ended fromAgent failed) =
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool := false) :
+    count (fun e => e.kind == EffectAwaitAgent) (enterReady st t step claim mb c reason ended fromAgent failed fresh) =
       count (fun e => e.kind == EffectAwaitAgent) st := by
   have hm : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectAwaitAgent) e = false := by
     intro e h

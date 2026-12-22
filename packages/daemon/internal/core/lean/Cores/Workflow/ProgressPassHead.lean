@@ -107,12 +107,14 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x) :
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
+    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
+      openStep, lostWorkers⟩, effects, at', g, cy⟩ :=
   h
 
 /-- `putAttestation` keeps the old rows and puts the new one. -/
@@ -142,13 +144,14 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x)
-    (ha : Good a) :
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
+    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x) (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
+      openStep, lostWorkers⟩, effects, at', g, cy⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
@@ -159,13 +162,14 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
-    (h : PassReadHead s0) :
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
+    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
+      openStep, lostWorkers⟩, effects, at', g, cy⟩ :=
   h
 
 theorem ph_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ph m) (hk : ∀ y, Ph y → Ph (k y)) :
@@ -695,6 +699,10 @@ theorem Ph.forgetRunningAgent {st : Stepping} {task : String} (h : Ph st) : Ph (
   rw [forgetRunningAgent_spec]
   exact h
 
+theorem Ph.clearSignOff {st : Stepping} {t : Task} (h : Ph st) : Ph (clearSignOff st t) := by
+  rw [clearSignOff_s]
+  exact h
+
 theorem Ph.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Ph st) :
     Ph (rememberRunningAgent st t step claim) := by
   rw [rememberRunningAgent_spec]
@@ -924,27 +932,31 @@ theorem Ph.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Strin
   repeat' ph_step
 
 theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Ph st) :
-    Ph (enterReady st t step claim mb c reason n fromAgent failed) := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : Ph st) :
+    Ph (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   repeat' ph_step
 
 theorem Ph.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Ph st) : Ph (enterMember st t p mb c reason told fa fd) := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool} (h : Ph st) :
+    Ph (enterMember st t p mb c reason told fa fd fresh) := by
   ok_unfold [Workflow.enterMember]
   repeat' ph_step
 
-theorem Ph.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
-    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Ph st → Ph (enterMembers st t mb c reason ps told)
+theorem Ph.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Ph st → Ph (enterMembers st t mb c reason ps told fresh)
   | [], _, _, h => h
   | _ :: _, _, _, h => by
     simp only [Workflow.enterMembers]
     exact Ph.enterMembers (Ph.enterMember h)
 
 theorem Ph.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ph st) : Ph (enterGroup st t mb c reason n) := by
+    {fresh : Bool} (h : Ph st) : Ph (enterGroup st t mb c reason n fresh) := by
   unfold Workflow.enterGroup
-  exact Ph.enterMembers (Ph.mootAgentTask (ph_update h))
+  have hB : Ph (endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)) := by
+    rw [(Rows.endGroupEntryRuns_frame st t _).stepping]
+    exact h
+  exact Ph.enterMembers (Ph.mootAgentTask (ph_update hB))
 
 /-- A group's hand-off to its members (`handMembers`): each member's entry (`Ph.enterMember`). -/
 theorem Ph.handMembers {ti : Nat} {start : Owe} :
@@ -956,18 +968,38 @@ theorem Ph.handMembers {ti : Nat} {start : Owe} :
     · exact Ph.handMembers ps st h
     · exact Ph.handMembers ps _ (Ph.enterMember h)
 
+private theorem Ph.clearOwedHandOffWait {st : Stepping} {ti from_ : Nat} (h : Ph st) :
+    Ph (clearOwedHandOffWait st ti from_) := by
+  unfold Workflow.clearOwedHandOffWait
+  split <;> exact h
+
+private theorem Ph.startMemberWait {st : Stepping} {ti i : Nat} (h : Ph st) : Ph (startMemberWait st ti i) := by
+  ok_unfold [Workflow.startMemberWait]
+  repeat' ph_step
+
 /-- A group's hand-off (`handGroup`): its members' entries, with the group's reports carried, which the rule does
 not read. -/
 theorem Ph.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Ph st) : Ph (handGroup st ti start) := by
+  let T := st.s.tasks.getD ti default
+  let Y := handGroupPreflight st T (groupOf T)
+  have hY : Ph Y := by
+    have he : Ph (endOverRuns st none (fun r => r.task == T.id && (groupOf T).contains r.place)) := by
+      ok_unfold [Workflow.endOverRuns]
+      repeat' ph_step
+    unfold Y Workflow.handGroupPreflight
+    dsimp only
+    split
+    · exact Ph.mootOwed he
+    · exact he
   have key : ∀ (start' : Owe) (cy : List GroupReport),
-      Ph (Workflow.handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) :=
-    fun _ _ => Ph.handMembers _ _ h
+      Ph (handMembers ti start' (groupOf T) { Y with carry := cy }) :=
+    fun _ _ => Ph.handMembers _ _ hY
   unfold Workflow.handGroup
   dsimp only
-  exact key _ _
+  exact Ph.clearOwedHandOffWait (ph_of_s (key _ _))
 
-theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Ph st) : Ph (enter st t mb c reason n) := by
+theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Ph st) : Ph (enter st t mb c reason n fresh) := by
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
@@ -1179,20 +1211,45 @@ theorem Ph.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   ok_unfold [Workflow.applyOnMain]
   repeat' ph_step
 
+/-- A move back (`moveBack`) enters its task at an earlier place and ends its run, writing no evidence. -/
+theorem Ph.moveBack {st : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice} {w : StepRecord}
+    (h : Ph st) : Ph (moveBack st ti target reason n w) := by
+  ok_unfold [Workflow.moveBack]
+  repeat' ph_step
+
+/-- A move back nothing refuses (`applyBackward`): the carried defects, the move and the reason, writing no evidence. -/
+theorem Ph.applyBackward {st : Stepping} {ti : Nat} {target : Int64} {b : Backward} (h : Ph st) :
+    Ph (applyBackward st ti target b) := by
+  ok_unfold [Workflow.applyBackward]
+  repeat' ph_step
+
 theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
-each task. -/
+/-- The sign-off's mark of the accepted place (`acceptedMove`) writes the effects alone. -/
+theorem Ph.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Ph st) :
+    Ph (acceptedMove p t n st) := by
+  unfold Ph
+  rw [acceptedMove_s]
+  exact h
+
+/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`, then
+`acceptedMove`) of each task. -/
 theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' ph_step
 
-/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+/-- The sign-off pass: a move (`moveOn`, then `acceptedMove`) of each task signed off at its acceptance
+(`SignOffRest.settleSignOffs_concrete`, the pass's induction). -/
+theorem Ph.settleSignOffs {st : Stepping} (h : Ph st) : Ph (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_concrete Ph (fun _ _ _ hb _ => Ph.acceptedMove (Ph.moveOn hb)) st h
+
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
-  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
+  SettleRepeat.settle_inv_of Ph (fun _ hx => Ph.settlePass hx) (fun _ hx => Ph.settleSignOffs hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
@@ -1232,8 +1289,8 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
 
 /-! ## Every event keeps the rule -/
 
-theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} (h : Ph st) :
-    PhR (refuse st status code words) := by
+theorem Ph.refuse {st : Stepping} {status : Int64} {code words : String} {unspent : Bool} (h : Ph st) :
+    PhR (refuse st status code words unspent) := by
   unfold Workflow.refuse emit
   exact h
 
@@ -1266,7 +1323,9 @@ theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Op
     (h : PassReadHead s) : PhR (agentAvailable s at_ g point) := by
   ok_unfold [Workflow.agentAvailable]
   repeat' ph_step
-  all_goals assumption
+  all_goals first
+    | (apply Ph.startMemberWait; repeat' ph_step)
+    | assumption
 
 theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassReadHead s) :
     PhR (awaitAgent s at_ start) := by
@@ -1284,6 +1343,43 @@ theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (set
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=
   Ph.endOverRuns (ph_init s at_ h)
+
+/-- The owner's sign-off: its refusal, nothing, or the settle of the attestations, each of whose rounds runs the
+sign-off pass, over the state with the acceptance's row written, which writes no evidence. -/
+theorem phR_signOff (s : State) (at_ : Core.Time) (task : String) (h : PassReadHead s) :
+    PhR (signOff s at_ task) := by
+  ok_unfold [Workflow.signOff]
+  repeat' ph_step
+
+theorem phR_backward (s : State) (at_ : Core.Time) (b : Backward) (h : PassReadHead s) : PhR (backward s at_ b) := by
+  unfold Workflow.backward
+  split
+  · exact Ph.refuse (ph_init s at_ h)
+  · exact phR_mk (Ph.applyBackward (ph_init s at_ h))
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem Ph.keepLost {st : Stepping} {l : Option LostWorker} (h : Ph st) : Ph (keepLost st l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq st l
+  rw [hk]
+  exact h
+
+/-- A retry's or a lost worker's decision (`restartOut`) writes no evidence, whatever it decides. -/
+theorem phR_restartOut (s : State) (at_ : Core.Time) (d : Restart) (h : PassReadHead s) : PhR (restartOut s at_ d) := by
+  cases d with
+  | refused => exact Ph.refuse (ph_init s at_ h)
+  | nothing => exact h
+  | rehold => exact phR_mk (Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (ph_init s at_ h))))
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact phR_mk (Ph.owe (Ph.keepLost (ph_init s at_ h)))
+  | resend => exact phR_mk (ph_emit (ph_init s at_ h))
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact phR_mk (Ph.enter (ph_init s at_ h))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact phR_mk (ph_emit (Ph.keepLost (ph_init s at_ h)))
+  | awaitChildren ti reason => exact phR_mk (Ph.awaitChildren (ph_init s at_ h))
 
 /-- **Every core event keeps `PassReadHead`**, whatever the state and the event. -/
 theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassReadHead (step s e).1 := by
@@ -1312,6 +1408,18 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
+  by_cases h9 : (e.kind == EventSignOff) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_signOff s e.«at» e.signOffTask h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h10)]; exact phR_backward s e.«at» e.backward h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h10)]
+  by_cases h11 : (e.kind == EventRetry) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h11)]; exact phR_restartOut s e.«at» _ h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h11)]
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h12)]; exact phR_restartOut s e.«at» _ h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h12)]
   exact h
 
 end PassHead

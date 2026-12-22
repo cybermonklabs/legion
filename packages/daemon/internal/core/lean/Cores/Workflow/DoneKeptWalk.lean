@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneKept
+import Cores.Workflow.SignOffRest
 
 /-!
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
@@ -203,6 +204,10 @@ theorem KeepsPast.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsPast.mk h rfl rfl
 
+theorem KeepsPast.clearSignOff {a x : Stepping} {t : Task} (h : KeepsPast a x) : KeepsPast a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsPast.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsPast a x) : KeepsPast a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -239,6 +244,14 @@ theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {pl
 theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
     (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsPast.mk h rfl rfl
+
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsPast.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsPast a x) :
+    KeepsPast a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsPast.mk h rfl rfl
+  · exact h
 
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators (`DoneOnlyWalk.lean`), for `KeepsPast` -/
 
@@ -578,8 +591,8 @@ theorem KeepsPast.releaseVerifying {a x : Stepping} (h : KeepsPast a x) : KeepsP
   ok_unfold [Workflow.releaseVerifying]
   repeat' kp_step
 
-theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsPast a x) :
-    KeepsPast a (endOverRuns x starting) := by
+theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} {inScope : OpenRun → Bool}
+    (h : KeepsPast a x) : KeepsPast a (endOverRuns x starting inScope) := by
   ok_unfold [Workflow.endOverRuns]
   repeat' kp_step
 
@@ -641,8 +654,9 @@ theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
   all_goals (rw [(KeepsPast.emit (KeepsPast.mootAgentTask h)).index]; exact TaskPast.congr ht rfl rfl rfl)
 
 theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (ht : EnterPast a t) : KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kp_step
@@ -661,9 +675,9 @@ theorem KeepsPast.waitMember {a x : Stepping} {t : Task} {place : Int64} {step :
 
 /-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
 theorem KeepsPast.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (hm : step.phase ≠ Merging) :
-    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (hm : step.phase ≠ Merging) :
+    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   ok_unfold [Workflow.enterReady]
   dsimp only
@@ -672,8 +686,9 @@ theorem KeepsPast.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} 
 
 /-- A member's entry (`enterMember`), at a step that is no merge. -/
 theorem KeepsPast.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsPast a x) (hm : (stepAt t p).1.phase ≠ Merging) :
-    KeepsPast a (enterMember x t p mb c reason told fa fd) := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsPast a (enterMember x t p mb c reason told fa fd fresh) := by
   ok_unfold [Workflow.enterMember]
   dsimp only
   split
@@ -682,9 +697,9 @@ theorem KeepsPast.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool
     · repeat' kp_step
     · exact KeepsPast.enterReady_step h hm
 
-theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
     ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsPast a x →
-      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsPast a (enterMembers x t mb c reason ps told)
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsPast a (enterMembers x t mb c reason ps told fresh)
   | [], _, _, h, _ => h
   | p :: _, _, _, h, hm => by
     simp only [Workflow.enterMembers]
@@ -694,25 +709,26 @@ theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handof
 /-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
 (`mem_groupOf_isStepPlace`). -/
 theorem KeepsPast.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) (hs : isStepPlace t t.«at» = true) :
-    KeepsPast a (enterGroup x t mb c reason n) := by
-  have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+    {fresh : Bool} (h : KeepsPast a x) (ht : EnterPast a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsPast a (enterGroup x t mb c reason n fresh) := by
+  let B := endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
+  have hB : KeepsPast a B := KeepsPast.mk h (Rows.endGroupEntryRuns_tasks ..) (Rows.endGroupEntryRuns_attests ..)
+  have hti : TaskPast a.s (taskIndex B.s.tasks t.id).1 t := by rw [hB.index]; exact ht
   unfold Workflow.enterGroup
   dsimp only
-  refine KeepsPast.enterMembers (KeepsPast.mootAgentTask (KeepsPast.put h rfl rfl (TaskPast.congr hti rfl rfl rfl)))
+  refine KeepsPast.enterMembers (KeepsPast.mootAgentTask (KeepsPast.put hB rfl rfl (TaskPast.congr hti rfl rfl rfl)))
     fun p hp => ?_
-  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
   rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
   exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
 
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
-    KeepsPast a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' kp_step
   all_goals first
     | (guard_target =ₛ EnterPast a t; exact ht)
-    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
+    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.clearSignOff (KeepsPast.forgetRunningAgent h)) ht) t.id
     | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
     | exact (by assumption : _ ∧ _).2
 
@@ -918,10 +934,18 @@ theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a 
   repeat' kp_step
   all_goals exact attests_of_guard (by assumption)
 
-/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+/-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
+task's done reads. -/
+theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_of (KeepsPast a)
+    (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
+
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx) x h
+  SettleRepeat.settle_inv_of (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx)
+    (fun _ hx => KeepsPast.settleSignOffs hx) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by

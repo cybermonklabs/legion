@@ -2,12 +2,15 @@ package workflow
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -35,6 +38,15 @@ const planSinksTodoLine = "workflow: a todo on a root held for its plan's unreco
 // the task's move written, and the start deferred to the version that ends the hold (endSinksHold).
 const sinksDeferredStartLine = "workflow: a start of an issue held for its plan's unrecorded needs waits for the version that ends the hold"
 
+// sinksLostWorkerLine is the log line of each worker lost on an issue held for its plan's
+// unrecorded needs that the hold keeps (holdLostWorker): the architect is told the failure, and the
+// workflow core is told it by the version that ends the hold (giveHeldLostWorkers).
+const sinksLostWorkerLine = "workflow: a worker lost on an issue held for its plan's unrecorded needs waits for the version that ends the hold"
+
+// sinksLostWorkerSource is the source of the marks (processed_events) that keep each failure of a
+// worker lost on an issue held for its plan's unrecorded needs (holdLostWorker, heldLostWorkerMark).
+const sinksLostWorkerSource = "sinks-held-worker-lost"
+
 // sinksCallRefusedLine is the log line of each call of an agent refused PLAN_SINKS_HELD up front
 // (sinksHeldCall): one for each refused call, naming the call, the issue and the plan's version.
 const sinksCallRefusedLine = "workflow: a call of an agent on an issue held for its plan's unrecorded needs is refused, and nothing of it is recorded"
@@ -55,8 +67,10 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // issue's, not a task's, so the retry or escalation is answered here, before any held task is
 // chosen: no task of such a plan needs to stand held or stopped for it. An architect's request is
 // judged on the record first (Engine.apply's requestRefusal), so a caller whose generation is stale
-// or who no longer owns the issue is answered that and never the hold's words. So each is answered
-// 409 PLAN_SINKS_HELD, unspent, with the hold's words and what its caller does, and logs one line.
+// or who no longer owns the issue is answered that and never the hold's words; the architect's move
+// back, whose generation the workflow core fences, is judged on its ownership alone there, so a
+// stale one is answered the hold. So each is answered 409 PLAN_SINKS_HELD, unspent, with the hold's
+// words and what its caller does, and logs one line.
 // A completion's refusal tells the worker to send that completion again (workflowcore's
 // Completion, record.PlanSinksHeldInstruction); these are no completion, so a worker's call is told
 // to keep its work and wait (record.PlanSinksWorkerCallInstruction) and an architect's to register
@@ -243,9 +257,11 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // with no run of it open. Nothing else starts such a task: afterVersion starts the tasks that wait
 // at no act whose needs are done (startReady) and hands back the starts a lost role refused
 // (CoreEvents.HandBack), and the boot starts suspended claims and opens run rows, never a start
-// (booted, OpenUncountedRuns). The version restarts each active step with no open run at its own
-// place. The workflow core owes it, holds it for its agent, or answers nothing if its start is
-// already owed or held (handedStartRefusedLine).
+// (booted, OpenUncountedRuns). The core decides each start left with no open run at its own
+// place; a run already open at another member's place is not a start of this one.
+//
+// Last it gives the workflow core each worker lost while the issue was held (giveHeldLostWorkers).
+// The lost worker's run stays open, so the repair does not start that member a second time.
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -260,7 +276,10 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a version of the plan that records its tasks' needs ends the hold of its issue",
 		"issue", held.Key, "generation", held.Generation, "version", version, "phase", written.Phase)
-	return e.startDeferredSteps(ctx, tx, written)
+	if err := e.startDeferredSteps(ctx, tx, written); err != nil {
+		return err
+	}
+	return e.giveHeldLostWorkers(ctx, tx, written)
 }
 
 // startDeferredSteps starts the active steps that do not have open runs. An open run of one
@@ -290,6 +309,72 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 			if err := e.start(ctx, tx, member, role, record.WaitedStart{StepWaitFrom: member.placedAt()}, taskPull{}); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// holdLostWorker keeps the failure of worker, the claim of role whose step the failure is of, at
+// its attempt startRow (intake.ClaimFailed.StartRow), where issue is held for its plan's unrecorded
+// needs (HoldForSinks, which writes the hold where it is not written yet, as the workflow core's
+// load does), and answers held: the core steps nothing of a held issue (workflowcore's Core.Load),
+// so it is told nothing of the failure, owes nothing and opens no obligation while the hold stands,
+// and the version that ends the hold gives it the failure (giveHeldLostWorkers). fresh says the
+// hold did not keep that failure yet, and the caller tells the architect: one mark keeps each
+// attempt's failure (sinksLostWorkerSource, heldLostWorkerMark), so a report again of it, a boot's
+// replay among them, tells nothing again, and a failure of no attempt (startRow 0) is one of its
+// own each time, as it is to the core (workerLostKey). Each failure kept logs one line
+// (sinksLostWorkerLine). An issue the hold does not hold is answered held false, and nothing is
+// kept.
+func (e *Engine) holdLostWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, worker claim.Token,
+	startRow int64,
+) (held, fresh bool, err error) {
+	if _, held, err = e.HoldForSinks(ctx, tx, issue); err != nil || !held {
+		return false, false, err
+	}
+	key := workerLostKey(issue.Key, worker, startRow)
+	if key == "" {
+		key = fmt.Sprintf("worker_lost:%s:%s:held:%s", issue.Key, worker, rand.Text())
+	}
+	if fresh, err = e.store.MarkProcessed(ctx, tx, sinksLostWorkerSource, heldLostWorkerMark(issue, role, worker, key)); err != nil || !fresh {
+		return true, false, err
+	}
+	e.logOnCommit(ctx, sinksLostWorkerLine, "issue", issue.Key, "generation", issue.Generation, "role", role, "claim", worker,
+		"startRow", startRow)
+	return true, true, nil
+}
+
+// heldLostWorkerMark is the mark that keeps the failure of worker, a claim of role, on issue's
+// generation while issue is held for its plan's unrecorded needs (holdLostWorker), under key, the
+// key the workflow core takes that failure under at the version (giveHeldLostWorkers): the issue and
+// its generation, then the role and the claim, then the key last, so a key is read whole. No role
+// and no claim holds a colon (claim's role grammar and agent token).
+func heldLostWorkerMark(issue record.Issue, role claim.Role, worker claim.Token, key string) string {
+	return fmt.Sprintf("%s:%d:%s:%s:%s", issue.Key, issue.Generation, role, worker, key)
+}
+
+// giveHeldLostWorkers gives the workflow core, once the version ended the hold of issue, each
+// failure of a worker lost on issue's generation that the hold kept (holdLostWorker), as claimFailed
+// gives it a failure on an issue the hold does not hold: the core judges it on the state the version
+// left, counts its point and owes the lost worker's entry again where the task still runs that run
+// there, and the owe's carrier sends that entry in this fact. Each failure goes under the key it was
+// kept with, so the core takes it once: a version that ends a hold again, and a report again of that
+// attempt from here on, are repeats. The architect was told each failure when the hold kept it, so
+// nothing is told here.
+func (e *Engine) giveHeldLostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
+	marks, err := record.ProcessedUnder(ctx, tx, sinksLostWorkerSource, prefix)
+	if err != nil {
+		return err
+	}
+	for _, mark := range marks {
+		kept := strings.SplitN(strings.TrimPrefix(mark, prefix), ":", 3)
+		if len(kept) != 3 {
+			return fmt.Errorf("give the workflow core the failure %q the hold of %s kept: want its role, claim and key", mark, issue.Key)
+		}
+		lost := coreworkflow.WorkerLost{Claim: kept[1], Role: kept[0], Limit: int64(e.launchFailureLimit())}
+		if _, err := e.coreEvents.Request(ctx, tx, issue.Key, kept[2], coreworkflow.NewWorkerLost(0, lost)); err != nil {
+			return err
 		}
 	}
 	return nil

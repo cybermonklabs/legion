@@ -33,6 +33,7 @@ def OwedAt (s : State) (t : Task) : Prop :=
 
 theorem liveTask_iff (s : State) (t : Task) :
     LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+      (grouped t = true → tookReport t t.«at» = false) ∧
       ((t.wait = "" ∧ ¬ MemberWaitsAt s t) ∨ OwedAt s t) := Iff.rfl
 
 /-- The loader's contract, but for the tasks of `xs`: a step entering a task has ended its old start and not yet
@@ -298,8 +299,8 @@ theorem calm_of_tasks {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgen
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hw : ∀ u ∈ X.tasks, MemberWaitsAt X u → MemberWaitsAt Y u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
-  obtain ⟨h1, h2, h3⟩ := hl
-  refine ⟨h1, h2, ?_⟩
+  obtain ⟨h1, h2, hg, h3⟩ := hl
+  refine ⟨h1, h2, hg, ?_⟩
   rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4⟩
   · exact Or.inl ⟨h3, fun hX => h4 (hw u (by rw [← ht]; exact hu) hX)⟩
   · exact Or.inr ⟨o, ho o hoY, h4⟩
@@ -524,11 +525,11 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
     exact entered_quiet F hR hsnap hap (fun h => h.2.2.2.2.2.2 hacc)
   · -- the head waits on a held start the queue keeps valid, and is owed nothing at its place and role
     refine entered_quiet F hR hsnap hap ?_
-    rintro ⟨⟨hrun, -, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+    rintro ⟨⟨hrun, -, hnt, ⟨hw, hnw⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
     · apply hnw
       obtain ⟨w, hwH, hwt, hwp, hwv⟩ := HandGroup.enterMember_busy_valid (groupEntryStart B i T')
         (groupEntryTask T') (groupEntryTask T').«at» mb c reason ended false default hidx1 hget1 hrun hw hgW hhead
-        hsW hna hbusy
+        hsW (hnt hgW) hna hbusy
       have hcg := HandGroup.invalidAgentWait_congr (hSgen.trans (hO1.generation.trans h1gen).symm)
         (hStasks.trans (hO1.tasks.trans h1tasks).symm) (hSarch.trans (hO1.architect.trans h1arch).symm) w
       refine ⟨w, ?_, hwt, hwp, hcg.trans hwv⟩
@@ -607,13 +608,13 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     (hidB : (B.s.tasks.getD i default).id = T'.id) (hti : (taskIndex B.s.tasks T'.id).1 = i)
     (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hd : C5Frames.DistinctTasks B.s) (hsnap : SnapshotBut B.s [T'.id]) (hap : ApartBut B.s [T'.id])
-    (h0 : 0 ≤ B.s.lastEffect.toInt)
-    (hpos : ∀ e ∈ (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).effects.drop B.effects.length,
+    (h0 : 0 ≤ B.s.lastEffect.toInt) {fresh : Bool}
+    (hpos : ∀ e ∈ (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).effects.drop B.effects.length,
       0 < e.id) :
-    RunningSnapshot (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s ∧
-      OccupantsApart (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s := by
-  obtain ⟨-, -, -, hE⟩ := enters hidB hti hlt mb c reason ended
-  generalize hSE : (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s = S at hE ⊢
+    RunningSnapshot (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s ∧
+      OccupantsApart (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s := by
+  obtain ⟨-, -, -, hE⟩ := enters hidB hti hlt mb c reason ended fresh
+  generalize hSE : (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s = S at hE ⊢
   have hk : B.s.runningAgentsKnown = true := hsnap.1
   have hleft := left_eq hk T'.id
   have hnone := forgotten_none (L := B.s.runningAgents) (x := T'.id)
@@ -702,7 +703,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
         (by rw [List.append_nil]))
       (sameWaits_filter_put B.s.agentWaiters T'.id _ rfl _ (fun _ _ h => waiterCmp_eq h) B.s _ rfl rfl))
       hLE hsnap hap ?_
-    rintro ⟨⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+    rintro ⟨⟨-, -, -, ⟨hw, -⟩ | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
     · simp only at hw
       exact absurd hw (by decide)
     · simp only [List.mem_filter, Bool.not_eq_true'] at ho
@@ -968,7 +969,7 @@ end StaleEntry
 #guard_msgs in #print axioms StartAgentStep.entered_quiet
 /-- info: 'Workflow.StartAgentStep.entered_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartAgentStep.entered_started
-/-- info: 'Workflow.StartAgentStep.move_entry_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.StartAgentStep.move_entry_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartAgentStep.move_entry_keeps
 /-- info: 'Workflow.StaleEntry.stale_entry_waiting_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StaleEntry.stale_entry_waiting_refused

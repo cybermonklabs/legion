@@ -414,6 +414,22 @@ func TestLean_SettleAttest_step_before_first_step(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.step_before_first_step")
 }
 
+var groupRows = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GroupEntryRetirement",
+	"Workflow.SettleAttest.GroupRows.rows_of_members", "Workflow.SettleAttest.GroupRows.rows_of_members_serial",
+	"Workflow.SettleAttest.GroupRows.two_absent_keys")
+
+func TestLean_GroupRows_rows_of_members(t *testing.T) {
+	groupRows.Check(t, "Workflow.SettleAttest.GroupRows.rows_of_members")
+}
+
+func TestLean_GroupRows_rows_of_members_serial(t *testing.T) {
+	groupRows.Check(t, "Workflow.SettleAttest.GroupRows.rows_of_members_serial")
+}
+
+func TestLean_GroupRows_two_absent_keys(t *testing.T) {
+	groupRows.Check(t, "Workflow.SettleAttest.GroupRows.two_absent_keys")
+}
+
 var firstStartRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FirstStartRejoin",
 	"Workflow.Faults.FirstStartRejoin.waits", "Workflow.Faults.FirstStartRejoin.refutes",
 	"Workflow.Faults.FirstStartRejoin.control")
@@ -653,7 +669,7 @@ func TestLean_settleRound_keeps(t *testing.T) {
 }
 
 var saStartAgentSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentSettle",
-	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps")
+	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps", "Workflow.signOff_keeps")
 
 func TestLean_settleAttestations_keeps(t *testing.T) {
 	saStartAgentSettle.Check(t, "Workflow.settleAttestations_keeps")
@@ -665,6 +681,10 @@ func TestLean_settle_keeps(t *testing.T) {
 
 func TestLean_settleStart_keeps(t *testing.T) {
 	saStartAgentSettle.Check(t, "Workflow.settleStart_keeps")
+}
+
+func TestLean_signOff_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.signOff_keeps")
 }
 
 var saStartAgentRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentRelease",
