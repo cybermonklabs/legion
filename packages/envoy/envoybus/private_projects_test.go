@@ -235,6 +235,61 @@ func TestASyncMarksTheBucketCompleteAfterItsWrites(t *testing.T) {
 	require.Greater(t, hub.marked(t), before, "control: the pass that deleted B did not mark the bucket again")
 }
 
+// A subject purge can remove a key without advancing LastSeq or changing the stream's creation.
+func (h privateProjectsHub) purgeSubject(t *testing.T, key string) {
+	t.Helper()
+	const stream = "KV_envoy_private_projects"
+	before, err := h.admin.StreamInfo(stream)
+	require.NoError(t, err)
+	require.NoError(t, h.admin.PurgeStream(stream, &nats.StreamPurgeRequest{Subject: "$KV.envoy_private_projects." + key}))
+	after, err := h.admin.StreamInfo(stream)
+	require.NoError(t, err)
+	require.True(t, before.Created.Equal(after.Created))
+	require.Equal(t, before.State.LastSeq, after.State.LastSeq)
+	require.Equal(t, uint64(2), before.State.Msgs)
+	require.Equal(t, uint64(1), after.State.Msgs)
+}
+
+func TestASyncRestoresAPurgedCompletionMarker(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	_, _, err := syncReading(t, writer, always("PRIV"))
+	require.NoError(t, err)
+	_, _, err = syncReading(t, writer, always("PRIV"))
+	require.NoError(t, err)
+	require.NotZero(t, hub.marked(t))
+
+	hub.purgeSubject(t, bus.PrivateProjectsSyncedKey)
+	require.Zero(t, hub.marked(t), "the purge must remove the marker")
+	synced, _, err := syncReading(t, writer, always("PRIV"))
+	require.NoError(t, err)
+	require.Equal(t, envoybus.PrivateProjectsSync{}, synced)
+	require.NotZero(t, hub.marked(t), "the next Sync must restore the marker")
+	require.Equal(t, []string{"PRIV"}, hub.keys(t))
+}
+
+func TestASyncPutsBackAKeyPurgedBetweenItsListAndRead(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	_, _, err := syncReading(t, writer, always("PRIV"))
+	require.NoError(t, err)
+	synced, reads, err := syncReading(t, writer, func(n int) ([]string, error) {
+		if n == 1 {
+			return nil, nil
+		}
+		if n == 2 {
+			hub.purgeSubject(t, "PRIV")
+		}
+		return []string{"PRIV"}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, reads, "the purge must make Sync list again")
+	require.Equal(t, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, synced)
+	require.Equal(t, []string{"PRIV"}, hub.keys(t))
+}
+
 // A Sync decides by its read of the private projects after its list, not by its read before it: a
 // first read that names no project and a second that names X keep X's key, and a first read that
 // names X and Y and a second that names neither delete X's key and put none for Y.

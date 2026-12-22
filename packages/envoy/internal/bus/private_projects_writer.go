@@ -38,12 +38,10 @@ type PrivateProjects struct {
 	listed *privateProjectsListed
 }
 
-// privateProjectsListed is the private projects a Sync read and the stream of the bucket it
-// listed, by the time the stream was created and its last sequence.
+// privateProjectsListed is the private projects a Sync read and the stream state its list read.
 type privateProjectsListed struct {
 	private []string
-	created time.Time
-	lastSeq uint64
+	state   StreamState
 }
 
 // PrivateProjectsSync is what one Sync did: the project keys it put and deleted, each in order.
@@ -81,8 +79,7 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // now, in any order and any number of times. Sync opens the provisioned bucket without creating it,
 // then reads private and, after it, the bucket's stream (KeyValue.ReadStreamState). Where neither
 // has changed since the last Sync that listed the bucket and completed, it lists nothing and writes
-// nothing: a stream with a new creation time is a bucket made again, and one with a new last
-// sequence one a writer wrote, this one's own writes among them.
+// nothing. StreamState.Unchanged also detects a purge or deletion that does not advance LastSeq.
 // The Sync after a write lists once more and finds nothing to change.
 // The stream is read after private, as listStanding reads it after its
 // list, so a write another writer made before this read of private is a stream that moved, and
@@ -159,7 +156,7 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 	if err != nil {
 		return pass, err
 	}
-	if last := p.listed; last != nil && slices.Equal(keys, last.private) && state.Created.Equal(last.created) && state.LastSeq == last.lastSeq {
+	if last := p.listed; last != nil && slices.Equal(keys, last.private) && state.Unchanged(last.state) {
 		return pass, nil
 	}
 	listed, entries, keys, err := p.listStanding(ctx, private, &pass)
@@ -228,7 +225,7 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
 	}
-	p.listed = &privateProjectsListed{private: keys, created: listed.Created, lastSeq: listed.LastSeq}
+	p.listed = &privateProjectsListed{private: keys, state: listed}
 	return pass, nil
 }
 
@@ -252,7 +249,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, private func(context
 		if err != nil {
 			return StreamState{}, nil, nil, err
 		}
-		if after.Created.Equal(listed.Created) && after.LastSeq == listed.LastSeq {
+		if after.Unchanged(listed) {
 			return listed, held, keys, nil
 		}
 	}

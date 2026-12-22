@@ -861,6 +861,45 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
 
+// A subject-filtered purge removes the marker without advancing LastSeq. A listener that has
+// enforced the list must stop using it and refuse a cross-project act until a new synced list.
+func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	_, intruder := rig.ownedPrivRole(t)
+	rig.makePrivate(t, "PRIV")
+	requireEdgeRefusal(t, rig.claimAs(t, intruder, privIntruder, privRole), http.StatusForbidden, edgeRoleNotInProject, "control: PRIV is enforced")
+
+	js := rig.harness.client.JS()
+	const stream = "KV_envoy_private_projects"
+	before, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.PurgeStream(stream, &natsgo.StreamPurgeRequest{Subject: "$KV.envoy_private_projects.synced"}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.Created.Equal(after.Created) || before.State.LastSeq != after.State.LastSeq || before.State.Msgs != 2 || after.State.Msgs != 1 {
+		t.Fatalf("purge control: before created=%v state=%+v; after created=%v state=%+v", before.Created, before.State, after.Created, after.State)
+	}
+	rig.private.refresh(t.Context())
+	if projects, ok := rig.private.current(); ok {
+		t.Errorf("the copy kept a list after the marker was purged: %v", projects)
+	}
+	if got := rig.private.unknown(); got != 1 {
+		t.Errorf("envoy_private_projects_unknown = %d after the purge, want 1", got)
+	}
+	answer := rig.claimAs(t, intruder, privIntruder, privRole)
+	requireStatus(t, answer, http.StatusServiceUnavailable, "a claim after the marker is purged")
+	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) {
+		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
+	}
+}
+
 // The wildcard rule: a topic reaches a project's subjects where its project token is the project
 // or a wildcard, in each family whose names carry a project, and in each one's failed-delivery
 // reports.

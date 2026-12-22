@@ -413,7 +413,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	if view := p.view.Load(); p.haveListed && view != nil && state.Created.Equal(p.listed.Created) && state.LastSeq == p.listed.LastSeq {
+	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) {
 		return view.projects, nil
 	}
 	listed, entries, err := p.kv.HeldEntries(ctx, ">")

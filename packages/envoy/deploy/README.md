@@ -371,8 +371,9 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 ### Private projects rollout
 
 The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes project keys and the completion marker `synced` after its writes land.
-The provisioner, auth service, Dispatch and listeners may roll out in any order.
-The topology apply must run before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.
+The services may roll out in any order, but the topology service gets its grant from the auth service, so `envoy-infra topology apply` can create the private-projects row only after the auth service runs this release.
+Rerun an apply that failed on that row before the auth service update.
+The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.
 
 A listener that is not an edge listener is in one of three states:
 

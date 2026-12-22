@@ -57,6 +57,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	keyA, _ := p.createIssueIn(t, project, "Issue A", "Written before NATS restarts.")
 	seqA := waitForStreamWitnessIssue(t, js, before.State.LastSeq, keyA)
 	t.Logf("issue A (%s) reached stream sequence %d", keyA, seqA)
+	p.WaitForOutput(t, "dispatch: the private-projects bucket waits for topology provisioning")
 	if got := first.Take(t); len(got) != 0 {
 		t.Fatalf("Dispatch's startup wrote streams: %v", got)
 	}
