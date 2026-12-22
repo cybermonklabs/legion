@@ -583,10 +583,9 @@ func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 // real pglisten.Hub, and its excerpt is stored within 3 seconds: one ClearExcerpts leaves, and
 // one an old-style direct update leaves, as the previous release's code and rebuild-refs write
 // them, with no call in Go to announce them.
+//
+//nolint:paralleltest // it holds the excerpt each owed mention leaves to being stored within 3 s of the wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job 137379091221).
 func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
-	// Not parallel: it holds the excerpt each owed mention leaves to being stored within 3 s of the
-	// wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job
-	// 137379091221).
 	database := storetest.Open(t)
 	document := owedDocuments(t, database, 1)[0]
 	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener}

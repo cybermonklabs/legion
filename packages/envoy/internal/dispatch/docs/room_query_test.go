@@ -376,8 +376,9 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 // A flush is never sent while the asker holds the document's advisory lock, which every other
 // process's append waits on: it would wait out every member. The query reads the lock from the
 // database, skips the flush at once and logs it at ERROR.
+//
+//nolint:paralleltest // it holds the skipped flush to less than half of roomQueryWait, 250 ms.
 func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
-	// Not parallel: it holds the skipped flush to less than half of roomQueryWait, 250 ms.
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := newQueryProcessesTo(t, logger)
 	mark := logs.Len()

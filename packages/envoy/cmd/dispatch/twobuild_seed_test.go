@@ -1,4 +1,4 @@
-// The rows the two-build suite's lane database carries (laneDatabase): the earlier build writes
+// The rows the two-build suite's lane database carries: the earlier build writes
 // them through its own API once its migrations have run, and this tree's migrations then run over
 // them, as a rollout's migrations run over what production holds. Each row has the shape the
 // earlier build's own code gives it, so a migration of this tree that cannot run over such rows,
