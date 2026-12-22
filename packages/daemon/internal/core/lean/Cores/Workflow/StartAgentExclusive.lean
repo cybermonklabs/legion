@@ -35,9 +35,9 @@ changes no other task's live start (`owes_merge_keeps`).
 That is the guarantee's limit on this core: it says nothing of a merger's agent. Kernel-checked in `MergerHandOff`, a
 merger agent is owed two starts at once, of two merges of one plan under one merger claim (`two_starts_owed`), and a
 merger's start is owed while a non-merge start of the same agent is live (`owed_beside_live_start`). Plan validation
-does not stop either: it counts the merging tasks of a plan (`manyMerges`, `plan/validate.go:836-840`), a rule the
+does not stop either: it counts the merging tasks of a plan (`manyMerges`, `plan/validate.go:860-864`), a rule the
 several-merges work lifts, and lets a plan name one agent for a merge and for another step (`AgentOf`,
-`plan/validate.go:826`). p-several-merges (#6115) strengthens the guarantee: there a merge reserves its merger's agent.
+`plan/validate.go:850`). p-several-merges (#6115) strengthens the guarantee: there a merge reserves its merger's agent.
 
 `snapshot_without_y_breaks` is the case the contract excludes, kernel-checked: y is owed its start, the snapshot
 leaves y out, and the copy owes w a start under the same agent too.
@@ -955,7 +955,7 @@ Tasks `a` and `b` of one issue stand at their merge, place 6, under the one merg
 both as running steps. Each merger start handed is owed at once, since a merge reserves no agent: two starts of `m`
 owed together, as Go's `agentBusy` answers (`core/workflow/step.go:465`). Neither reserves an agent, so
 `handoff_keeps_one_live_start` covers both hand-offs (`two_starts_by_theorem`), with no premise on the start's phase
-and no contract that a plan merges one task (`plan/validate.go:836-840`, which the several-merges work lifts). In the
+and no contract that a plan merges one task (`plan/validate.go:860-864`, which the several-merges work lifts). In the
 same way a merger's start is owed while another task's non-merge start of the merger's agent is live
 (`owed_beside_live_start`). Both are the states p-several-merges's busy rule for a merge answers otherwise. -/
 
@@ -995,7 +995,7 @@ theorem two_starts_by_theorem : OneLiveStartPerAgent (step (step twoMerges handA
   (handoff_keeps_one_live_start (step twoMerges handA).1 handB rfl h.2.2.2.2.1 hA.1 hA.2.1).2.2
 
 /-- The merge step and the implementer step of one line name the one planned agent `x`, which plan validation allows
-(`AgentOf`, `plan/validate.go:826`). -/
+(`AgentOf`, `plan/validate.go:850`). -/
 def lineX : List LineStep :=
   [Witness.stepOf Planning Planner "p", { Witness.stepOf Implementing Implementer "i" true with agent := "x" },
    Witness.stepOf Testing Tester "t", Witness.stepOf Reviewing Reviewer "v", Witness.stepOf Retro Implementer "i",

@@ -89,6 +89,7 @@ type statesCase struct {
 // statesCaseOrder is every case, in the order a run makes them.
 var statesCaseOrder = []statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
+	{name: statesMergedHeadGroup, run: (*statesProof).mergedHeadCI},
 }
 
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
