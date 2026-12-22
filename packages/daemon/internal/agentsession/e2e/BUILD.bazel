@@ -152,7 +152,8 @@ go_test_part(
     deadline = 2400,
     # Process memory and the idle-session preload must not compete with other test binaries.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],

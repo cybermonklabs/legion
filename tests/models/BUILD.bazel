@@ -138,7 +138,8 @@ step_test(
     deadline = 1500,
     env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
