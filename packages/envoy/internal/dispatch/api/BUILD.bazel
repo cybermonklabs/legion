@@ -893,6 +893,14 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_issue_create_receiver_other_project",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-other-project.patch",
+)
+
+# keep
+go_control_test(
     name = "control_issue_create_receiver_owner",
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
