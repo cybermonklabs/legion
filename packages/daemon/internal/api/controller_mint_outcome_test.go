@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -39,7 +39,7 @@ func newMintRig(t *testing.T) *mintRig {
 	grants := credential.New(nil)
 	h, _, statuses := newArchitectHarness(t, grants, nil)
 	dsn, fault := testdb.CommitFaults(t, h.store.Pool().Config().ConnString())
-	faulted, err := store.Open(context.Background(), dsn)
+	faulted, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}

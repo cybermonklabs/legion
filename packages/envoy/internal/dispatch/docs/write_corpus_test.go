@@ -137,7 +137,7 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, $3)
-	`, artifactID, canonical, authors); err != nil {
+	`, artifactID, canonical.Markdown, authors); err != nil {
 		t.Fatalf("write the document's first version: %v", err)
 	}
 	ledger.WroteVersion(artifactID, model.Version{Number: 1, Authors: authors})
