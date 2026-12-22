@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func recordTime(s string) time.Time {
@@ -226,7 +227,7 @@ func TestFlakyRecordAFailedSelectionUsesNoCachedAnswer(t *testing.T) {
 		case "/repos/" + repo + "/actions/runs/10":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "path": mergebotgithub.MainRecordWorkflow, "head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "status": "completed", "conclusion": "success"})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(z)

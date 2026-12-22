@@ -27,11 +27,28 @@ func TestUnifiedDiffTruncatesAtFourKilobytes(t *testing.T) {
 	}
 }
 
-// A diff within the limit is whole and not cut.
-func TestUnifiedDiffCutKeepsADiffWithinTheLimit(t *testing.T) {
-	got, cut := UnifiedDiffCut("before\nsame\n", "after\nsame\n", 4096)
-	if want := UnifiedDiff("before\nsame\n", "after\nsame\n"); got != want || cut {
-		t.Fatalf("UnifiedDiffCut = %q, %t; want %q, false", got, cut, want)
+func TestUnifiedDiffCutUsesAByteLimit(t *testing.T) {
+	const before, after = "café\nsame\n", "téa\nsame\n"
+	const whole = "--- previous\n+++ current\n@@ -1,2 +1,2 @@\n-café\n+téa\n same\n"
+	const withoutLastLine = "--- previous\n+++ current\n@@ -1,2 +1,2 @@\n-café\n+téa\n"
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  string
+		cut   bool
+	}{
+		{"exact fit", len(whole), whole, false},
+		{"one byte short", len(whole) - 1, withoutLastLine, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, cut := UnifiedDiffCut(before, after, tc.limit)
+			if got != tc.want {
+				t.Errorf("diff = %q, want %q", got, tc.want)
+			}
+			if cut != tc.cut {
+				t.Errorf("cut = %t, want %t", cut, tc.cut)
+			}
+		})
 	}
 }
 
