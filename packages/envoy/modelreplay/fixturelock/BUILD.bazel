@@ -66,6 +66,38 @@ with_tools_test(
     ],
 )
 
+# Nightly deep search of the fixture model with the same declared inputs as the CI leg.
+# keep
+with_tools_test(
+    name = "formal_model_fixture_deep",
+    size = "enormous",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "fixture",
+        "deep",
+    ],
+    data = [
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:6000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
 # Job test-arm64: the fixture simulation as in a pod, run from the root of the tree of its declared
 # files: `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, on the declared
 # tools as formal_model_fixture runs them, in the sandbox. `env` runs the command by its runfiles
