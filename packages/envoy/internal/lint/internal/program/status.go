@@ -153,7 +153,8 @@ type Returned struct {
 // Origin is a Read as the syntax gives it: Name is the name itself, Call the call a ReadResult
 // reads a result of, At, for a ReadNotFound, the read's call, Expr a ReadFunc's function
 // expression, and Var the variable of a ReadCapture or a ReadStored, or the field of a ReadUnread
-// that reads an error off a field.
+// that reads an error off a field. Elements marks a ReadCapture of a slice, an array or a map of
+// func values, read as its elements (Sink.CapturedElements).
 type Origin struct {
 	Kind     ReadKind
 	Value    int
@@ -163,6 +164,7 @@ type Origin struct {
 	Result   int
 	Variadic int
 	Ended    bool
+	Elements bool
 	Expr     ast.Expr
 	Var      *types.Var
 	Of       []Origin
@@ -518,7 +520,7 @@ func (s *Sink) StatusReturns(index int) []Origin {
 // sameOrigin reports whether x and y are one origin.
 func sameOrigin(x, y Origin) bool {
 	if x.Kind != y.Kind || x.Value != y.Value || x.Name != y.Name || x.Call != y.Call || x.At != y.At || x.Result != y.Result || x.Variadic != y.Variadic || x.Ended != y.Ended ||
-		x.Expr != y.Expr || x.Var != y.Var || len(x.Of) != len(y.Of) {
+		x.Elements != y.Elements || x.Expr != y.Expr || x.Var != y.Var || len(x.Of) != len(y.Of) {
 		return false
 	}
 	for index := range x.Of {
@@ -2231,10 +2233,9 @@ func (s *Sink) pointees(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 }
 
 // elements is where each element of expression, a slice, an array or a map of func values of the
-// body, comes from: each element of a literal, an append or a slicing; through a local the body
-// gives such values alone; a package-level variable or a field (ReadStored); the function's own
-// variadic parameter, which the body never assigns (ReadVariadic); and what slices.Clone or
-// slices.Clip copies (copiedSlice). Any other is unread.
+// body, comes from: each element of a literal, an append or a slicing; none of a make's, whose
+// elements are nil until an append; through a variable (elementsOf); a field (ReadStored); and
+// what slices.Clone or slices.Clip copies (copiedSlice). Any other is unread.
 func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin {
 	unread := []Origin{s.unreadOf(expression)}
 	switch x := ast.Unparen(expression).(type) {
@@ -2249,37 +2250,13 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 		return origins
 	case *ast.Ident:
 		variable, ok := s.info.Uses[x].(*types.Var)
-		switch {
-		case !ok:
+		if !ok {
 			if _, isNil := s.info.Uses[x].(*types.Nil); isNil {
 				return []Origin{{Kind: ReadNil}}
 			}
 			return unread
-		case packageLevel(variable):
-			return []Origin{{Kind: ReadStored, Var: variable}}
-		case s.VariadicParam(x) >= 0:
-			return []Origin{{Kind: ReadVariadic, Value: s.VariadicParam(x)}}
-		case s.localOf(x) == nil:
-			return unread
-		case seen[variable]:
-			return nil
 		}
-		seen[variable] = true
-		held := s.assignmentsOf(variable)
-		if held.unread {
-			return unread
-		}
-		var origins []Origin
-		for _, each := range held.values {
-			switch {
-			case each.zero:
-			case each.value != nil:
-				origins = append(origins, s.elements(each.value, seen)...)
-			default:
-				return unread
-			}
-		}
-		return origins
+		return s.elementsOf(variable, unread, seen)
 	case *ast.SelectorExpr:
 		if selection, ok := s.info.Selections[x]; ok && selection.Kind() == types.FieldVal {
 			return []Origin{{Kind: ReadStored, Var: selection.Obj().(*types.Var)}}
@@ -2292,6 +2269,9 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 	case *ast.CallExpr:
 		if copied := copiedSlice(s.info, x); copied != nil {
 			return s.elements(copied, seen)
+		}
+		if s.builtin(x) == "make" {
+			return []Origin{{Kind: ReadNil}}
 		}
 		if s.builtin(x) != "append" || len(x.Args) == 0 {
 			return unread
@@ -2309,6 +2289,44 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 		return origins
 	}
 	return unread
+}
+
+// elementsOf is where each element of variable comes from (elements): a package-level variable
+// (ReadStored), the function's own variadic parameter, which the body never assigns
+// (ReadVariadic), a variable a function literal captures, read in the function that declares it
+// (ReadCapture, CapturedElements), and each value the body gives a local; unread, as unread names
+// it, for any other parameter, and for a local the body writes an element of by its index.
+func (s *Sink) elementsOf(variable *types.Var, unread []Origin, seen map[*types.Var]bool) []Origin {
+	last := len(s.params) - 1
+	switch {
+	case packageLevel(variable):
+		return []Origin{{Kind: ReadStored, Var: variable}}
+	case s.variadic && last >= 0 && s.params[last] == variable && s.unassigned(last):
+		return []Origin{{Kind: ReadVariadic, Value: last}}
+	case variable.Pos() < s.body.Pos() || variable.Pos() >= s.body.End():
+		if slices.Contains(s.params, variable) || slices.Contains(s.results, variable) || variable == s.recv {
+			return unread
+		}
+		return []Origin{{Kind: ReadCapture, Var: variable, Elements: true}}
+	case seen[variable]:
+		return nil
+	}
+	seen[variable] = true
+	held := s.assignmentsOf(variable)
+	if held.unread {
+		return unread
+	}
+	var origins []Origin
+	for _, each := range held.values {
+		switch {
+		case each.zero:
+		case each.value != nil:
+			origins = append(origins, s.elements(each.value, seen)...)
+		default:
+			return unread
+		}
+	}
+	return origins
 }
 
 // SpreadFuncs is where each element of expression, a slice of func values spread into a variadic
@@ -2380,6 +2398,23 @@ func (s *Sink) CapturedError(variable *types.Var) ([]Origin, bool) {
 		return nil, false
 	}
 	return s.variable(variable, s.body.End(), readsError, map[*types.Var]bool{}), true
+}
+
+// CapturedElements is where each element of variable, a slice, an array or a map of func values
+// of the body that a function literal at at captures, comes from (elementsOf); ok is false where
+// Captured's would be.
+func (s *Sink) CapturedElements(variable *types.Var, at token.Pos) ([]Origin, bool) {
+	held := s.assignmentsOf(variable)
+	if held.unread {
+		return nil, false
+	}
+	for _, each := range held.values {
+		switch {
+		case each.value != nil && each.value.End() > at, each.call != nil && each.call.End() > at, each.element != nil && each.element.End() > at:
+			return nil, false
+		}
+	}
+	return s.elementsOf(variable, []Origin{{Kind: ReadUnread, Name: "elements of " + variable.Name()}}, map[*types.Var]bool{}), true
 }
 
 // FuncReceiver is the receiver c, a call of a method of a func type, calls it on; nil for any
@@ -2504,6 +2539,11 @@ func (s *Sink) readLocals() {
 				return false
 			case *ast.AssignStmt:
 				for index, target := range x.Lhs {
+					if element, ok := ast.Unparen(target).(*ast.IndexExpr); ok && s.info.TypeOf(element.X) != nil && funcElement(s.info.TypeOf(element.X)) != nil {
+						if each := held(element.X); each != nil {
+							each.unread = true
+						}
+					}
 					each := held(target)
 					switch {
 					case each == nil:
@@ -3010,7 +3050,7 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 				}
 			}
 		case origin.Kind == ReadCapture:
-			read = b.capture(n, origin.Var)
+			read = b.capture(n, origin.Var, origin.Elements)
 		case origin.Kind == ReadStored:
 			read = Read{Kind: ReadUnread, Name: b.str("stored " + origin.Var.Name())}
 			if key := b.keyer.Key(origin.Var.Origin()); key != "" {
@@ -3074,9 +3114,10 @@ func (b *builder) heldCall(n *node, expression *ast.CallExpr) (*node, *call) {
 }
 
 // capture is variable, which the function literal n captures, read in the frame of the function
-// that declares it: as a func value (Sink.Captured) or as an error (Sink.CapturedError), by its
-// type; unread where that function is not kept, or where it cannot read the variable there.
-func (b *builder) capture(n *node, variable *types.Var) Read {
+// that declares it: as a func value (Sink.Captured), with elements as the elements it holds
+// (Sink.CapturedElements), or as an error (Sink.CapturedError), by its type; unread where that
+// function is not kept, or where it cannot read the variable there.
+func (b *builder) capture(n *node, variable *types.Var, elements bool) Read {
 	unread := Read{Kind: ReadUnread, Name: b.str("capture " + variable.Name())}
 	declaring := n.within
 	for declaring != nil && !declares(declaring.body, declaring.sig, variable) {
@@ -3085,11 +3126,16 @@ func (b *builder) capture(n *node, variable *types.Var) Read {
 	if declaring == nil || !declaring.recorded || declaring.sink == nil {
 		return unread
 	}
-	captured := func() ([]Origin, bool) { return declaring.sink.CapturedError(variable) }
-	if _, isFunc := variable.Type().Underlying().(*types.Signature); isFunc {
-		captured = func() ([]Origin, bool) { return declaring.sink.Captured(variable, n.at) }
+	var origins []Origin
+	var ok bool
+	switch _, isFunc := variable.Type().Underlying().(*types.Signature); {
+	case elements:
+		origins, ok = declaring.sink.CapturedElements(variable, n.at)
+	case isFunc:
+		origins, ok = declaring.sink.Captured(variable, n.at)
+	default:
+		origins, ok = declaring.sink.CapturedError(variable)
 	}
-	origins, ok := captured()
 	if !ok {
 		return unread
 	}

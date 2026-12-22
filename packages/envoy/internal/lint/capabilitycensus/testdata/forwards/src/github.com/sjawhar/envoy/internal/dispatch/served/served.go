@@ -81,3 +81,51 @@ func pages() error {
 	indexer.OnPage = func() error { return ErrServed }
 	return indexer.PageAll(pager{})
 }
+
+// bell is an indexer.Bell whose Ring runs something a rule reads; no walk of the census reaches a
+// call of Bell's method, so its conversion counts for none.
+type bell struct{}
+
+func (bell) Ring() error {
+	resetServed()
+	return ErrServed
+}
+
+// gong is an indexer.Gong whose Strike runs something a rule reads, which a judge's walk calls.
+type gong struct{}
+
+func (gong) Strike() error {
+	resetServed()
+	return ErrServed
+}
+
+// quietTitler is an indexer.Titler whose Title runs nothing a rule reads.
+type quietTitler struct{}
+
+func (quietTitler) Title(context.Context, string) error { return nil }
+
+// wrappedTitler is an indexer.Titler whose Title the indexer.Titler it embeds answers: it runs
+// whatever the field holds.
+type wrappedTitler struct{ indexer.Titler }
+
+// quiet runs nothing, so no summary keeps it.
+func quiet() {}
+
+// rings converts a bell, a gong, a quietTitler and a wrappedTitler, writes indexer.OnQuiet with
+// functions that run nothing, a literal and quiet, and queues a step that runs nothing: of these
+// only the gong's and the wrappedTitler's conversions count.
+func rings(ctx context.Context) error {
+	var t indexer.Titler = quietTitler{}
+	indexer.OnQuiet = func() {}
+	indexer.OnQuiet = quiet
+	var q indexer.Queue
+	q.Add(func(context.Context) error { return nil })
+	if err := indexer.RingAll(bell{}); err != nil {
+		return err
+	}
+	if err := indexer.StrikeOne(gong{}); err != nil {
+		return err
+	}
+	var wrapped indexer.Titler = wrappedTitler{t}
+	return wrapped.Title(ctx, "")
+}

@@ -97,6 +97,13 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	}
 	relayHooks{}.read()
 	subscribeOnce(new(plantinert.Fanout[string]))
+	retry := pageRetry()
+	plantinert.NewPager(retry).Page()
+	plantinert.AllOf(plantinert.Step, func() {})()
+	plantinert.RunSteps()
+	plantinert.RunIndexed()
+	runEach(plantinert.Step)
+	new(server).retryEach(plantinert.Step, "retry", "attempt", 1)
 	if plantinert.OnceBounded() != nil || plantinert.Shaped(ctx, state) != nil || plantinert.Pinged(ctx, state) != nil {
 		return nil
 	}
@@ -161,3 +168,26 @@ func subscribeOnce(fanout *plantinert.Fanout[string]) {
 	_, cancel := fanout.Subscribe()
 	cancel()
 }
+
+// pageRetry answers a literal that runs the ask it is given through askPage. The literal is a
+// value, run through the field NewPager stores it in, so its parameter is read at the call that
+// runs it (Pager.Page's), though a walk can meet the literal with pageRetry before that call.
+func pageRetry() func(ask func()) {
+	return func(ask func()) { askPage(ask) }
+}
+
+func askPage(ask func()) { ask() }
+
+// runEach runs, from a literal, each function its variadic parameter holds.
+func runEach(fns ...func()) {
+	run := func() {
+		for _, fn := range fns {
+			fn()
+		}
+	}
+	run()
+}
+
+// retryEach runs write, which its call by name passes before more arguments than the method
+// declares parameters, its variadic one taking the rest.
+func (s *server) retryEach(write func(), message string, attrs ...any) { write() }

@@ -181,7 +181,7 @@ func (r *reader) origin(n *node, o program.Origin) value {
 		}
 		return value{kind: program.ReadUnread, name: "function the census holds none of"}
 	case program.ReadCapture:
-		return r.captured(n, o.Var)
+		return r.captured(n, o.Var, o.Elements)
 	case program.ReadStored:
 		if key := r.keyer.Key(o.Var.Origin()); key != "" {
 			return value{kind: program.ReadStored, name: key}

@@ -473,7 +473,7 @@ var mainHashes = map[string]string{
 	"api.Deps.ResolveWriteDestinations": "95230fd8e068638b",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
 	"outbox.Deps.Listen":                "e9ff925d5168a2d0",
-	"pglisten.Hub.Dial":                 "937f8eba33db62f0",
+	"pglisten.Hub.Dial":                 "f6b5273237104eb4",
 }
 
 // implementers lists, for each interface of the module whose values an assertion of any or of
@@ -561,6 +561,7 @@ var testSeams = map[string]string{
 	"docs.Service.afterRoomClosePinned":            "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterRoomCloseReserved":          "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterRoomClosed":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleAuthorsTake":          "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterSettleLock":                 "only AfterSettleLockForTest sets it, and only tests call that",
 	"docs.Service.afterSettleRead":                 "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterSettleReconcile":            "only test files of internal/dispatch/docs set it",

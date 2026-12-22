@@ -502,10 +502,17 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 // program does (a type that only embeds a context is none), a conversion to an interface whose
 // calls package api's pass follows, a write of a variable that program writes func values into
 // and reads (OnTitle, which indexer.KindStep calls), and a call of a function of that program that
-// writes its parameter there. A call or a read that no function of package api reaches counts for
-// none: served's conversion to indexer.Pager and write of indexer.OnPage are not reported. The
-// server has test files of its own package, as the real one does, so the checks run once, in its
-// test variant, which go vet vets in its place.
+// writes its parameter there. A call or a read counts only where a walk of the census reaches it,
+// from a route's handler, routeLayers, judgeStep or a judge: served's conversion to indexer.Pager
+// and write of indexer.OnPage, which no function of package api reaches, and its conversion to
+// indexer.Bell, which only ringUnwalked reaches, a function of package api no walk reaches, are
+// not reported, and its conversion to indexer.Gong, which judgeTitler alone reaches, is. A type
+// none of whose methods of the interface runs something a rule reads (quietTitler), a write of a
+// function that runs nothing (indexer.OnQuiet), and a setter's call that passes only such a
+// function (rings' Queue.Add) are not reported either, while a type whose method of the interface
+// an interface it embeds answers (wrappedTitler) is. The server has test files of its own
+// package, as the real one does, so the checks run once, in its test variant, which go vet vets
+// in its place.
 func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(forwarded), linttest.Unmatched, serverTree),
@@ -516,7 +523,9 @@ func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 // the server's test variant.
 var servedReports = []string{
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: internal/dispatch/served.erringContext implements context.Context with an Err of its own",
+	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.gong to internal/dispatch/indexer.Gong",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.titler to internal/dispatch/indexer.Titler",
+	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.wrappedTitler to internal/dispatch/indexer.Titler",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it writes internal/dispatch/indexer.OnTitle",
 	servedVariant + "internal/dispatch/served/served.go:18: capabilitycensus: rule: served.installTransport: it changes net/http.DefaultTransport",
 	servedVariant + "internal/dispatch/served/served.go:27: capabilitycensus: rule: served.resetServed: it assigns internal/dispatch/served.ErrServed",
@@ -539,14 +548,14 @@ func TestEachInterfaceTheTableNamesListsTheServersWholeProgram(t *testing.T) {
 	linttest.Expect(t, linttest.Reported(t, dir, newAnalyzer(whole), linttest.Unmatched, serverTree), servedReports...)
 	wrong := forwarded
 	wrong.Implementers = map[string][]string{"indexer.Pinger": {"served.titler"}, "served.Absent": nil}
-	linttest.Expect(t, linttest.Reported(t, dir, newAnalyzer(wrong), linttest.Unmatched, serverTree), slices.Concat(servedReports[:3], []string{
+	linttest.Expect(t, linttest.Reported(t, dir, newAnalyzer(wrong), linttest.Unmatched, serverTree), slices.Concat(servedReports[:5], []string{
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: indexer.Pinger: Census.Implementers lists served.titler, which is no type of the server's " +
 			"program whose method of it runs something a rule reads",
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: indexer.Pinger: served.pinger implements it with a method that runs something a rule reads, " +
 			"and Census.Implementers does not list it",
 		servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: unread: served.Absent: Census.Implementers names it, and the server's program holds no " +
 			"interface of that name",
-	}, servedReports[3:])...)
+	}, servedReports[5:])...)
 }
 
 // Each field the table names a field main wires in pins main's functions that store it
@@ -565,10 +574,10 @@ func TestMainsStoresOfAFieldItWiresInArePinned(t *testing.T) {
 	}
 	wired.MainHashes = map[string]string{"served.Options.Later": "18401f563c8265c9", "served.Options.Now": "2febdfe7b0a4ae83", "served.Options.Then": "0000000000000000"}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(wired), linttest.Unmatched, serverTree),
-		slices.Concat(servedReports[:3], []string{
+		slices.Concat(servedReports[:5], []string{
 			servedVariant + `cmd/dispatch/main.go:3: capabilitycensus: unread: served.Options.Then: Census.MainHashes pins main's functions that store it at ` +
 				`"0000000000000000", and they hash to "2febdfe7b0a4ae83" (wire)`,
-		}, servedReports[3:])...)
+		}, servedReports[5:])...)
 }
 
 // Once each judge reaches every planted rule a judge may reach (testdata/full), the census reports
@@ -832,11 +841,13 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // holds, and a test seam the table names, whose copy is a test seam too, as is a field only a
 // setter no function of the program calls sets (Client.other). A field a parameter stored is
 // followed to what every call of its function passes there, through a parameter passed on too:
-// named functions (Hook) are followed, and a type assertion's value (Probe) reports. A literal's
-// parameter is read at the call through a parameter that runs it, by the walk and by the reading
-// of the error the route answers (Loaded's literal and through), an element of a variadic
-// parameter at each argument a call gives it, a spread slice's elements among
-// them (RunAll, RunSpread, RunPassed; one such argument the census cannot follow reports,
+// named functions (Hook) are followed, and a type assertion's value (Probe) reports. The judge's
+// carry still reports the parameter that stores what the judge passes (NewHook): the field holds
+// what every call stores, so a call of it that carries cannot stand for the judge's own. A
+// literal's parameter is read at the call through a parameter that runs it, by the walk and by
+// the reading of the error the route answers (Loaded's literal and through), an element of a
+// variadic parameter at each argument a call gives it, a spread slice's elements among them
+// (RunAll, RunSpread, RunPassed; one such argument the census cannot follow reports,
 // CheckEach), and a copy of a slice field (slices.Clone) as the field's elements (Bells). A field
 // only main stores that Census.DepsFields names calls nothing (Ticker.Tick). A variable holds the
 // literal sync.OnceValue is given (OnceBounded), and a method of an unexported name is listed by
@@ -844,7 +855,12 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // an interface Census.Implementers names (Pinged). What a call through a test seam answers calls
 // nothing either (relayHooks.read's ended), and what a method of a generic type answers is read
 // from its returns (subscribeOnce's cancel). A test seam the table names whose setter a function
-// of the program calls (Gate.open, which Wire sets) is reported.
+// of the program calls (Gate.open, which Wire sets) is reported. A literal held in a field a
+// parameter stored has its parameter read at the call through the field that runs it, though the
+// walk met the literal first with the function that declares it (Pager.Page, pageRetry). A
+// captured slice's elements are read where the function that declares it gives them (AllOf's
+// variadic parameter, RunSteps' made and appended local, runEach), and a local slice the body
+// writes an element of by its index is unread (RunIndexed).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -861,10 +877,10 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	census.Implementers = map[string][]string{"plantinert.Pinger": {"plantinert.ghost"}, "plantinert.Unmet": nil}
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree),
-		inertReports[0], inertReports[1],
+		inertReports[0], inertReports[1], inertReports[2],
 		reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
 			"plantinert.ghost, which package api's program does not hold"),
-		inertReports[2],
+		inertReports[3], inertReports[4],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
 	)
 }
@@ -879,16 +895,26 @@ func inertCensus(t *testing.T) Census {
 			"api.relayHooks.around":   "no file of internal/dispatch/api sets it",
 		},
 		depsFields: map[string]string{"plantinert.Ticker.Tick": "main sets a literal that answers a tick, and no error"},
+		results: map[corpusSite]string{
+			{"api.checkInertForms", "plantinert.NewHook", 1}: "the Hook it answers is run at once, and Run's error returned",
+			{"api.checkInertForms", "plantinert.HookOf", 1}:  "the Hook it answers is run at once, and Run's error returned",
+			{"plantinert.HookOf", "plantinert.NewHook", 1}:   "returns the Hook it builds, whose caller runs it and returns Run's error",
+			{"api.checkInertForms", "plantinert.NewProbe", 1}: "the Probe it answers is run at once; the check Run calls is one the walk " +
+				"cannot follow, which the census reports at Probe.Run",
+		},
 	}
 	return frame.census(held(t, Census{}, "inert").Held)
 }
 
 // inertReports are the reports of the inert tree under its table (inertCensus).
 var inertReports = []string{
+	reported("internal/dispatch/plantinert/inert.go", 218, checkCarry, "plantinert.NewHook", "its parameter 0, which the judge passes a function, is stored, "+
+		"returned or captured, so the census cannot tell that the judge carries what that function answers: call the parameter, or hand it on, and nothing else"),
 	reported("internal/dispatch/plantinert/inert.go", 230, checkUnread, "plantinert.Probe.Run", "it calls p.check, which plantinert.NewProbe stores from its "+
 		"parameter 0, and a call of plantinert.NewProbe passes there a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 288, checkUnread, "plantinert.CheckEach", "it calls its parameter 1, which api.checkInertForms passes a "+
 		"value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 390, checkUnread, "plantinert.RunIndexed", "it calls step, a func value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and "+
 		"plantinert.Gate.SetOpenForTest, which a function of the program calls, sets it"),
 }

@@ -503,10 +503,11 @@ func (r *reader) funcReturnsOf(n *node, index int) []value {
 }
 
 // captured is variable, a capture of n, a function literal of package api, read in the function of
-// package api that declares it, as a func value (program.Sink.Captured) or as an error
-// (program.Sink.CapturedError), by its type; unread where no function of package api declares it,
-// or where that function cannot read it there.
-func (r *reader) captured(n *node, variable *types.Var) value {
+// package api that declares it: as a func value (program.Sink.Captured), with elements as the
+// elements it holds (program.Sink.CapturedElements), or as an error (program.Sink.CapturedError),
+// by its type; unread where no function of package api declares it, or where that function cannot
+// read it there.
+func (r *reader) captured(n *node, variable *types.Var, elements bool) value {
 	unread := value{kind: program.ReadUnread, name: "capture " + variable.Name()}
 	if n.lit == nil {
 		return unread
@@ -536,9 +537,15 @@ func (r *reader) captured(n *node, variable *types.Var) value {
 		return unread
 	}
 	sink := r.sinkOf(frame)
-	origins, ok := sink.CapturedError(variable)
-	if _, isFunc := variable.Type().Underlying().(*types.Signature); isFunc {
+	var origins []program.Origin
+	var ok bool
+	switch _, isFunc := variable.Type().Underlying().(*types.Signature); {
+	case elements:
+		origins, ok = sink.CapturedElements(variable, n.lit.Pos())
+	case isFunc:
 		origins, ok = sink.Captured(variable, n.lit.Pos())
+	default:
+		origins, ok = sink.CapturedError(variable)
 	}
 	if !ok {
 		return unread
