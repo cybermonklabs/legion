@@ -333,11 +333,13 @@ written in the transaction that consumes the half: the start of the half's stagi
 of a half emptied by eligibility, or the retirement of an obsolete half. A half that stays
 pending, as when unreadable heads send the bot to the latest group's members, records none, and
 its members are judged again when it is consumed. The departure's test names the cause: the
-group's left-out reason and fact at that head; the window's rendered verdict at that head, which
-the group keeps for each pull request it judged and holds no row for (`verdicts`); a new head,
-with the old and new heads; a unit hold or cooldown; the failed fresh read; the layer below that
-left; an excluded head (`left_staging`); or that the window's read behind the group did not
-include the pull request. A member that closed or merged is not told. The group's verdicts and
+group's left-out reason and fact at that head; the group's evidence at that head (`verdicts`),
+which it keeps for each pull request of the window's read that it holds no row for: the window's
+rendered verdict, whatever it is, or, where the window judges no draft and no pull request whose
+trunk is not the default branch, that snapshot fact; a new head, with the old and new heads; a
+unit hold or cooldown; the failed fresh read; the layer below that left; an excluded head
+(`left_staging`); or, for a pull request absent from the window's read, that the read behind the
+group did not include it. A member that closed or merged is not told. The group's verdicts and
 each left-out row's head are part of the group, so a pass that changes either records a new
 group.
 
