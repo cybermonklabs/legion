@@ -481,8 +481,8 @@ type plan struct {
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
 	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
 	deploymentApps appauth.DeploymentApps
-	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootRun, rootTask,
-	// designNews, taskText, workingCopy and treeClosable are the workflow's answers to the
+	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootRunHears,
+	// rootTask, designNews, taskText, workingCopy and treeClosable are the workflow's answers to the
 	// supervisor's predicates; nil without a workflow, where every delivery is sent as it was queued
 	// and every tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
@@ -494,7 +494,7 @@ type plan struct {
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	specialStartHolds    func(ctx context.Context, issue string, token claim.Token, start supervise.StartWork) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootRun              func(ctx context.Context, c supervise.Claim) (uint64, error)
+	rootRunHears         func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)

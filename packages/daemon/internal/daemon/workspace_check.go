@@ -463,9 +463,9 @@ func declineOf(role claim.Role, pod string, readAt time.Time, work runtime.Works
 // declineHold is the hold a declined check keeps its pod under, and the sentence the hold record
 // and the log line carry: what the read found (declineReason), that it found no path of the pod
 // that can read the workspace (noReaderReason), or that it failed and why. A pod a live role runs
-// in is held under the plain hold names, whose spelling is the decline's reason (workflow's
-// idleHoldNames), and a pod no role runs in, whose launcher read it (unowned, keptDecline), under
-// the unowned_ names, so a reader of the records can tell the two apart.
+// in is held under the idle hold names (workflow's idleHoldNames), whose spelling is the decline's
+// reason, and a pod no role runs in, whose launcher read it (unowned, keptDecline), under the
+// unowned_ names, so a reader of the records can tell the two apart.
 func declineHold(unowned bool, work runtime.WorkspaceWork, failed error) (workflow.IdleHold, string) {
 	noReader := noReaderOf(failed)
 	switch {
