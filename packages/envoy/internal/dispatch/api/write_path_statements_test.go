@@ -326,16 +326,19 @@ func newWritePathRig(t *testing.T) *writePathRig {
 	// gate and the related-item check run past the run too (nearCopyVerdictBound,
 	// meaningVerdictBound): a create's count holds the work each does, and under production's
 	// 2 s and 5 s limits a slow runner's spent limit would end that work early and change the
-	// create rows' counts.
+	// create rows' counts. The server is one whose process runs the search items worker, as
+	// production's does (searchItemsWorkerRuns), so a create's related-item check sends no drain of
+	// search_items_queue (relatedStatementsNow), which only a server without that worker sends.
 	var deps Deps
 	rig.handler, _, deps = newTestServer(t, testServerOptions{
-		store:          database,
-		tracer:         tracer,
-		identity:       identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-		envoyURL:       listener.URL,
-		settle:         xidFixtureSettlesNothing,
-		duplicateBound: nearCopyVerdictBound(t),
-		relatedBound:   meaningVerdictBound(t),
+		store:                 database,
+		tracer:                tracer,
+		identity:              identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		envoyURL:              listener.URL,
+		settle:                xidFixtureSettlesNothing,
+		duplicateBound:        nearCopyVerdictBound(t),
+		relatedBound:          meaningVerdictBound(t),
+		searchItemsWorkerRuns: true,
 	})
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
