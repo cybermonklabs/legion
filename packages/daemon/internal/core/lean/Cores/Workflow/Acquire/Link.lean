@@ -6,8 +6,9 @@ import Cores.Codec
 
 `cores_workflow_acquire` answers type number 0 with the decision `acquire` makes of an encoded
 `workflow.AcquireRequest`: its outcome's string and its holder, in the order `workflow.AcquireDecision`
-declares them. It answers type number 1 with `takenInMayStart` of two encoded Booleans.
-`acquire_leancopy_test.go` compares both with the Go.
+declares them. Type number 1 answers `takenInMayStart` of two Booleans. Type number 2 answers
+`mayAcknowledge` of a request followed by the session string. `acquire_leancopy_test.go` compares
+all three with Go.
 -/
 
 namespace Workflow.Acquire.Link
@@ -21,7 +22,7 @@ private instance : Wire UInt64 where
 
 private instance : Wire Claim where
   put c rest := Wire.put c.token <| Wire.put c.issue <| Wire.put c.role <| Wire.put c.session <|
-    Wire.put c.state <| Wire.put c.unstarted <| Wire.put c.kind rest
+    Wire.put c.state <| Wire.put c.unstarted <| Wire.put c.live <| Wire.put c.kind rest
   get bs := do
     let (token, bs) ← Wire.get bs
     let (issue, bs) ← Wire.get bs
@@ -29,8 +30,9 @@ private instance : Wire Claim where
     let (session, bs) ← Wire.get bs
     let (state, bs) ← Wire.get bs
     let (unstarted, bs) ← Wire.get bs
+    let (live, bs) ← Wire.get (α := Bool) bs
     let (kind, bs) ← Wire.get bs
-    pure ({ token, issue, role, session, state, unstarted, kind }, bs)
+    pure (Claim.mk token issue role session state unstarted live kind, bs)
   get_put c rest := by simp [bind, Option.bind]
 
 private instance : Wire Start where
@@ -104,6 +106,11 @@ def roundTrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
     let (selected, bs) ← Wire.get (α := Bool) bs
     guard bs.isEmpty
     pure (encode (takenInMayStart takenIn selected))
+  else if kind == 2 then do
+    let (r, bs) ← Wire.get (α := Request) b.data.toList
+    let (session, bs) ← Wire.get (α := String) bs
+    guard bs.isEmpty
+    pure (encode (mayAcknowledge r session))
   else none
 
 end Workflow.Acquire.Link
