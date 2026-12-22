@@ -45,6 +45,7 @@ go_test(
         "server_test.go",
         "settings_test.go",
         "slack_fixtures_test.go",
+        "status_receipt_test.go",
         "store_clock_test.go",
     ],
     data = glob(["testdata/**"]) + ["//packages/envoy/scripts:files_fixtures_slack_any"],  # keep
@@ -68,5 +69,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
+        "@org_golang_x_net//http2",
+        "@org_golang_x_net//http2/hpack",
     ],
 )

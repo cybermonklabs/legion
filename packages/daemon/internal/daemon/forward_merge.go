@@ -15,9 +15,13 @@ import (
 )
 
 // forwardMergeRead closes its read-only transaction before asking Dispatch. A remote failure,
-// including an older Dispatch without the route, is an answer of not read and completes the row.
-// Only local record/fact failures retry through the ordinary outbox mechanism. The delivery's
-// event identity makes applying an answer idempotent if recording the row's finish fails.
+// including an older Dispatch without the route, is an answer of not read and completes the row,
+// but for a Carry read (the read a pass of the task waits for), which the workflow core reads only
+// once Dispatch decided it (dispatch.ForwardMergeAnswer.Carries): its failure, or an answer that
+// decides nothing (a response from a Dispatch built before base_merges_only, which holds no such
+// field), is the row's error, retried on the outbox's backoff. Only local record/fact failures
+// retry otherwise. The delivery's event identity makes applying an answer idempotent if recording
+// the row's finish fails.
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
 	var current bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -47,6 +51,14 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 		} else {
 			answer = got
 		}
+	}
+	if _, decided := answer.Carries(); payload.Carry && !decided {
+		reason := answer.Reason
+		if reason == "" {
+			reason = "Dispatch's answer holds no base_merges_only, and its forward_merge_only is false"
+		}
+		return fmt.Errorf("read whether only merges of main lead from %s to %s on %s's pull request #%d: %s",
+			payload.From, payload.Head, row.Issue, payload.Number, reason)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("forward-merge-read:%s:%d", row.Issue, row.ID),
 		intake.ForwardMergeComputed{Issue: row.Issue, Read: payload, Answer: answer}, r.handlers...); err != nil {

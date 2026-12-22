@@ -74,10 +74,8 @@ export function webDistOf(target: DispatchProcess): string {
   return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
 }
 
-/** Whether `target` is this tree, its server and the page it serves. A always is. B is where no
- *  `DISPATCH_E2E_BINARY_B` runs in place of this tree's server and B serves A's dist (`webDistOf`):
- *  a `DISPATCH_E2E_WEB_DIST_B` of another build puts another page on this tree's server. A spec
- *  that tests this tree's page on each process skips B's row where this answers false. */
+/** Whether `target` runs this tree's server and serves this tree's page. Same-build specs
+ *  use this to keep their assertions off the other build. */
 export function servesThisTree(target: DispatchProcess): boolean {
   return target === "a" || (binaryB === undefined && webDistOf("b") === webDistOf("a"));
 }

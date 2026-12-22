@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -18,6 +19,39 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
+// gateOpenHeads is the pull request number and repository whose gate takes its read at the head
+// and its read of the asked pull request's stored head (GateReader.resultsOfChecks) from explicit
+// claims (forIssue). It holds no answer: the comparison reader's issueHeads holds each one for a
+// head generation, and a head the read learns clears it (clearHeadComparisons).
+type gateOpenHeads struct {
+	repo   string
+	number int
+}
+
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+	var broadOpen []int
+	for _, h := range broad {
+		if h.Open && strings.EqualFold(h.Repo, g.repo) {
+			broadOpen = append(broadOpen, h.Number)
+		}
+	}
+	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
+}
+
+// heads is broad, the issue's attributed heads, with its open heads of g's repository replaced by
+// the explicit claims (forIssue). The comparison reader's heads of a gate read and the gate's read
+// of the asked pull request's stored head (GateReader.resultsOfChecks) both come from it.
+func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+	claimed, err := g.forIssue(ctx, s, issue, broad)
+	if err != nil {
+		return nil, err
+	}
+	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
+		return h.Open && strings.EqualFold(h.Repo, g.repo)
+	})
+	return append(broad, claimed...), nil
+}
+
 // attributedHeads shares one read per issue and head generation.
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
@@ -27,41 +61,28 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		return heads, nil
 	}
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+	if err == nil && c.gateHeads != nil {
+		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+	}
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}
 	return heads, err
 }
 
-// headBases compares a before_merge check with open and merged pull request heads
-// in its scope. Only open heads are subjects while any are open in that scope.
-// Otherwise the newest merged head is the only subject, if the order is known.
+// headBases compares a before_merge check with the open and merged pull request heads it
+// applies to. Only open heads are subjects while any are open; otherwise the newest merged
+// head is the only subject, if the order is known.
 //
-// scope is the repository an ordinary or CI-derived check names in `ci_repo` (ciRepoScope),
-// and "" where it names none. Scoped heads are the issue's pull requests in that
-// repository alone (repositoryHeads), and each decision here is made within them: whether a
-// part is open there, whether a pull request is open there, whether the merged ones there can be
-// ordered, and which of them merged last there. A head of another repository is then neither a
-// basis nor a subject of the check, nor a part that holds it back, and where the issue has no pull
-// request in that repository, the check compares with nothing for the reason nothingReason gives
-// an issue with none. A check without branches is not yet due while a part, a pull request in
-// another check's branches and that check's `ci_repo` repository where it names one
-// (learnPartBranches), is open among those heads: in its own `ci_repo` repository where it names
-// one, and in any repository of the issue where it names none. A check's branches then narrow the
-// heads to the ones on its branches.
+// A repository scope limits both the heads and discovery failures the check reads.
 //
 // The pull request heads answer whether or not Dispatch can read the repository. A head
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
 //
-// Where this read's discovery of a result commit's pull requests failed for the issue, in a
-// repository the check reads (discoveryFailedFor: any, for a check of no scope, and that one, for
-// a check scoped to one), the pull request the discovery missed may be a head of the check, open
-// and so a subject, or a head on its branches, so the comparison is unread for
-// model.ReasonReadFailed: beside the bases where there are any, each keeping its state, and beside
-// the reason where there are none, since a head the discovery missed would have been one. An open
-// part among the heads it did read still makes a whole-issue check not yet due.
+// A failed discovery in scope leaves the comparison unread because it may have missed a
+// head the check applies to.
 func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
@@ -75,30 +96,24 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	if c.discoveryFailedFor(issueKey, scope) {
 		unread = model.ReasonReadFailed
 	}
+	if _, valid := checkapply.RepoScope(check.CIRepo); !valid {
+		return c.noHeadBases(ctx, issueKey, unread)
+	}
 	if scope != "" {
 		heads = repositoryHeads(heads, scope)
 		if len(heads) == 0 {
 			return c.noHeadBases(ctx, issueKey, unread)
 		}
 	}
-	if len(check.Branches) == 0 {
-		if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
-			return head.Open && c.isPartHead(issueKey, head)
-		}) {
-			return noBases(model.ReasonNotYetDue)
-		}
-	} else {
-		branches := check.BranchScope
-		if scope == "" {
-			// heads is the memo's own (attributedHeads) unless repositoryHeads copied it.
-			heads = slices.Clone(heads)
-		}
-		heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-			return !branches.Matches(head.Repo, head.HeadRef)
-		})
-		if len(heads) == 0 && unread == "" {
-			return noBases(model.ReasonNoPullRequestOnBranches)
-		}
+	hadHeads := len(heads) != 0
+	if scope == "" {
+		heads = slices.Clone(heads)
+	}
+	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
+		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+	})
+	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
+		return noBases(model.ReasonNoPullRequestOnBranches)
 	}
 	if len(heads) == 0 {
 		return c.noHeadBases(ctx, issueKey, unread)
@@ -125,48 +140,7 @@ func (c *comparisonReader) noHeadBases(ctx context.Context, issueKey, unread str
 	return compared
 }
 
-// learnPartBranches parses each check's scope once for this results read and collects, per issue,
-// the matchers of its parts: a check's branches within its `ci_repo` repository where it names
-// one, so a qualified branch of another repository names no part.
-func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
-	for i := range checks {
-		check := &checks[i]
-		if len(check.Branches) == 0 {
-			continue
-		}
-		check.BranchScope = docs.CheckBranchScope(check.Branches)
-		scope := ciRepoScope(*check)
-		branches := c.partBranches[check.IssueKey]
-		if branches == nil {
-			branches = make(model.CheckBranchSet, len(check.BranchScope))
-			c.partBranches[check.IssueKey] = branches
-		}
-		for branch := range check.BranchScope {
-			if scope != "" {
-				if branch.Repo != "" && !strings.EqualFold(branch.Repo, scope) {
-					continue
-				}
-				branch.Repo = scope
-			}
-			branches[branch] = struct{}{}
-		}
-	}
-}
-
-// isPartHead is whether head is a part of issueKey: a pull request on a branch some check of the
-// issue names, of any `when`, within that check's `ci_repo` repository (learnPartBranches). The
-// results read holds a check of the whole issue not yet due while such a head is open, and the
-// merge bot's gate takes a pull request at such a head as a part's (gateResultsOf), by this one
-// rule.
-func (c *comparisonReader) isPartHead(issueKey string, head delivery.AttributedHead) bool {
-	parts := c.partBranches[issueKey]
-	return len(parts) != 0 && parts.Matches(head.Repo, head.HeadRef)
-}
-
-// comparisonKeyFor keeps part checks out of the whole-issue memo entry, including
-// when they have no matching head, and a check of any `when` that names a repository in `ci_repo`
-// (scope, ciRepoScope) out of the entry of a check that names none or another. Branch names
-// contain no whitespace after parsing.
+// comparisonKeyFor separates branch and repository scopes within an issue.
 func comparisonKeyFor(check displaymodel.CheckBlock, scope string) comparisonKey {
 	key := comparisonKey{issue: check.IssueKey, when: check.When, repo: scope}
 	if check.When == docs.CheckWhenBeforeMerge {
@@ -255,12 +229,19 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 // a repository it does not resolve to names that repository as its link names it, lowercased
 // (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull request
 // of the same number in the issue's own repository.
+//
+// The head of a pull request of a fork's parent (AttributedHead.PullRepo) names the parent, the
+// repository the pull request is in, as its row does, so a reader sees a pull request that exists;
+// its head's commit is of the fork Dispatch learned it through (AttributedHead.Repo), which the
+// basis carries apart (model.CheckBasis.HeadRepo) for the placement of a result (resultBasisAt).
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
 	number := head.Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}
 	switch {
 	case head.LinkedRepo != "":
 		basis.Repo = head.LinkedRepo
+	case head.PullRepo != "":
+		basis.Repo, basis.HeadRepo = head.PullRepo, head.Repo
 	case issueRepo != nil && !strings.EqualFold(head.Repo, *issueRepo):
 		basis.Repo = head.Repo
 	}

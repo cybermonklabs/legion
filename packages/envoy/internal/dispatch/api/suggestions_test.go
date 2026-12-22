@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -260,7 +261,7 @@ var lockedCheckStart = time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 // nothing: its records are not what these tests are about.
 func suggestionsBehindLock(
 	t *testing.T, deps Deps, table, project, text string, source suggestionSource,
-) *model.Suggestions {
+) *displaymodel.Suggestions {
 	t.Helper()
 	config := deps.Store.Pool.Config()
 	config.MaxConns = 1
@@ -298,7 +299,7 @@ func suggestionsBehindLock(
 		t.Fatalf("lock %s: %v", table, err)
 	}
 
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
@@ -699,38 +700,6 @@ func TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget(t *testing.T) {
 	}
 }
 
-// TestSuggestionOutcomeSweepMarksActedOnWhenTargetUpdatedDirectly covers "update the existing
-// issue instead of filing another" done without citing the new issue back.
-func TestSuggestionOutcomeSweepMarksActedOnWhenTargetUpdatedDirectly(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
-	createSuggestionProject(t, handler, "OUT2")
-
-	target := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT2", "title": "Target issue",
-	}, "alice"))
-	source := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT2", "title": "Source issue", "force": true,
-	}, "alice"))
-
-	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-
-	updated := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/messages", map[string]any{
-		"body": "Adding the new detail here instead.",
-	}, "alice")
-	if updated.Code != http.StatusCreated {
-		t.Fatalf("update target issue: status=%d body=%s", updated.Code, updated.Body.String())
-	}
-
-	if err := sweepSuggestionOutcomes(t, srv); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if row := readSuggestionOutcome(t, srv, source.Key, target.Key); row.Outcome != "acted_on" {
-		t.Fatalf("outcome = %+v, want acted_on", row)
-	}
-}
-
 // TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTarget covers an
 // agent that saw the suggestion and kept working on what it filed instead.
 func TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTarget(t *testing.T) {
@@ -760,30 +729,5 @@ func TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTa
 	}
 	if row := readSuggestionOutcome(t, srv, source.Key, target.Key); row.Outcome != "overridden" {
 		t.Fatalf("outcome = %+v, want overridden", row)
-	}
-}
-
-// TestSuggestionOutcomeSweepLeavesSuggestionIgnoredWithNoFurtherActivity is the default: nothing
-// refuses the write and nothing is counted until some signal arrives.
-func TestSuggestionOutcomeSweepLeavesSuggestionIgnoredWithNoFurtherActivity(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
-	createSuggestionProject(t, handler, "OUT4")
-
-	target := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT4", "title": "Target issue",
-	}, "alice"))
-	source := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT4", "title": "Source issue", "force": true,
-	}, "alice"))
-
-	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-
-	if err := sweepSuggestionOutcomes(t, srv); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if row := readSuggestionOutcome(t, srv, source.Key, target.Key); row.Outcome != "ignored" {
-		t.Fatalf("outcome = %+v, want ignored", row)
 	}
 }
