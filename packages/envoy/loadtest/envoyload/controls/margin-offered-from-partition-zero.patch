@@ -1,0 +1,19 @@
+Control margin-offered-from-partition-zero of the margin ladder's o: the event takes o, the offered
+per-partition rate, from partition 0's own copies in rung 0's window, not every partition's over
+the count, and sets each later rung's intended rate from it.
+It must fail the intended-rate row of TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind$/^scan$/^o_is_the_copies_rung_0_offered_every_partition_over_the_count_and_each_rung_offers_its_intended_rate$' ./loadtest/envoyload/
+and the o row of the fan-out table's margin reading, TestTheFanoutTableReadsEachMarginRung, once it reads the record this ladder writes.
+
+diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
+--- a/packages/envoy/loadtest/envoyload/native_margin.go
++++ b/packages/envoy/loadtest/envoyload/native_margin.go
+@@ -299,7 +299,7 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+ 		if allOffered == 0 || allStored == 0 {
+ 			return false, fmt.Errorf("raise_partition: rung 0 offered %d copies and stored %d in its window, so it sets no o", allOffered, allStored)
+ 		}
+-		o := float64(allOffered) / float64(l.partitions) / secs
++		o := float64(offered[marginRaised]) / secs
+ 		mean := float64(allBytes) / float64(allStored)
+ 		l.record.OCopiesPerS, l.record.OBytesPerS, l.record.MeanCopyBytes = &o, new(o*mean), &mean
+ 		l.base = float64(offered[marginRaised]) / secs

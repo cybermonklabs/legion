@@ -308,7 +308,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			t.Errorf("ENVOY_MAILBOXES holds no copy of the %d added sources", len(open.added))
 		}
 	})
-	t.Run("o is rung 0's copies over every partition by the count and each rung offers o × 1.25^k", func(t *testing.T) {
+	t.Run("o is the copies rung 0 offered every partition over the count and each rung offers its intended rate", func(t *testing.T) {
 		if len(open.record.Rungs) == 0 || open.record.OCopiesPerS == nil || open.record.OBytesPerS == nil {
 			t.Fatalf("the record holds no rung or no o: %s", workloadRaw(open.record))
 		}
@@ -402,7 +402,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			t.Errorf("the ladder's sources count %+v, want the backlog owed and none lost", counts)
 		}
 	})
-	t.Run("a capped driver reads its rung driver-limited, not behind", func(t *testing.T) {
+	t.Run("a capped driver reads its rung driver-limited and not behind", func(t *testing.T) {
 		capped := newLadder(4, func(ctx context.Context, subject string) (uint64, error) {
 			if err := workloadSleep(ctx, 300*time.Millisecond); err != nil {
 				return 0, err
