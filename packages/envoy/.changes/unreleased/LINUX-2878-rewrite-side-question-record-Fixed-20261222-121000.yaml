@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Rewrite's side question is stored by a transaction that no longer updates the run's
+  `ask_rewrites` row, which a press of Rewrite in another process or the run's calls record can hold
+  to its commit. The row names the question in a statement of its own once the message is stored.
+time: 2026-12-22T12:10:00Z
+custom:
+    Issue: LINUX-2878
