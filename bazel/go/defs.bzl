@@ -110,7 +110,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls")
+load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
@@ -425,11 +425,7 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
             fail(given.error)
         return given.env, given.env_inherit
     if not services and "external" in test_tags(tags, cacheable = cacheable):
-        # A target's fixed value wins over a job URL, including an empty value.
-        env_inherit = with_job_urls(
-            [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
-        )
+        env_inherit = external_job_env_inherit(env_inherit, env)
     return env, env_inherit
 
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
