@@ -72,7 +72,11 @@ test(
     const digest = "ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a7";
     const plain = join(mkdtempSync(join(stubs, "plain-")), "docker-args");
     expect((await visualRun(0, [], { STUB_DOCKER_ARGS: plain })).code).toBe(0);
-    expect(readFileSync(plain, "utf8").split("\n").some((arg) => arg.startsWith(digest))).toBe(true);
+    expect(
+      readFileSync(plain, "utf8")
+        .split("\n")
+        .some((arg) => arg.startsWith(digest))
+    ).toBe(true);
 
     const tag = "ghcr.io/cybermonklabs/legion/ci:playwright-v1.64.1-noble-2f05f8a7";
     const loaded = join(mkdtempSync(join(stubs, "loaded-")), "docker-args");
@@ -87,7 +91,8 @@ test(
 
     const dir = mkdtempSync(join(stubs, "other-"));
     const other = await visualRun(0, [], {
-      LEGION_TEST_PLAYWRIGHT_IMAGE: "ghcr.io/cybermonklabs/legion/ci:playwright-v1.64.1-noble-deadbeef",
+      LEGION_TEST_PLAYWRIGHT_IMAGE:
+        "ghcr.io/cybermonklabs/legion/ci:playwright-v1.64.1-noble-deadbeef",
       STUB_DOCKER_ARGS: join(dir, "docker-args"),
       STUB_STACK_PID: join(dir, "stack-pid"),
     });
