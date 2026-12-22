@@ -240,7 +240,7 @@ example :
     let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
     let t := { (default : Task) with state := TaskPassed, qualified := [ref] }
     let q : QualifiedTask :=
-      ⟨ref, { (default : Task) with state := TaskPassed, passedHead := "h1" }, true, true, ""⟩
+      ⟨ref, { (default : Task) with state := TaskPassed, passedHead := "h1" }, true, true⟩
     let s := { (default : State) with tasks := [t], qualified := [q] }
     WaitsForQualified s t ∧
       ¬ WaitsForQualified { s with qualified := [{ q with task.state := TaskDone }] } t := by

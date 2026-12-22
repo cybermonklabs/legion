@@ -293,7 +293,6 @@ structure QualifiedTask where
   task : Task
   attests : Bool
   sameRepository : Bool
-  mainRevision : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

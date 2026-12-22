@@ -190,7 +190,7 @@ func (g *codecGen) taskRef() workflow.TaskRef {
 
 func (g *codecGen) qualifiedTask() workflow.QualifiedTask {
 	return workflow.QualifiedTask{Ref: g.taskRef(), Task: g.task(), Attests: g.flag(),
-		SameRepository: g.flag(), MainRevision: g.text()}
+		SameRepository: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {

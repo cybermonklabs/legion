@@ -6777,11 +6777,14 @@ func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
 	requireLean(t)
 	ref := workflow.TaskRef{Issue: "LEG-8", Block: "b1@1", Task: "build"}
 	line := []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}}
-	start := workflow.State{Issue: "LEG-7", Generation: 3, Tasks: []workflow.Task{
+	start := workflow.State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Tasks: []workflow.Task{
 		{ID: "build", State: workflow.TaskDone, Line: line},
 		{ID: "d", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line, Qualified: []workflow.TaskRef{ref}},
 	}}
-	done := workflow.QualifiedTask{Ref: ref, Task: workflow.Task{ID: "build", State: workflow.TaskDone, Line: line}}
+	done := workflow.QualifiedTask{Ref: ref, SameRepository: true,
+		Task: workflow.Task{ID: "build", State: workflow.TaskDone, Line: line, PassedHead: "build-head"}}
+	headless := done
+	headless.Task.PassedHead = ""
 	wrongBlock := done
 	wrongBlock.Ref.Block = "b1@2"
 	left := done
@@ -6799,10 +6802,12 @@ func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
 		needs    []workflow.QualifiedTask
 		ownState string
 		want     bool
+		cause    string
 	}{
-		{name: "missing despite local namesake"},
-		{name: "recreated", needs: []workflow.QualifiedTask{wrongBlock}},
-		{name: "left the plan", needs: []workflow.QualifiedTask{left}},
+		{name: "missing despite local namesake", cause: "the selected plan of LEG-8 holds no task build at block b1@1"},
+		{name: "recreated", needs: []workflow.QualifiedTask{wrongBlock}, cause: "the selected plan of LEG-8 holds no task build at block b1@1"},
+		{name: "left the plan", needs: []workflow.QualifiedTask{left}, cause: "task build left the plan of LEG-8"},
+		{name: "passed without a head", needs: []workflow.QualifiedTask{headless}, cause: "task build of LEG-8 passed with no recorded head, so no join can take its work"},
 		{name: "passed on attesting plan", needs: []workflow.QualifiedTask{passed}, want: true},
 		{name: "merged into issue branch", needs: []workflow.QualifiedTask{stacked}},
 		{name: "merged to main", needs: []workflow.QualifiedTask{onMain}, want: true},
@@ -6811,16 +6816,26 @@ func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := start
 			s.Qualified, s.OwnState = tc.needs, tc.ownState
-			_, effects := workflow.Step(s, selection)
+			next, effects := workflow.Step(s, selection)
 			if tc.want {
 				if len(effects) != 1 || effects[0].Kind != workflow.EffectStartReady ||
 					effects[0].Ready.Act != workflow.ReadyPrepare || effects[0].Ready.Task != "d" {
 					t.Fatalf("want exactly prepare:d, got %+v", effects)
 				}
+			} else if tc.cause != "" {
+				want := workflow.Notice{To: s.Owner, Kind: workflow.NoticeQualifiedNeedHeld, Task: "d",
+					Why: "Task d of LEG-7 waits for task build of LEG-8, which cannot arrive: " + tc.cause +
+						". Give a version of the plan that changes the need, or restore that task."}
+				if len(effects) != 1 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice != want {
+					t.Fatalf("want exactly the owner's hold notice %+v, got %+v", want, effects)
+				}
+				if _, repeat := workflow.Step(next, selection); len(repeat) != 0 {
+					t.Fatalf("a second selection must not repeat the notice, got %+v", repeat)
+				}
 			} else if len(effects) != 0 {
 				t.Fatalf("want no start, got %+v", effects)
 			}
-			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{selection}, nil)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{selection, selection}, nil)
 			if err != nil || d != nil {
 				t.Fatalf("qualified ready comparison: %v, %v", d, err)
 			}
@@ -6835,8 +6850,8 @@ func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
 		return next, effects
 	}
 	d, err := compareWithLean(leancopy.Copy, ignoreQualified, start, []workflow.Event{selection}, nil)
-	if err != nil || d == nil || d.event != 0 || d.field != "State.LastEffect" {
-		t.Fatalf("ignoring the missing qualified need must start d at event 0: %v, %v", d, err)
+	if err != nil || d == nil || d.event != 0 || !strings.HasPrefix(d.field, "State.Told") {
+		t.Fatalf("ignoring the missing qualified need must omit its notice mark at event 0: %v, %v", d, err)
 	}
 
 	t.Run("restart waits for a qualified need", func(t *testing.T) {
@@ -6881,9 +6896,9 @@ func TestStepAgreesWithLean_QualifiedCompletion(t *testing.T) {
 			Task: workflow.Task{State: workflow.TaskPassed, PassedHead: "pass"}}, "pass", workflow.TaskPassed},
 		{"done in same repository", workflow.QualifiedTask{Ref: ref, SameRepository: true,
 			Task: workflow.Task{State: workflow.TaskDone, PassedHead: "pass"}}, "pass", workflow.TaskDone},
-		{"merged in same repository", workflow.QualifiedTask{Ref: ref, SameRepository: true, MainRevision: "main",
-			Task: workflow.Task{State: workflow.TaskDone, PassedHead: "pass", PullState: workflow.PullRequestMerged,
-				Line: []workflow.LineStep{{Phase: workflow.Merging}}}}, "main", workflow.TaskDone},
+		{"merged in same repository", workflow.QualifiedTask{Ref: ref, SameRepository: true,
+			Task: workflow.Task{State: workflow.TaskDone, PullState: workflow.PullRequestMerged,
+				Line: []workflow.LineStep{{Phase: workflow.Merging}}}}, "", workflow.TaskDone},
 		{"done in another repository", workflow.QualifiedTask{Ref: ref,
 			Task: workflow.Task{State: workflow.TaskDone, PassedHead: "pass"}}, "", workflow.TaskDone},
 	} {

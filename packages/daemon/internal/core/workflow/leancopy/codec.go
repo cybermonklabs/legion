@@ -742,18 +742,16 @@ func putQualifiedTask(w *leancodec.Writer, q workflow.QualifiedTask) {
 	PutTask(w, q.Task)
 	w.Bool(q.Attests)
 	w.Bool(q.SameRepository)
-	w.String(q.MainRevision)
 }
 
 func getQualifiedTask(r *leancodec.Reader) workflow.QualifiedTask {
 	return workflow.QualifiedTask{Ref: getTaskRef(r), Task: GetTask(r), Attests: r.Bool(),
-		SameRepository: r.Bool(), MainRevision: r.String()}
+		SameRepository: r.Bool()}
 }
 
 func markQualifiedTask(at int64, q workflow.QualifiedTask) workflow.QualifiedTask {
 	return workflow.QualifiedTask{Ref: markTaskRef(at+1, q.Ref), Task: MarkTask(at+2, q.Task),
-		Attests: leancodec.MarkBool(at+3, q.Attests), SameRepository: leancodec.MarkBool(at+4, q.SameRepository),
-		MainRevision: leancodec.MarkString(at+5, q.MainRevision)}
+		Attests: leancodec.MarkBool(at+3, q.Attests), SameRepository: leancodec.MarkBool(at+4, q.SameRepository)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

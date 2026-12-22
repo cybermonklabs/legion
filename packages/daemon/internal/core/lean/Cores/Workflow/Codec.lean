@@ -281,14 +281,13 @@ instance : Wire Task where
 
 instance : Wire QualifiedTask where
   put x rest := Wire.put x.ref <| Wire.put x.task <| Wire.put x.attests <|
-    Wire.put x.sameRepository <| Wire.put x.mainRevision rest
+    Wire.put x.sameRepository rest
   get bs := do
     let (ref, bs) ← Wire.get (α := TaskRef) bs
     let (task, bs) ← Wire.get (α := Task) bs
     let (attests, bs) ← Wire.get (α := Bool) bs
     let (sameRepository, bs) ← Wire.get (α := Bool) bs
-    let (mainRevision, bs) ← Wire.get (α := String) bs
-    pure (⟨ref, task, attests, sameRepository, mainRevision⟩, bs)
+    pure (⟨ref, task, attests, sameRepository⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -1121,7 +1120,7 @@ instance : Mark Task where
 
 instance : Mark QualifiedTask where
   mark p x := ⟨Mark.mark (p + 1) x.ref, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.attests,
-    Mark.mark (p + 4) x.sameRepository, Mark.mark (p + 5) x.mainRevision⟩
+    Mark.mark (p + 4) x.sameRepository⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,

@@ -190,12 +190,9 @@ def qualifiedOf (s : State) (ref : TaskRef) : Option QualifiedTask :=
 `some none` is ready but a different repository contributes no input. -/
 def qualifiedInput (s : State) (ref : TaskRef) : Option (Option Input) := do
   let need ← qualifiedOf s ref
-  if !need.sameRepository then return none
-  let merging := merges need.task
-  if !merging && !stepsPassed need.task then none
-  else
-    let head := if merging then need.mainRevision else need.task.passedHead
-    if head == "" then none else some (some { key := ref.key, head })
+  if !need.sameRepository || merges need.task then return none
+  if !stepsPassed need.task || need.task.passedHead == "" then none
+  else some (some { key := ref.key, head := need.task.passedHead })
 
 def qualifiedInputs (s : State) (refs : List TaskRef) (inputs : List Input) : List Input × Bool :=
   match refs with
@@ -260,7 +257,7 @@ example :
     let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
     let t := { (default : Task) with qualified := [ref] }
     let s : State := default
-    let need : QualifiedTask := ⟨ref, { (default : Task) with state := TaskDone, passedHead := "h1" }, false, true, ""⟩
+    let need : QualifiedTask := ⟨ref, { (default : Task) with state := TaskDone, passedHead := "h1" }, false, true⟩
     joinLocalInputs s.tasks t = ([], true) ∧
       joinInputs s t = ([], false) ∧
       joinInputs s { t with qualified := [] } = ([], true) ∧
@@ -272,10 +269,9 @@ example :
     let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
     let t := { (default : Task) with qualified := [ref] }
     let line := [{ (default : LineStep) with phase := Merging }]
-    let source := { (default : Task) with state := TaskDone, passedHead := "h1", line }
-    let need : QualifiedTask := ⟨ref, source, false, true, "main"⟩
-    joinInputs { (default : State) with qualified := [need] } t = ([{ key := "LEG-8/build", head := "main" }], true) ∧
-      joinInputs { (default : State) with qualified := [{ need with mainRevision := "" }] } t = ([], false) := by
+    let source := { (default : Task) with state := TaskDone, line }
+    let need : QualifiedTask := ⟨ref, source, false, true⟩
+    joinInputs { (default : State) with qualified := [need] } t = ([], true) := by
   decide +kernel
 
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
