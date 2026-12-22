@@ -9,6 +9,11 @@
 // DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's settle to
 // it; any other apply opens and settles a fact of its own.
 //
+// EntryApplied runs at the move's after-start boundary, under the enclosing fact's occurrence key.
+// It loads the entered task's own applicable pull request and separate retained-ask row through
+// EntryFacts, and writes only the ordered merge_forward carrier operations, in the same transaction.
+// It opens no new obligations and does not run the plan's admission checks again.
+//
 // # What each State field is read from and written to
 //
 //   - Issue, Tree, Generation, MovedAt, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow: the issues

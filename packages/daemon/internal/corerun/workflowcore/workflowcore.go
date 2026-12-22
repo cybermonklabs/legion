@@ -160,6 +160,10 @@ type Engine interface {
 	SettleFact(ctx context.Context, tx pgx.Tx) error
 	// WriteEntryRetro delivers a selected retro when no move writer claimed it.
 	WriteEntryRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, retro workflow.RetroBesideMerge) error
+	// EntryFacts reads the moved task's post-start observation; WriteEntryForward carries its
+	// selected operations without choosing another pull request or judging whether an ask is owed.
+	EntryFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, entry workflow.EntryApplied, into *workflow.State) error
+	WriteEntryForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ops []workflow.MergeForwardOp) error
 }
 
 // Core is the workflow core's adapter to the runner: it loads an issue's State from the daemon's
@@ -252,6 +256,8 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // finds. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
+	case workflow.EventEntryApplied:
+		return true
 	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
 	case workflow.EventReport:

@@ -367,12 +367,12 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	}
 	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and "+started, "issue", parent.Key, "tree", parent.Tree,
 		"task", w.Task, "act", "children_done", "from", from, "to", into, "status", parent.Status)
-	// The hold's notice already told the owner what its release starts. A serial retro release
-	// leaves merge-forward work for the later move into merging.
+	// The hold's notice already told the owner what its release starts. The core decides the
+	// merge-forward work from the held-release observation.
 	return e.writeEntryStart(ctx, tx, s, pr, entryStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
 		entry:      entry,
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
 		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: from, AgentWaitEffect: agentWait,
 			AgentWaitSince: agentWaitSince, Readmission: readmission},
-		skipsMergeForward: into != phase.Merging})
+		kind: coreworkflow.EntryHeldRelease})
 }

@@ -84,6 +84,8 @@ type CoreEvents interface {
 	// includes a start that waits for its agent. The caller writes that start or wait before
 	// opening the returned retro; no retro is selected when its Place is zero.
 	SelectMergeEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, startsMerger bool) (coreworkflow.SignOffCredit, coreworkflow.RetroBesideMerge, error)
+	// Entry selects the merge-forward writes of one entry, after its starts, in the fact.
+	Entry(ctx context.Context, tx pgx.Tx, issue, key string, e coreworkflow.EntryApplied) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that
