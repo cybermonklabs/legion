@@ -76,7 +76,7 @@ func TestAResumedMergerNeedsACompletionForALinkedPullRequest(t *testing.T) {
 			t.Parallel()
 			r := approvedAtItsMerge(t, key)
 			tc.decision.State = "approved"
-			seedPR(t, r.pool, record.PullRequest{Issue: key, Repo: repo, Number: number, Branch: "fix/side",
+			seedPR(t, r.pool, record.PullRequest{Issue: key, Repo: repo, Number: number, Branch: claim.IssueBranch(key),
 				Base: "main", State: record.PullRequestOpen, HeadSHA: headOne, ReviewDecision: &tc.decision})
 			seedRecord(t, r.pool, func(tx pgx.Tx) error {
 				return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, key, []record.PullRequestLink{{Repo: repo, Number: number}})

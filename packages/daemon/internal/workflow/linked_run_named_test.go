@@ -119,7 +119,9 @@ func TestOnlyLinkedRunNamedPullRequestsMakeTheRound(t *testing.T) {
 		stillOpen(t, pool, root.Key, phase.Merging, "P merged while the named link is open")
 		mustSpend(t, "the named link merges", apply("merged-named", intake.PullRequestMerged{Repo: deployLink.Repo, Number: deployLink.Number,
 			HeadSHA: reviewLinkedHead, MergeSHA: "merge-6990"}))
-		readBranches(t, pool, apply, root.Key)
+		if reads := branchReadsOf(t, pool, root.Key); len(reads) != 0 {
+			t.Fatalf("the last pull request merged, but %s queued a branch read for an unmerged close: %+v", root.Key, reads)
+		}
 		closedAtRead(t, pool, apply, root.Key, "P and the named link merged while the person's link stays open")
 		if holds := noticesOf(t, pool, root.Key, "pr-holds-close"); slices.ContainsFunc(holds, func(n record.Notice) bool { return strings.Contains(n.Reason, personPR) }) {
 			t.Fatalf("pr-holds-close = %+v, want none naming the person's %s", holds, personPR)

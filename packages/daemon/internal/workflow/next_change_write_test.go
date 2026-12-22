@@ -878,7 +878,7 @@ func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.
 		rig.movedNothing(waitChild, before, event)
 		linksTaken(t, rig, "the person's late event")
 
-		rig.fact(linkRead(waitChild, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/kept"))
+		rig.fact(linkRead(waitChild, deployLink.Repo, deployLink.Number, record.PullRequestOpen, claim.IssueBranch(waitChild)))
 		if pr := storedPullRequest(t, rig.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.Issue != waitChild || !pr.Linked {
 			t.Fatalf("%s after the read of its link is %+v, want it recorded as %s's, linked", linkedPR, pr, waitChild)
 		}
