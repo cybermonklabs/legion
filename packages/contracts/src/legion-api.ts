@@ -2693,6 +2693,9 @@ export const legionWorkerMessage = z.object({
           reason: nonEmptyString,
           text_sha256: workerTextSHA256,
         }),
+        // The daemon's beat, every five minutes, which names no issue: the highest state-lane
+        // sequence its outbox has published for the project.
+        z.object({ kind: z.literal("tick"), state_seq: z.number().int().nonnegative() }),
       ])
     )
     .min(1),

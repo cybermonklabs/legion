@@ -69,8 +69,9 @@ func TestWorkerEventsGolden(t *testing.T) {
 		Notice: "phase-finished", Reason: "phase finished", TextSHA256: strings.Repeat("a", 64)}
 	sendBack := workerevent.Event{Kind: "send_back", Issue: "LEGION-1", Role: "tester", From: "testing",
 		To: "implementing", Reason: "tester_failed", TextSHA256: strings.Repeat("b", 64)}
+	tick := workerevent.Event{Kind: "tick", StateSeq: 42}
 	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: at,
-		Events: []workerevent.Event{launch, prompt, result, refused, timedOut, confirmed, release, end, resume, notice, sendBack}}
+		Events: []workerevent.Event{launch, prompt, result, refused, timedOut, confirmed, release, end, resume, notice, sendBack, tick}}
 	row, err := record.NewOutboxRow("LEGION", payload, at)
 	if err != nil {
 		t.Fatal(err)

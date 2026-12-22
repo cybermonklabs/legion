@@ -94,8 +94,9 @@ Releases name the pod by its uid; an empty uid means the runtime could not read 
 Both record `text_sha256`, the lowercase hexadecimal SHA-256 of what the recipient is given, without the text itself.
 For a `notice` that is the message's text, or, for a notice whose payload is structured (an architect's or a controller's notice), that payload's JSON document as sent, which carries its instructions; for a forwarded question it is the question's text with the tool calls already run for it.
 For a `send_back` it is the prompt the worker receives, or the task the owner-step sends.
+`tick` is the daemon's beat, every five minutes, and names no issue: `state_seq` is the highest state-lane sequence its outbox has published for the project, so a reader tells a stopped daemon, or a state lane that no longer publishes, from a quiet project.
 Each message's `dedupe_key` is `legion-outbox:<row id>:<created_at>`, where `created_at` is the row's creation time in microseconds since the Unix epoch. The listener stores the message under a `Nats-Msg-Id` made from that key, the subject and a hash of the message's content.
-The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own.
+The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own. A tick that waits with no try made yet is the one row whose bytes change: the tick that comes due gives it the newer sequence and time instead of queueing a second. From its first try on, a tick's bytes stay as they are, so a tick retried after an outage names the time and the sequence of its last composition, and the tick that comes due next names the sequence current then.
 
 ## Native envelope and refusal readers
 

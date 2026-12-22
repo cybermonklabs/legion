@@ -228,6 +228,11 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `insert into state_published (project, seq) values ($1, $2)
+		on conflict (project) do update set seq = greatest(state_published.seq, excluded.seq)`,
+		head.Issue, max(head.StateSeq, through)); err != nil {
+		return fmt.Errorf("record state sequence %d of %s published: %w", max(head.StateSeq, through), head.Issue, err)
+	}
 	if through <= head.StateSeq {
 		return nil
 	}
@@ -236,6 +241,40 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil
+}
+
+// PublishedStateSeq answers the project's row of state_published, 0 where it has none.
+func (s *Postgres) PublishedStateSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var seq int64
+	if err := tx.QueryRow(ctx, `select coalesce((select seq from state_published where project = $1), 0)`, project).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("read the state sequence published for %s: %w", project, err)
+	}
+	return seq, nil
+}
+
+// tickRows is the predicate of a tick row of project's worker lane, whose rows carry the bare
+// project key as their issue (internal/daemon's queueWorkerEvent): $1 is the worker_event kind and
+// $2 the project.
+const tickRows = `kind = $1 and issue = $2 and payload @> '{"events":[{"kind":"tick"}]}'`
+
+// RefreshQueuedTick gives each tick of project's worker lane that no run has ever claimed (no
+// lease, and no attempt counted) seq and at, in one statement, and answers whether it gave one:
+// the daemon queues a tick only where no such tick waits, so at most one waits. The answer is the
+// statement's own count, so a tick a run claims or finishes while this runs is not counted and the
+// caller queues one: a due tick is never lost to a racing claim or finish. A tick a run has
+// claimed is never changed again, a retry of a failed attempt and a lease that lapsed included:
+// every attempt of the row sends the bytes its first attempt sent, which the listener stores once
+// under the row's key, so a late attempt cannot store an older tick beside a newer one. Its at and
+// state_seq stay the pair of its last refresh, and the tick that comes due after names the
+// sequence current then.
+func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project string, seq int64, at time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{events,0,state_seq}', to_jsonb($3::bigint)), '{at}', to_jsonb($4::text))
+		where `+tickRows+` and lease_token = '' and attempts = 0`,
+		string(OutboxKindWorkerEvent), project, seq, at.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return false, fmt.Errorf("refresh the tick of %s that waits in the outbox: %w", project, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease

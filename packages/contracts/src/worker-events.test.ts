@@ -297,3 +297,24 @@ test("role notices and send-backs carry a digest but no text", () => {
   const missingPhase = { ...message, events: [{ ...sendBack, to: undefined }] };
   expect(api.legionWorkerMessage.safeParse(missingPhase).success).toBe(false);
 });
+
+test("a tick names the published state sequence and no issue, role or session", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:05:00Z",
+    events: [{ kind: "tick", state_seq: 42 }],
+  };
+  expect(api.legionWorkerMessage.parse(message)).toEqual(message);
+  expect(
+    api.legionWorkerMessage.parse({ ...message, events: [{ kind: "tick", state_seq: 0 }] }).events
+  ).toEqual([{ kind: "tick", state_seq: 0 }]);
+  for (const state_seq of [-1, 1.5, undefined, "42"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ kind: "tick", state_seq }] })
+        .success
+    ).toBe(false);
+  }
+  const named = { ...message, events: [{ kind: "tick", state_seq: 42, issue: "LEGION-1" }] };
+  expect(api.legionWorkerMessage.parse(named).events).toEqual([{ kind: "tick", state_seq: 42 }]);
+});

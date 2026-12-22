@@ -9,3 +9,4 @@ legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:179766540012
 legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	8	launch	LEGION-1	implementer	session-1				resume	2026-01-01 00:00:00.000
 legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	9	notice	LEGION-1	architect	session-2					2026-01-01 00:00:00.000
 legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	10	send_back	LEGION-1	tester						2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	11	tick								2026-01-01 00:00:00.000

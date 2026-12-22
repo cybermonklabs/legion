@@ -1733,8 +1733,18 @@ type Store interface {
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)
 	// FinishStateRows finishes head under its lease, and with it the rows of head's transaction
 	// with sequences above head's and at most through; a lease no longer head's is
-	// ErrOutboxLeaseLost and the caller's transaction finishes none of them.
+	// ErrOutboxLeaseLost and the caller's transaction finishes none of them. The project's
+	// published sequence (PublishedStateSeq) rises to the highest it finishes.
 	FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error
+	// PublishedStateSeq is the highest state-lane sequence the outbox has published for project:
+	// the highest of a message the listener took and FinishStateRows finished, 0 where none was. A
+	// state row the listener refused, and one not yet published, never raise it.
+	PublishedStateSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// RefreshQueuedTick gives each tick of project's worker lane that no run has ever claimed seq
+	// and at, and answers whether it gave one, by the statement's own count: the daemon queues a
+	// tick only where no such tick waits, so a claim or a finish racing it never drops a due tick,
+	// and a tick a run has claimed keeps its bytes for every attempt.
+	RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project string, seq int64, at time.Time) (bool, error)
 	// NameUndeliveredHookPrompt names paragraph (HookPrompt.Undelivered) in the message on issue
 	// that names role's undelivered hook prompts, inside tx, and answers when that message posts
 	// and whether this call opened it. It takes tx's lock on that role's window of issue first,

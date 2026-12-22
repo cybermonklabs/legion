@@ -237,6 +237,9 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
+	// workerTicks, when not nil, is tickWorkerLane's one source of ticks, in place of its
+	// tickPeriod ticker: a test delivers the moments. nil, in production, is the ticker.
+	workerTicks <-chan time.Time
 	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
 	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
 	// production, is the pass's ticker.

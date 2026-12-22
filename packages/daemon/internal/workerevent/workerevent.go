@@ -22,6 +22,10 @@ const (
 	End             = "end"
 	Notice          = "notice"
 	SendBack        = "send_back"
+	// Tick is the daemon's own beat on its worker lane, every tick period, which names no issue,
+	// role or session: StateSeq, the highest state-lane sequence the outbox has published for the
+	// project, so a reader tells a stopped daemon or a stuck state lane from a quiet project.
+	Tick = "tick"
 )
 
 // The outcomes of a prompt_result whose send was written and left unanswered: timeout from
@@ -62,6 +66,7 @@ type Event struct {
 	From       string `json:"from"`
 	To         string `json:"to"`
 	TextSHA256 string `json:"text_sha256"`
+	StateSeq   int64  `json:"state_seq"`
 }
 
 // TextDigest is a notice's or a send-back's text_sha256: the lowercase hex SHA-256 of the exact
@@ -139,6 +144,11 @@ func (e Event) MarshalJSON() ([]byte, error) {
 			Reason     string `json:"reason"`
 			TextSHA256 string `json:"text_sha256"`
 		}{e.Kind, e.Issue, e.Role, e.From, e.To, e.Reason, e.TextSHA256})
+	case Tick:
+		return json.Marshal(struct {
+			Kind     string `json:"kind"`
+			StateSeq int64  `json:"state_seq"`
+		}{e.Kind, e.StateSeq})
 	default:
 		return json.Marshal(id)
 	}
