@@ -226,7 +226,7 @@ const largeTableReviewed = directivePrefix + "large-table-reviewed"
 // The routes CheckAdded's refusals give.
 const (
 	markedBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
-	uniqueBuildRoute  = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key, with no constraint (drop the constraint first if it exists), in a migration of its own whose first line is `-- pgmigrate:non-transactional`; or merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal, which the guard gives at the step on a table above its bound"
+	uniqueBuildRoute  = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key, with no constraint (drop the constraint first if it exists), in a migration of its own whose first line is `-- pgmigrate:non-transactional`; or merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production, after the statement for a rewrite, or, for a table above the bound before the statement, that the release accepts the guard's refusal, which the guard gives at the step on a table above its bound"
 	reindexBuildRoute = "an added migration rebuilds no index of a table of its base without `concurrently`: write a marked build of the same definition under a new name, in a migration of its own whose first line is `-- pgmigrate:non-transactional`, and retire the old index (store.RetiredIndexes)"
 	readableSQLRoute  = "no waiver admits it; a body runs through `execute` only a `format` template in the plain shape that holds a data statement, so write any other statement at the top level of a migration: the template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I`, a plain `%L`, or a plain `%s` of a variable that the enclosing block declares as `smallint`, `integer`, `int` or `bigint`, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
 	unclassifiedRoute = "no waiver admits it; classify the head in pgmigrate's statement reader first, with its libpg_query row (TestReadStatementsReadsEachMigrationAsLibpgQueryDoes)"
@@ -234,7 +234,7 @@ const (
 	schemaRenameRoute = "no waiver admits it; no migration route renames a schema: Dispatch keeps its relations in `public`, and a person plans such a change outside the migrations"
 	typeRoute         = "no waiver admits it; create a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
 	constraintRoute   = "no waiver admits it; write the constraint out at the top level of a migration, its kind and its columns (check, foreign key, unique, primary key or exclude), so the reader can tell whether it builds an index: a placeholder never stands for a whole constraint"
-	reviewedRoute     = "this form has no cheap route, and the guard refuses it at the step on a table above its bound: merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal"
+	reviewedRoute     = "this form has no cheap route, and the guard refuses it at the step on a table above its bound: merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production, after the statement for a rewrite, or, for a table above the bound before the statement, that the release accepts the guard's refusal"
 	bodyRoute         = "no waiver admits it; move the statement out of the body or the `execute` to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and its own route applies (a marked build for an index); a body, and an `execute` of a `format` template, runs data statements alone: row writes, reads, truncate, lock table, PL/pgSQL's control and messages, create role, an alter role that sets neither search_path nor standard_conforming_strings, and grant or revoke of a role"
 	publicRoute       = "no waiver admits it; a temporary relation, an object of another schema and a change of search_path or standard_conforming_strings give way to an object of `public` and names that need no path, a definition under the name of a `pg_catalog` function or type takes another name, and an execute template writes its on conflict table, conflict target and constraint out in its text"
 	rootRoute         = "no waiver admits it; make the partition a partition of the tree's root"
@@ -277,17 +277,20 @@ const (
 // built by that known name on a table it creates (RelationName.Same) and that no index of the
 // base bears the name of, each with a marked build as its route; a later rename, drop or build
 // under that name takes the index's mark away. No comment changes these: a -- squawk-ignore line is
-// a comment. On a table of the base it also refuses a unique index build without CONCURRENTLY, a
-// unique constraint and an inline unique, with a marked unique build as their other route, a
-// TableRewrite, an AlterColumnType, a ClusterTable, a primary key or exclusion constraint, an added
-// column that is a primary key, stored generated, identity, of a serial type or with a default
-// calling a function other than now, statement_timestamp and transaction_timestamp, an
-// AttachPartition of a partition of the base, and an AlterIndexOther of an index the change did
-// not build on a table it creates, unless a largeTableReviewed comment with a reason stands between
-// the end of the statement before it and the statement's first token: these forms have no cheap
-// route, and the guard still judges each at the step. A key that a waived unique key of any form
-// adds is one a later migration may name only where no marked build declares the same key (store's
-// later-migrations rule, MarkedBuildRefusals).
+// a comment. On every table, one the change creates included, it refuses a rewrite (a
+// TableRewrite, an AlterColumnType, an added column that is stored generated, identity, of a serial
+// type or with a default calling a function other than now, statement_timestamp and
+// transaction_timestamp) and a ClusterTable, since the guard reads a table's size only before the
+// statement and the run can fill a table it creates before then. On a table of the base it also
+// refuses a unique index build without CONCURRENTLY, a unique constraint and an inline unique, with
+// a marked unique build as their other route, a primary key or exclusion constraint, an added
+// column that is a primary key, an AttachPartition of a partition of the base, and an
+// AlterIndexOther of an index the change did not build on a table it creates. Each of these passes
+// only where a largeTableReviewed comment with a reason stands between the end of the statement
+// before it and the statement's first token: these forms have no cheap route, and the guard still
+// judges each at the step. A key that a waived unique key of any form adds is one a later migration
+// may name only where no marked build declares the same key (store's later-migrations rule,
+// MarkedBuildRefusals).
 func CheckAdded(base, head []Migration, admitted AdmittedTexts) []error {
 	rule := addedRule{tables: map[string]*addedTable{}, indexes: map[string]bool{}}
 	landed := make(map[int]bool, len(base))
@@ -728,15 +731,25 @@ func (r *addedRule) judge(at string, p Placed, waived bool) {
 		}
 	case AddColumn:
 		column := s.Column
-		if r.created(s.Table) || waived {
+		if waived {
 			break
 		}
-		if column.Unique {
-			r.refuse("%s adds the column %s with an inline unique to %s, a table of its base: %s", at, column.Name, tableName(s.Table), uniqueBuildRoute)
+		if !r.created(s.Table) {
+			if column.Unique {
+				r.refuse("%s adds the column %s with an inline unique to %s, a table of its base: %s", at, column.Name, tableName(s.Table), uniqueBuildRoute)
+				break
+			}
+			if form := columnRewrite(column); form != "" {
+				r.refuse("%s runs add column %s %s on %s, a table of its base: %s", at, column.Name, form, tableName(s.Table), reviewedRoute)
+			}
 			break
 		}
-		if form := columnRewrite(column); form != "" {
-			r.refuse("%s runs add column %s %s on %s, a table of its base: %s", at, column.Name, form, tableName(s.Table), reviewedRoute)
+		// columnRewrite names a primary key too, which builds an index and stays free on a table the
+		// change creates.
+		rewrite := column
+		rewrite.PrimaryKey = false
+		if form := columnRewrite(rewrite); form != "" {
+			r.refuse("%s runs add column %s %s on %s: %s", at, column.Name, form, r.rewritten(s.Table), reviewedRoute)
 		}
 	case ReindexTable:
 		if !r.created(s.Table) {
@@ -747,16 +760,16 @@ func (r *addedRule) judge(at string, p Placed, waived bool) {
 			r.refuse("%s runs reindex index %s, which is no index the change alone built by that name on a table it creates, so an index of a table of its base: %s", at, qualifiedName(s.Index), reindexBuildRoute)
 		}
 	case TableRewrite:
-		if !r.created(s.Table) && !waived {
-			r.refuse("%s runs %s on %s, a table of its base: %s", at, s.Kind, tableName(s.Table), reviewedRoute)
+		if !waived {
+			r.refuse("%s runs %s on %s: %s", at, s.Kind, r.rewritten(s.Table), reviewedRoute)
 		}
 	case AlterColumnType:
-		if !r.created(s.Table) && !waived {
-			r.refuse("%s runs alter column %s type %s on %s, a table of its base: %s", at, s.Column, s.Type, tableName(s.Table), reviewedRoute)
+		if !waived {
+			r.refuse("%s runs alter column %s type %s on %s: %s", at, s.Column, s.Type, r.rewritten(s.Table), reviewedRoute)
 		}
 	case ClusterTable:
-		if !r.created(s.Table) && !waived {
-			r.refuse("%s runs cluster on %s, a table of its base: %s", at, tableName(s.Table), reviewedRoute)
+		if !waived {
+			r.refuse("%s runs cluster on %s: %s", at, r.rewritten(s.Table), reviewedRoute)
 		}
 	case AttachPartition:
 		parent, partition := r.node(s.Table), r.node(s.Partition)
@@ -796,7 +809,9 @@ func (r *addedRule) refuseAtAnySize(at string, p Placed, reason string) {
 	case RenameSchema:
 		route = schemaRenameRoute
 	default:
-		if (p.InBody || p.Template) && !dataStatement(p.Statement) {
+		// A statement refused for its own text, a setting's change among them, is refused at top
+		// level too, so moving it out of the body is no route.
+		if textRefusal(p.Statement) == "" && (p.InBody || p.Template) && !dataStatement(p.Statement) {
 			route = bodyRoute
 		}
 	}
@@ -865,6 +880,15 @@ func tableName(table RelationName) string {
 		return "the table an execute template names with " + table.Placeholder
 	}
 	return qualifiedName(table)
+}
+
+// rewritten names table in the refusal of a rewrite or a cluster, which CheckAdded refuses without
+// the waiver on every table.
+func (r *addedRule) rewritten(table RelationName) string {
+	if r.created(table) {
+		return tableName(table) + ", a table the change creates, which the run may fill before this statement, the guard reading its size only before the statement"
+	}
+	return tableName(table) + ", a table of its base"
 }
 
 // prefixed is s after prefix, or "" where s is empty.
