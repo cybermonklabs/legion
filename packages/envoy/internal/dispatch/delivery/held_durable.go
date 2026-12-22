@@ -77,8 +77,7 @@ const intakeFallbackRetry = 15 * time.Minute
 // answers or not, and releases it when it stops; a dead holder's row lapses intakeHoldTTL after its
 // last renewal. A live row so says that a process runs the intake that would hand a push over, not
 // that pushes are arriving: while that process's NATS is out of reach, a source a recent sync
-// covers waits for the importer's one-hour cover, which bounds the lag
-// (architecture.Importer.ListDue).
+// covers waits for the importer's one-hour cover, which bounds the lag.
 func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
 // intakeHoldToken is what an intake's hold records as its token:
