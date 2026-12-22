@@ -999,8 +999,6 @@ export const DISPATCH_HANDOFF_BODY_MAX = 262144;
  *  Legion daemon writes no more. Its shim counts up to four times as many for one launch. */
 export const STEP_ANSWERS_MAX = 16;
 
-export const STEP_PULL_REQUESTS_MAX = 20;
-
 /** A handoff's phase, the `{phase}` segment of the handoff routes: a lowercase slug. Legion writes
  *  `plan`, `implement`, `test` and `review`. Generated into Go as `contracts.HandoffPhasePattern`,
  *  which the server compiles; the `handoffs.phase` check constraint holds the same rule. */

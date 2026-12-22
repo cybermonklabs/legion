@@ -118,44 +118,6 @@ func TestAPullRequestWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	}
 }
 
-func TestStepPullRequestListRefusesOverflowWithoutChangingTheRun(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	id := uuid.NewString()
-	write := startOf(implementer(id), minute(0))
-	for number := 1; number <= 20; number++ {
-		write.PullRequests = append(write.PullRequests, model.StepPullRequest{Repo: "Acme/Docs", Number: number})
-	}
-	started := put(t, pool, write, minute(0))
-	if !reflect.DeepEqual(started.PullRequests, write.PullRequests) {
-		t.Fatalf("the start held %v, want all %v", started.PullRequests, write.PullRequests)
-	}
-	before := wholeLog(t, pool)
-
-	repeat := implementer(id)
-	repeat.PullRequests = []model.StepPullRequest{{Repo: "acme/docs", Number: 1}}
-	put(t, pool, repeat, minute(1))
-
-	overflows := endOf(implementer(id), ResultPassed, minute(2))
-	overflows.PullRequests = []model.StepPullRequest{{Repo: "acme/docs", Number: 21}}
-	oversized := implementer(id)
-	oversized.PullRequests = append(append([]model.StepPullRequest(nil), write.PullRequests...), repeat.PullRequests...)
-	for _, input := range []StepWrite{overflows, oversized} {
-		if _, err := tryPut(pool, input, minute(2)); !errors.Is(err, ErrStepInput) || !strings.Contains(err.Error(), "pull_requests") {
-			t.Fatalf("overflow answered %v, want step input naming pull_requests", err)
-		}
-	}
-	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
-		t.Fatalf("repeated and refused writes added %d tuples, want none", len(after)-len(before))
-	}
-	steps := issueSteps(t, pool, "LEG-1")
-	if len(steps) != 1 || steps[0].EndedAt != nil {
-		t.Fatalf("overflow changed the records: %+v, want one running step", steps)
-	}
-	if got := steps[0].Record().PullRequests; !reflect.DeepEqual(got, write.PullRequests) {
-		t.Fatalf("overflow changed the list: %v", got)
-	}
-}
-
 func TestAStepRecordKeepsEveryOtherPullRequestItsRunNamed(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	pulls := make([]model.StepPullRequest, 21)
@@ -174,6 +136,13 @@ func TestAStepRecordKeepsEveryOtherPullRequestItsRunNamed(t *testing.T) {
 			finished := put(t, pool, end, minute(1))
 			if finished.EndedAt == nil || !reflect.DeepEqual(finished.PullRequests, pulls) {
 				t.Fatalf("the end kept %v, want an ended step with all %v", finished.PullRequests, pulls)
+			}
+			before := wholeLog(t, pool)
+			repeat := implementer(id)
+			repeat.PullRequests = []model.StepPullRequest{{Repo: "acme/docs", Number: 1}}
+			put(t, pool, repeat, minute(2))
+			if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
+				t.Fatalf("repeating a pair added %d tuples, want none", len(after)-len(before))
 			}
 			for _, step := range issueSteps(t, pool, "LEG-1") {
 				if step.ID == id {

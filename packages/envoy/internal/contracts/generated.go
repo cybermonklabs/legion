@@ -669,8 +669,6 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
 // Legion daemon, through github.com/sjawhar/envoy/steprecord, writes no more.
 const StepAnswersMax = 16
 
-const StepPullRequestsMax = 20
-
 // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
 // plan_task block of an owner's plan: lowercase letters, digits and hyphens, the first a letter or
 // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   A step write can add other pull requests to its run with `pull_requests`.
-  Dispatch keeps the first spelling and order of each distinct repository and number, up to 20 per run.
+  Dispatch keeps the first spelling and order of each distinct repository and number.
   Both steps APIs return the list when it is nonempty. The primary `repo` and `pull_request` still take the first write only.
 time: 2026-12-22T08:24:56Z
 custom:

@@ -129,10 +129,10 @@ type stepRecordInput struct {
 	PullRequests []model.StepPullRequest `json:"pull_requests"`
 }
 
-var stepPullRequestsWriteText = fmt.Sprintf("The daemon can add other pull requests the run worked on with pull_requests: "+
-	"at most %d {repo, pull_request} pairs per write, each with an owner/name and a positive number. "+
-	"The record keeps at most %d distinct pairs in first-written order, ignoring repository case when comparing pairs. "+
-	"An omitted, null or empty list does not remove any pair. ", contracts.StepPullRequestsMax, contracts.StepPullRequestsMax)
+const stepPullRequestsWriteText = "The daemon can add other pull requests the run worked on with pull_requests. " +
+	"Each pair names a repository as owner/name and a positive pull request number. " +
+	"The record keeps each distinct pair in first-written order, ignoring repository case when comparing pairs. " +
+	"An omitted, null or empty list does not remove any pair. "
 
 // stepWriteInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
 // shared body (stepRecordInput) and end_commit, the head a person's acceptance accepts, which it

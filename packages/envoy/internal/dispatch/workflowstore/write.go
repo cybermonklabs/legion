@@ -757,10 +757,6 @@ func (pull StepPullRequest) validate(sentinel error) error {
 }
 
 func validateStepPullRequests(pulls []model.StepPullRequest) error {
-	if len(pulls) > contracts.StepPullRequestsMax {
-		return refusal(ErrStepInput, "%s holds %d entries in this write, more than the %d allowed",
-			AttributePullRequests, len(pulls), contracts.StepPullRequestsMax)
-	}
 	for i, pull := range pulls {
 		if err := StepPullRequest(pull).validate(ErrStepInput); err != nil {
 			return fmt.Errorf("%s entry %d: %w", AttributePullRequests, i+1, err)
@@ -776,17 +772,21 @@ func appendedStepPullRequests(held json.RawMessage, extra []model.StepPullReques
 			return nil, fmt.Errorf("decode %s: %w", AttributePullRequests, err)
 		}
 	}
+	keyOf := func(pull model.StepPullRequest) model.StepPullRequest {
+		pull.Repo = strings.ToLower(pull.Repo)
+		return pull
+	}
+	seen := make(map[model.StepPullRequest]struct{}, len(all)+len(extra))
+	for _, pull := range all {
+		seen[keyOf(pull)] = struct{}{}
+	}
 	count := len(all)
 	for _, pull := range extra {
-		if slices.ContainsFunc(all, func(existing model.StepPullRequest) bool {
-			return existing.Number == pull.Number && strings.EqualFold(existing.Repo, pull.Repo)
-		}) {
+		key := keyOf(pull)
+		if _, exists := seen[key]; exists {
 			continue
 		}
-		if len(all) == contracts.StepPullRequestsMax {
-			return nil, refusal(ErrStepInput, "%s would exceed the %d distinct pull requests a step record holds",
-				AttributePullRequests, contracts.StepPullRequestsMax)
-		}
+		seen[key] = struct{}{}
 		all = append(all, pull)
 	}
 	if len(all) == count {
