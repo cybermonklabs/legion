@@ -3,11 +3,11 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that never asks the ancestry read a passed task waits for is no settle
 
-The copy's `finishAttested` (Go `attest.go:890-894`, Lean `Attest.lean:609-613`) asks, for each passed task whose
-needs are done and whose own head no read proves yet, the ancestry read its attestation waits for (read_attestations,
-doc.go:320-322 and 569-570). At `e6eeae09` `AttestRule` said nothing of a passed task whose attestation is not
-complete, so the identity met `AttestationsSettled`. `AttestRule`'s last clause now states the ask (`ReadDue`,
-`AsksRead`).
+The copy's `finishAttested` (Go `attest.go:890-894`, Lean `Attest.lean:609-613`) asks, for each passed task whose needs
+are done and whose own head no read proves yet, the ancestry read its attestation waits for (read_attestations,
+doc.go "Effects" and "The merge's gate opens"). At `e6eeae09` `AttestRule` said nothing of a passed task whose
+attestation is not complete, so the identity met `AttestationsSettled`. `AttestRule`'s last clause now states the ask
+(`ReadDue`, `AsksRead`).
 
 `readCase` is `DoneUnattested.incompleteCase`'s shape with a run of `x` at its place: the copy emits one
 read_attestations (`read_inputs`) for `x` (`read_facts`, the control). `identity_is_not_a_settle` states that the
