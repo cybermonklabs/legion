@@ -613,10 +613,13 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		if !runs[row.ID] {
 			continue
 		}
-		if err := r.runRow(ctx, row); err == errOutboxListStale {
+		if err := r.runRow(ctx, row); err == errOutboxListStale || err == errOutboxClaimedUnreadable {
 			key := record.LaneKey{Issue: row.Issue, Lane: record.EffectiveLane(row)}
 			for _, stale := range byLane[key] {
 				delete(runs, stale.ID)
+			}
+			if err == errOutboxClaimedUnreadable {
+				continue
 			}
 			fresh, err := r.listDue(ctx, key.Issue, key.Lane, except, now)
 			if err != nil {

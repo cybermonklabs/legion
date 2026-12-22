@@ -77,8 +77,8 @@ func TestADescriptorLeavesAnUnreadableRowInPlace(t *testing.T) {
 	if err := runner.execute(ctx, row); err == nil {
 		t.Error("unreadable row returned success instead of an unreadable verdict")
 	}
-	if err := runner.runRow(ctx, row); err != nil {
-		t.Fatalf("run row: %v", err)
+	if err := runner.runRow(ctx, row); err != errOutboxClaimedUnreadable {
+		t.Errorf("run row returned %v, want an unreadable claimed row", err)
 	}
 	if validations != 1 {
 		t.Errorf("stale validator received an unreadable row: validations=%d, want only the readable control", validations)

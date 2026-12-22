@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testoutbox"
 )
 
 func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
@@ -35,7 +36,7 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		"record/store_outbox_queue.go:EnqueueGatedSteps":        1,
 		"record/store_outbox_queue.go:EnqueueProjectController": 1,
 		"record/store_outbox_queue.go:EnqueueDesignGates":       1,
-		"record/store_outbox_queue.go:<package scope>":          1,
+		"record/store_outbox_queue.go:EnqueueID":                1,
 		"record/store_outbox_queue.go:EnqueueStart":             1,
 		"store/idle.go:insertOutboxRow":                         1,
 		"store/left_sessions.go:enqueueLeftSessionRelease":      1,
@@ -59,11 +60,6 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 			return err
 		}
 		for _, decl := range f.Decls {
-			name := "<package scope>"
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				name = fn.Name.Name
-			}
-			site := filepath.ToSlash(rel) + ":" + name
 			ast.Inspect(decl, func(n ast.Node) bool {
 				lit, ok := n.(*ast.BasicLit)
 				if !ok || lit.Kind != token.STRING {
@@ -81,6 +77,7 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 						t.Errorf("%s: incomplete outbox insert", fset.Position(lit.Pos()))
 						break
 					}
+					site := strings.TrimPrefix(testoutbox.StatementOwner("internal/"+filepath.ToSlash(rel), decl, lit), "internal/")
 					seen[site]++
 					if _, ok := writers[site]; !ok {
 						t.Errorf("%s: outbox writer has no behavior case", site)

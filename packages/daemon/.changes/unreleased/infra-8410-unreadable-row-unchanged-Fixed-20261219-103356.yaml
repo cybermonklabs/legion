@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
     No statement that deletes, updates, renews, retries or finishes outbox rows changes a row this build cannot read (a kind, a crit name, a value or a shape it does not know, or a lane it does not run): such a row keeps its payload, attempts, due time, last error, lease, pause mark and lane. A request a person makes while the issue's merge read is such a row is kept as a request row of its own.
+    An outbox query skips malformed timestamps, numbers it cannot convert, and other unreadable values instead of failing the transaction. A row rewritten to become unreadable after listing also holds later rows of its lane at claim time; other lanes can still run.
 time: 2026-12-19T10:33:56Z
 custom:
     Issue: INFRA-8410

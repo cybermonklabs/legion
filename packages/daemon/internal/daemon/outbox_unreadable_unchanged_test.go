@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,13 +34,13 @@ const (
 	causeCombination unreadableCause = "refused combination"
 	causeUndecodable unreadableCause = "right JSON type that does not decode"
 	causeLane        unreadableCause = "stored lane this build does not run"
+	causeAlias       unreadableCause = "aliased JSON key"
 )
 
 // unreadableCauses is every cause, in the order a case plants its rows.
-var unreadableCauses = []unreadableCause{causeKind, causeCrit, causeEnum, causeType, causeRequired, causeGrammar, causeCombination, causeUndecodable, causeLane}
+var unreadableCauses = []unreadableCause{causeKind, causeCrit, causeEnum, causeType, causeRequired, causeGrammar, causeCombination, causeUndecodable, causeLane, causeAlias}
 
-// sqlExpressible is whether the predicate of readable rows holds the cause: the other three only
-// outboxread.LockReadable's decode refuses.
+// sqlExpressible is whether the predicate of readable rows excludes this cause without decoding.
 func (c unreadableCause) sqlExpressible() bool {
 	return c == causeKind || c == causeCrit || c == causeEnum || c == causeType || c == causeRequired || c == causeLane
 }
@@ -59,12 +60,13 @@ const unknownOutboxKind = "probe_unknown_kind"
 const unknownOutboxLane = "probe_unknown_lane"
 
 // causeEdit is how the payload of a cause's row differs from its statement's readable row: set
-// holds the JSON each top-level key is written with, drop the keys it removes, and whole, where it
-// is not empty, the payload itself.
+// writes keys, drop removes them, aliasOf adds an uppercase copy of an exact key, and whole,
+// where it is not empty, replaces the payload.
 type causeEdit struct {
-	set   map[string]string
-	drop  []string
-	whole string
+	set     map[string]string
+	drop    []string
+	aliasOf string
+	whole   string
 }
 
 func (e causeEdit) apply(t *testing.T, payload []byte) []byte {
@@ -82,6 +84,13 @@ func (e causeEdit) apply(t *testing.T, payload []byte) []byte {
 	for key, value := range e.set {
 		fields[key] = json.RawMessage(value)
 	}
+	if e.aliasOf != "" {
+		value, ok := fields[e.aliasOf]
+		if !ok {
+			t.Fatalf("cannot alias missing key %q in %s", e.aliasOf, payload)
+		}
+		fields[strings.ToUpper(e.aliasOf)] = value
+	}
 	edited, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +99,8 @@ func (e causeEdit) apply(t *testing.T, payload []byte) []byte {
 }
 
 func setKey(key, value string) causeEdit { return causeEdit{set: map[string]string{key: value}} }
+
+func aliasKey(exact string) causeEdit { return causeEdit{aliasOf: exact} }
 
 var critEdit = causeEdit{set: map[string]string{"crit": `["probeKey"]`, "probeKey": `1`}}
 
@@ -103,6 +114,7 @@ var superviseStartCauses = map[unreadableCause]causeEdit{
 	causeGrammar:     setKey("branch", `"probe unknown word"`),
 	causeCombination: setKey("reported", `true`),
 	causeUndecodable: setKey("generation", `1.5`),
+	causeAlias:       aliasKey("tree"),
 }
 
 // pauseStopCauses are superviseStartCauses for a pause's stop, whose claim is the word of a
@@ -119,6 +131,7 @@ var noticeCauses = map[unreadableCause]causeEdit{
 	causeType:        setKey("reason", `5`),
 	causeCombination: setKey("root", `"LEGION-1"`),
 	causeUndecodable: setKey("version", `1.5`),
+	causeAlias:       aliasKey("kind"),
 }
 
 var catchUpCannot = map[unreadableCause]string{
@@ -135,6 +148,7 @@ var mergeReadCauses = map[unreadableCause]causeEdit{
 	causeGrammar:     setKey("issue", `"probe unknown word"`),
 	causeCombination: {set: map[string]string{"requester": `"controller"`, "person": `"user:a-person"`}},
 	causeUndecodable: setKey("generation", `1.5`),
+	causeAlias:       aliasKey("issue"),
 }
 
 var taskBranchHead = "0123456789abcdef0123456789abcdef01234567"
@@ -496,6 +510,9 @@ func TestEveryOutboxRowChangeLeavesARowOfEachUnreadableCauseUnchanged(t *testing
 				_, unread := record.DecodeOutboxPayload(row.outboxRow())
 				if (unread != nil) != row.cause.decodeRefuses() {
 					t.Fatalf("%s (%s) decodes with verdict %v", row.name(), row.payload, unread)
+				}
+				if row.cause == causeAlias && unread.Why != record.UnreadableAlias {
+					t.Fatalf("%s (%s) decodes with verdict %v, want %s", row.name(), row.payload, unread, record.UnreadableAlias)
 				}
 				var readable bool
 				if err := env.st.Pool().QueryRow(env.ctx, `select `+record.OutboxReadableSQL()+` from outbox where id = $1`, row.id).Scan(&readable); err != nil {
