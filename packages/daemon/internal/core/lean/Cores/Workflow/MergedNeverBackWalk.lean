@@ -1401,6 +1401,10 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
+  if retriesListedInput settled t step.role then
+    if (completionInputs settled t t.«at»).2 then
+      return .yield (rejoinAttester st ti)
+    return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
@@ -1420,7 +1424,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   return .yield (acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+                    body := row.report, record := row.record } ended worked))
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
     settlePass st = if (!st.s.attests || st.s.lingers) = true then st

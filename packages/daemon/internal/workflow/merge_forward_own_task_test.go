@@ -38,7 +38,7 @@ var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 // ownTaskIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose plan
 // holds task b, `implementer tester`, running at the step of at, and task a, `implementer tester`,
 // which needs b and waits, so a is the task that merges and b is not. Each step is its own agent's:
-// b's implementer-2 and tester-2, a's implementer and tester. a took the issue's own branch, whose pull
+// b's implementer-2 and tester-2, a's implementer and tester. a took legion/LEGION-208.a, whose pull
 // request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
 // ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
 // of its own head. The phases row of each step of b up to at names b's agent of it, and each such
@@ -71,7 +71,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 	for _, row := range []struct {
 		number       int
 		branch, head string
-	}{{42, claim.IssueBranch(root.Key), ownTaskHeadA}, {45, "legion/LEGION-208.b", ownTaskHeadB}} {
+	}{{42, claim.IssueBranch(root.Key) + ".a", ownTaskHeadA}, {45, "legion/LEGION-208.b", ownTaskHeadB}} {
 		asked := ask
 		asked.Head = row.head
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: row.number, Branch: row.branch,
@@ -286,8 +286,8 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 // ask of the merge forward of its head that stands, owed in testing, where b stands (ownTaskIssue).
 // The issue moves to the backlog, and the record of neither pull request holds an ask after it.
 //
-// The fault it catches is a clear of the issue's one pull request (its control: clearMergeForward
-// writes the pull request on the issue's own branch alone, a's #42, and b's ask stands).
+// The fault it catches is a clear of only the merging task's pull request (its control:
+// clearMergeForward writes the pull request on legion/LEGION-208.a alone, a's #42, and b's ask stands).
 func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

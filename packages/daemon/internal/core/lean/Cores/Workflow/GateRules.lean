@@ -284,6 +284,10 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
+  if retriesListedInput settled t step.role then
+    if (completionInputs settled t t.«at»).2 then
+      return .yield (rejoinAttester st ti)
+    return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
@@ -303,7 +307,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   return .yield (acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+                    body := row.report, record := row.record } ended worked))
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -427,12 +431,12 @@ def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=
     f.step.role = (stepAt t t.«at»).1.role ∧ f.step.claim = (stepRow s t).claim ∧
     f.step.record = (stepRow s t).record ∧ f.step.result = ResultPassed
 
-/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary
-and Report as Body, under its phase's handoff word where the row's role writes that phase. -/
+/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary,
+Report as Body and Record, under its phase's handoff word where the row's role writes that phase. -/
 def rowHandoff (p : Phase) (row : Row) : Handoff :=
   { word := if (handoffOf p).2 = row.role then (handoffOf p).1 else "", version := row.version,
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
-    body := row.report }
+    body := row.report, record := row.record }
 
 /-! ## The ancestry read the rounds ask -/
 

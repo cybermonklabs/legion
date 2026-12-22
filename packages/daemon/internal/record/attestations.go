@@ -97,8 +97,9 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 }
 
 // AttestedInputs is the work this step reads: its own task after the last implementation step,
-// plus any other implementing tasks listed in attests. A task carried from an ended
-// change whose work did not merge (EndedUnmerged) is not an evidence input.
+// plus any other implementing tasks listed in attests, except those carried from an ended change
+// whose work did not merge (EndedUnmerged).
+// The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -214,10 +215,8 @@ func (t PlanTask) CarriedUnmerged() bool {
 	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
-// CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read its joined inputs: the snapshot that started that work, until
-// an ancestry read of its passed head replaces them with the inputs that head was found to
-// contain. A task that only attests must instead read the latest passed implementation inputs.
+// CompletionInputs starts with the join the implementing task worked on, or the latest join
+// inputs for a task that only attests. For each task this step attests, it uses its latest passed head.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -558,8 +557,9 @@ func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, iss
 	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
 		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
 		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
-		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
-		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)
+		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6
+		and coalesce((payload->>'allocation')::bigint, 0) = $7)`,
+		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry, read.Allocation).Scan(&queued)
 	if err != nil {
 		return false, fmt.Errorf("read whether the attestation read of task %s of %s is queued: %w", read.Task, issue, err)
 	}

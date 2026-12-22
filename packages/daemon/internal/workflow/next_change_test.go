@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of the next change (D7 of the done-by-checks plan): a reason after the
@@ -1238,7 +1239,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
 		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
-		// merging task's (record.StoredPlan.TaskOfBranch).
+		// merging task's (record.StoredPlan.PullRequestTask).
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
 			_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "b"))
@@ -2387,7 +2388,7 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 // openStore is the daemon's store over the rig's pool, for the reads of a tree's fences.
 func openStore(t *testing.T, rig *waitRig) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}

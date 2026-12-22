@@ -98,7 +98,16 @@ func (r *Repo) fullName() string {
 // can hold a fork's pull request on a branch of the same name. It reads every page GitHub answers
 // (GetPages), and filters them all as one list.
 func (c Client) OpenPullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {
-	query := url.Values{"head": {owner + ":" + branch}, "state": {"open"}}
+	return c.pullRequestsOn(ctx, owner, branch, "open")
+}
+
+// PullRequestsOn includes closed pull requests, so a recycled ref can retire their numbers.
+func (c Client) PullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {
+	return c.pullRequestsOn(ctx, owner, branch, "all")
+}
+
+func (c Client) pullRequestsOn(ctx context.Context, owner, branch, state string) ([]PullRequest, error) {
+	query := url.Values{"head": {owner + ":" + branch}, "state": {state}}
 	listed, err := GetPages[PullRequest](ctx, c, "/pulls?"+query.Encode())
 	if err != nil {
 		return nil, err

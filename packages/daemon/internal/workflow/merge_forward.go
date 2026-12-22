@@ -335,7 +335,7 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // claims.generation), under the claim of the worker on the merger's step (RoleWorker, the claim of
 // the merger's open run), the one the daemon addresses the merger by (addressRoles), and it is the
 // launch whose session gets the row. The move runs in a fact's transaction, which holds
-// the fact lock (intake.SerializeFacts) at READ COMMITTED, so the read sees every claim write
+// the project barrier at READ COMMITTED, so the read sees every claim write
 // committed before the move. The claim's machine publishes a launch before it stores it
 // (supervise's putClaim) and a claim's generation only grows, so the launch read is never later
 // than the one the executor publishes to, which publishes only once the launch its view names
@@ -586,8 +586,8 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 }
 
 // MergeForwardAskEnded settles the end of ask, a row of the merge-forward ask of its head to its
-// role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
-// (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
+// role on issue key, which the daemon's executor deletes in tx under the project barrier tx holds,
+// so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
 // claim the row names, else its role's own (record.ClaimOrOwn). delivered says whether the row was
 // delivered; told is the launch of that claim the delivery reached, which the executor reads
@@ -1191,11 +1191,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	return "", record.Run{}, false, nil
 }
 
-// logTaskLeftPlan writes one Warn line through log, once the fact commits, of a reader of the
-// merge forward owed to or holding role's claim, token, that did nothing (did): the run that claim
-// runs, open or ended (agentRun), names a task the plan no longer holds. A stored run may outlive
-// a version that removed its task under an older release. There is no task to ask for a merge
-// forward. A refusal here would stop the daemon each time its boot replays that stored fact.
+// Refusing a fact whose task no longer exists would stop the daemon each time boot replays it.
 func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, role claim.Role, token claim.Token, task, did string) {
 	named := factClaim(issue, role, token)
 	pg.OnCommit(ctx, func() {

@@ -268,10 +268,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		// A task the step starts gets its branch first, as the engine's start of a ready task gives
-		// it (record.Store.AssignTaskBranch through startTaskCopy: once, the issue's own branch for
-		// the first task of the generation, else a give of its slug), so its join, its pull request
-		// and its runs name its own branch.
 		if task.State == workflow.TaskRunning && l.task.Branch == "" && (task.At != before.At || task.Wait != before.Wait || task.State != before.State) {
 			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
 				return "", err

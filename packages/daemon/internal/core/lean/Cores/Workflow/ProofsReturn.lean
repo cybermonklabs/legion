@@ -186,28 +186,34 @@ theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)
   cases taskIndex b id with
   | mk i ok => cases ok <;> rfl
 
-theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
-    (hids : a.map (·.id) = b.map (·.id)) (hn : t.needs = u.needs)
+theorem listedAttestationInputs_congr {a b : List Task} {t u : Task}
+    (hids : a.map (·.id) = b.map (·.id)) (hid : t.id = u.id)
     (ht : t.attestationTargets = u.attestationTargets)
-    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
-    integrationAttestationTargets a t = integrationAttestationTargets b u := by
-  cases he : u.attestationTargets <;>
-    simp only [integrationAttestationTargets, ht.trans he, he, hn, taskOf_found_of_ids hids, hi]
+    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1)
+    (he : ∀ id, (taskOf a id).1.endedUnmerged = (taskOf b id).1.endedUnmerged) :
+    listedAttestationInputs a t = listedAttestationInputs b u := by
+  unfold listedAttestationInputs
+  rw [hid, ht]
+  congr 1
+  funext id
+  change (id != u.id && (taskOf a id).2 && implements (taskOf a id).1 &&
+      !(taskOf a id).1.endedUnmerged) =
+    (id != u.id && (taskOf b id).2 && implements (taskOf b id).1 &&
+      !(taskOf b id).1.endedUnmerged)
+  rw [taskOf_found_of_ids hids id, hi id, he id]
 
-theorem integrationAttestationTargets_mem {tasks : List Task} {t : Task} {id : String}
-    (h : id ∈ integrationAttestationTargets tasks t) : id ∈ tasks.map (·.id) := by
-  cases ht : t.attestationTargets with
-  | none => simp [integrationAttestationTargets, ht] at h
-  | some explicit =>
-    have hok : (taskOf tasks id).2 = true := by
-      cases hf : (taskOf tasks id).2
-      · simp [integrationAttestationTargets, ht, hf] at h
-      · rfl
-    unfold taskOf at hok
-    rw [taskIndex_eq] at hok
-    cases hi : firstIndex id (tasks.map (·.id)) with
-    | none => simp [hi] at hok
-    | some k => exact firstIndex_mem hi
+theorem listedAttestationInputs_mem {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ listedAttestationInputs tasks t) : id ∈ tasks.map (·.id) := by
+  have hok := (List.mem_filter.mp h).2
+  change (id != t.id && (taskOf tasks id).2 && implements (taskOf tasks id).1 &&
+    !(taskOf tasks id).1.endedUnmerged) = true at hok
+  simp only [Bool.and_eq_true] at hok
+  have hf := hok.1.1.2
+  unfold taskOf at hf
+  rw [taskIndex_eq] at hf
+  cases hi : firstIndex id (tasks.map (·.id)) with
+  | none => simp [hi] at hf
+  | some k => exact firstIndex_mem hi
 
 theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
     ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by
@@ -225,16 +231,33 @@ theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
       exact hid
   · exact hacc
 
+/-- A task that implements nothing has no implementing place: `lastImplementation` answers 0. -/
+theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by
+  have hall : ∀ s ∈ t.line.reverse, s.implements = false := by
+    intro s hs
+    unfold implements at h
+    simpa using List.any_eq_false.mp h s (List.mem_reverse.mp hs)
+  unfold lastImplementation
+  simp only [Id.run_bind]
+  generalize t.line.reverse = l at hall ⊢
+  generalize Int64.ofNat t.line.length = p
+  induction l generalizing p with
+  | nil => rfl
+  | cons s rest ih =>
+    rw [List.forIn_cons]
+    simp only [hall s List.mem_cons_self, Bool.false_eq_true, ↓reduceIte]
+    exact ih (fun x hx => hall x (List.mem_cons_of_mem _ hx)) (p - 1)
+
 theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : implements t = false) :
     ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) := by
   intro x hx
   have ha := failedInputs_mem s t place entry x hx
   unfold attestedInputs at ha
-  simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
-  repeat' split at ha
-  all_goals first
-    | exact absurd ha (by simp)
-    | exact integrationAttestationTargets_mem ha
+  simp only [lastImplementation_of_implements himp, bne_self_eq_false, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte, List.nil_append] at ha
+  split at ha
+  · simp at ha
+  · exact listedAttestationInputs_mem ha
 
 /-! ## What `enter` writes -/
 
@@ -1079,23 +1102,6 @@ private theorem forIn_yield_invariant {α β : Type} (l : List α) (init : β) (
     (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (g a b)) :
     P (Id.run (forIn l init fun a b => pure (ForInStep.yield (g a b)))) :=
   forIn_invariant_mem l init _ P h0 hs
-
-/-- A task that implements nothing has no implementing place: `lastImplementation` answers 0. -/
-theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by
-  have hall : ∀ s ∈ t.line.reverse, s.implements = false := by
-    intro s hs
-    unfold implements at h
-    simpa using List.any_eq_false.mp h s (List.mem_reverse.mp hs)
-  unfold lastImplementation
-  simp only [Id.run_bind]
-  generalize t.line.reverse = l at hall ⊢
-  generalize Int64.ofNat t.line.length = p
-  induction l generalizing p with
-  | nil => rfl
-  | cons s rest ih =>
-    rw [List.forIn_cons]
-    simp only [hall s List.mem_cons_self, Bool.false_eq_true, ↓reduceIte]
-    exact ih (fun x hx => hall x (List.mem_cons_of_mem _ hx)) (p - 1)
 
 /-- `waitAttestation` keeps the line of the task it holds. -/
 theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :

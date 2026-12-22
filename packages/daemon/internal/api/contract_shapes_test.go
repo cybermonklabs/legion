@@ -824,12 +824,16 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): the first version of a
 		// plan of one task, which it adds, with the steps its block names and no need, running at
 		// its first step, the implementer's.
-		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-			Version:    4,
-			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
+		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{
+			PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
+				ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+				Version:    4,
+				Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
+			}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
 			PlanRegisterResponse{Plan: RegisteredPlan{Tasks: []RegisteredTask{{ID: "b", Attests: &[]string{"a"}}}}},
+			PlanRegisterResponse{Plan: RegisteredPlan{Version: 5, Tasks: []RegisteredTask{{
+				ID: "a", Steps: []string{"implementer"}, UnverifiedRefs: []string{"legion/LEGION-208.a"},
+			}}}},
 		}},
 		// The replay golden's own value (goldenIntakeReplay, TestIntakeReplayAnswerGolden).
 		AnswerIntakeReplay: {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},

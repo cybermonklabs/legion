@@ -73,8 +73,8 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 
 // Check p9-copy-and-join (v-copy-and-join), its first test. The example plan runs to its merge,
 // and each implementer commits in the directory that its task names. Tasks a and b run at one time
-// in two directories: the working copy of the issue, on legion/<KEY>, and the one of
-// legion/<KEY>.b. The last commits of a and of c are ancestors of the commit that the working copy
+// in two directories: the working copies of legion/<KEY>.a and legion/<KEY>.b.
+// The last commits of a and of c are ancestors of the commit that the working copy
 // of d started at, and the last commit of each other task is an ancestor of the start of e. Each
 // launch is in the one pod of the issue. E reads the joined tree, and Legion opens the pull request
 // of e (plan row 2).
@@ -94,8 +94,8 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	if r.together["a"] != record.TaskRunning || r.together["b"] != record.TaskRunning {
 		t.Fatalf("once the first steps of a and b were both taken, the tasks stood %v: want a and b running at one time", r.together)
 	}
-	if a, want := r.told["a"], r.copyFor(claim.IssueBranch(r.key)); a != want {
-		t.Fatalf("task a was told the working copy %+v, want the issue's own, %+v", a, want)
+	if a, want := r.told["a"], r.copyFor(claim.TaskBranch(r.key, "a")); a != want {
+		t.Fatalf("task a was told the working copy %+v, want its own, %+v", a, want)
 	}
 	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b")); b != want {
 		t.Fatalf("task b was told the working copy %+v, want its own, %+v", b, want)
@@ -105,6 +105,83 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	r.inOnePod()
 	r.readsTheJoinedTree(map[string]string{"x.txt": tasksMainLine})
 	r.legionOpensThePullRequestOf("e")
+}
+
+func TestTaskNamesStandWhenTheArchitectAddsTasks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		first, next []string
+		openA       bool
+	}{
+		{name: "a before b", first: []string{"a"}, next: []string{"b"}},
+		{name: "b before a", first: []string{"b"}, next: []string{"a"}},
+		{name: "c starts while a has an open pull request", first: []string{"a", "b"}, next: []string{"c"}, openA: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTasksRig(t, false)
+			planFor := func(ids []string) string {
+				p := tasksPlan{order: append(slices.Clone(ids), "integrate"),
+					needs: map[string][]string{"integrate": ids}, steps: map[string]string{"integrate": "tester reviewer"}}
+				for _, id := range ids {
+					p.steps[id] = "implementer:" + id + " reviewer"
+				}
+				return r.planText(p)
+			}
+			ids := append(slices.Clone(tc.first), tc.next...)
+			expected := make(map[string]string, len(ids))
+			for _, id := range ids {
+				expected[id] = "legion/" + r.key + "." + id
+			}
+			artifact := r.document("plan.md", planFor(tc.first))
+			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+				t.Fatalf("register plan version 1: %d %s", status, body)
+			}
+			r.openGate(phase.Implementing)
+			initial := r.takeStarts(tc.first...)
+			var opened int
+			var branch, head string
+			if tc.openA {
+				step, _ := taskStepOf(initial["a"].prompt)
+				r.implement(initial["a"].agent, step)
+				branch, opened = step.branch, r.openPullOf(step.branch)
+				if opened == 0 {
+					t.Fatalf("no pull request was open on task a's branch %s before adding c", branch)
+				}
+				head = r.repo.Head(t, branch)
+			}
+			var written struct {
+				Version struct {
+					Number int `json:"number"`
+				} `json:"version"`
+			}
+			r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
+				map[string]string{"name": "plan.md", "content": planFor(ids)}, http.StatusCreated, &written)
+			if written.Version.Number != 2 {
+				t.Fatalf("updated plan has version %d, want 2", written.Version.Number)
+			}
+			if status, body := r.registerPlan(artifact, written.Version.Number); status != http.StatusOK {
+				t.Fatalf("register plan version 2: %d %s", status, body)
+			}
+			r.takeStarts(tc.next...)
+			for _, id := range ids {
+				if got := r.told[id].branch; got != expected[id] {
+					t.Errorf("task %s was started on %s, want %s", id, got, expected[id])
+				}
+				var recorded string
+				err := r.st.Pool().QueryRow(t.Context(), `select p.branch from plan_tasks p join issues i
+					on p.issue = i.key and p.generation = i.generation where i.key = $1 and p.task = $2`,
+					r.key, id).Scan(&recorded)
+				if err != nil || recorded != expected[id] {
+					t.Errorf("task %s branch after the new version = (%s, %v), want %s", id, recorded, err, expected[id])
+				}
+			}
+			if tc.openA && (r.openPullOf(branch) != opened || r.repo.Head(t, branch) != head) {
+				t.Errorf("adding c changed pull request #%d or moved a's branch %s", opened, branch)
+			}
+		})
+	}
 }
 
 // Check p9-copy-and-join (v-copy-and-join), its second test (plan row 3). Tasks a and c each change
@@ -239,16 +316,10 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 	}
 }
 
-// committedInItsCopy fails the test unless the first step of task named its own working copy (the
-// issue's for a, the one of its own branch beside it for each other) and the last commit its
-// implementer pushed is that directory's head.
+// The first step and the commit the implementer pushed must refer to the same task checkout.
 func (r *tasksRig) committedInItsCopy(task string) {
 	r.t.Helper()
-	branch := claim.IssueBranch(r.key)
-	if task != "a" {
-		branch = claim.TaskBranch(r.key, task)
-	}
-	want := r.copyFor(branch)
+	want := r.copyFor(claim.TaskBranch(r.key, task))
 	if told := r.told[task]; told != want {
 		r.t.Fatalf("task %s was told the working copy %+v, want %+v", task, told, want)
 	}
@@ -323,6 +394,10 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 			starts := r.takeStarts("a", "b")
 			b, _ := taskStepOf(starts["b"].prompt)
 			merger, a, retro, retroStep := r.reachEarlyMerge(starts["a"])
+			var defect string
+			if outcome == "defect withdrawn" {
+				defect = r.reportEarlyMergeDefect(merger, a)
+			}
 			_, merge := r.completeAndPublishEarlyMerge(merger, a)
 			r.requireEarlyMerge("a", "b")
 			before := r.stepStartsOfGeneration(r.key, 1)
@@ -337,7 +412,6 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 					t.Fatalf("the failed read replaced or ended an attempt: before %v; after %v", before, after)
 				}
 			case "defect withdrawn":
-				id := r.reportEarlyMergeDefect(merger, a)
 				plan.order = append(plan.order, "fix")
 				plan.steps["fix"] = plan.steps["b"]
 				r.document("plan.md", r.planText(plan))
@@ -346,7 +420,7 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 				}
 				const reason = "The live response shows the stale value was from the fixture, not the merge."
 				status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
-					GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Defect: id, Reason: reason,
+					GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Defect: defect, Reason: reason,
 				}, false)
 				if status != http.StatusOK {
 					t.Fatalf("withdraw the reported defect: %d %s", status, body)
@@ -663,7 +737,7 @@ func (r *tasksRig) reportEarlyMergeDefect(merger *stepClaimant, step taskStep) s
 	}, false)
 	var answer api.DefectReportResponse
 	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.State != "recorded" || answer.Defect == "" {
-		r.t.Fatalf("A's merger reports a defect after merging: %d %s", status, body)
+		r.t.Fatalf("task %s's merger reports a defect: %d %s", step.task, status, body)
 	}
 	return answer.Defect
 }

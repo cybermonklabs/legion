@@ -24,9 +24,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
 
-- Facts apply one at a time under one lock, not one per tree: admission's promotion writes another tree's records, so per-tree locks would need cross-tree ordering and could deadlock.
+- Facts still apply one at a time: admission can write records of a different tree.
+  The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
+  The exclusive barrier also takes the older database-wide lock, so daemons of different releases still exclude each other during an upgrade.
 
-- `internal/issuelock` is taken before the fact lock and never while it is held: an acceptance holds its issue's lock while its fact waits for the fact lock.
+- `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
@@ -106,17 +108,20 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.
   A testing or review step attests its own task when it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`.
   A need alone adds no wait for an attester.
+  The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need.
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
-- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
-  GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+- At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
+  When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits and names each earlier pull request only once per issue generation. An agent can archive a cancellation or record a transfer to another task.
+  If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
+  Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.
+  If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
+  The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
 
-- A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
-  The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+- A plan version cannot remove a task with implementation work. The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
   The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
-  Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
-  Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
+  Implementation work is a task's assigned branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
+  Removing that work requires a recorded disposition from the owner, which Legion does not accept through plan registration.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.

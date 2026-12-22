@@ -398,7 +398,7 @@ func lastReport(s State, t Task) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // joinCarried makes the join of the issue's own running tasks whose join wait a re-admission carried

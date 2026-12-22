@@ -193,10 +193,11 @@ func TestAVersionOverUnnamedRowsWhoseSinkMovedHolds(t *testing.T) {
 	}
 }
 
-// A tester the version adds attests what it joined: t, a review step needing a, where a was carried
-// from the ended change done at an empty head and marked carried unmerged, attests nothing of a, and
-// its coverage passes with no evidence. The control: a tester needing a merged implementer, a at h1
-// and not marked, still attests a, and its coverage waits for a's evidence.
+// A tester the version adds attests what it joined: t, a review step needing a and listing it in
+// attests, where a was carried from the ended change done at an empty head and marked carried
+// unmerged, attests nothing of a, and its coverage passes with no evidence. The control: a tester
+// over a merged implementer, a at h1 and not marked, still attests a, and its coverage waits for
+// a's evidence.
 //
 // The fault it catches is attested inputs that list the carried need, under which t waits for a pass
 // on a's empty head that no evidence can give.
@@ -204,7 +205,7 @@ func TestATesterAVersionAddsAttestsWhatItJoined(t *testing.T) {
 	t.Parallel()
 	planWith := func(a record.PlanTask) *record.StoredPlan {
 		return &record.StoredPlan{TaskAttestations: true,
-			Tasks: []record.PlanTask{a, {Task: "t", Needs: []string{"a"}, State: record.TaskRunning}},
+			Tasks: []record.PlanTask{a, {Task: "t", Needs: []string{"a"}, Attests: []string{"a"}, State: record.TaskRunning}},
 			Steps: map[string][]record.PlanStep{
 				"a": {{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}, {Task: "a", Position: 2, Role: "reviewer", Type: "review"}},
 				"t": {{Task: "t", Position: 1, Role: "reviewer", Type: "review"}},

@@ -98,7 +98,7 @@ def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest 
 /-- Carry the held row under the word for its actual phase. Custom implementation has no word. -/
 def carried (row : Row) (phase : Phase := Implementing) : Handoff :=
   { word := (handoffOf phase).1, version := row.version, role := row.role, session := row.session, head := row.commit,
-    verdict := row.verdict, summary := row.summary, body := row.report }
+    verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- doc.go:671, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
 "its role, the phase T stood in, and row's Summary and Verdict" (doc.go:558-559), at T's Task and Place (doc.go:276). -/

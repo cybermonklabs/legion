@@ -231,7 +231,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		word = ""
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
@@ -324,17 +324,21 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	} else {
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.enter(t, false, carried, "", ended)
+		if retriesListedInput(st.s, t, t.Line[t.At-1].Role) {
+			st.waitAttestation(ti)
+			st.tellEnded(ended)
+		} else {
+			st.enter(t, false, carried, "", ended)
+		}
 	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with
 // reason for its task, telling the owner the step it left finished (ended), and ends that step's run
-// failed, returning to that place (worked). A task that attests inputs returns the inputs its
-// failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// failed, returning to that place (worked). A task's failed attestation can also return other
+// tasks (returnAttested). If it failed only that other work, its own run ends without returning to
+// another place, and it waits at its attestation step. The record counts review rounds.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to

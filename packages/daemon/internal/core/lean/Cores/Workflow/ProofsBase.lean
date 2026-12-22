@@ -108,19 +108,18 @@ def AuxiliaryReport (s : State) (r : Report) (run : Run) (read : AuxiliaryRead) 
 def NoAuxiliaryReport (s : State) (r : Report) : Prop :=
   (exactReportRun s.runs r).all (fun run => run.auxiliaryRead.isNone) = true
 
-theorem no_auxiliary_route {s : State} {r : Report} {α : Type} {next : α} {take : Run → AuxiliaryRead → α}
-    (h : NoAuxiliaryReport s r) :
-    (match exactReportRun s.runs r with
-     | some run => match run.auxiliaryRead with
-       | some read => take run read
-       | none => next
-     | none => next) = next := by
+theorem no_auxiliary_route {s : State} {r : Report} (h : NoAuxiliaryReport s r) :
+    auxiliaryReportRun s r = none := by
   cases hx : exactReportRun s.runs r with
-  | none => rfl
+  | none => simp [auxiliaryReportRun, hx]
   | some run =>
     cases hr : run.auxiliaryRead
-    · simp only [hr]
+    · simp [auxiliaryReportRun, hx, hr]
     · simp [NoAuxiliaryReport, hx, hr] at h
+
+theorem AuxiliaryReport.lookup {s : State} {r : Report} {run : Run} {read : AuxiliaryRead}
+    (h : AuxiliaryReport s r run read) : auxiliaryReportRun s r = some (run, read) := by
+  simp [auxiliaryReportRun, h.1, h.2]
 
 
 /-- A merger reporting while an extra read of its task is pending does not enter the ordinary
@@ -979,8 +978,7 @@ theorem report_auxiliary {s : State} {t : Core.Time} {r : Report} {run : Run} {r
     (hs : Serves s r) (ha : r.role ≠ Architect) (hx : AuxiliaryReport s r run read)
     (hm : run.task = r.task) :
     report s t r = completeAuxiliary { s, effects := [], «at» := t } run read r := by
-  obtain ⟨hrun, hread⟩ := hx
-  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hrun, hread, hm]
+  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hx.lookup, hm]
 
 /-- An auxiliary callback cannot finish another task's run. -/
 theorem report_auxiliary_other_task {s : State} {t : Core.Time} {r : Report} {run : Run} {read : AuxiliaryRead}
@@ -988,8 +986,7 @@ theorem report_auxiliary_other_task {s : State} {t : Core.Time} {r : Report} {ru
     (hm : run.task ≠ r.task) :
     report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_CURRENT_STEP"
       "the extra attestation belongs to another task" := by
-  obtain ⟨hrun, hread⟩ := hx
-  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hrun, hread, bne_iff_ne.mpr hm]
+  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hx.lookup, bne_iff_ne.mpr hm]
 
 /-- A merger with extra attestation pending is refused before checking its ordinary step. -/
 theorem report_pending_auxiliary {s : State} {t : Core.Time} {r : Report}
@@ -998,11 +995,8 @@ theorem report_pending_auxiliary {s : State} {t : Core.Time} {r : Report}
     report s t r = refuse { s, effects := [], «at» := t } 409 "ATTESTATION_WAITING" attestationWaitingWords := by
   have hp' : (r.role == Merger && auxiliaryPending s
       (s.tasks.getD (taskIndex s.tasks (scopeTask s r)).1 default).id 0) = true := hp
-  rcases hr : exactReportRun s.runs r with _ | run
-  · navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hr, hf, hp']
-  · cases hd : run.auxiliaryRead
-    · navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hr, hd, hf, hp']
-    · simp [NoAuxiliaryReport, hr, hd] at hx
+  navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha,
+    no_auxiliary_route hx, hf, hp']
 
 theorem report_auxiliary_shape {s : State} {t : Core.Time} {r : Report} (h : AuxiliaryRoute s r) :
     (∃ run read, AuxiliaryReport s r run read ∧ run.task = r.task ∧

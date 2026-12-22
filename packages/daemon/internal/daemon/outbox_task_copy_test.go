@@ -181,6 +181,57 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 	}
 }
 
+func TestLateRemovalLeavesTheRecreatedTasksCheckout(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-208.b"
+	rig := newCopyRig(t, copyIssue)
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: branch})
+	located := rig.taskCopy(t, branch)
+	acts := rig.runner.acts.(outboxActs)
+	acts.remove = func(_ context.Context, got workspace.Workspace, _ sync.Locker) error {
+		return os.Remove(filepath.Join(got.Dir, "new-work"))
+	}
+	rig.runner.acts = acts
+	turns := &rig.runner.provisions.issues
+	turn, release := turns.take(rig.issueCopy(t).Dir)
+	defer release()
+	turn.Lock()
+	var unlock sync.Once
+	defer unlock.Do(turn.Unlock)
+	done := make(chan error, 1)
+	go func() { done <- rig.runner.execute(t.Context(), row) }()
+	testwait.Eventually(t, "removal waiting for the issue's workspace turn", func() bool {
+		turns.mu.Lock()
+		defer turns.mu.Unlock()
+		return turn.users == 2
+	})
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: copyIssue.Key, Generation: 1, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+		rows, steps := plannedRows(3, []plannedTask{{id: "b"}})
+		if err := rig.records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update plan_tasks set branch = $1 where issue = $2 and generation = 1 and task = 'b'`, branch, copyIssue.Key)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(located.Dir, "new-work")
+	if err := os.MkdirAll(located.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("new checkout"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock.Do(turn.Unlock)
+	if err := testwait.Receive(t, "completion of the late removal", done); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "new checkout" {
+		t.Fatalf("the new task's checkout after late cleanup = (%q, %v), want new checkout", data, err)
+	}
+}
+
 // A removal waits while the process that worked in the working copy may still run: while an older
 // step_stop row of the issue, the stop of the removed task's step, is still queued; and while a
 // claim of the issue holds a pending delivery on the branch, whose turn works in that copy and whose
