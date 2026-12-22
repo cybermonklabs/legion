@@ -42,7 +42,8 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
 			r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
-				steps: map[string]string{"a": "implementer tester", "b": "implementer", "c": "tester"}})
+				attests: map[string][]string{"c": {"b"}},
+				steps:   map[string]string{"a": "implementer tester", "b": "implementer", "c": "tester"}})
 			r.openGate(phase.Implementing)
 			r.walkOn(func() bool { return r.took("b", phase.Implementing) == 1 })
 			compared, digestKey := record.ReadComparedKey("b"), record.ReadInputsKey("b")

@@ -62,7 +62,8 @@ const joinedTitle = "Joined work of two implementers"
 // joinedPlan is the plan of check v-owner-example: a and b each `implementer`, needing nothing, and
 // c, which needs both, `tester reviewer`, in that order.
 var joinedPlan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
+	attests: map[string][]string{"c": {"a", "b"}},
+	steps:   map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
 
 // joinedFailure is what c's tester's first run finds wrong with a's work, which a's step again must
 // tell its agent.

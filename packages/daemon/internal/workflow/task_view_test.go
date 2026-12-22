@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -24,34 +23,13 @@ import (
 // record.PutPlan directly, which writes each step's Agent exactly as the test gives it, so a plan of
 // several tasks of one role names each agent as the test needs.
 type planTask struct {
-	id     string
-	steps  []string
-	agents []claim.Agent
-	needs  []string
-	// attests is the task's attests list (attestsList). noAttests writes no list, as a plan whose
-	// later versions name none stores.
-	attests   []string
-	noAttests bool
-	state     record.TaskState
-	place     record.TaskPlace
-}
-
-// attestsList is the attests list the fixture writes for task. A step attests another task only
-// where its task lists it (R24), so where attests is nil and noAttests unset, a task whose written
-// steps hold no step of the type implementation lists its needs, and its testers and reviewers
-// attest the work they join.
-func (task planTask) attestsList() []string {
-	if task.attests != nil || task.noAttests || len(task.steps) == 0 {
-		return task.attests
-	}
-	roles := plan.BuiltinRoles()
-	if slices.ContainsFunc(task.steps, func(word string) bool {
-		role, _, _ := stepWord(word)
-		return roles[role].Type == plan.TypeImplementation
-	}) {
-		return nil
-	}
-	return task.needs
+	id      string
+	steps   []string
+	agents  []claim.Agent
+	needs   []string
+	attests []string
+	state   record.TaskState
+	place   record.TaskPlace
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
@@ -67,7 +45,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, Attests: task.attestsList(), State: task.state, Place: task.place})
+			Needs: task.needs, Attests: task.attests, State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -186,7 +164,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
 	// A's implementer already passed at the head its reviewer now reads.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
