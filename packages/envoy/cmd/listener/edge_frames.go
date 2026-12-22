@@ -159,6 +159,9 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
+		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
+			return frameDrops(withheldProjectNotHeld)
+		}
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}

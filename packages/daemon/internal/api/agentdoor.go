@@ -114,6 +114,7 @@ type agentAction struct {
 // claimFreshSession, claimCompact).
 type claimTarget struct {
 	machine   *supervise.Machine
+	release   func()
 	token     claim.Token
 	issue     string
 	role      claim.Role
@@ -241,21 +242,28 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		token = claim.Token(req.Claim)
 	}
 	by := supervise.SuspendedByController
-	m, supervised := s.supervisor.Machine(token)
+	m, release, supervised, err := s.supervisor.MachineOf(r.Context(), token)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the agent's claim")
+		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_READ_FAILED", "the daemon could not read claim "+string(token))
+		return claimTarget{}, false
+	}
 	if !supervised {
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
 	if req.Claim != "" || !op.controllerPassesHold {
 		view := m.View()
-		if req.Claim != "" && view.Claim.Role != role {
+		if req.Claim != "" && view.Role != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Role, req.Issue, role))
+			release()
 			return claimTarget{}, false
 		}
 		if !op.controllerPassesHold {
 			if err := view.HeldAgainst(by); err != nil {
 				s.refuseHoldOf(w, r, token, op, callerWords(by, architect), err, nothingChanged)
+				release()
 				return claimTarget{}, false
 			}
 		}
@@ -264,7 +272,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if token == worker {
 		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, req.PlanTask, token)))
 	}
-	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, architect: architect, request: request}, true
+	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, architect: architect, request: request}, true
 }
 
 // roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'

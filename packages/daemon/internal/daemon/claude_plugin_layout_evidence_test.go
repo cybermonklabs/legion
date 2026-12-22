@@ -389,7 +389,9 @@ func layoutEvidenceArgv(body []byte, c layoutLaunchCapture) error {
 		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion",
 			"/opt/legion/claude-envoy/legion/roles/implementer/superpowers", "/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering"}
 	} else if c.Name == "D-deployment-head" {
-		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion"}
+		// The checker's step is of the testing type (checkerIdentity), so it loads the tester's row.
+		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/tester/legion",
+			"/opt/legion/claude-envoy/legion/roles/tester/superpowers", "/opt/legion/claude-envoy/legion/roles/tester/compound-engineering"}
 	}
 	if !slices.Equal(plugins, expected) || sessionFlags != 1 || mcpFlags != 1 || promptFlags != 1 {
 		return fmt.Errorf("plugin directories %q, want exactly %q in order; session/MCP/prompt counts %d/%d/%d", plugins, expected, sessionFlags, mcpFlags, promptFlags)
@@ -468,8 +470,10 @@ func layoutEvidenceHooks(body []byte, c layoutLaunchCapture, m layoutWrapperCapt
 	var epochErr error
 	loads, expectedLoads := 0, 0
 	plugin := "/opt/legion/claude-envoy/legion"
-	if c.Name == "C-new-head" || c.Name == "D-deployment-head" {
+	if c.Name == "C-new-head" {
 		plugin += "/roles/implementer/legion"
+	} else if c.Name == "D-deployment-head" {
+		plugin += "/roles/tester/legion"
 	}
 	expected := "[DEBUG] Read hooks.json for plugin legion (enabled=true): " + plugin + "/hooks/hooks.json"
 	var pending time.Time

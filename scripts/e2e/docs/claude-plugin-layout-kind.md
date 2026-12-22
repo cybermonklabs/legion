@@ -168,7 +168,7 @@ The expected plugin lists are independent literals, not calls to the argv produc
 
 - Current implementer: exactly `/opt/legion/claude-envoy`, `/opt/legion/claude-envoy/legion/roles/implementer/legion`, `/opt/legion/claude-envoy/legion/roles/implementer/superpowers`, then `/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering`.
 
-- Current configured checker: exactly `/opt/legion/claude-envoy`, then `/opt/legion/claude-envoy/legion/roles/implementer/legion`, with no community plugin.
+- Current configured checker: its step is of the testing type, so it loads the tester's row: exactly `/opt/legion/claude-envoy`, `/opt/legion/claude-envoy/legion/roles/tester/legion`, `/opt/legion/claude-envoy/legion/roles/tester/superpowers`, then `/opt/legion/claude-envoy/legion/roles/tester/compound-engineering`.
 
 The reader preserves NUL-delimited argv words and refuses missing terminators, empty words, incomplete flag/value pairs, duplicates and reordered plugin lists.
 It checks the argv session and generation-local MCP and prompt paths against the typed capture.

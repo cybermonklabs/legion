@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The negative controls of role-profile-tmux.sh whose driver is built from a changed copy of the
 # checkout: the one change each makes (control_mutation) and the build of its driver
-# (build_control_driver), which role-profile-tmux.sh and scripts/e2e/README.md's bundle recipe
+# (build_control_driver), which role-profile-tmux.sh and scripts/e2e/docs/role-profile-tmux.md's bundle recipe
 # both run. Sourced, never run. The caller defines `note MESSAGE` and `fail MESSAGE` (ends the
 # run) before it calls copy_control_tree or build_control_driver.
 

@@ -268,6 +268,20 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
+// holdPersistenceUntilFlush holds every append of a browser update the process's rooms of the
+// document make until another process's flush query for the document reaches it (the same hook
+// with until_flush), bounded by the test's give-up, or for a binary with no deadline by the
+// longest span a duration holds.
+func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID string) {
+	t.Helper()
+	bound := time.Duration(math.MaxInt64)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		bound = time.Until(end)
+	}
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence",
+		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
+}
+
 // liveWritePausePath is the test hook route of the pause of the document's live writes at point.
 func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
 	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)
@@ -3005,9 +3019,9 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 // A process starts its delivery intakes before it joins the registry of live server processes, so
 // a process that waits for admission (processes.Register: a live peer refuses its signing keys)
 // can already deliver from both durables. A deploy that stops it in that wait stops its intakes
-// too: each hold is released, not left to lapse with the stopped process's deliver subject as its
-// token, and the process standing by takes each durable over within one bind interval. The peer
-// that refuses it has no GitHub App, so its intakes take nothing.
+// too: each hold is deleted rather than left to expire. The standby then takes over both durables.
+// The peer that refuses admission has no GitHub App, so its intakes take nothing.
+// The delivery package tests the standby's first poll separately, using a clock it controls.
 func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T) {
 	t.Parallel()
 	// Three Dispatch processes at once: the peer, the process waiting for admission and the standby.
@@ -3024,7 +3038,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	// stand-by wait below. A `go build` of envoy-dispatch took 14 s on an idle two-core host and
 	// over 30 s on a loaded one, so the three starts share one binary built here, before the refusal,
 	// and the standby's own boot is all that budget spends.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary})
 	peer.waitHealthy(t)
 
@@ -3038,6 +3052,17 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		standby.waitForLog(t, 10*time.Second, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
 	}
 
+	// Keep the standby from replacing the old rows before we can read them. Expiry alone
+	// leaves a row in PostgreSQL, so even a late read can distinguish expiry from release.
+	standby.signal(t, syscall.SIGSTOP)
+	resumed := false
+	defer func() {
+		if !resumed {
+			_ = standby.Cmd.Process.Signal(syscall.SIGCONT)
+		}
+	}()
+	waitFrozen(t, standby, 10*time.Second)
+
 	conn := testnats.Connect(t, pair.nats)
 	js, err := conn.JetStream()
 	if err != nil {
@@ -3045,11 +3070,11 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	}
 	subjects := map[string]string{}
 	for _, durable := range deliveryDurables {
-		info, err := js.ConsumerInfo(bus.Stream, durable)
-		if err != nil {
-			t.Fatalf("read %s: %v", durable, err)
+		binding := readDurableBinding(t, pair, js, durable)
+		if !binding.bound() {
+			t.Fatalf("%s does not have a live hold and binding before the stop: %s", durable, binding)
 		}
-		subjects[durable] = info.Config.DeliverSubject
+		subjects[durable] = binding.subject
 	}
 	if waiting.logged(`msg="dispatch: listening"`) {
 		t.Fatalf("the process refused admission serves; the row needs it still waiting:\n%s", waiting.Output.String())
@@ -3070,18 +3095,18 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, waiting.Output.String())
 	}
 	for _, durable := range deliveryDurables {
-		var left int
-		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select count(*) from duty_holds where name = $1 and token = $2`, "delivery-intake-"+durable, subjects[durable]).Scan(&left); err != nil {
-			t.Fatalf("read the hold of %s: %v", durable, err)
-		}
-		if left != 0 {
-			t.Errorf("the stopped process left its hold of %s in place, naming its deliver subject %s", durable, subjects[durable])
+		if hold := readDurableHold(t, pair.database, durable); hold.found {
+			t.Fatalf("the stopped process left its hold of %s in place: %s", durable, hold)
 		}
 	}
-	// One bind interval (delivery.durableBindInterval, 2 s) and a margin, not the hold's 15 s TTL.
+	standby.signal(t, syscall.SIGCONT)
+	resumed = true
 	for _, durable := range deliveryDurables {
-		standby.waitForLog(t, 4*time.Second-time.Since(stopped), `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		standby.awaitLog(t, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		if binding := readDurableBinding(t, pair, js, durable); !binding.bound() || binding.subject == subjects[durable] {
+			t.Errorf("the standby logged a bind for %s, but NATS and PostgreSQL report %s; want a live binding on a fresh subject, not %s",
+				durable, binding, subjects[durable])
+		}
 	}
 	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
 }
@@ -5190,7 +5215,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	pair := newPair(t)
 	// Every process of the walk runs the same unstamped build, and only its DISPATCH_SIGNING_KEY
 	// differs, so the binary is built once rather than once per start.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -5313,8 +5338,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2)
+	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2, serverTag)
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -6839,7 +6864,11 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	// Each process waits for the other's answer to a room query until the test gives up, not for
+	// the 500 ms budget a deployment keeps: B answers A's flush only once it has stored bob's
+	// delete, and a loaded machine can take longer than that budget to store it.
+	// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
+	pair := startPair(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String()})
 	project := uniqueProjectKey(t, "AGNT")
 	pair.b.createProject(t, project, "Agent writes across processes")
 
@@ -6869,14 +6898,18 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		// B applies and broadcasts bob's delete at once and stores it 300 ms later.
-		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
+		// B applies and broadcasts bob's delete at once and stores it only once A's flush has read
+		// B's not-yet-stored updates, so the delete is still in flight when A asks for it.
+		pair.b.holdPersistenceUntilFlush(t, artifactID)
 		deleted := time.Now()
 		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
 		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
+		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 1 {
+			t.Errorf("A's flush ended B's hold of bob's delete %d times, want once: the delete was not still unstored when A asked B for its updates, so this case checked no edit in flight", released)
+		}
 		if answer.status == http.StatusOK {
-			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held 300 ms), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
+			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held until A's flush asked for it), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
 		}
 		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
 			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
@@ -8403,7 +8436,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
 	env["NATS_URLS"] = natsURL
 	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 
 	first := startRedeliverWebhooks(t, binary, env)
 	select {
@@ -9349,8 +9382,7 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	// serves this tree's binary, so its row carries this build's schema numbers and owner lock
 	// protocol, as processes.Register writes them: a row without the schema numbers reads as a
 	// build that predates the fleet columns, which every document socket's admission and the ask
-	// attributes' fleet guard read as another build, and one at owner lock protocol 0 as a build
-	// before that protocol, which holds every owner lock in the legacy mode.
+	// attributes' fleet guard read as another build.
 	var instance string
 	if err := pair.database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, schema_version, schema_creatable, owner_lock_protocol)

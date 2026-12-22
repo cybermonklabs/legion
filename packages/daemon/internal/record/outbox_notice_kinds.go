@@ -399,7 +399,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // writeUnheardPodNotice), since the pod counts as told once its notice is queued. A controller's
 // copy of the same kind and words that an earlier release queued still decodes and is delivered.
 // No earlier release decodes the kind, so a rollback deletes its unsent rows, the controller's
-// among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
+// among them, first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
 // workspace, or cannot read it, keeps the pod too (R7 of #5285, internal/daemon's
@@ -416,7 +416,7 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // the architect's because the work is gone with the pod and the architect is who can have it made
 // again. Where the owning architect will not hold its role again, the daemon writes its words on
 // the issue, as for WorkspaceKeptNotice. No earlier release decodes it, so a rollback
-// deletes its unsent rows with the workspace-kept ones (docs/kubernetes.md, "Rolling back the
+// deletes its unsent rows with the workspace-kept ones (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 

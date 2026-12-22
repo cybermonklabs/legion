@@ -123,7 +123,23 @@ import (
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
+//
+// Last, once every write above is made, the leave drops in tx each read of the
+// issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
+// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
+// ancestor's approval request where no step of it waits on that request any more, which a root's
+// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
+// route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
+// which asks the same question before and after its call.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+		return err
+	}
+	return e.dropUnreadRows(ctx, tx, issue.Key)
+}
+
+// leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -411,6 +427,78 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
 }
 
+// dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
+// the issue as the leave left it: each read of its checks where nothing reads them
+// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
+// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
+// since a deleted row's call already on the wire would go on, and its lane would log the row as one
+// another lane finished: such a row ends at its own run, whose executor asks the same question.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if !used {
+		if err := e.dropUnreadCloseReads(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
+}
+
+// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
+// store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		if err != nil || !found {
+			return err
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
+			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+	}
+}
+
+// dropUnwaitedBasisSeeds deletes each read of an ancestor's approval request of key that waits to
+// run where no step of key waits on that request at the seed's registration and generation in a
+// step the deployment gates, the one fence the read's fact applies under (pendingBasisRead). It
+// stops at the first seed a step still waits on, at a row it cannot decode, and where the store
+// refuses a delete: the seed's executor asks the same question of any row behind it.
+func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindPendingBasisSeed)
+		if err != nil || !found {
+			return err
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		seed, ok := payload.(record.PendingBasisSeed)
+		if err != nil || !ok {
+			return nil
+		}
+		waits, err := PendingBasisSeedWaits(ctx, e.store, tx, key, seed)
+		if err != nil {
+			return err
+		}
+		if waits && e.gatesStep(seed.Step.OrSpec()) {
+			return nil
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the pending-basis seed no step waits on",
+			"issue", key, "row", row.ID, "step", seed.Step, "ask", seed.Ask)
+	}
+}
+
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
 // where the status is done, which is a merged pull request's close and a person's close alike, and
 // left at any other status (backlog, icebox, triage), where the issue goes out before its task is
@@ -447,10 +535,9 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
 // with the phase to (moveTask on each task's scope, leaveState), at the place the task stands
 // (Walk.Place), whether to is done or verifying, on the scopes read on issue as the caller passes
-// it, and gives issue the running steps and the own state the last move left (moveTask, which
-// reads that state from every task of the plan as the moves leave them: to's own once each task
-// is done or left). A leave ends its tasks here (endTaskWithLeave), and so does the end of a next
-// change with no pull request (endChange).
+// it. A bulk end replaces any earlier verifying with the state the caller requested, regardless
+// of which task moves last. The last move reads that state from every task as the moves leave
+// them (moveTask): to's own once each task is done or left.
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
@@ -458,6 +545,7 @@ func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, t
 	}
 	for i := range scopes {
 		s := &scopes[i]
+		s.issue.OwnState = record.IssueStateNone
 		if err := e.moveTask(ctx, tx, s, to, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
@@ -1118,19 +1206,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // (record.Issue.CarriesRun is false at phase.Admitted), so the new root carries none either, and
 // its re-admission is another tree's work arriving rather than its own coming back: it is
 // checked against its blockers as any other arrival is (blockers.Exempt).
-//
-// Under a done root the rule is the member's own state and not why it waited: its tree closed
-// and it never started. A member standing at admitted is handed over whatever held it there — an
-// unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
-// such an ancestor that left the workflow during the linger, the children-first wait of a parent
-// whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
-// rare under that cap, which is why the state and not the hold is read. Nothing would start such
-// a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
-// tree, and a status it already carries moves nobody, so a member left todo at admitted in a
-// closed tree is left there for good — which is the whole of what the hand-over prevents. The
-// hold is not read because it can be gone by the expiry while the member still stands there: an
-// ancestor that held it can merge, or be moved to done or to backlog, during the linger.
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of

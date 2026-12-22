@@ -18,6 +18,7 @@ import {
   PhaseOpArguments,
   type PhaseOpField,
   type PhaseOpRuntime,
+  PLAN_SINKS_HELD_INSTRUCTION,
   phaseOpParameters,
   RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
@@ -440,6 +441,27 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
   const clause = description.slice(opens, description.indexOf("), ", opens));
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
+});
+
+// The daemon refuses a completion of an issue held for its plan's unrecorded needs
+// PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
+// (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
+// golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code
+// and its constant to `plan-sinks-held.json`: this case holds the tool's constant to the daemon's,
+// and the description to ending that code's clause, `PLAN_SINKS_HELD (` up to its `), `, with the
+// constant. It holds no word of the description.
+test("the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("plan-sinks-held.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("PLAN_SINKS_HELD");
+  expect(PLAN_SINKS_HELD_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(PLAN_SINKS_HELD_INSTRUCTION);
 });
 
 // The daemon refuses a completion that is not of its task's own current run at the step the task
@@ -2228,9 +2250,10 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-/** The refusal of a head that is not the 40 lower-case hex characters of a full commit. */
+/** The refusal of a head that is no whole commit id, in the contracts' words for the rule
+ * (COMMIT_ID_RULE_WORDS), written out here so the test reads the words a role sees. */
 const HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
 
 // The daemon takes a defect only with its issue, its text and the head it was seen at
 // (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or
@@ -2249,6 +2272,9 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "c7".repeat(32).slice(0, 63) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${"c7".repeat(32)}0` }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "C7".repeat(32) }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
       "report_defect's check is the block id of one of the issue's checks",
@@ -2334,6 +2360,23 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       defect: DEFECT_REPORT.defect,
       head: HEAD_SEEN,
       check: "c-after",
+    },
+  });
+
+  // A pull request of a SHA-256 repository stands at a 64-digit head, which the tool posts as it
+  // posts a 40-digit one.
+  posted.length = 0;
+  const sha256Head = "c7".repeat(32);
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: sha256Head })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: sha256Head,
     },
   });
 
