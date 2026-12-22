@@ -207,29 +207,16 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 // observedKnown is openKnown with the store's watcher feeding its cache through a holdingCache, so
 // a test can wait for the watcher to deliver back a record the store wrote through (holdApply on
-// the record's key, opened at once). Once the first read has completed it ends the store's watcher
-// and puts in its place one built as startWatch builds it, over the same bucket, with the store's
-// logger and watch options, the way holdingRegistry replaces the session registry's watcher. Unlike
-// holdingRegistry it writes the field under openMu, which every read of the known store's watcher
-// takes, and it waits until the replacement's own first read has completed, so a delivery the gate
-// meets after that is of a write the test makes.
+// the record's key, opened at once). Once the first read has completed it rebuilds the store's
+// watcher (rebuildWatcher) as startWatch builds it, over the same bucket, with the store's logger
+// and watch options, as holdingRegistry rebuilds the session registry's, and returns once the
+// replacement's own first read has completed, so a delivery the gate meets after that is of a write
+// the test makes.
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
 	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
-	previous := known.watch()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	previous.End(ctx)
 	held := &holdingCache{Cache: knownCache{known}}
-	replacement := kvwatch.New("known session store", previous.KV(), held,
-		append([]kvwatch.Option{kvwatch.WithLogger(known.log), kvwatch.WithRequestWait(previous.RequestWait())}, known.watchOptions...)...)
-	known.openMu.Lock()
-	known.watcher = replacement
-	known.openMu.Unlock()
-	replacement.Start()
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
-		t.Fatalf("the replaced watcher's first read did not complete: %v", err)
-	}
+	rebuildWatcher(t, known, known.watch().KV(), held, append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
 	return known, held
 }
 

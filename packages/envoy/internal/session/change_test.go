@@ -103,13 +103,13 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	}
 }
 
-// A lapse is reported to a callback that was already listening when it happened. With the expiry
-// timer stopped (quiesceExpiryTimer), the lapse reported is the one PruneLapsed found.
+// A lapse is reported to a callback that was already listening when it happened. The expiry timer
+// runs on a fake nothing moves, so the lapse reported is the one PruneLapsed found.
 func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	t.Parallel()
 	moved := &heldClock{now: time.Now()}
 	r := newTestRegistry(5 * time.Minute)
-	r.now = moved.Now
+	r.now, r.clock = moved.Now, clocktest.New(moved.Now())
 	now := moved.Now()
 	// ses_live's heartbeat is now, since a row's state is read from its own UpdatedAt and List
 	// answers the live rows alone.
@@ -117,7 +117,6 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 		"ses_live":   {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(10 * time.Minute)},
 		"ses_lapsed": {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.Add(-6 * time.Minute).UnixMilli()}, expiresAt: now.Add(30 * time.Second)},
 	})
-	quiesceExpiryTimer(t, r)
 	changes, _ := watchSessionChanges(t, r)
 	moved.advance(time.Minute)
 
@@ -461,7 +460,7 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 				t.Fatalf("put %s: %v", sessionID, err)
 			}
 			delivering := &deliveringDeleteKV{KeyValue: r.watcher.KV().Legacy(), t: t, r: r, key: sessionID, delivered: make(chan natsgo.KeyValueEntry, 1)}
-			useKV(t, r, delivering)
+			rebuildWatcher(t, r, wrappedHandle(r, delivering), sessionCache{r})
 			deletes := &lapseRecorder{}
 			t.Cleanup(r.OnDelete(deletes.record))
 			changes, _ := watchSessionChanges(t, r)

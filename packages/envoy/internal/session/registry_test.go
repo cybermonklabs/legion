@@ -594,7 +594,7 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string, heartbeat []byte, lost int) func() int {
 	t.Helper()
 	race := &faultyDeleteKeyValue{KeyValue: reg.watcher.KV().Legacy()}
-	useKV(t, reg, race)
+	rebuildWatcher(t, reg, wrappedHandle(reg, race), sessionCache{reg})
 	race.armFault(func(n int) error {
 		if n > lost {
 			return nil
@@ -884,7 +884,7 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 
 	const sessionID = "ses_revision"
 	raw := reg.watcher.KV()
-	useKV(t, reg, &interleavingSessionWriteKeyValue{
+	rebuildWatcher(t, reg, wrappedHandle(reg, &interleavingSessionWriteKeyValue{
 		KeyValue: raw.Legacy(),
 		afterFirstWrite: func() {
 			remote := SessionEntry{Port: 13382, MachineID: "remote-host", Dir: "/remote"}
@@ -900,7 +900,7 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 				return err == nil && got.Port == remote.Port
 			})
 		},
-	})
+	}), sessionCache{reg})
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "local-host", Dir: "/local"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -933,10 +933,10 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	if err != nil {
 		t.Fatalf("Get seeded entry: %v", err)
 	}
-	useKV(t, reg, &historyFailSessionKeyValue{
+	rebuildWatcher(t, reg, wrappedHandle(reg, &historyFailSessionKeyValue{
 		KeyValue: reg.watcher.KV().Legacy(),
 		err:      errors.New("injected history failure"),
-	})
+	}), sessionCache{reg})
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -947,34 +947,14 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 }
 
-// useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on. A write
-// the registry sends under its caller's context goes through the jetstream handle, so kv's
-// jetstream twin is installed there when kv has one (watchHandleFor).
-//
-// The watcher it replaces is ended rather than stopped before this one takes its place, and the
-// field is written under r.mu: the readers of it on other goroutines - a consume's delivery
-// through following(), which every scheduled deadline reaches (armExpiryLocked), the expiry
-// timers and the reaper - hold that lock. Production assigns the field once at open; a test is
-// the only writer there is.
-//
-// The bucket can already hold records the caller wrote, and a scan the idle timer ended releases
-// readiness too (kvwatch.Watcher.WaitReady), so it waits for the rebuilt watcher's completed read.
-func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.mu.RLock()
-	previous := r.watcher
-	r.mu.RUnlock()
-	base := previous.KV()
-	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r}, kvwatch.WithRequestWait(previous.RequestWait()))
-	r.mu.Lock()
-	r.watcher = rebuilt
-	r.mu.Unlock()
-	rebuilt.Start()
-	waitFollowing(t, r)
+// wrappedHandle is r's bucket handle with kv, a wrapper of its legacy handle that watches through
+// the handle's own jetstream one, in that legacy handle's place: a watcher rebuilt over it
+// (rebuildWatcher) has the registry write through kv from then on. A write the registry sends under
+// its caller's context goes through the jetstream handle, so kv's jetstream twin is installed
+// there when kv has one (watchHandleFor).
+func wrappedHandle(r *SessionRegistry, kv natsgo.KeyValue) bus.KeyValue {
+	base := r.watch().KV()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams())
 }
 
 // interleavingSessionWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create

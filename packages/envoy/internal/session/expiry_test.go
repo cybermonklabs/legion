@@ -96,23 +96,6 @@ func waitForCacheSize(t *testing.T, r *SessionRegistry, want int) {
 	waitUntil(t, func() bool { return r.CacheSize() == want })
 }
 
-// quiesceExpiryTimer stops r's expiry timer for a test that holds r's clock (heldClock) and moves
-// it itself. The timer waits in real time for the wait it was last armed with, and moving the held
-// clock does not re-arm it: once it fired, it would remove each row past its deadline on the held
-// clock at a moment of the machine's real time, not at one the test chose. It is stopped under
-// r.mu, the lock its callback takes. Stop answers false only when the timer has fired and its
-// callback has not yet re-armed it; that callback runs once the lock is free, finds nothing due on
-// the clock the test has not moved yet, and re-arms, so the next Stop finds it armed and stops it
-// with no callback left to run. A test calls it before it moves its clock.
-func quiesceExpiryTimer(t *testing.T, r *SessionRegistry) {
-	t.Helper()
-	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.expiryTimer.Stop()
-	})
-}
-
 // lastSeenHeld reports whether the registry still holds a lastSeen record for id, expired or not.
 func lastSeenHeld(r *SessionRegistry, id string) bool {
 	r.mu.RLock()

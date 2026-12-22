@@ -327,28 +327,23 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	}
 }
 
-// openKnownOn opens the known-session store on conn with the clock now and any extra options,
-// and waits for its cache. Each bucket lookup the store's own options bound waits until the test's
-// give-up, not a fixed wait on the wall clock: the first (WithKnownSessionOpenWait), not
-// knownBucketOpenWait's 2 s, and the serving open's legacy lookup (WithKnownSessionServeWait), not
-// knownBucketServeWait's 10 s. Either answered later would leave the store with no bucket, whose
-// retry runs on the store's timer clock, which a test may hold, and whose writes then store
-// nothing. The serving open's other request, the jetstream handle's STREAM.INFO, no option of the
-// store's reaches: it waits the bucket-read timeout of the bus client owning conn,
-// bus.RequestTimeout's 10 s unless that client set bus.WithBucketReadTimeout, on that client's
-// clock, and on the wall clock where no client owns conn; so conn should be a held client's
-// (bustest.HeldClient), whose clock nothing moves before the test's give-up. A missing bucket's
-// create (bus.EnsureKeyValue) first opens a handle of its own: each send of its STREAM.INFO is cut
-// at its read limit, 630 ms at first and doubled after each send that draws no answer, up to
-// bus.RequestTimeout, and then sent again (bus.readAgain); the read is made again while the member
-// answering reports the bucket missing (bus.awaitBucketApplied); and the whole create runs under
-// the client's start hang guard (bus.WithStartHangGuard, 36 s unless set; a held client's is the
-// time left to the give-up). The read limits and the guard run on that client's clock, so on a held
-// client neither ends before the give-up. An extra option can set other waits.
+// openKnownOn opens the known-session store on conn with the clock now, the waits of
+// givenUpKnownOptions and any extra options, and waits for its cache. The serving open's one
+// request those waits do not bound, the jetstream handle's STREAM.INFO, no option of the store's
+// reaches: it waits the bucket-read timeout of the bus client owning conn, bus.RequestTimeout's 10 s
+// unless that client set bus.WithBucketReadTimeout, on that client's clock, and on the wall clock
+// where no client owns conn; so conn should be a held client's (bustest.HeldClient), whose clock
+// nothing moves before the test's give-up. A missing bucket's create (bus.EnsureKeyValue) first
+// opens a handle of its own: each send of its STREAM.INFO is cut at its read limit, 630 ms at first
+// and doubled after each send that draws no answer, up to bus.RequestTimeout, and then sent again
+// (bus.readAgain); the read is made again while the member answering reports the bucket missing
+// (bus.awaitBucketApplied); and the whole create runs under the client's start hang guard
+// (bus.WithStartHangGuard, 36 s unless set; a held client's is the time left to the give-up). The
+// read limits and the guard run on that client's clock, so on a held client neither ends before the
+// give-up. An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
+	options := append(append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now)}, givenUpKnownOptions(t)...), extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)

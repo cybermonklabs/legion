@@ -55,7 +55,7 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var updates atomic.Int64
-	useKV(t, registry, losingUpdateKV{KeyValue: registry.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel})
+	rebuildWatcher(t, registry, wrappedHandle(registry, losingUpdateKV{KeyValue: registry.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}), sessionCache{registry})
 	for _, write := range []struct {
 		what  string
 		write func() error
@@ -117,7 +117,7 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s's entry: %v", sessionID, err)
 	}
-	useKV(t, registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
+	rebuildWatcher(t, registry, wrappedHandle(registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale}), sessionCache{registry})
 	registry.StopWatch()
 	bucket, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {

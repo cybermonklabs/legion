@@ -82,10 +82,6 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	}
 }
 
-// finalStopWatcher names the watcher TestStopWatchIsFinal builds in place of the registry's own,
-// and with it every line that watcher logs.
-const finalStopWatcher = "session registry final-stop"
-
 // consumeNoting is a bucket's jetstream handle whose watches hand their updates on as they are, and
 // whose watchers send, on ids, the id of the goroutine that first reads their updates: a watcher's
 // consume, which reads them until they close.
@@ -137,11 +133,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	timers := clocktest.New(time.Now())
 	after := func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }
 	consumes := make(chan uint64, 1)
-	registry.mu.RLock()
-	previous := registry.watcher
-	registry.mu.RUnlock()
-	base := previous.KV()
-	previous.End(testwait.Context(t))
+	base := registry.watch().KV()
 	// The rebuilt watcher's handles wait until the test's give-up: its legacy handle, the registry's
 	// (requestWaitUntilGiveUp), and a Rewatch's, through the wait it keeps; the jetstream handle's
 	// requests with no deadline of their own, the bucket open below among them, through
@@ -154,13 +146,8 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's bucket handle: %v", err)
 	}
-	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: watch, ids: consumes}, streams),
-		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after), kvwatch.WithRequestWait(previous.RequestWait()))
-	registry.mu.Lock()
-	registry.watcher = rebuilt
-	registry.mu.Unlock()
-	rebuilt.Start()
-	cacheReady(t, registry)
+	rebuildWatcher(t, registry, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: watch, ids: consumes}, streams),
+		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after))
 	consume := testwait.Receive(t, "the rebuilt watcher's consume to read its updates", consumes)
 
 	var logs lockedWriter

@@ -93,7 +93,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 			t.Errorf("another writer deletes %s: %v", sessionID, err)
 		}
 	}}
-	useKV(t, reg, late)
+	rebuildWatcher(t, reg, wrappedHandle(reg, late), sessionCache{reg})
 
 	_, _, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}, nil)
 	close(abandoned)

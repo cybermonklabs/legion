@@ -23,15 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openBindingRegistry opens a registry on the test's own session bucket and waits until its copy
-// follows the bucket.
+// openBindingRegistry opens a registry on the registry fixture (givenUpRegistry) and waits until
+// its copy follows the bucket.
 func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
+	r := givenUpRegistry(t, client, options...)
 	waitFollowing(t, r)
 	return r
 }

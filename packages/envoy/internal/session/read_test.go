@@ -110,33 +110,24 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	return g
 }
 
-// holdingRegistry opens a registry on the test's own session bucket whose watcher feeds it
-// through a holdingCache and reads watcherNow, as its stale bound's clock, and waits for that
-// watcher's first read to complete.
+// holdingRegistry opens a registry on the registry fixture (givenUpRegistry) with the test's
+// options, waits for its first read to complete, and rebuilds its watcher (rebuildWatcher) to feed
+// it through a holdingCache and read watcherNow as its stale bound's clock.
 //
-// The registry runs with no TTL, so it creates its bucket with no maximum age, and reads a clock
-// held at the moment it opened (heldClock), unless the test's options say otherwise. So no record
-// leaves the bucket before the read the test holds finds it, no row passes a deadline, and every
-// session the test registers stays within its live window, however long the machine takes over
-// that read: a row's state changes only when the test moves a clock. A test that gives a TTL gets
-// a bucket of that maximum age, which also bounds its watcher's stale episode (kvwatch's boundFor).
+// With the fixture's options alone the registry runs with no TTL, so it creates its bucket with no
+// maximum age, and reads a clock held at the moment it opened (heldClock). So no record leaves the
+// bucket before the read the test holds finds it, no row passes a deadline, and every session the
+// test registers stays within its live window, however long the machine takes over that read: a
+// row's state changes only when the test moves a clock. A test that gives a TTL gets a bucket of
+// that maximum age, which also bounds its watcher's stale episode (kvwatch's boundFor).
 func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) (*SessionRegistry, *holdingCache) {
 	t.Helper()
-	clock := &heldClock{now: time.Now()}
-	defaults := []SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(0), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t)}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append(defaults, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
+	r := givenUpRegistry(t, client, options...)
 	waitFollowing(t, r)
 	// The bucket is empty, so once the first read has completed nothing more reaches the cache
 	// through the watcher replaced here.
-	r.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: sessionCache{r}}
-	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held, kvwatch.WithNow(watcherNow), kvwatch.WithRequestWait(r.watcher.RequestWait()))
-	r.watcher.Start()
-	waitFollowing(t, r)
+	rebuildWatcher(t, r, r.watcher.KV(), held, kvwatch.WithNow(watcherNow))
 	return r, held
 }
 
@@ -420,7 +411,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 			}
 			t.Cleanup(r.StopWatch)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
-			useKV(t, r, delayed)
+			rebuildWatcher(t, r, wrappedHandle(r, delayed), sessionCache{r})
 			// The old bucket's revisions run well past the new bucket's.
 			for range 20 {
 				putRaw(t, delayed.KeyValue, "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
@@ -490,19 +481,13 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 		t.Fatalf("open session registry: %v", err)
 	}
 	waitFollowing(t, r)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.watcher.End(ctx)
 	base := r.watcher.KV()
 	delayed := &delayingKV{KeyValue: base.Legacy()}
 	held := &holdingCache{Cache: sessionCache{r}}
 	// No probe: the Rewatch below is the only thing that moves the epoch, so the new bucket's one
 	// read is the one whose apply of ses_a the test holds.
-	r.watcher = kvwatch.New("session registry", bus.NewKeyValue(delayed, delayed.watching(base.WatchHandle()), base.Streams()), held,
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithRequestWait(r.watcher.RequestWait()))
+	rebuildWatcher(t, r, bus.NewKeyValue(delayed, delayed.watching(base.WatchHandle()), base.Streams()), held, kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(r.StopWatch)
-	r.watcher.Start()
-	waitFollowing(t, r)
 	// Even with no probe, the old consumer could find the recreate below by itself; filled first
 	// (deliverFiller), it cannot, and the Rewatch stays the only thing that moves the epoch.
 	deliverFiller(t, r)
@@ -570,14 +555,9 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	}
 	t.Cleanup(r.StopWatch)
 	waitFollowing(t, r)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.watcher.End(ctx)
 	// No probe, and the old bucket filled below (deliverFiller), so nothing finds the recreate below
 	// while the test runs and the watcher stays on epoch 0.
-	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0), kvwatch.WithRequestWait(r.watcher.RequestWait()))
-	r.watcher.Start()
-	waitFollowing(t, r)
+	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
 
 	deliverFiller(t, r)
 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
@@ -932,27 +912,17 @@ func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	}
 }
 
-// registryWatchingOn opens a registry on the test's own session bucket whose watcher reads
-// watcherNow, as its stale bound's clock, with no stream probe, and waits for that watcher's
-// first read to complete.
+// registryWatchingOn opens a registry on the registry fixture (givenUpRegistry) with the test's
+// options, and rebuilds its watcher (rebuildWatcher) to read watcherNow, as its stale bound's clock,
+// with no stream probe, once its first read has completed.
 func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
+	r := givenUpRegistry(t, client, options...)
 	testwait.Until(t, "the registry's first read to complete", func() (bool, bool) {
 		following := r.watcher.Following()
 		return following, following
 	})
-	r.watcher.End(testwait.Context(t))
-	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatch.WithStreamProbeInterval(0))
-	r.watcher.Start()
-	testwait.Until(t, "the first read on the watcher's clock to complete", func() (bool, bool) {
-		following := r.watcher.Following()
-		return following, following
-	})
+	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatch.WithStreamProbeInterval(0))
 	return r
 }
 

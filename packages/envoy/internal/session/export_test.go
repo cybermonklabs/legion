@@ -5,6 +5,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -15,6 +16,22 @@ var SetupNATS = setupNATS
 // UntilGiveUp is untilGiveUp for the package's external tests: the request wait a registry handle
 // takes (WithSessionRequestWait) where a row needs each of its calls answered.
 var UntilGiveUp = untilGiveUp
+
+// GivenUpClient is givenUpClient for the package's external tests.
+var GivenUpClient = givenUpClient
+
+// GivenUpRegistryOptions is givenUpRegistryOptions for the package's external tests.
+var GivenUpRegistryOptions = givenUpRegistryOptions
+
+// GivenUpRegistry is givenUpRegistry for the package's external tests.
+var GivenUpRegistry = givenUpRegistry
+
+// withSessionTimerClock sets the clock the registry's expiry timer runs on (armExpiryLocked), the
+// wall clock unless a test sets another: a fake the test moves itself, or one nothing moves, on
+// which the timer is armed and never fires. It is test-only: no deployment sets it.
+func withSessionTimerClock(c envoyclock.Clock) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.clock = c }
+}
 
 // withKnownSessionRetry shortens the waits between the background repair's attempts, so a test
 // meets the attempt that repairs the store without waiting out the production schedule

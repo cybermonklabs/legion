@@ -152,7 +152,7 @@ func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 		t.Fatalf("encode the writer's record: %v", err)
 	}
 	seam := &interleavingSessionGetKeyValue{KeyValue: r.watcher.KV().Legacy(), key: victim, value: writer, interleaves: 1}
-	useKV(t, r, seam)
+	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
 	if _, err := r.Refresh(context.Background(), victim); err != nil {
 		t.Fatalf("Refresh(%s): %v", victim, err)
 	}
@@ -271,7 +271,7 @@ type faultyDeleteKeyValue struct {
 }
 
 // armFault sets the fault and resets the call count to 0, so a test arms the fault only for the
-// deletes it drives next (DeleteIf's), past any delete useKV's rebuild made.
+// deletes it drives next (DeleteIf's), past any delete the watcher's rebuild made (rebuildWatcher).
 func (kv *faultyDeleteKeyValue) armFault(fault func(n int) error) {
 	kv.mu.Lock()
 	kv.deletes = 0
@@ -375,7 +375,7 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 				t.Fatalf("StoredByWriter(%s) over the republished record = %t, %v; want false", tc.key, own, err)
 			}
 			faulty := &faultyDeleteKeyValue{KeyValue: r.watcher.KV().Legacy()}
-			useKV(t, r, faulty)
+			rebuildWatcher(t, r, wrappedHandle(r, faulty), sessionCache{r})
 			faulty.armFault(tc.fault)
 			outcome, err := r.DeleteIf(ctx, tc.key, DeleteConditions{ClientInstanceID: "instance-victim"})
 			if tc.wantError != (err != nil) {
@@ -408,7 +408,7 @@ func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t
 		t.Fatalf("register %s: %v", key, err)
 	}
 	faulty := &faultyDeleteKeyValue{KeyValue: r.watcher.KV().Legacy()}
-	useKV(t, r, faulty)
+	rebuildWatcher(t, r, wrappedHandle(r, faulty), sessionCache{r})
 	var marked bool
 	faulty.armFault(func(n int) error {
 		if n != 1 {
@@ -485,7 +485,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 		}
 		raced = true
 	}}
-	useKV(t, r, seam)
+	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -668,7 +668,7 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 		testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, body)
 		raced = true
 	}}
-	useKV(t, r, seam)
+	rebuildWatcher(t, r, wrappedHandle(r, seam), sessionCache{r})
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -778,7 +778,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 				now.Advance(time.Second)
 			}
 			var updates atomic.Int64
-			useKV(t, r, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
+			rebuildWatcher(t, r, wrappedHandle(r, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now}), sessionCache{r})
 			prior, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
 			if updates.Load() != entryWriteLosses {
 				t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)

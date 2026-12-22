@@ -60,28 +60,22 @@ func reapPass(t *testing.T, r *SessionRegistry, reaper SessionReaper) int {
 	return reaped
 }
 
-// reapingRegistry opens a registry whose records outlive the horizon in the bucket - the maximum
-// age is far longer than the windows - so what the reaper deletes is decided by a record's own age
-// and never by the bucket's backstop having dropped it first. That is the deployed shape this
-// change exists for: ENVOY_SESSION_MAX_AGE past the gone horizon, so a stalled session's record
-// stands long enough to be read as unresponsive.
+// reapingRegistry opens a registry on the registry fixture (givenUpRegistry), whose bucket has no
+// maximum age, so what the reaper deletes is decided by a record's own age against the live window
+// and gone horizon set here, and never by the bucket's backstop having dropped it first. That is
+// the deployed shape this change exists for: ENVOY_SESSION_MAX_AGE past the gone horizon, so a
+// stalled session's record stands long enough to be read as unresponsive.
 //
 // now is the registry's clock. A row that judges a record's state some steps after writing it
 // holds that clock (heldClock), so the state is the age the row set by its advances and not that
 // age plus however long the machine took over the steps between.
 func reapingRegistry(t *testing.T, client *bus.Client, now func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{
-		WithSessionReplicas(1),
-		WithSessionTTL(time.Hour),
+	r := givenUpRegistry(t, client, append([]SessionRegistryOption{
 		WithSessionClock(now),
 		WithSessionLiveWindow(time.Minute),
 		WithSessionGoneHorizon(2 * time.Minute),
 	}, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
 	waitFollowing(t, r)
 	return r
 }

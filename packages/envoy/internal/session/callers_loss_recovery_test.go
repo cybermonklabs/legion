@@ -151,7 +151,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				}
 				return
 			}
-			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second))
+			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second), WithSessionTTL(time.Minute))
 			reg.StopWatch() // Prevent a periodic probe from taking the held stream reply.
 			kv := reg.watcher.KV()
 			if name == "applyMaxAge" {
