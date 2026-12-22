@@ -678,7 +678,8 @@ var lineKinds = []EnumeratedValue{
 // read (record.HeldRootMergeRead), in its own file. It names each constant rather than reading
 // record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
-	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
+	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.
+	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
