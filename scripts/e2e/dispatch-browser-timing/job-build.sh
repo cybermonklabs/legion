@@ -105,7 +105,7 @@ for entry in $SOURCES; do
     go version | tee -a "$W/out/versions.txt"
     mkdir -p "$W/bins"
     cd "$src/packages/envoy"
-    step go-dispatch go build -p 6 -ldflags='-s -w' -o "$W/bins/dispatch" ./cmd/dispatch
+    step go-dispatch go build -p 6 -tags testhooks -ldflags='-s -w' -o "$W/bins/dispatch" ./cmd/dispatch
     step go-issuer go build -p 6 -ldflags='-s -w' -o "$W/bins/dev-oidc-issuer" ./cmd/dev-oidc-issuer
     step go-requestseed go build -p 6 -ldflags='-s -w' -o "$W/bins/requestseed" ./internal/cipher/ciphertest/requestseed
     step go-natsd go build -p 6 -ldflags='-s -w' -o "$W/bins/natsd" ./internal/testnats/cmd/natsd

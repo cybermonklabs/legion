@@ -131,6 +131,9 @@ describe("envoyToolSpecs", () => {
     expect(namesMissing(subscribe?.description ?? "", lifecycle)).toEqual([]);
     expect(subscribe?.description).toContain("<subject>.>");
     expect(subscribe?.description).toContain("workflow.<file>.<action>");
+    expect(subscribe?.description).toContain("only a topic that names ci receives one");
+    expect(subscribe?.description).toContain("github.<owner>.<repo>.> does not");
+    expect(subscribe?.description).toContain("github.<owner>.<repo>.ci.> does");
     expect(namesWhole(subscribe?.description ?? "", "pr.<n>.check")).toBe(false);
     expect(subscribe?.description).not.toContain("pr.<n>.ci");
     expect(subscribe?.description).not.toContain("pr.<n>.checks.settled");
