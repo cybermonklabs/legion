@@ -6,7 +6,8 @@
 // helper pins THIS process by pidfd, and the command execs as the very pid that was registered —
 // shims/omp wraps omp this way, and omp becomes the session root every later `agent-secrets`
 // invocation in its process tree signs through. The command also starts with OMP_SERVICE_REQUESTER
-// naming that pid (withServiceRequester), which omp passes to the services its service broker
+// naming the root the helper answered, that pid itself unless the register joined a session
+// rooted elsewhere (withServiceRequester), which omp passes to the services its service broker
 // runs for it, so the helper signs those as the session too. Without --exec the command names the
 // session it runs inside, or the launcher above it, and the helper never pins this process, which
 // ends with the command.
@@ -177,7 +178,11 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	case *wait > 0 && resp.State != "enrolled":
 		fmt.Fprintf(stderr, "agent-secrets register: not enrolled yet (%s); launching anyway, and this session's secrets calls fail until the helper enrolls it\n", resp.Error)
 	}
-	env, err := withServiceRequester(os.Environ())
+	root := 0
+	if err == nil {
+		root = resp.RootPID
+	}
+	env, err := withServiceRequester(os.Environ(), root)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets register: %v; launching anyway, and the helper signs for none of the services omp's service broker runs for this session\n", err)
 	}

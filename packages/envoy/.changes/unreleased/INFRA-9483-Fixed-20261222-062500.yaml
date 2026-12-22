@@ -1,35 +1,41 @@
 kind: Fixed
 body: |-
-  `agent-secrets-helper` no longer signs the services of an omp started under `agent-secrets
-  register --exec` as the session that started omp's service broker. That broker (`omp
-  __omp_worker_daemon_broker`) is one long-lived process per project that runs the `bash` services
-  of every omp session there, and every service descends from it, so the walk from a service
-  reached the session that had started the broker and signed its `sign` and `sign-request` calls,
-  and took its `unregister`, as that session (INFRA-9483). `agent-secrets register --exec` now
-  starts its command with `OMP_SERVICE_REQUESTER` naming its own process (`<boot id>:<pid>:<start
-  ticks>`, which the exec keeps), in place of any value it inherited, or set empty where it cannot
-  name it, and omp passes that variable to each service it starts. Below such a broker the
-  caller's own `OMP_SERVICE_REQUESTER`, read from `/proc/<pid>/environ`, names the process that
-  asked for the service, and the caller signs as that process's session, by the same ancestry rule
-  from it: a session switch or branch in that process keeps its identity, and an omp started inside
-  its tree with no `register --exec` of its own holds the same value and signs as its own commands
-  do. The helper pins that process, and refuses with the new code `SERVICE_SESSION_UNKNOWN`, which
-  stops the command, and with a reason naming the broker, a caller whose variable is missing or
-  malformed, or names a process of another boot, one that exited (a zombie included) or is another
-  one, one that itself runs under the broker, or one in no registered session, or holds a value
-  another registered session's root holds too (an omp that left that process's tree and was
-  registered with `register --session-id` alone). A registered root between the caller and the
-  broker still takes the caller, and every caller outside a broker keeps the ancestry rule. The
-  broker is told by its argv, its executable and that argument alone, and an executable whose base
-  name is `omp` or `omp.<suffix>`; a broker of an omp run from source or of a renamed binary is
-  not, and its services keep the ancestry rule. The value is the requester's claim, which any
-  process of the same user can set, and the helper does not authenticate it. An omp whose
-  environment holds no value (started before this release, attached without `--exec`, under a
-  root an earlier release's `register --exec` started, or in no session) hands its services the
-  broker's own value: where the omp that started the broker was started under `register --exec`,
-  they sign as that omp's session, as before this change, and where it has no value either, they
-  are refused, until the omp is started again under `register --exec`. A launcher that starts omp
-  without `register` should export `OMP_SERVICE_REQUESTER=` (empty) first.
+  `agent-secrets-helper` signs the services of an omp that pi-envoy or `agent-secrets register
+  --exec` names as that omp's session, not as the session that started omp's service broker.
+  That broker (`omp __omp_worker_daemon_broker`) is one long-lived process per project that runs
+  the `bash` services of every omp session there, and every service descends from it, so the walk
+  from a service reached the session that had started the broker and signed its `sign` and
+  `sign-request` calls, and took its `unregister`, as that session (INFRA-9483). Below such a
+  broker the caller's own `OMP_SERVICE_REQUESTER`, read from `/proc/<pid>/environ`
+  (`<boot id>:<pid>:<start ticks>`), names the process that asked for the service, and the caller
+  signs as that process's session, by the same ancestry rule from it: a session switch or branch
+  in that process keeps its identity. pi-envoy sets the variable to name each omp; `agent-secrets
+  register --exec` now starts its command with it naming the session's root, the command itself
+  unless the register joined a session rooted at another process, in place of any value it
+  inherited, or set empty where it cannot name it. A requester that itself runs under the broker
+  (an omp run as another omp's service) is followed to the process the variable it was started
+  with names, through at most four processes, so its services and its own commands sign as that
+  session. The helper pins each requester and refuses with the new code `SERVICE_SESSION_UNKNOWN`,
+  which stops the command, and with a reason naming the broker, a caller whose variable is unset
+  or empty, malformed, or names a process of another boot, one that exited (a zombie included) or
+  is another one, or one in no registered session, and one whose chain of requesters repeats a
+  process or runs past four. A registered root between the caller and the broker still takes the
+  caller, and every caller outside a broker keeps the ancestry rule. The broker is told by its
+  argv, its executable and that argument alone, and an executable whose base name is `omp` or
+  `omp.<suffix>`; a broker of an omp run from source or of a renamed binary is not, and its
+  services keep the ancestry rule. The value is the requester's claim, which any process of the
+  same user can set, and the helper does not authenticate it.
+
+  Limits: an omp with neither pi-envoy nor this release's `register --exec` hands its services the
+  broker's own value where its environment lacks the variable (they sign as the session of the
+  omp that started the broker, or are refused where that omp has no value), and the value it
+  inherited where it has one (they sign as that session, also where it runs its own broker); a
+  launcher that starts omp without `register` should export `OMP_SERVICE_REQUESTER=` (empty)
+  first. An omp launched without the variable in a project whose `.env` declares it, and a service
+  started with a value of its own, carry that value or the broker's. A service signs only while
+  the process its value names lives, so one that outlives a nested omp that asked for it is
+  refused. An omp run as a service through `register --exec` names the session above the broker,
+  not always the one whose service it is.
 time: 2026-12-22T06:25:00Z
 custom:
     Issue: INFRA-9483

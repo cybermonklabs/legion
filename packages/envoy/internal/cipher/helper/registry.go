@@ -968,36 +968,38 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 // runs the `bash` services of every omp session there, whichever session started it, so every
 // service descends from that one session and the walk alone would hand the others' calls to it.
 //
-// Below a broker the caller's own RequesterVar names the process that asked for the service, the
-// one `agent-secrets register --exec` started, and the caller signs as that process's session:
-// Root's, from that process, so a session switch, a branch or a resumed transcript in it keeps the
-// identity its other commands have. The process must be of this boot, live and no zombie, and
-// started at the start ticks named; it is pinned before its ancestry is read and checked again
-// after (pinLiveProcess). A caller under a broker whose variable is unset, malformed or names
-// another boot's process, a process that exited or is another one, a process that itself runs
-// under the broker (an omp started as a service), or a process in no registered session, gets no
-// session and an error saying why, as does one whose walk meets a process that names the broker's
-// argument but whose executable cannot be read. The caller is refused with that error
-// (CodeServiceSession): never the session the broker descends from, and never one guessed. A root
-// between the caller and the broker is the nearer one and takes the call, as it would above any
-// other process. nil and no error is Root's nil: pid is in no session, or the walk could not tell.
+// Below a broker the caller's own RequesterVar names the process that asked for the service: the
+// omp itself, which pi-envoy names at load over any inherited value, or the session root
+// `agent-secrets register --exec` names before its exec (the process it started, unless the
+// register joined a session rooted at another process). The caller signs as that process's
+// session: Root's, from that process, so a session switch, a branch or a resumed transcript in it
+// keeps the identity its other commands have. Each requester must be of this boot, live and no
+// zombie, and started at the start ticks named; it is pinned while its ancestry and environment
+// are read and checked again after them (pinLiveProcess). A requester already followed is not
+// checked again later.
 //
-// An omp started with no `register --exec` of its own holds the value it inherited, which names
-// the process `register --exec` started above it. Inside that process's tree it is in that
-// process's session, so its services sign as its other commands do: the registry admits no root
-// inside or above a live root's tree (AdmitRoot), so a root between the two leaves the process the
-// value names in no session, which is refused. An omp that left the tree (tmux, setsid, nohup), or
-// a copy of the variable, can carry the value into a session registered from inside it, where
-// `register --session-id` with no --exec pins that omp: the session's root then holds the value,
-// and its services carry the same value as those of the session the value names. Nothing tells
-// the two apart, so while another session's root holds the value (sharedRequester), neither signs.
+// A requester that itself runs under the broker is an omp started as another omp's service, which
+// names itself: the value it was started with (/proc/<pid>/environ, which pi-envoy's own value in
+// its process environment does not replace) names the process it was started for, and that
+// process is taken in its place, with the same checks, up to maxRequesterHops processes and never
+// one twice. So an omp run as a service, its own commands and its services sign as the session that
+// value names: the omp it is a service of, where that omp's value reached it, or, for one `register
+// --exec` started, the root of the session that register joined.
 //
-// An omp whose environment lacks the variable (started before `register --exec` set it, attached
-// with `register --session-id` alone, under a root an earlier `register --exec` started, or in no
-// session) gets the broker's own value in its services' environment: the broker gives a service
-// whose environment lacks a variable its own, and its own is that of the omp that started it.
-// Where that omp holds a value, those services sign as its session, as every service did before
-// this rule; where it holds none, they are refused.
+// A caller under a broker whose variable, or the variable a requester under the broker was started
+// with, is unset or empty, malformed or names another boot's process, a process that exited or is
+// another one, or a process in no registered session, gets no session and an error saying why
+// (CodeServiceSession), as does one whose requesters stay under the broker past maxRequesterHops or
+// name one twice, and one whose walk meets a process that names the broker's argument but whose
+// executable cannot be read. A root between the caller and the broker is the nearer one and takes
+// the call, as it would above any other process. nil and no error is Root's nil: pid is in no
+// session, or the walk could not tell.
+//
+// The broker gives a service whose environment lacks the variable the broker's own value, that of
+// the omp that started it. So the services of an omp whose environment lacks it, one that loads no
+// pi-envoy and was not started by `register --exec`, sign as the session of the omp that started
+// the broker, or are refused where that omp holds none; and those of such an omp that inherited
+// another session's value sign as that other session, also where it runs its own broker.
 //
 // The value is the requester's claim: any process of the same user can set it, as it can stop this
 // helper or run `agent-secrets enroll --helper`, and the helper does not authenticate it.
@@ -1023,52 +1025,58 @@ func (r *Registry) Signer(pid int) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s; reading it failed: %w", under, err)
 	}
-	if value == "" {
-		return nil, fmt.Errorf("%s, and it has none", under)
+	// what names where the value came from in each refusal: the caller's own, then the variable
+	// each requester under the broker was started with.
+	what := "it"
+	var seen [maxRequesterHops]int
+	for hop := 1; ; hop++ {
+		if value == "" {
+			return nil, fmt.Errorf("%s, and %s has none", under, what)
+		}
+		boot, requester, ticks, ok := parseRequester(value)
+		if !ok {
+			return nil, fmt.Errorf("%s, and %s, %q, is not <boot id>:<pid>:<start ticks>", under, what, value)
+		}
+		if r.bootID == "" || boot != r.bootID {
+			return nil, fmt.Errorf("%s, and %s names a process of another boot (%s), or this boot's id cannot be read", under, what, boot)
+		}
+		if slices.Contains(seen[:hop-1], requester) {
+			return nil, fmt.Errorf("%s, and %s names pid %d again, a process already on the way", under, what, requester)
+		}
+		seen[hop-1] = requester
+		recheck, err := r.pinLive(requester, ticks)
+		if err != nil {
+			return nil, fmt.Errorf("%s, and the process %s names (pid %d) is gone: %w", under, what, requester, err)
+		}
+		session, itsBroker, walkErr := r.rootOrBroker(requester, roots)
+		var next string
+		var readErr error
+		if walkErr == nil && itsBroker != 0 {
+			next, readErr = r.envValue(requester, RequesterVar)
+		}
+		if !recheck() {
+			return nil, fmt.Errorf("%s, and the process %s names (pid %d) exited while its session was read", under, what, requester)
+		}
+		switch {
+		case walkErr != nil:
+			return nil, fmt.Errorf("%s, and for the process %s names (pid %d) %w", under, what, requester, walkErr)
+		case itsBroker == 0 && session == nil:
+			return nil, fmt.Errorf("%s, and the process %s names (pid %d) is in no session registered with this helper", under, what, requester)
+		case itsBroker == 0:
+			return session, nil
+		case readErr != nil:
+			return nil, fmt.Errorf("%s, and the process %s names (pid %d) itself runs under omp's service broker (pid %d), and reading the %s it was started with failed: %w", under, what, requester, itsBroker, RequesterVar, readErr)
+		case hop == maxRequesterHops:
+			return nil, fmt.Errorf("%s, and the processes it leads to still run under omp's service broker after %d of them", under, maxRequesterHops)
+		}
+		value = next
+		what = fmt.Sprintf("the %s that pid %d, itself under the broker, was started with", RequesterVar, requester)
 	}
-	boot, requester, ticks, ok := parseRequester(value)
-	if !ok {
-		return nil, fmt.Errorf("%s, and %q is not <boot id>:<pid>:<start ticks>", under, value)
-	}
-	if r.bootID == "" || boot != r.bootID {
-		return nil, fmt.Errorf("%s, and it names a process of another boot (%s), or this boot's id cannot be read", under, boot)
-	}
-	recheck, err := r.pinLive(requester, ticks)
-	if err != nil {
-		return nil, fmt.Errorf("%s, and that process (pid %d) is gone: %w", under, requester, err)
-	}
-	session, itsBroker, walkErr := r.rootOrBroker(requester, roots)
-	if !recheck() {
-		return nil, fmt.Errorf("%s, and that process (pid %d) exited while its session was read", under, requester)
-	}
-	switch {
-	case walkErr != nil:
-		return nil, fmt.Errorf("%s, and for that process (pid %d) %w", under, requester, walkErr)
-	case itsBroker != 0:
-		return nil, fmt.Errorf("%s, and that process (pid %d) itself runs under omp's service broker (pid %d)", under, requester, itsBroker)
-	case session == nil:
-		return nil, fmt.Errorf("%s, and that process (pid %d) is in no session registered with this helper", under, requester)
-	}
-	if other := r.sharedRequester(value, session, roots); other != 0 {
-		return nil, fmt.Errorf("%s, and pid %d, the root of another session registered with this helper, holds that same value, which it inherited, so the service may be that session's as well; an omp started under `agent-secrets register --exec` holds a value that names itself", under, other)
-	}
-	return session, nil
 }
 
-// sharedRequester is the root of a registered session other than session whose own environment
-// holds value as its RequesterVar, or 0 when none does (Signer). A root whose environment cannot
-// be read, as once it has exited, is passed over.
-func (r *Registry) sharedRequester(value string, session *Session, roots map[int]*Session) int {
-	for pid, other := range roots {
-		if other == session {
-			continue
-		}
-		if held, err := r.envValue(pid, RequesterVar); err == nil && held == value {
-			return pid
-		}
-	}
-	return 0
-}
+// maxRequesterHops bounds how many requesters Signer follows below a broker: the caller's own,
+// and each one under the broker whose start names the next (an omp run as another omp's service).
+const maxRequesterHops = 4
 
 // rootOrBroker walks from pid, pid itself first, to the nearest process that is a registered
 // root of roots or an omp service broker: the root's session, or the broker's pid, or neither

@@ -192,11 +192,13 @@ const serviceBrokerArg = "__omp_worker_daemon_broker"
 // RequesterVar names, in a service's environment, the process that asked omp's service broker for
 // the service: `<boot id>:<pid>:<start ticks>`, the boot it ran in (readBootID), its pid and its
 // start time in clock ticks since boot (StartTicks), as Requester writes it and parseRequester
-// reads it. `agent-secrets register --exec` sets it to name its own process, whose pid and start
-// ticks the exec keeps, so the command it becomes holds it, and omp passes it on to each service it
-// asks its broker for: cybermonklabs/oh-my-pi's startService builds a service's environment from
-// omp's own. The pid is in the pid namespace the requester and this helper share, as /proc reads
-// it here; nothing translates it.
+// reads it. pi-envoy sets it in omp's process environment to name omp itself, at its load, and omp
+// passes it on to each service it asks its broker for: cybermonklabs/oh-my-pi's startService builds
+// a service's environment from omp's own. `agent-secrets register --exec` sets it in the
+// environment its command starts with, to name the session's root, the command itself unless the
+// register joined a session rooted at another process; that value is the one an omp without
+// pi-envoy passes on, and the one /proc/<pid>/environ shows for the command. The pid is in the pid
+// namespace the requester and this helper share, as /proc reads it here; nothing translates it.
 const RequesterVar = "OMP_SERVICE_REQUESTER"
 
 // Requester is the RequesterVar value that names pid, from this boot's id and pid's start ticks

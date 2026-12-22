@@ -20,7 +20,7 @@ func isAncestor(int) (bool, error) {
 }
 
 // withServiceRequester leaves env as it is: no helper runs here to sign for omp's services.
-func withServiceRequester(env []string) ([]string, error) { return env, nil }
+func withServiceRequester(env []string, _ int) ([]string, error) { return env, nil }
 
 // nearestHarness answers "" where there is no /proc to walk: requestSessionID then keeps the
 // order it had before Codex was a host.
