@@ -90,6 +90,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			}
 		}
 		paths = append(paths, manifest.Path, ".bazelversion", "go.work", "go.work.sum")
+		if s.env["QUINT_ROW"] == "" {
+			paths = append(paths, manifest.ToolRows)
+		}
 		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
 			inputs, err := manifest.ValidationInputs(ctx, s.Root)
 			if err != nil {

@@ -30,8 +30,9 @@ func sizeRoutesPlan(a, b string) string {
 // takes (1d), 400 INVALID_MARKDOWN. A retype giving a size v37 refuses (-1, 1.5, the string "90m",
 // 2^53) is refused, 400 INVALID_OP on attributes, in v37's words, and changes nothing. The test
 // installs that build's manifest, this one's as of the version before the one that creates size.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise.
 	size, _ := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"}.Versions()
 	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, size.CreatableSince-1))
 	if err != nil {

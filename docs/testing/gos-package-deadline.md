@@ -66,15 +66,14 @@ A test that runs an intake holds a rig of its own:
 its own database (`storetest.Open`), its own NATS account (`testnats.URL`), its own fake daemons and its own intake, whose clock, logger (`Intake.log`) and client window (`Intake.stateOptions`, `rig.windowed`) are the rig's.
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
 So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
-The four that stay serial say why in a `// Not parallel:` comment on their first line:
+The four that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
 `TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
-Nothing checks the marker here:
-a new test with neither the call nor the comment runs alone for no reason.
+`paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 
 These tests assert a bound of a few seconds on wall time, and run beside the others too:
 `TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` (`readWindow` and a second, and `finishedWithin`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
-One that misses its bound under that load on a correct product runs alone, with a `// Not parallel:` comment that names the bound.
+One that misses its bound under that load on a correct product runs alone, with a `//nolint:paralleltest // reason` directive above the function that names the bound.
 
 CI runs it as the target `legion_test`, with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/legion/BUILD.bazel`),
 and a command that runs the whole package passes `-timeout 20m`:
@@ -96,19 +95,25 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 `bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
 `.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
 
-To check the whole store package as CI does, run both Bazel targets with the remote runner, at the same commit.
-Each target runs a different group under the race detector and starts its own PostgreSQL server.
+To check the whole store package as CI does, run all six store race targets with the remote runner.
+`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_6` each run one of the other shards.
+Each target runs under the race detector and starts its own PostgreSQL server.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
 Use `legion/remote-test/legion-remote-test.sh` from the deployment repository.
 Set `project` to the lowercase form of your Dispatch project key, such as `infra`, and `sha` to the full commit ID on the remote repository.
+Set `owner` to the Theorem login or team responsible for the run.
 
 ```sh
-legion-remote-test.sh --project "$project" --ref "$sha" --arch arm64 \
-  --bazel //packages/envoy/internal/dispatch/store:store_test
-legion-remote-test.sh --project "$project" --ref "$sha" --arch arm64 \
-  --bazel //packages/envoy/internal/dispatch/store:store_group1_test
+(
+  set -e
+  for target in store_test store_test_shard_2 store_test_shard_3 \
+      store_test_shard_4 store_test_shard_5 store_test_shard_6; do
+    legion-remote-test.sh --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
+      --bazel "//packages/envoy/internal/dispatch/store:$target"
+  done
+)
 ```
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.

@@ -8,4 +8,5 @@ go_test(
     data = ["fallback.sh"],
     importpath = "github.com/sjawhar/legion/daemon/docker/kubectl",
     tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testwait"],
 )
