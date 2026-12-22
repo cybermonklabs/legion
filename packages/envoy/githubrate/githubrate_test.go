@@ -692,7 +692,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	read, failed, unlisted := lines[0], lines[1], lines[2]
 	want := map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
-		"program": "daemon", "process": "legion-acme-daemon-0", "project": "ACME",
+		"program": "daemon", "process": "legion-acme-daemon-0", "process_started_at": processStartedAt, "project": "ACME",
 		"app_id": "4242", "app_slug": "example-app",
 		"owner": "acme", "installation_id": "101", "installations": float64(3),
 		"permissions":  map[string]any{"contents": "read", "checks": "write", "metadata": "read"},
@@ -710,7 +710,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	delete(failed, "time")
 	assertRecord(t, failed, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
-		"program": "dispatch", "process": "dispatch-0", "project": "",
+		"program": "dispatch", "process": "dispatch-0", "process_started_at": processStartedAt, "project": "",
 		"app_id": "4242", "app_slug": "example-app",
 		"owner": "widgets-inc", "installation_id": "202", "installations": float64(3),
 		"permissions":  map[string]any{},
@@ -722,7 +722,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	delete(unlisted, "time")
 	assertRecord(t, unlisted, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
-		"program": "dispatch", "process": "dispatch-0", "project": "",
+		"program": "dispatch", "process": "dispatch-0", "process_started_at": processStartedAt, "project": "",
 		"app_id": "4242", "app_slug": "example-app",
 		"owner": "", "installation_id": "", "installations": float64(0),
 		"before_reset": false,

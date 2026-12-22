@@ -401,6 +401,9 @@ func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]Pr
 // itself. None of them is retired, so the read says `not retired` too, which lets it read through
 // claims_live, the project's live claims, rather than every claim of the project.
 func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]ProjectReleaseClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state from claims
 		where project = $1 and not retired and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
 	if err != nil {

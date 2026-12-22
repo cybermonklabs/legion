@@ -582,11 +582,22 @@ func (c *client) GetRequest(ctx context.Context, signer Signer, id string, waitS
 	return status, raw, nil
 }
 
+// An empty session id still lets the broker use the enrollment's own session id.
+func sessionActionPayload() ([]byte, error) {
+	return json.Marshal(struct {
+		SessionID string `json:"session_id"`
+	}{requestSessionID()})
+}
+
 func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) error {
 	if err := pathID("a request id", id); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", body)
 	return withoutTypedID(err, "/v1/requests/(the request id, not printed)/cancel")
 }
 
@@ -709,7 +720,11 @@ func (c *client) RevokeGrant(ctx context.Context, signer Signer, grantID string)
 	if err := pathID("a grant id", grantID); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", body)
 	return withoutTypedID(err, "/v1/grants/(the grant id, not printed)/revoke")
 }
 
@@ -721,6 +736,14 @@ type Grant struct {
 	RequestID string     `json:"request_id"`
 	Approver  *string    `json:"approver"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	SessionID *string    `json:"session_id"`
+	Reason    string     `json:"reason"`
+}
+
+type SelfPendingRequest struct {
+	RequestID string  `json:"request_id"`
+	SessionID *string `json:"session_id"`
+	Reason    string  `json:"reason"`
 }
 
 // SelfResult is GET /v1/enrollments/self's exact response shape.
@@ -730,6 +753,8 @@ type SelfResult struct {
 	Operator       *string   `json:"operator"`
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	Grants         []Grant   `json:"grants"`
+	// Nil when a broker did not list pending requests. An empty array means none.
+	PendingRequests []SelfPendingRequest `json:"pending_requests"`
 	// Projects are the Dispatch projects the session named when it enrolled; none from a broker
 	// from before the field.
 	Projects []string `json:"projects"`
