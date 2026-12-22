@@ -12,16 +12,19 @@ import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { answerRequests } from "../../__tests__/network";
 import {
   answerArtifactComments,
   answerAskAnswers,
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
   Ask,
@@ -195,7 +198,12 @@ let createArtifactComment: Mock<PostComment>;
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
+const ownerIssue = { ...issue, priority: 1, resolved_priority: 1 } as const;
+const ownerIssueKey = issueQuery(ownerIssue.key).queryKey;
+
 beforeEach(() => {
+  // Answer and Ask back invalidate the issue detail the document host already loaded.
+  answerRequests(http.get(`/api/v1/issues/${ownerIssue.key}`, () => Response.json(ownerIssue)));
   answerAsk = answerAskAnswers();
   // Ask back is a comment of the ask's issue, or of its document, which each test answers.
   createComment = answerIssueComments();
@@ -251,12 +259,8 @@ function renderCard({
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  queryClient.setQueryDefaults(["issue", issue.key], { staleTime: Number.POSITIVE_INFINITY });
-  queryClient.setQueryData(["issue", issue.key], {
-    ...issue,
-    priority: 1,
-    resolved_priority: 1,
-  });
+  queryClient.setQueryDefaults(ownerIssueKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(ownerIssueKey, ownerIssue);
   if (owner !== undefined) {
     queryClient.setQueryDefaults(["artifact-ref", `${owner.project}/${owner.slug}`], {
       staleTime: Number.POSITIVE_INFINITY,
@@ -1312,18 +1316,23 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.footer.queryByRole("radio")).not.toBeInTheDocument();
-    expect(card.header.getByText("Resolved")).toBeDefined();
-    // The daemon is an `AgentName`, its whole id in a link inside the sentence.
-    expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
-    expect(card.section.textContent).not.toContain("Withdrawn by the close");
-    const provenance = card.section.querySelectorAll("[data-dispatch-ask-asked]");
-    expect(provenance).toHaveLength(1);
+    const block = within(card.section);
+    const record = card.footer.getByRole("article");
+    const badge = block.getByTestId("ask-resolution-badge");
+    expect(record).toContainElement(badge);
+    expect(badge).toHaveTextContent(/^Withdrawn$/);
+    expect(block.queryByText("Resolved")).not.toBeInTheDocument();
+    expect(record).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
+    expect(card.section).not.toHaveTextContent("Withdrawn by the close");
+    const recordLines = card.section.querySelectorAll("[data-ask-record-row]");
+    expect(recordLines).toHaveLength(1);
+    expect(recordLines[0]).toHaveTextContent(/\basked\b/i);
     const question = card.section.querySelector("[data-proof-block-content]");
     if (question === null) throw new Error("the resolved decision lost its question");
     expect(
-      provenance[0].compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING
+      question.compareDocumentPosition(recordLines[0]) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
+    expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();

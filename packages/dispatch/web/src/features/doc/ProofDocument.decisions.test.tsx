@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import userEvent from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -16,7 +17,9 @@ import {
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
+import { issue } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as typedBlockDrawing from "./typed-block-drawing";
 
@@ -44,6 +47,18 @@ beforeEach(() => {
 // Decision (`:::ask`) blocks: the wiring from editor node views to the React card and back to
 // the answer route. The card itself is covered in AskBlockCard.test.tsx.
 // ---------------------------------------------------------------------------------------------
+
+function createIssueDocumentClient() {
+  const queryClient = createQueryClient();
+  // The issue page and the Inbox document pane already read this issue before the card needs it.
+  queryClient.setQueryData(issueQuery(issue.key).queryKey, issue);
+  return queryClient;
+}
+
+function answerIssueRereads() {
+  // The answer and clarification routes invalidate the owner, not only the ask and document.
+  answerRequests(http.get(`/api/v1/issues/${issue.key}`, () => Response.json(issue)));
+}
 
 const askSchema = new Schema({
   nodes: {
@@ -111,7 +126,8 @@ const blockAsk: Ask = {
 
 test("ProofDocument hands its decision blocks the indexed ask; the hosted card answers through the ask route and the document's reads refresh", async () => {
   const user = userEvent.setup();
-  const queryClient = createQueryClient();
+  const queryClient = createIssueDocumentClient();
+  answerIssueRereads();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
   issueAskRows = [{ ...blockAsk, last_reply: null }];
   queryClient.setQueryData(["artifact", "artifact-1", "text"], {
@@ -194,7 +210,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
 // a question, its options and its thread, so a redraw of another block's view draws no card again.
 test("a decision block's card draws nothing again when another block's view is drawn", async () => {
   const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2" };
-  const queryClient = createQueryClient();
+  const queryClient = createIssueDocumentClient();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk, second]);
   issueAskRows = [blockAsk, second].map((ask) => ({ ...ask, last_reply: null }));
   const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
@@ -232,6 +248,7 @@ test("a decision block's card draws nothing again when another block's view is d
       editor.root.querySelector<HTMLElement>("section[data-dispatch-ask-block]") ?? editor.root
     );
     await firstBlock.findByRole("button", { name: "Architect for CORE-1" });
+    expect(firstBlock.getByRole("link", { name: "CORE-1 Review the spec" })).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith(blockAsk.id));
     const drawsOfFirst = () => facts.mock.calls.filter(([node]) => node === first).length;
     // The first card has drawn what its reads hold, and nothing draws it again by itself.
@@ -261,7 +278,8 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     last_reply: null,
     waiting_on: "agent",
   };
-  const queryClient = createQueryClient();
+  const queryClient = createIssueDocumentClient();
+  answerIssueRereads();
   queryClient.setQueryData(["asks", "CORE-1"], [openAsk]);
   // The owner's list is what the block reads; after the clarification the server says the
   // asker holds the turn.
@@ -666,7 +684,8 @@ test("a #id in the open decision's question names the question of its document",
 // whole point of the Inbox's reading pane is that the reader answers the decision there.
 test("a pane's decision block hosts its answer form and tells its host which question was answered", async () => {
   const user = userEvent.setup();
-  const queryClient = createQueryClient();
+  const queryClient = createIssueDocumentClient();
+  answerIssueRereads();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
   issueAskRows = [{ ...blockAsk, last_reply: null }];
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
