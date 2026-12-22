@@ -549,9 +549,13 @@ type refusedStart struct {
 // the order of their obligations: an open step obligation of the issue's generation with a start
 // error recorded against its owed start (core_start_errors), whose kept owe_task names a task that
 // still stands running at the place it owes, and where no run of that place holds the entry it
-// owes. A start whose launch failed records its error too, but that start opened its run first, so
-// the run tells the two apart. An obligation whose task the plan no longer holds, or whose task
-// moved, stopped or was held since, is no refused start.
+// owes. That owe_task is a move's, or one the core made from its wait for the step's agent or at
+// once of a start the engine handed it (Owe.FromAgentWait): every door that sends a step's work
+// again hands its start so (the engine's handLostStart), and its refusal is read here as a move's
+// is, so the boot hands it back (HandBack), the owed route reads it (rule 7a) and the door asks it
+// before it hands the start again (Refused). A start whose launch failed records its error too,
+// but that start opened its run first, so the run tells the two apart. An obligation whose task
+// the plan no longer holds, or whose task moved, stopped or was held since, is no refused start.
 func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]refusedStart, error) {
 	rows, err := tx.Query(ctx, `select o.subject, o.episode, k.effect from core_live_obligations o
 		join core_start_errors s on s.project = o.project and s.issue = o.issue and s.generation = o.generation and s.owed_effect = o.episode
@@ -591,7 +595,7 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			return nil, fmt.Errorf("decode the kept owed start %d of %s: %w", k.ref.Episode, issue.Key, err)
 		}
 		f := effect.Workflow
-		if effect.Part != composed.PartWorkflow || f.Kind != workflow.EffectOweTask || f.Owe.FromAgentWait {
+		if effect.Part != composed.PartWorkflow || f.Kind != workflow.EffectOweTask {
 			continue
 		}
 		l, ok := lineOf(lines, f.Owe.Task)
@@ -633,8 +637,7 @@ func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue r
 
 // HandBack starts again each start of issue's steps that the engine refused because the
 // deployment no longer defined the step's role or model, and that the core still owes
-// (refusedStarts): the engine's start of the step where its task stands (Engine.StartStep), composed
-// from the kept owe_task as its carrier composes it (owedStart) and naming the refused start's own
+// (refusedStarts), as the start that was refused (startRefused), naming the refused start's own
 // obligation and opening generation, so the core's owe closes at its delivery. The engine judges
 // the step's role and model again (its refuseLostStart): a start the deployment still refuses
 // starts nothing and tells nothing again. A start that starts has its start error cleared, since
@@ -657,20 +660,14 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
 			return err
 		}
-		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false, false)
-		if err != nil {
-			return err
-		}
-		o := r.owe.Owe
-		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
-			r.identity.ref, r.identity.generation, awaitSince(r.owe))
+		started, err := e.core.startRefused(ctx, tx, issue, r)
 		if err != nil {
 			return err
 		}
 		if !started {
 			continue
 		}
-		if err := e.core.raised(ctx, tx, r.on, o); err != nil {
+		if err := e.core.raised(ctx, tx, r.on, r.owe.Owe); err != nil {
 			return err
 		}
 		if err := e.core.store.ClearStartFailure(ctx, tx, stood.Project, issue, int64(r.identity.generation), r.identity.ref.Episode); err != nil {
@@ -678,6 +675,36 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		}
 	}
 	return nil
+}
+
+// startRefused starts r's step again where its task stands, as HandBack starts a refused start, and
+// answers whether it started it. A move's start is composed from the kept owe_task as its carrier
+// composes it (owedStart) and starts where the task stands (Engine.StartStep). A start the core
+// owed from its wait for the step's agent is the start the task's row kept for after that wait
+// (record.PlanTask.WaitedStart), whole (Engine.StartWaitedStep), as its carrier starts it. A start
+// the core owed at once of a start the engine handed it (Events.Start) carries no report of a step
+// before it, and the refusal dropped the start that was handed (StartHandedStep), so it starts where
+// the task stands as the door that sends a step's work again began it (the engine's handLostStart):
+// no report, the phase of the place it owes as the phase it left, and its move back and reason. A
+// task whose row keeps a start since its last move keeps the start of that same step, which this
+// start is too.
+func (c Core) startRefused(ctx context.Context, tx pgx.Tx, subject string, r refusedStart) (bool, error) {
+	o := r.owe.Owe
+	role := claim.Role(o.Role)
+	switch {
+	case !o.FromAgentWait:
+		s, err := c.owedStart(ctx, tx, subject, r.owe, r.on, r.identity, false, false)
+		if err != nil {
+			return false, err
+		}
+		return c.flow.StartStep(ctx, tx, r.on.issue, o.Task, role, s.handoff, s.from, o.MovedBack, s.reason, r.identity.ref, r.identity.generation,
+			awaitSince(r.owe))
+	case r.on.line.task.WaitedStart != (record.WaitedStart{}):
+		return c.flow.StartWaitedStep(ctx, tx, r.on.issue, o.Task, role, r.identity.ref, r.identity.generation)
+	default:
+		return c.flow.StartStep(ctx, tx, r.on.issue, o.Task, role, record.PhaseRow{Issue: subject}, r.on.line.phases[o.Place-1], o.MovedBack, o.Reason,
+			r.identity.ref, r.identity.generation, time.Time{})
+	}
 }
 
 // Refused says whether the start of task's step at place of issue is one the engine refused and
