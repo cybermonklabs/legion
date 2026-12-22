@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -203,8 +202,10 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 					got, old, updates.Load(), closes.Load(), pullOpen.Load())
 			}
 			if notices := retentionNotices(); len(notices) != 1 || !aboutOpenPull(notices[0]) || notices[0].Role != claim.RoleArchitect ||
-				!strings.Contains(notices[0].Reason, branch) || !strings.Contains(notices[0].Reason, "archival tag") || !strings.Contains(notices[0].Reason, "transfer") {
-				t.Fatalf("notices while #43 is open = %+v, want one architect notice naming #43, the ref and both remedies", notices)
+				!strings.Contains(notices[0].Reason, branch) || !strings.Contains(notices[0].Reason, "Close") ||
+				!strings.Contains(notices[0].Reason, "lets the task start") ||
+				strings.Contains(notices[0].Reason, "archival tag") || strings.Contains(notices[0].Reason, "transfer") {
+				t.Fatalf("notices while #43 is open = %+v, want one architect notice saying that closing #43 lets the task start", notices)
 			}
 
 			pullOpen.Store(false)
@@ -535,22 +536,20 @@ func TestReaddedTaskWithTwoNeedsKeepsItsJoin(t *testing.T) {
 	}
 }
 
-// Squash records and need provenance allow only moves over kept commits. A pull
-// request that appears during a successful legacy move is retired even after a retry.
 // The squash proof still applies if the intended start advances after registration.
-func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
+func TestReusedRefMovesOnlyWithProofAndLeavesAnInterposedPullRequestForTheArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		join        bool
-		mergedPull  bool
-		exactHead   bool
-		wantMove    bool
-		readded     bool
-		raceOpen    bool
-		retryList   bool
-		lostComment bool
-		otherBase   bool
+		name       string
+		join       bool
+		mergedPull bool
+		exactHead  bool
+		wantMove   bool
+		readded    bool
+		raceOpen   bool
+		retryList  bool
+		replay     bool
+		otherBase  bool
 	}{
 		{name: "squash records the exact old head", mergedPull: true, exactHead: true, wantMove: true},
 		{name: "re-add keeps the squash proof after main advances", mergedPull: true, exactHead: true, readded: true, wantMove: true},
@@ -558,8 +557,8 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 		{name: "squash records the exact head on another base", mergedPull: true, exactHead: true, otherBase: true},
 		{name: "a join ref keeps independent work", join: true},
 		{name: "an open races the conditional move", raceOpen: true, wantMove: true},
-		{name: "a failed post-move list resumes closing the interposed pull request", raceOpen: true, retryList: true, wantMove: true},
-		{name: "a lost comment answer resumes closing the interposed pull request", raceOpen: true, lostComment: true, wantMove: true},
+		{name: "a failed post-move list resumes and asks the architect to close the pull request", raceOpen: true, retryList: true, wantMove: true},
+		{name: "replaying a completed move does not repeat the architect notice", raceOpen: true, replay: true, wantMove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -587,14 +586,9 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 				refSource.readded = true
 			}
 			start := rig.github.Commit(t, source, map[string]string{"work.txt": "new start\n"}, "new start")
-			var moved, closed, listFailed atomic.Bool
-			now := time.Now().UTC().Truncate(time.Second)
-			clock := clocktest.New(now)
-			rig.runner.now = clock.Now
-			closing := &closingGitHub{now: clock.Now}
-			if tc.lostComment {
-				closing.commentFault = &closingFault{taken: true}
-			}
+			var moved, listFailed atomic.Bool
+			var closes atomic.Int32
+			closing := &closingGitHub{}
 			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /repos/acme/widgets/pulls":
@@ -603,11 +597,7 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 							w.WriteHeader(http.StatusServiceUnavailable)
 							return true
 						}
-						state := "open"
-						if closed.Load() {
-							state = "closed"
-						}
-						_, _ = fmt.Fprintf(w, `[{"number":43,"state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, state, branch, start)
+						_, _ = fmt.Fprintf(w, `[{"number":43,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, branch, start)
 						return true
 					}
 					if !tc.mergedPull {
@@ -642,7 +632,7 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 				case "GET /repos/acme/widgets/pulls/43":
 					_, _ = io.WriteString(w, `{"number":43,"state":"open"}`)
 				case "PATCH /repos/acme/widgets/pulls/43":
-					closed.Store(true)
+					closes.Add(1)
 					_, _ = io.WriteString(w, `{"number":43,"state":"closed"}`)
 				default:
 					return closing.handle(w, r)
@@ -662,19 +652,13 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 				}
 				err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
 			}
-			if tc.lostComment {
-				if err == nil || closed.Load() || len(closing.bodies(43)) != 1 {
-					t.Fatalf("start after the lost comment answer = %v, closed = %t, comments = %q; want one comment and no close yet",
-						err, closed.Load(), closing.bodies(43))
-				}
-				clock.Set(now.Add(closeCommentSettle + time.Second))
-				err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
-				if listed := closing.listed(); listed != 1 {
-					t.Errorf("comment list reads = %d, want one to recover the lost answer", listed)
-				}
-			}
 			if err != nil {
 				t.Errorf("start of %s answered %v; want no hold", branch, err)
+			}
+			if tc.replay {
+				if err := rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource); err != nil {
+					t.Fatalf("replay the completed move of %s: %v", branch, err)
+				}
 			}
 			want := old
 			if tc.wantMove {
@@ -699,11 +683,15 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !closed.Load() {
-					t.Error("the old pull request opened during the ref move stayed open")
+				if got := closes.Load(); got != 0 {
+					t.Errorf("the daemon sent %d close requests for #43, want none", got)
 				}
-				if bodies := closing.bodies(43); len(bodies) != 1 || !strings.Contains(bodies[0], "\n\n<!-- legion-key: ") {
-					t.Errorf("comments on the old pull request = %q, want one keyed comment", bodies)
+				if bodies := closing.bodies(43); len(bodies) != 0 {
+					t.Errorf("comments on the old pull request = %q, want none", bodies)
+				}
+				if notices := rig.refKeptNotices(t); len(notices) != 1 || !strings.HasPrefix(notices[0], "architect: ") ||
+					!strings.Contains(notices[0], "#43") || !strings.Contains(notices[0], "close") {
+					t.Errorf("notices = %q, want one asking the architect to close #43", notices)
 				}
 			}
 		})

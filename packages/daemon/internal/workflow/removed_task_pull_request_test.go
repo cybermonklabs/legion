@@ -278,7 +278,7 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 	}
 }
 
-func TestAVersionThatReplacesThePlansOneTaskRetiresItsPullRequest(t *testing.T) {
+func TestAVersionThatReplacesThePlansOneTaskAsksTheArchitectToCloseItsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -300,14 +300,27 @@ func TestAVersionThatReplacesThePlansOneTaskRetiresItsPullRequest(t *testing.T) 
 		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
 	}
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
-	want := record.TaskPullRequestsClose{Generation: root.Generation, Numbers: []int{42}, Comment: "Task x was removed from the plan."}
-	if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, []record.TaskPullRequestsClose{want}) {
-		t.Fatalf("pull request closes after replacing x = %+v, want %+v", closes, want)
+	replacement := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))
+	mustTake(t, "version 2", apply("version-2", replacement))
+	apply("version-2", replacement)
+	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+		t.Errorf("pull request closes after replacing x = %+v, want none", closes)
+	}
+	if notices := noticesOfKind(t, pool, root.Key, record.TaskRefKeptNotice); len(notices) != 1 ||
+		notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, "#42") ||
+		!strings.Contains(notices[0].Reason, "close") || !strings.Contains(notices[0].Reason, "if the work is done") {
+		t.Errorf("notices after replacing x = %+v, want one asking the architect to have the agent close #42 if the work is done", notices)
 	}
 	if rows := pullRequestRows(t, pool, 42); rows != 0 {
 		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want none", rows)
 	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		clear, _, err := record.NewStore().PullRequestOpening(t.Context(), tx, "sjawhar/legion", "", 42, root.Key, branch)
+		if err == nil && !clear.RetiredTask {
+			t.Error("the removed task's pull request #42 was not retired")
+		}
+		return err
+	})
 	tasks := tasksOf(t, pool, engine, root.Key)
 	if y, ok := tasks["y"]; len(tasks) != 1 || !ok || y.State != record.TaskRunning || y.Branch != "legion/LEGION-208.y" {
 		t.Fatalf("the tasks of %s after replacing x = %+v, want y alone on its own branch", root.Key, tasks)
