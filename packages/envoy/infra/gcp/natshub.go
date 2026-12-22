@@ -145,9 +145,9 @@ type NatsHubArgs struct {
 }
 
 // NATSUserArgs are one nkey user of the hub. Exactly one of machineId, listenerMachineId,
-// dispatchMachineId, daemon, and permissions selects the user's grant. githubWebhook goes only
-// with listenerMachineId. nkey is named as aws:User names it, so a consumer running both clouds
-// spells a user alike.
+// dispatchMachineId, daemon, clickHouse, and permissions selects the user's grant. githubWebhook
+// goes only with listenerMachineId. nkey is named as aws:User names it, so a consumer running both
+// clouds spells a user alike.
 type NATSUserArgs struct {
 	Name              string           `pulumi:"name"`
 	NKey              string           `pulumi:"nkey"`                       // the user's public key; never its seed
@@ -156,6 +156,7 @@ type NATSUserArgs struct {
 	GitHubWebhook     bool             `pulumi:"githubWebhook,optional"`     // only with listenerMachineId: permissions = core.WebhookListenerHostPermissions(listenerMachineId), for the listener that receives GitHub's webhook
 	DispatchMachineID *string          `pulumi:"dispatchMachineId,optional"` // permissions = core.DispatchPermissions(dispatchMachineId): Dispatch's user; the id is the listener's beside it
 	Daemon            bool             `pulumi:"daemon,optional"`            // permissions = core.DaemonPermissions()
+	ClickHouse        bool             `pulumi:"clickHouse,optional"`        // permissions = core.ClickHousePermissions(): the event store's NATS reader
 	Permissions       *PermissionsArgs `pulumi:"permissions,optional"`       // explicit
 }
 
@@ -558,8 +559,8 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 }
 
 // userKind is one way a hub user names its grant. input is the schema input selecting the kind;
-// id is that input's machine id for a machine kind and nil for daemon and permissions; set says
-// whether the user selected it; fixed names the durables a machine kind binds beside its
+// id is that input's machine id for a machine kind and nil for daemon, clickHouse and permissions;
+// set says whether the user selected it; fixed names the durables a machine kind binds beside its
 // listener-<id> one; and grant builds its permissions from the machine id, or ignores the empty
 // string passed to a non-machine kind.
 type userKind struct {
@@ -574,16 +575,17 @@ type userKind struct {
 // hub's seed scan, shared machine-id check, and duplicate-durable check. A listenerMachineId user
 // with githubWebhook takes the webhook listener's set, the one listener grant that may publish
 // GitHub's lane.
-func userKinds(u NATSUserArgs) [5]userKind {
+func userKinds(u NATSUserArgs) [6]userKind {
 	listenerHost := core.ListenerHostPermissions
 	if u.GitHubWebhook {
 		listenerHost = core.WebhookListenerHostPermissions
 	}
-	return [5]userKind{
+	return [6]userKind{
 		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
 		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
 		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchDurables(), grant: core.DispatchPermissions},
 		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
+		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() }},
 		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
@@ -604,7 +606,7 @@ func selectedUserKind(where string, u NATSUserArgs) (userKind, error) {
 		selected = kind
 	}
 	if !selected.set {
-		return userKind{}, core.InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, or permissions", where)
+		return userKind{}, core.InputErrorf("users", "%s: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions", where)
 	}
 	return selected, nil
 }
@@ -626,12 +628,13 @@ type listenerUser struct {
 // gcp:ClusteredNatsHub, so the two render one grant for the same users. Each of users is a keyed
 // user with a seed, whose permissions are its host's set when it names a machine id, the
 // listener-host set when it names a listener machine id, Dispatch's set when it names a Dispatch
-// machine id, the daemon's set when daemon is true, and its own when it names permissions. The
-// listener's user follows them, named after the listener's machine id, with the listener's set for
-// that machine and a seed, unless the listener connects by token (byToken): the auth service then
-// admits it, so the hub renders no user for it and auth_users holds no key of it, while its
-// durable stays reserved for it all the same. The session user comes last, with the session's set
-// and no seed, as the authorization's noAuthUser. A hub needs users or a listener: with the session
+// machine id, the daemon's set when daemon is true, the event store's reader's set when clickHouse
+// is true, and its own when it names permissions. The listener's user follows them, named after the
+// listener's machine id, with the listener's set for that machine and a seed, unless the listener
+// connects by token (byToken): the auth service then admits it, so the hub renders no user for it
+// and auth_users holds no key of it, while its durable stays reserved for it all the same. The
+// session user comes last, with the session's set and no seed, as the authorization's noAuthUser.
+// A hub needs users or a listener: with the session
 // user alone, no client could hold more than a session's grant, and no listener could run. core
 // validates the rest when it renders, a seed in a name or a rule entry first. Each machine id, of
 // any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
@@ -652,9 +655,10 @@ type listenerUser struct {
 // the callout's service user, the seeded listener's user included, and a service user granted more
 // than an auth service needs; a listener by token renders no user for it to refuse. With
 // privateProjects the hub also refuses a service user that names an entry of another kind than
-// permissions: a machineId, listenerMachineId, dispatchMachineId or daemon entry is a client whose
-// seed that client stores, and naming it the service's would let it connect past the service by
-// that seed. Quoting the service user's name is safe there: seededInput has refused a seed in it.
+// permissions: a machineId, listenerMachineId, dispatchMachineId, daemon or clickHouse entry is a
+// client whose seed that client stores, and naming it the service's would let it connect past the
+// service by that seed. Quoting the service user's name is safe there: seededInput has refused a
+// seed in it.
 func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
