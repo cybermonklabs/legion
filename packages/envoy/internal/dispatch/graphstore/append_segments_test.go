@@ -28,8 +28,9 @@ import (
 // three statements are relations 0 to 63; relations 64 to 93, both titles and nodes 0 to 31; and
 // nodes 32 to 93. The writer in hand states its base attributes after its relations, so its three
 // are relations 0 to 63; relations 64 to 93 and nodes 0 to 33; and nodes 34 to 93 and both titles.
+//
+//nolint:paralleltest // it writes appendCut, which every append of this package reads.
 func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
-	// Not parallel: it writes appendCut, which every append of this package reads.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)

@@ -15,9 +15,9 @@ import (
 // client found that client's lines where it set them. The logger such a client takes still does:
 // the row builds the options first, sets the default after, and reads the line, attributes and
 // group included, from the default set last.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the whole process shares and which is what this row reads.
 func TestAClientBuiltWithoutALoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), which the whole process
-	// shares and which is what this row reads.
 	opts := parseConnectOptions([]ConnectOption{})
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
@@ -43,9 +43,9 @@ func TestAClientBuiltWithoutALoggerWritesWhereTheDefaultPointsAtEachLine(t *test
 // a handler that forwards to slog.Default() but reads Enabled on itself, or on the default it was
 // built over, takes a record the current default would drop. followsDefault reads the target
 // handler once per record and asks that handler, and this row fails the moment it stops doing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the whole process shares and which is what this row reads.
 func TestTheDefaultFollowingHandlerDropsARecordTheCurrentDefaultDoesNotTake(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), which the whole process
-	// shares and which is what this row reads.
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 

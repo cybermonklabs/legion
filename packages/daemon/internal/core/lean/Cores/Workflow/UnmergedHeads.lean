@@ -134,9 +134,11 @@ def closeFact (s : State) («at» : Core.Time) : State :=
   (step s1 (NewAgentAvailable «at» s1.generation)).1
 
 /-- The engine's write of a person's merge of `a`'s own pull request #42 to main at `head`: the task's pull request
-state and head as the record holds them. -/
+state and head as the record holds them, and #42 merged at `head` as the loader reads it into State.PullRequest
+(INFRA-6532's slice S1: so #42's event is `a`'s own). -/
 def mergedToMainAt (s : State) (head : String) : State :=
-  { s with tasks := s.tasks.map fun u => { u with pullState := PullRequestMerged, pullHead := head } }
+  { s with pullRequest := mergedAt head false,
+           tasks := s.tasks.map fun u => { u with pullState := PullRequestMerged, pullHead := head } }
 
 /-- `a` at its implementing step, no pull request known; its implementer's completion at `h2` is held (`held`); a
 person merges #42 to main at `h7`; its event ends the hold; then the issue's close. -/
