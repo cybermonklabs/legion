@@ -402,6 +402,7 @@
             "seed": "0x51a7",
             "samples": 10000,
             "steps": 40,
+            "witness_shards": 4,
             "trace_module": "agentsessionSim"
           },
           "inductive": {
