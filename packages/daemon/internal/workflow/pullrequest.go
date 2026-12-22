@@ -1079,7 +1079,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		// A carrier recorded before this merge's own event (out of order) carries it now; a later
 		// carrier's merge finds it (closeOtherTasksCarriedBy, from openStackedChecks).
-		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, *pr, path); err != nil {
+		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr, path); err != nil {
 			return intake.Result{}, err
 		}
 		if !takes {
@@ -1245,7 +1245,7 @@ func (e *Engine) isCarriedTaskMerge(issue record.Issue, live *record.PullRequest
 // carrier's merge was recorded first (merged), and at the issue's close (openChecksIfMerged), so a
 // row may be queued twice; the row closes only the pull requests GitHub still shows open (the
 // daemon's closeTaskPullRequests).
-func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, merged record.PullRequest, path stackedCheckPath) error {
+func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, merged *record.PullRequest, path stackedCheckPath) error {
 	if path.carrier == nil {
 		return nil
 	}
