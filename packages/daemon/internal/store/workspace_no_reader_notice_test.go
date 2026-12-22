@@ -7,8 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // A copy of the architect's notice of a pod no path can read takes the record back to no outcome
@@ -30,13 +29,13 @@ func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	ids := releaseRecordsOf(t, st).Observations[0]
 	reopen := func(row int64) (bool, error) {
 		var reopened bool
-		err := Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		err := TransactScoped(ctx, st.Pool(), "reopen", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
 			reopened, err = ReopenNoReaderNoticeTx(ctx, tx, row)
 			return err
 		})
 		return reopened, err
 	}
-	if err := Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := TransactScoped(ctx, st.Pool(), "record the deliveries", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, end := range []struct {
 			recipient NoReaderRecipient
 			row       int64
