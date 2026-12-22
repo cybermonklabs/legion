@@ -1511,3 +1511,99 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 			printed.ValidatedAt, printed.ValidatedRevision, lines[1].Revision, *lines[0].ValidatedAt, *lines[1].ValidatedAt)
 	}
 }
+
+// otherPublicURL is the second serving address of TestTheBrokerFleetActivatesAGenerationAtEveryAddress:
+// another loopback address on the discard port, as cipherd's address is not envoy-broker's while
+// both serve from one database. Nothing listens there either.
+const otherPublicURL = "http://127.0.0.2:9"
+
+// activationWaitMessage is the line a process logs while its first load waits to activate its
+// profile generation.
+const activationWaitMessage = "broker: the first policy load waits to activate this process's profile generation"
+
+// launchAt starts one process of the fleet serving publicURL, with env, and answers before it has
+// bound.
+func (f *fleet) launchAt(t *testing.T, publicURL string, env ...string) *fleetProcess {
+	t.Helper()
+	return &fleetProcess{brokerProcess: f.launch(t, append([]string{"BROKER_PUBLIC_URL=" + publicURL}, env...))}
+}
+
+// serving waits for p to bind and pins a client of publicURL to it.
+func (f *fleet) serving(t *testing.T, p *fleetProcess, publicURL string) *fleetProcess {
+	t.Helper()
+	p.AwaitListening(t)
+	p.client = newBrokerClient(t, publicURL, p.Addr, f.caller.Token)
+	return p
+}
+
+// TestTheBrokerFleetActivatesAGenerationAtEveryAddress: two Deployments serve one database at two
+// addresses, A at the fleet's public URL and B at otherPublicURL, each with one process at profile
+// generation 1, as envoy-broker and cipherd do. A's replacement, at generation 2, starts first, as
+// in a roll whose pod in one cluster is scheduled minutes before its pod in the other: its first
+// load waits, binds nothing and commits nothing while B runs generation 1 alone, so both
+// generation-1 processes go on granting. Once B's replacement starts too, every address runs
+// generation 2: the head moves to it, and both replacements serve and grant.
+//
+// Control: the fence still holds each generation-1 process to the head it cannot reach, so once
+// the head is at generation 2 an ask at either of them refuses 503 POLICY_STALE.
+func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}})
+	first, second := emptyProfilesAt(t, 1), emptyProfilesAt(t, 2)
+	oldA := f.serving(t, f.launchAt(t, fleetPublicURL, first), fleetPublicURL)
+	oldB := f.serving(t, f.launchAt(t, otherPublicURL, first), otherPublicURL)
+	loginA, loginB := f.login(t, oldA, ada), f.login(t, oldB, ada)
+	asks := 0
+	ask := func(p *fleetProcess, login fleetLogin) fleetAsk {
+		t.Helper()
+		asks++
+		return p.ask(t, login.session(t, p, fmt.Sprintf("roll-%d", asks)), "ROLL_AUTO", nil)
+	}
+	ask(oldA, loginA).granted(t, "an ask at A's generation-1 process before the roll")
+	ask(oldB, loginB).granted(t, "an ask at B's generation-1 process before the roll")
+	booted := f.head(t).revision
+
+	newA := f.launchAt(t, fleetPublicURL, second)
+	log := testwait.Until(t, "A's generation-2 process to wait to activate its generation, or to adopt a revision", func() (string, bool) {
+		log := newA.Log()
+		return log, len(recordsWith(log, activationWaitMessage, nil)) != 0 || len(recordsWith(log, policy.PolicyRevisionMessage, nil)) != 0
+	})
+	if _, _, listening := listeningIn(log); listening {
+		t.Errorf("A's generation-2 process bound its API port while B runs generation 1 alone; want it unbound, waiting")
+	}
+	if head := f.head(t).revision; head != booted {
+		t.Errorf("A's generation-2 process moved the head from revision %d to %d while B runs generation 1 alone; want it left at %d", booted, head, booted)
+	}
+	for _, waiting := range recordsWith(log, activationWaitMessage, nil) {
+		if addresses, _ := waiting["addresses"].([]any); len(addresses) != 1 || addresses[0] != otherPublicURL {
+			t.Errorf("A's generation-2 process logged %v; want it waiting on %s alone", waiting, otherPublicURL)
+		}
+	}
+	if answer := ask(oldB, loginB); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at B's generation-1 process, whose replacement has not started, = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+	if answer := ask(oldA, loginA); answer.Status != http.StatusOK || answer.State != "granted" {
+		t.Fatalf("an ask at A's generation-1 process while its replacement waits = %d %s; want 200 granted", answer.Status, answer.Body)
+	}
+
+	newB := f.launchAt(t, otherPublicURL, second)
+	f.serving(t, newA, fleetPublicURL)
+	f.serving(t, newB, otherPublicURL)
+	activated := f.head(t).revision
+	for _, p := range []*fleetProcess{newA, newB} {
+		if line := adopted(t, p, activated); line.ProfileGeneration != "2" {
+			t.Fatalf("the broker at %s adopted %+v; want generation 2", p.Addr, line)
+		}
+	}
+	ask(newA, loginA).granted(t, "an ask at A's generation-2 process")
+	ask(newB, loginB).granted(t, "an ask at B's generation-2 process")
+	for _, old := range []struct {
+		name  string
+		p     *fleetProcess
+		login fleetLogin
+	}{{"A", oldA, loginA}, {"B", oldB, loginB}} {
+		if answer := ask(old.p, old.login); !policyStale(answer.Status, answer.Code) {
+			t.Errorf("an ask at %s's generation-1 process once the head is at generation 2 = %d %s; want 503 POLICY_STALE", old.name, answer.Status, answer.Body)
+		}
+	}
+}
