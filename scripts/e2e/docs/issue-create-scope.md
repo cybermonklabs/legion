@@ -35,7 +35,8 @@ The receiver runs controls (a)–(e) before the kind launcher and requires actua
 The single-route controls also require the unaffected route to keep refusing.
 Control (f) runs before the clean arms and reuses the child-view patch from the composed workflow proof.
 It must fail `inline-view-created` with a scope refusal from the binding route and no new issue.
-Without the sub-workflow binding change, the job can report evidence for the independent assertions but cannot pass the full proof.
+On a tree without the sub-workflow binding route (no `scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch`), the job runs every other part and control (a)–(e), and prints `SCOPE inline-view NOT RUN` in place of the child-view assertion and control (f).
+Such a run shows those parts and never records `v-issue-create-scope`: the check is recorded only from a run of a tree that has the binding route, where the child-view assertion and control (f) ran.
 
 | Control | Mutation | Required behavioral result |
 | --- | --- | --- |
