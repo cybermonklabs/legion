@@ -465,6 +465,25 @@ It stops a run whose worker lease and remaining working time have expired.
 The server logs each terminal transition committed by the run store with `aid=bar-run`.
 A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
 
+For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
+Keep this file out of the worker's environment.
+Dispatch reads it on each call, so replacing its contents affects the next call.
+A missing file does not prevent startup.
+The server checks the run's grant and lease before contacting the provider.
+Each batch of typed questions counts as one model call against the run's budget.
+Stopping a run cancels its pending decision and prevents the worker from saving a late answer.
+
+The worker socket accepts a plan proposal only under the run's live lease and the person's grant.
+Dispatch saves the ordered waiting rows and their event in the same transaction.
+Replaying the same proposal for a run step adds neither a plan nor an event.
+Only the run's owner can read the saved plan, either at `GET /api/v2/going-runs/{id}/plan` or with the run itself.
+These reads recheck visibility without refreshing the saved rows or approving changes.
+
+Plan rows look up the items they name using the person's access.
+Translation builds a request for a declared route without sending it, and refuses an unresolved reference to a new issue.
+For a row that depends on a new issue, the caller must supply the returned issue key only after the approved creation succeeds.
+Observation reads the current value for the plan and takes the value written by a route from that route's response, not from a later read.
+
 ## The command bar's card
 
 The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
