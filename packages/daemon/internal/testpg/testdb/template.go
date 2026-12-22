@@ -151,7 +151,7 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	// in its clone's create database holds an admin connection, which the pool's Close would wait
 	// for: Main then ends here, leaving the template database behind.
 	if !returnsBy(s.spares.Wait, testwait.TeardownDeadline()) {
-		fmt.Fprintf(os.Stderr, "testdb: the spare makers of %s had not ended by the teardown deadline (testwait.TeardownDeadline): a clone's create database still runs\n", s.prefix)
+		fmt.Fprintf(os.Stderr, "testdb: the spare makers of %s had not ended by the teardown deadline (testwait.TeardownDeadline): a clone is still being made\n", s.prefix)
 		return max(code, 1)
 	}
 	if s.admin == nil {
