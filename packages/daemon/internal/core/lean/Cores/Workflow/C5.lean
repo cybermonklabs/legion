@@ -3904,9 +3904,11 @@ theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
       · right
         simpa using hv
 
+set_option maxHeartbeats 1000000 in
 /-- A `Settle` ends verifying waits where no task verifies, settles attestations, ends over runs, releases held tasks,
 asks carried joins, returns lacking inputs, releases blocking attesters and ends the runs made over by that release. -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
+  simp only [settle]
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
@@ -3915,8 +3917,6 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
     exact (SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hd)).2.2.1.trans
       (releaseVerifying_ids _)
   have h4 := Ok.releaseBlockingAttesters (Ok.returnLacking (Ok.joinCarried h3) he) he
-  change Good s e (endOverRuns (releaseBlockingAttesters (returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t })) none))))) none).effects
   exact (Ok.endOverRuns (starting := none) h4 (Or.inl he)).good
 
 /-! ### A run's end, on the pass -/
