@@ -30,9 +30,13 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
    Start three `task(agent="goal-council")` subagents together, one for each perspective below.
    Give each the root key, the goal sentence and the approved spec document and version.
    Give one row per issue: its key and selected plan document and version, confirmed default task, or unavailable plan record.
-   Include the brief for its perspective.
+   Include the pull request step and its perspective.
    Give no summary, status report or check-in of your own.
    Use `wait` until all three return findings.
+
+   - **Read pull requests in both rounds.**
+     For each running task with a pull request, use `gh pr view <PR> --json state,statusCheckRollup,reviewDecision,reviews`.
+     A diff alone does not show these facts.
 
    - **Critical-path skeptic.**
      What is the smallest result someone can use next that serves the goal?
@@ -56,7 +60,7 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
 
 3. **Test the findings against each other.**
    Start three new `task(agent="goal-council")` subagents together, one per perspective.
-   Give each the same record references and perspective as in step 2, plus its own findings and those of the other two.
+   Give each the same references, pull request step and perspective, plus the findings from all three members.
    Ask each to answer the other findings against the records, especially any speed proposal that would remove an approved outcome.
    Use `wait` until all three respond.
 
