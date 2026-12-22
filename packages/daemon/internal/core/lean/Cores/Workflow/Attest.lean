@@ -137,11 +137,6 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-def listedAttestationInputs (tasks : List Task) (t : Task) : List String :=
-  (t.attestationTargets.getD []).eraseDups.filter fun id =>
-    let (input, found) := taskOf tasks id
-    id != t.id && found && implements input && !input.endedUnmerged
-
 /-- The step reads its plan's explicit implementing targets. Ordinary needs do not select
 attestation targets. A step also reads its own implementation strictly after the last
 implementation place (`workflow/attest.go`, `plannedAttestedInputs`). -/
@@ -151,7 +146,10 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner then []
   else
     let own := if last != 0 && place > last then [t.id] else []
-    own ++ listedAttestationInputs s.tasks t
+    let others := (t.attestationTargets.getD []).eraseDups.filter fun id =>
+      let (input, found) := taskOf s.tasks id
+      id != t.id && found && implements input && !input.endedUnmerged
+    own ++ others
 
 def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
   (List.range t.line.length).any fun i => (attestedInputs s t (Int64.ofNat (i + 1))).contains id

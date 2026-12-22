@@ -186,6 +186,11 @@ theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)
   cases taskIndex b id with
   | mk i ok => cases ok <;> rfl
 
+def listedAttestationInputs (tasks : List Task) (t : Task) : List String :=
+  (t.attestationTargets.getD []).eraseDups.filter fun id =>
+    let (input, found) := taskOf tasks id
+    id != t.id && found && implements input && !input.endedUnmerged
+
 theorem listedAttestationInputs_congr {a b : List Task} {t u : Task}
     (hids : a.map (·.id) = b.map (·.id)) (hid : t.id = u.id)
     (ht : t.attestationTargets = u.attestationTargets)
@@ -207,8 +212,8 @@ theorem listedAttestationInputs_mem {tasks : List Task} {t : Task} {id : String}
   have hok := (List.mem_filter.mp h).2
   change (id != t.id && (taskOf tasks id).2 && implements (taskOf tasks id).1 &&
     !(taskOf tasks id).1.endedUnmerged) = true at hok
-  simp only [Bool.and_eq_true] at hok
-  have hf := hok.1.1.2
+  simp only [Bool.and_eq_true, and_assoc] at hok
+  have hf := hok.2.1
   unfold taskOf at hf
   rw [taskIndex_eq] at hf
   cases hi : firstIndex id (tasks.map (·.id)) with
