@@ -425,11 +425,12 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a task of a next change written before the generation's start at the branch ran starts the
-// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
-// it: before the start, with what the start answered, and with the mark that the architect was told
-// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
-// task that starts nothing reads back with none, also over a delivery that had one.
+// Where the role of a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from it, so a
+// restart between the queue and the send reads the start back and the send names it. A row an
+// earlier release wrote, which also holds what its start answered and whether a refusal was told,
+// reads back with the start alone. A task that starts nothing reads back with none, also over a
+// delivery that had one.
 func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -438,23 +439,31 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
-	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	branch := supervise.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("c", 40)}
 	queued := at(1)
-	for _, put := range []supervise.Delivery{
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
-		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
-	} {
-		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
-			t.Fatalf("put the delivery %s: %v", put.ID, err)
-		}
-		got := onlyClaim(t, store).Pending
-		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
-			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
-			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
-		}
+	starting := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: branch}
+	if err := store.PutDelivery(ctx, c.Token, starting); err != nil {
+		t.Fatalf("put the delivery %s: %v", starting.ID, err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt != branch {
+		t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, starting.ID, branch)
+	}
+
+	earlier := `{"bookmark": "legion/LEGION-213", "base": "main", "mergedHead": "` + strings.Repeat("c", 40) + `", "started": {"moved": true, "from": "` +
+		strings.Repeat("a", 40) + `", "at": "` + strings.Repeat("b", 40) + `", "behindBase": true}, "told": true}`
+	if _, err := store.pool.Exec(ctx, `update pending_task_deliveries set start_at = $2::jsonb where claim_token = $1`, string(c.Token), earlier); err != nil {
+		t.Fatalf("write the start as an earlier release wrote it: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt != branch {
+		t.Fatalf("the delivery an earlier release wrote read back = %+v, want %s with the start %+v", got, starting.ID, branch)
+	}
+
+	plain := supervise.Delivery{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued}
+	if err := store.PutDelivery(ctx, c.Token, plain); err != nil {
+		t.Fatalf("put the delivery %s: %v", plain.ID, err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != plain.ID || got.StartAt != (supervise.StartAt{}) {
+		t.Fatalf("the delivery read back = %+v, want %s with no start", got, plain.ID)
 	}
 }
 
