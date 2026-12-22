@@ -140,16 +140,6 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.takeFirstPlan(ctx, tx, issue, version, choice.passed)
 }
 
-// ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
-// none. A next change takes no earlier generation's plan, since that plan describes the work that
-// merged, so without its own plan it takes the project's default steps.
-func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
-	if record.OnNextChange(issue) {
-		return nil, nil
-	}
-	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
-}
-
 // takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
 // runs the project's default steps, and the issue takes from its owner no plan but a version that
 // changes nothing but the text of its running task default (versionRefusal). It is the one answer

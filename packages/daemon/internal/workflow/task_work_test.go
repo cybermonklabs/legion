@@ -235,7 +235,7 @@ func TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain(t *testin
 // that leaves b out is refused, naming that work: after the first step, which carried the plan from
 // its start (record.Store.CarryPlan without carried), so b waits there with no branch, no pull
 // request read as its own and no run of this generation; and before it, as the generation's first
-// plan, which the first step would take in place of the plan it carries (ownersPlanForFirstStep).
+// plan, which the first step would take in place of the plan it carries (record.FirstPlanVersion).
 // Where the issue merged after that run, b's work merged, #2 is closed, and each version is taken,
 // also where b's retro started after the merge: a retro makes no commit, and a parent held before
 // its merge starts its retro once the merge is made. Where the start of b's step run is not recorded,
@@ -339,8 +339,8 @@ func TestAVersionThatRemovesATaskWithWorkFromAnEarlierRunIsRefused(t *testing.T)
 // plan names only y: it leaves default out, and is refused naming that work. Where the issue merged
 // after that run, the plan is taken, and so is a new issue's first plan, which no earlier run left
 // work for. The fault it catches is a first plan judged only against an owner's earlier plan (its
-// control: firstPlanRefusal answering nil where ownersPlanForFirstStep finds none, under which the
-// unmerged case is taken).
+// control: firstPlanRefusal answering nil where record.FirstPlanVersion selects none, under which
+// the unmerged case is taken).
 func TestAFirstPlanThatLeavesOutTheDefaultTaskOfAnEarlierRunIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
