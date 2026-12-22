@@ -277,16 +277,17 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "state_unknown_intervals",
+	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews)
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
-// tree migration, 20261222030200_tree_facts, and the visit versions of
-// 20261222063453_stage_visit_versions; each has a public view, <name>_public, that legion_reader
-// reads.
+// tree migration, 20261222030200_tree_facts, the visit versions of
+// 20261222063453_stage_visit_versions, and the CI views of 20261222110821_issue_ci_wait; each has a
+// public view, <name>_public, that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
 	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries", "issue_roots", "first_starts",
-	"stage_visit_versions"}
+	"stage_visit_versions", "pull_request_heads", "issue_ci_jobs", "issue_ci_runs", "issue_ci_waits", "issue_ci_totals"}
 
 // versionsBlockersViews are the views of the versions, prompts and blockers migration,
 // 20261222063651_versions_prompts_blockers; each has a public view, <name>_public, that
