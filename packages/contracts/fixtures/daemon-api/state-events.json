@@ -4917,6 +4917,19 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "idle",
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "designGate": {
               "artifactId": "artifact-legion-1-spec",
               "currentVersion": 1,
@@ -5018,7 +5031,18 @@
               "pluginContract": 0,
               "updateState": "none"
             },
-            "workers": {}
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "launching",
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
           }
         },
         "pendingStatusWrites": [],
@@ -5368,6 +5392,19 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "idle",
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "designGate": {
               "artifactId": "artifact-legion-1-spec",
               "currentVersion": 1,
@@ -5469,7 +5506,18 @@
               "pluginContract": 0,
               "updateState": "none"
             },
-            "workers": {}
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "launching",
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
           }
         },
         "pendingStatusWrites": [],
