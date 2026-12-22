@@ -190,13 +190,18 @@ func mergerStartsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []record
 
 // busyMergeOfTwo seeds on r the root LEGION-208, generation 1, in its run, of today's line (a
 // retro place before each merge) where todays, else of the retro beside the merge, with the owner's
-// plan of two tasks on the steps implementer, reviewer and the owner's acceptance: b, which merges
-// by itself, stands at its merge with its merger at work, holding the merger's one agent (D4), and
-// a, which needs b, stands at aAt (its owner's acceptance or its retro). a is on the issue's branch
-// with its open pull request #42 at headOne, confirmed conflicting at that head where conflicting;
-// b is on its own branch with #45 open. The step each task stands at has its run open, as the start
-// that put it there opened it, so no boot pass opens one (OpenUncountedRuns). It answers the
-// issue's key.
+// plan of two tasks on the steps implementer, reviewer and the owner's acceptance: b stands at its
+// merge with its merger at work, holding the merger's one agent (D4), and a, which needs b and so is
+// the plan's task that merges (record.MergingTaskOf), stands at aAt (its owner's acceptance or its
+// retro). The engine's walk gives the merge to a alone (Walk.Merges), and this base's loader gives a
+// task another task needs a merge place only where it is the one the issue's verifying stands over
+// (corerun/workflowcore's linesOf: PlanTask.VerifyingOver), so b is marked so: the core then reads
+// b at its merge, running, its merger's agent held (mergerHeld), as two merges of a plan occupy the
+// one merger (several merges' D4, core/workflow's TestTwoMergesOfOnePlanShareTheirMergersAgentOneAtATime).
+// a is on the issue's branch with its open pull request #42 at headOne, confirmed conflicting at
+// that head where conflicting; b is on its own branch with #45 open. The step each task stands at
+// has its run open, as the start that put it there opened it, so no boot pass opens one
+// (OpenUncountedRuns). It answers the issue's key.
 func busyMergeOfTwo(t *testing.T, r *retroRig, todays bool, aAt record.TaskPlace, conflicting bool) string {
 	t.Helper()
 	root := stepRoot(t, r.pool, phase.Merging)
@@ -207,7 +212,8 @@ func busyMergeOfTwo(t *testing.T, r *retroRig, todays bool, aAt record.TaskPlace
 		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2", ""}, state: record.TaskRunning,
 			place: record.TaskPlace{Kind: record.PlaceMerge}})
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, key, int64(generation)); err != nil {
+		if _, err := tx.Exec(t.Context(), `update plan_tasks set merges = true, verifying_over = true where issue = $1 and generation = $2 and task = 'b'`,
+			key, int64(generation)); err != nil {
 			return err
 		}
 		return r.engine.store.MarkRunStarted(t.Context(), tx, key, generation, root.Tree, r.engine.now(), !todays)
