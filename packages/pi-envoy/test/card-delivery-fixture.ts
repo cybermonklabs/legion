@@ -1,8 +1,11 @@
+import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   DISPATCH_AS_OF_HEADER,
+  type Envelope,
+  EnvelopeSchema,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_TIMEOUT_MS,
 } from "@legion/contracts";
@@ -239,6 +242,10 @@ export interface CardSession {
   /** Publishes a card and resolves once the session's subscription has taken its frame. */
   card(label: string): Promise<string>;
   topicCard(topic: string, label: string): Promise<void>;
+  readonly agentSends: readonly Envelope[];
+  agentFrame(envelope: Envelope): Promise<void>;
+  /** Core NATS reports no responder when this id has no native delivery subscription. */
+  expectNoNativeRelay(id: string): Promise<void>;
   /** Publishes a person's Send, `message` or one minted from `label`, in `mode` (a Send, `steer`,
    *  by default), stored by the listener at `storedAt` (now by default), and resolves with its body
    *  once the session asked Dispatch to accept it. The accept answers the body and the mode. */
@@ -353,6 +360,9 @@ async function startSession(
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
     readonly answerNonToolCalls?: boolean;
+    readonly subagentDirect?: boolean;
+    readonly watchAgentParking?: boolean;
+    readonly probeTaskThreads?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -387,7 +397,9 @@ async function startSession(
   let lastServed: Served | undefined;
   /** The body and mode each published Send's message id carries, which the accept answers with. */
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
+  const agentSends: Envelope[] = [];
+  const registrationsByTopic = new Map<string, Set<string>>();
+  const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
         return new Response(messageStream([text("Watcher")], "msg_auxiliary"), {
@@ -461,6 +473,26 @@ async function startSession(
     if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
+    if (url.pathname === "/v1/messages/send") {
+      const recipient = z.string().min(1).parse(body.target_session);
+      const eventID = randomUUID();
+      const envelope = EnvelopeSchema.parse({
+        event_id: eventID,
+        source: "agent",
+        source_event_id: eventID,
+        source_session: body.source_session,
+        topic: `notifications.agent.${recipient}`,
+        dedupe_key: `agent.${recipient}.${eventID}`,
+        issued_at: Date.now(),
+        payload_summary: body.message,
+        payload: body.message,
+        trace_id: eventID,
+        in_reply_to: body.in_reply_to,
+        expects_reply: body.expects_reply,
+      });
+      agentSends.push(envelope);
+      return Response.json({ ...envelope, recipient });
+    }
     // The Envoy listener: registration and any read answer with an interest. A held startup
     // holds every registration until the row releases it, and notes each attempt the client gives
     // up: the second ends the client's registration call, so `session_start` returns.
@@ -481,17 +513,32 @@ async function startSession(
         });
         await startupHold.promise;
       }
+      const topics = z.array(z.string()).parse(body.topics ?? []);
+      registrationsByTopic.set(id, new Set(topics));
       // Every registration the listener accepts is answered the consumer it gave the session,
       // and one it can give none is refused (INFRA-771): a session receives only what its own
       // consumer holds, and the plugin fails a registration answered no delivery.
       return Response.json({
         ...interest,
-        topics: [],
+        topics,
+        ...(options.subagentDirect ? { subagent_direct: true } : {}),
         ...deliveryFor(url.pathname, body, id),
       });
     }
+    if (url.pathname === "/v1/interests/unsubscribe") {
+      const registeredTopics = registrationsByTopic.get(id);
+      for (const topic of z.array(z.string()).parse(body.topics ?? []))
+        registeredTopics?.delete(topic);
+      return Response.json({ ...interest, topics: [...(registeredTopics ?? [])] });
+    }
     return Response.json({ ...interest, topics: [] });
-  });
+  };
+  // A nine-way task start can hold the earliest model request past Bun's default idle limit.
+  const { requests, base } = serveStandin(
+    cleanup,
+    answerStandin,
+    options.probeTaskThreads ? { idleTimeout: 0 } : undefined
+  );
   // A request still held at the end (an aborted one, a held registration or open-asks read) is
   // answered, so the server stops at once.
   cleanup.push(async () => {
@@ -526,6 +573,53 @@ async function startSession(
       const files = heldFiles(root);
       await writeFile(command, heldCommandExtension(files.started, files.ran, files.hold));
       loaded.push(command);
+    }
+    if (options.watchAgentParking) {
+      const watcher = path.join(root, "park-watcher.ts");
+      await writeFile(
+        watcher,
+        `
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent";
+export default function (pi) {
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const file = ctx.sessionManager.getSessionFile();
+    if (file === undefined) return;
+    const ref = AgentRegistry.global().list().find((agent) => agent.sessionFile === file);
+    if (ref?.status !== "parked") return;
+    const marker = ${JSON.stringify(path.join(root, "parked-agent"))};
+    await Bun.write(
+      ${options.probeTaskThreads ? 'marker + "-" + encodeURIComponent(ctx.sessionManager.getSessionId())' : "marker"},
+      ref.id
+    );
+  });
+}
+`
+      );
+      loaded.push(watcher);
+    }
+    if (options.probeTaskThreads) {
+      const probe = path.join(root, "task-thread-probe.ts");
+      await writeFile(
+        probe,
+        `
+import { isMainThread } from "node:worker_threads";
+export default function (pi) {
+  pi.registerTool({
+    name: "fixture_task_thread",
+    label: "Task thread",
+    description: "Report the thread and host session executing this tool",
+    parameters: pi.zod.object({}),
+    execute: async (_id, _params, _signal, _onUpdate, ctx) => ({
+      content: [{ type: "text", text: JSON.stringify({
+        main: isMainThread,
+        sessionId: ctx.sessionManager.getSessionId(),
+      }) }],
+    }),
+  });
+}
+`
+      );
+      loaded.push(probe);
     }
     return loaded;
   };
@@ -689,6 +783,24 @@ async function startSession(
         undefined,
         topic
       );
+    },
+    agentSends,
+    async agentFrame(envelope) {
+      const recipient = currentSid();
+      if (!registrationsByTopic.get(recipient)?.has(envelope.topic)) {
+        throw new Error(`consumer ${recipient} is not registered for ${envelope.topic}`);
+      }
+      await relayFrame(
+        `the session ${recipient} to take agent message ${envelope.event_id}`,
+        JSON.stringify(envelope),
+        undefined,
+        envelope.topic
+      );
+    },
+    async expectNoNativeRelay(id) {
+      await expect(connection.request(deliverSubject(id), codec.encode(""))).rejects.toMatchObject({
+        code: "503",
+      });
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
       const { mode = "steer", storedAt } = sendOptions;

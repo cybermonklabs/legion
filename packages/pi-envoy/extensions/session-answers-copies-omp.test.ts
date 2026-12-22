@@ -41,7 +41,7 @@ test.skipIf(skipped)(
     const session = await runSession(
       binary(),
       [{ route: { kind: "list", items: [] } }, { prompt: "First question." }],
-      { twoCopies: true, warm: true }
+      { twoCopies: true }
     );
 
     const [first, ...rest] = session.turns;

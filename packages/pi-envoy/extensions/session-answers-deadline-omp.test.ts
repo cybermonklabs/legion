@@ -85,11 +85,10 @@ test.skipIf(skipped)(
     };
 
     // Turn 1, with no list ever read: the failure line.
-    const cold = await runSession(
-      binary(),
-      [{ route: { kind: "hang" } }, { prompt: "First question." }],
-      { warm: true }
-    );
+    const cold = await runSession(binary(), [
+      { route: { kind: "hang" } },
+      { prompt: "First question." },
+    ]);
     const [coldFirst] = cold.turns;
     if (coldFirst === undefined) throw new Error("no turn 1");
     expect(listOf(coldFirst)).toBe(sessionAnswersFailureLine(deadline));
@@ -100,16 +99,12 @@ test.skipIf(skipped)(
     // cached read's header (`As read at …; this read failed: …`), whose changed bytes would cost
     // the request behind them a prompt-cache miss.
     const item = answer("ask_f", "Read before Dispatch hung.", 1);
-    const cached = await runSession(
-      binary(),
-      [
-        { route: { kind: "list", items: [item] } },
-        { prompt: "First question." },
-        { route: { kind: "hang" } },
-        { prompt: "Second question." },
-      ],
-      { warm: true }
-    );
+    const cached = await runSession(binary(), [
+      { route: { kind: "list", items: [item] } },
+      { prompt: "First question." },
+      { route: { kind: "hang" } },
+      { prompt: "Second question." },
+    ]);
     const [cachedFirst, cachedSecond] = cached.turns;
     if (cachedFirst === undefined || cachedSecond === undefined) throw new Error("no turn 2");
     const placed = listOf(cachedFirst);
@@ -128,7 +123,7 @@ test.skipIf(skipped)(
     const sub = await runSession(
       binary(),
       [{ route: { kind: "list", items: [item] } }, { prompt: "Delegate it." }],
-      { reply, until: subagent, config: ["async:", "  enabled: false"], warm: true }
+      { reply, until: subagent, config: ["async:", "  enabled: false"] }
     );
     const subFirst = sub.turns.find(isSubagentTurn);
     if (subFirst === undefined) throw new Error("the subagent sent no Messages request");

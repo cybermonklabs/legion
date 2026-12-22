@@ -55,19 +55,15 @@ test.skipIf(skipped)(
   "(i) a /btw side turn keeps its prompt last, carries the list the turn before it sent where it went, and starts no read; the turns around it carry the list",
   async () => {
     const item = answer("ask_i", "Side turns stay as they were.", 1);
-    const session = await runSession(
-      binary(),
-      [
-        { route: { kind: "list", items: [item] } },
-        { prompt: "First question." },
-        // A read for the side turn would hang here, and hold its request for the whole deadline.
-        { route: { kind: "hang" } },
-        { btw: "What is up?" },
-        { route: { kind: "list", items: [item] } },
-        { prompt: "Second question." },
-      ],
-      { warm: true }
-    );
+    const session = await runSession(binary(), [
+      { route: { kind: "list", items: [item] } },
+      { prompt: "First question." },
+      // A read for the side turn would hang here, and hold its request for the whole deadline.
+      { route: { kind: "hang" } },
+      { btw: "What is up?" },
+      { route: { kind: "list", items: [item] } },
+      { prompt: "Second question." },
+    ]);
 
     const sides = session.seen.filter(
       (request) => request.path === "/anthropic/v1/messages" && isSideTurn(request)

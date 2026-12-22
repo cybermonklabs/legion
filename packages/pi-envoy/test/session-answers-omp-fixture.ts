@@ -14,12 +14,12 @@ import {
   ompRoot,
   ownMessages,
   type Request,
+  type Rpc,
   resumeId,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
@@ -364,7 +364,7 @@ export async function logged(home: string, phrase: string): Promise<string[]> {
  * extension, in the order given, which is the order the host runs their handlers in: two builds of
  * the plugin, each from a checkout of its own with its own installed modules, and any test-only
  * extension between them. `env` goes into omp's environment beside the plugin's own variables.
- * With `warm`, the profile's model catalog is built before the session starts.
+ * Each life waits for the host's model catalog before sending a prompt.
  * Once the steps have settled, `until` is awaited before omp's stdin closes. Returns every request
  * the stand-in served, in order of arrival, the main loop's turns among them, how many requests
  * had arrived when each step was sent (`sentAfter`, route changes and restarts left out), and the
@@ -383,7 +383,6 @@ async function runSession(
     readonly entries?: readonly string[];
     readonly env?: Readonly<Record<string, string>>;
     readonly until?: Promise<unknown>;
-    readonly warm?: boolean;
   } = {}
 ): Promise<{
   readonly home: string;
@@ -503,23 +502,6 @@ async function runSession(
       options.model.map((line) => `        ${line}\n`).join("")
     );
   }
-  if (options.warm === true) {
-    // A fresh profile has no model catalog, so the binary builds one beside its first turn, and
-    // that work holds its event loop for one to two seconds (measured with --cpu-prof: the model
-    // registry's refresh), whatever any extension does: an answers read in flight then meets its
-    // own deadline timer and Dispatch's answer at once, and either may win. A pane's profile has
-    // the catalog already. Building it first keeps that host cost out of a case whose read is
-    // decided by its own deadline.
-    const built = Bun.spawn([binary, "models", "refresh"], {
-      cwd: workspace,
-      env: { ...bunCacheOff, HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" },
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    if ((await built.exited) !== 0) {
-      throw new Error(`omp models refresh failed:\n${await new Response(built.stderr).text()}`);
-    }
-  }
   const extensions = [...(options.entries ?? [envoyExtension])];
   if (options.twoCopies === true) {
     // Beside the original, so its relative imports resolve to the same modules a symlink's did.
@@ -548,8 +530,10 @@ async function runSession(
   /** omp over the session, with `args` after the harness's flags; its cleanup goes on `cleanup`
    *  after the stand-in's, so it is killed before the stand-in stops. Every life of the session
    *  appends to the one wait record. */
-  const start = (args: readonly string[]) =>
-    spawnRpc(
+  const start = async (args: readonly string[]): Promise<Rpc> => {
+    const catalog = Promise.withResolvers<object>();
+    const catalogID = "answers-model-catalog";
+    const rpc = spawnRpc(
       binary,
       {
         extensions,
@@ -565,6 +549,15 @@ async function runSession(
         },
         args,
         onFrame: (frame) => {
+          if (
+            "type" in frame &&
+            frame.type === "response" &&
+            "id" in frame &&
+            frame.id === catalogID
+          ) {
+            catalog.resolve(frame);
+            return;
+          }
           if (settle?.(frame)) {
             settle = undefined;
             stepSettled.resolve();
@@ -573,7 +566,19 @@ async function runSession(
       },
       cleanup
     );
-  let rpc = start([]);
+    // RPC waits for the catalog's background refresh. It must not compete with an
+    // answers read for the 800 ms the product gives that read.
+    rpc.send({ id: catalogID, type: "get_available_models" });
+    const response = await settled(
+      "omp's model catalog",
+      Promise.race([catalog.promise, rpc.closed])
+    );
+    if (!("success" in response && response.success === true)) {
+      throw new Error(`omp refused the model catalog request: ${JSON.stringify(response)}`);
+    }
+    return rpc;
+  };
+  let rpc = await start([]);
   const sentAfter: number[] = [];
   for (const step of steps) {
     if ("route" in step) {
@@ -584,7 +589,7 @@ async function runSession(
       // omp exits once its stdin closes, as a pod's process ends at its idle release, and the
       // next process resumes the session from its transcript, as the pod's next life does.
       await rpc.end();
-      rpc = start(["--resume", await resumeId(sessions)]);
+      rpc = await start(["--resume", await resumeId(sessions)]);
       continue;
     }
     if ("btw" in step) {

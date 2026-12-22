@@ -76,6 +76,7 @@ _ANSWERS_OMP = [
 _DELIVERY_OMP = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
+    "extensions/card-subagent-replies-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
@@ -278,6 +279,29 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "callout_clients",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "extensions/envoy.ts",
+        "extensions/envoy-message-renderer.ts",
+        "extensions/envoy-whoami-command.ts",
+        "package.json",
+        "scripts/role-takeover/claude-client.ts",
+        "scripts/role-takeover/clients.sh",
+        "scripts/role-takeover/codex-client.ts",
+        "scripts/role-takeover/codex-probe.ts",
+        "scripts/role-takeover/host-stub.ts",
+        "scripts/role-takeover/omp-client.ts",
+        "test/stand-in-host.ts",
+        "//packages/pi-shared:test_support",
+        "//skills:skill_files",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
