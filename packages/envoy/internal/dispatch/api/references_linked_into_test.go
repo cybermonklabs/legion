@@ -438,9 +438,12 @@ type seededBlock struct {
 }
 
 // seedDocumentCopies writes copies, each a copy of the rows the API wrote for template, in one
-// transaction. Each copy takes the template's rows with its own uuid, slug, name, ref_key and
-// markdown, its own block ids, and each block's own text and the target it mentions: the artifacts
-// row; the store's nodes of the document and its blocks, which the rows of its blocks and their
+// transaction with its statement_timeout off (storetest.WithoutStatementTimeout): copying 500
+// documents' tuples is a write of a size no production statement makes, which the role's default
+// can cut on a loaded runner, while the reads under test keep it. Each copy takes the template's
+// rows with its own uuid, slug, name, ref_key and markdown, its own block ids, and each block's own
+// text and the target it mentions: the artifacts row; the store's nodes of the document and its
+// blocks, which the rows of its blocks and their
 // links name, and its tuples about them (graph_nodes, graph_tuples); the version, with no render
 // stamp, since a copy holds no document state of its own (doc_updates) to have rendered it from,
 // as a version an upload writes without one does; the rows the version's triggers write, left as
@@ -526,7 +529,7 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			insert into reference_excerpt_freshness (artifact_id, version)
 			select d.id::uuid, f.version from seeded_documents d join reference_excerpt_freshness f on f.artifact_id = $1`, []any{template.ID}},
 	}
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			create temp table seeded_documents (id text, slug text, name text, ref_key text, markdown text) on commit drop;
 			create temp table seeded_blocks (document text, ref_key text, template_block text, block_id text, node_id text, text text, target text) on commit drop
