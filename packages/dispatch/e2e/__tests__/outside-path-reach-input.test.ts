@@ -1,15 +1,15 @@
 /** What `e2e/acceptance/outside-path-reach.sh` decides before any probe: the inputs it refuses
  *  (the origin, the target list and its lines, the shell, the tools on PATH), the origin's answers
- *  to its two HTTP reads, and its classifier, driven through the script's classify hook; and which
- *  curl's probe of the origin asks for its count of TCP connects. The one row here that reaches
- *  the probes answers every call of curl and sleep with stand-ins, so no row needs a network
- *  beyond the loopback fake Dispatch most of them stand up, and none waits out a round.
+ *  to its two HTTP reads, and its classifier, driven through the script's classify hook; and on
+ *  which libcurl the probe of the origin asks for its count of TCP connects. The one row here that
+ *  reaches the probes answers every call of curl and sleep with stand-ins, so no row needs a
+ *  network beyond the loopback fake Dispatch most of them stand up, and none waits out a round.
  *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
  */
 
 import { describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -28,8 +28,18 @@ import {
   withoutTools,
 } from "./outside-path-reach-fixtures";
 
-const { scratch, drive, driveEach, targets, written, list, pathOf, pathWithCurl, v6Only } =
-  reachFixtures();
+const {
+  scratch,
+  drive,
+  driveEach,
+  targets,
+  written,
+  list,
+  pathOf,
+  pathWithCurl,
+  standInSleep,
+  v6Only,
+} = reachFixtures();
 
 describe.concurrent("outside-path-reach.sh", () => {
   // Five recorded probes judged in order, through the script's classify hook, so the odd answer
@@ -351,7 +361,6 @@ describe.concurrent("outside-path-reach.sh", () => {
       const cases = [
         [stalled, "REACHED"],
         ["28 0.000010 0.000000 0", "unreachable"],
-        ["28 0.000010 0.000000", "unreachable"],
         [
           "28 0.000010 0.000000 1.0",
           "UNKNOWN (curl exit 28, time_namelookup 0.000010, time_connect 0.000000, num_connects 1.0)",
@@ -378,16 +387,17 @@ describe.concurrent("outside-path-reach.sh", () => {
   // The same stalled handshake in a run: this row's curl prints time_connect 0.000000 for the
   // origin's probe, with the count of one TCP connect after it only where the probe asks for the
   // count, and answers every other call itself, as its sleep does at once, so no run reaches a
-  // network or waits out a round. A curl older than 7.70 counts a connect when it starts, so the
-  // probe must not ask it, and the origin then reads unreachable.
+  // network or waits out a round. A libcurl older than 7.70 counts a connect when it starts, so
+  // the probe must not ask it, whatever version the curl tool was built at, and the origin then
+  // reads unreachable.
   row(withoutTools)(
-    "asks the origin's probe for its count of TCP connects from curl 7.70 on, and reads a counted connect REACHED",
+    "asks the origin's probe for its count of TCP connects on a libcurl of 7.70 or later alone, whatever the curl tool's version, and reads a counted connect REACHED",
     async () => {
       const origin = "https://dispatch-outside.example";
       const path = pathWithCurl(
         [
           'case "$*" in',
-          '  *--version*) echo "curl $STAND_IN_VERSION (a stand-in) libcurl/$STAND_IN_VERSION"; exit 0 ;;',
+          '  *--version*) echo "curl $STAND_IN_TOOL (a stand-in) libcurl/$STAND_IN_LIBRARY"; exit 0 ;;',
           `  *'%{num_connects} ${origin}/healthz') printf '0.000010 0.000000 1'; exit 28 ;;`,
           `  ${originProbe(origin)}) printf '0.000010 0.000000'; exit 28 ;;`,
           `  *' ${origin}/healthz') printf 200; exit 0 ;;`,
@@ -397,36 +407,37 @@ describe.concurrent("outside-path-reach.sh", () => {
           "esac",
         ].join("\n")
       );
-      const sleep = join(path, "sleep");
-      unlinkSync(sleep); // the host's sleep by a symlink, which a write would follow
-      writeFileSync(sleep, `#!${bash}\nexit 0\n`, { mode: 0o755 });
+      standInSleep(path, "exit 0");
       const where = await list();
-      const unreached = Array(5).fill("unreachable").join(", ");
+      const unreached = {
+        origin: `control origin dispatch-outside.example:443 unreachable; curl exit 28, time_namelookup 0.000010, time_connect 0.000000; probes: ${Array(5).fill("unreachable").join(", ")}`,
+        verdict: "UNKNOWN: the probe could not connect to the origin itself",
+        code: 2,
+      };
       const sides = [
+        { tool: "7.69.1", library: "7.69.1", ...unreached },
         {
-          version: "7.69.1",
-          origin: `control origin dispatch-outside.example:443 unreachable; curl exit 28, time_namelookup 0.000010, time_connect 0.000000; probes: ${unreached}`,
-          verdict: "UNKNOWN: the probe could not connect to the origin itself",
-          code: 2,
-        },
-        {
-          version: "7.70.0",
+          tool: "7.70.0",
+          library: "7.70.0",
           origin: `control origin dispatch-outside.example:443 REACHED; curl exit 28, time_namelookup 0.000010, time_connect 0.000000, num_connects 1; probes: ${Array(5).fill("REACHED").join(", ")}`,
           verdict: `PASS: every target is unreachable from this device, and ${origin} answered as Dispatch`,
           code: 0,
         },
+        { tool: "8.14.1", library: "7.69.1", ...unreached },
       ];
       const runs = await driveEach(
-        sides.map(({ version }) => ({
+        sides.map(({ tool, library }) => ({
           OUTSIDE_ORIGIN: origin,
           OUTSIDE_PATH_TARGETS: where,
-          STAND_IN_VERSION: version,
+          STAND_IN_TOOL: tool,
+          STAND_IN_LIBRARY: library,
         })),
         { path }
       );
       expect(
         runs.map((run, n) => ({
-          version: sides[n]?.version,
+          tool: sides[n]?.tool,
+          library: sides[n]?.library,
           origin: lineFor(run, "origin"),
           verdict: verdict(run),
           code: run.code,
@@ -537,24 +548,44 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   });
 
-  row(withoutTools)("is unknown when curl is older than 7.40", async () => {
-    const path = pathWithCurl(
-      `case "$*" in *--version*) echo 'curl 7.39.0 (x86_64-redhat-linux-gnu) libcurl/7.39.0'; exit 0 ;; esac`
-    );
-    const origin = await fakeDispatch();
-    try {
-      const run = await drive(
-        { OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`, OUTSIDE_PATH_TARGETS: await list() },
-        { path }
+  row(withoutTools)(
+    "is unknown when curl or the libcurl it runs on is older than 7.40, or its version names no libcurl, before going on the network",
+    async () => {
+      const path = pathWithCurl(
+        `case "$*" in *--version*) printf '%s\\n' "$STAND_IN_VERSION_LINE"; exit 0 ;; esac`
       );
-      expect(verdict(run)).toBe(
-        "UNKNOWN: curl missing or too old: this curl is '7.39.0'; install curl 7.40 or later"
-      );
-      expect(run.code).toBe(2);
-    } finally {
-      await origin.stop();
+      const cases = [
+        ["curl 7.39.0 (x86_64-redhat-linux-gnu) libcurl/7.39.0", "'7.39.0' on libcurl '7.39.0'"],
+        ["curl 8.14.1 (x86_64-pc-linux-gnu) libcurl/7.39.0", "'8.14.1' on libcurl '7.39.0'"],
+        ["curl 7.39.0 (x86_64-pc-linux-gnu) libcurl/8.14.1", "'7.39.0' on libcurl '8.14.1'"],
+        ["curl 8.14.1 (x86_64-pc-linux-gnu)", "'8.14.1' on libcurl ''"],
+      ] as const;
+      const origin = await fakeDispatch();
+      try {
+        const where = await list();
+        const runs = await driveEach(
+          cases.map(([line]) => ({
+            OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`,
+            OUTSIDE_PATH_TARGETS: where,
+            STAND_IN_VERSION_LINE: line,
+          })),
+          { path }
+        );
+        expect(
+          runs.map((run, n) => ({ line: cases[n]?.[0], verdict: verdict(run), code: run.code }))
+        ).toEqual(
+          cases.map(([line, read]) => ({
+            line,
+            verdict: `UNKNOWN: curl missing or too old: this curl is ${read}; install curl 7.40 or later`,
+            code: 2,
+          }))
+        );
+        expect(await origin.seen()).toEqual([]);
+      } finally {
+        await origin.stop();
+      }
     }
-  });
+  );
 
   row(withoutTools)("is unknown when the target file lists no target", async () => {
     const origin = await fakeDispatch();
@@ -806,7 +837,7 @@ describe.concurrent("outside-path-reach.sh", () => {
         `case "$*" in *--version*) echo 'curl 7.39.0 (x86_64-redhat-linux-gnu) libcurl/7.39.0'; exit 0 ;; esac`
       );
       const taken =
-        "UNKNOWN: curl missing or too old: this curl is '7.39.0'; install curl 7.40 or later";
+        "UNKNOWN: curl missing or too old: this curl is '7.39.0' on libcurl '7.39.0'; install curl 7.40 or later";
       const prefix = "closed 127.0.0.1 1 # closed port";
       const cases = locales.flatMap((locale) =>
         Array.from({ length: 256 }, (_, byte) => ({ locale, byte }))

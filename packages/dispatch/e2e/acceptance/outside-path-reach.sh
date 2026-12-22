@@ -8,14 +8,14 @@
 # any host on the public internet will do, since a public load balancer answers every address alike.
 #
 # It is handed to that person as this one file with its target list, so it sources nothing and
-# needs only bash (3.2, as macOS ships it, or later), curl 7.40 or later and sleep, all three on a
-# stock macOS or Linux: no GNU `timeout`, which stock macOS lacks, since curl's own
-# --connect-timeout and --max-time bound every probe. No curl it runs reads the terminal (stdin is
-# /dev/null), the device's curl configuration (`-q` ignores ~/.curlrc, whose `header`, `proxy`,
-# `resolve` or `connect-to` lines could send a credential or aim a probe elsewhere) or a proxy
-# (`--noproxy '*'`, since a proxy's connect is not the device's), and none reads `[`, `]`, `{` or
-# `}` in its URL as a pattern of several URLs (`-g`): it measures what this device itself reaches.
-# A run takes about 29 seconds.
+# needs only bash (3.2, as macOS ships it, or later), curl 7.40 or later on a libcurl of 7.40 or
+# later, and sleep, all three on a stock macOS or Linux: no GNU `timeout`, which stock macOS
+# lacks, since curl's own --connect-timeout and --max-time bound every probe. No curl it runs
+# reads the terminal (stdin is /dev/null), the device's curl configuration (`-q` ignores
+# ~/.curlrc, whose `header`, `proxy`, `resolve` or `connect-to` lines could send a credential or
+# aim a probe elsewhere) or a proxy (`--noproxy '*'`, since a proxy's connect is not the device's),
+# and none reads `[`, `]`, `{` or `}` in its URL as a pattern of several URLs (`-g`): it measures
+# what this device itself reaches. A run takes about 29 seconds.
 #
 # Inputs, each refused by name when missing:
 #   OUTSIDE_ORIGIN        the chosen path's origin, https://<host>[:<port>], the host a name, an
@@ -40,10 +40,10 @@
 #                         device, and a name that resolves elsewhere there, or nowhere, says nothing
 #                         of the address behind it. A list of names alone draws a warning.
 # OUTSIDE_PATH_ALLOW_HTTP=1 lets an http origin through, and only http://127.0.0.1, for this
-# script's own tests. OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<connects>]" runs the
-# classifier alone on one recorded probe and prints its class; five of them separated by `;` are
-# judged as one target's five rounds, in order, and the target's class is printed. Either way it
-# exits 4, never PASS's 0, and refuses an empty value with exit 2.
+# script's own tests. OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<num_connects>]" runs
+# the classifier alone on one recorded probe and prints its class; five of them separated by `;`
+# are judged as one target's five rounds, in order, and the target's class is printed. Either way
+# it exits 4, never PASS's 0, and refuses an empty value with exit 2.
 # OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and OUTSIDE_PATH_ORIGIN_READ_SECONDS bound each read of the
 # origin, its probe in each round included, as curl's --connect-timeout and --max-time: 3 and 10 s
 # when unset or empty. Each must be a whole number of seconds from 2 to 999999, in digits; any
@@ -73,14 +73,14 @@
 # of its /healthz, which ends when the answer comes, so the origin's two bounds wait only for a
 # connect or an answer that never comes; under a connect bound past 3 s, it may connect after that
 # round's target probes have ended, and still counts for that round. Its connect bound covers TLS
-# too, and curl 7.88 and later print no time_connect for a TCP connect whose handshake was still
-# running when that bound ended, so the probe of the origin also asks a curl of 7.70 or later how
-# many TCP connects it made (`count_connects` says why from 7.70). A target's round counts only
-# when the probe connected to the origin in that same round: a round in which the device reached
-# not even the origin proves nothing of a target, which reads `uncounted` there unless it
-# connected. A target is REACHED when any of its rounds connected, unreachable only when all five
-# counted and were, and otherwise takes the class of its first round that was neither. Five
-# rounds, so a network that loses packets does not hide a
+# too, and curl 7.88 and later print time_connect 0.000000 for a TCP connect whose handshake was
+# still running when that bound ended, so where curl runs on a libcurl of 7.70 or later, the
+# origin's probe also asks how many TCP connects it made (`count_connects` says why). A target's
+# round counts only when the probe connected to the origin in that same round: a round in which
+# the device reached not even the origin proves nothing of a target, which reads `uncounted` there
+# unless it connected. A target is REACHED when any of its rounds connected, unreachable only when
+# all five counted and were, and otherwise takes the class of its first round that was neither.
+# Five rounds, so a network that loses packets does not hide a
 # target; 6 s apart, so neither does a tunnel whose first handshake packet was lost: WireGuard
 # sends it again only after its RekeyTimeout of 5 s plus up to 334 ms, and probes started at once
 # would all fall inside that. Heavy loss can still miss all five, though none of our runs did: with
@@ -202,15 +202,15 @@ address() {
   esac
 }
 
-# classify EXIT NAMELOOKUP CONNECT [CONNECTS]: prints the class of one probe, from curl's exit code,
-# its time_namelookup and time_connect, each 0.000000 when that step never completed, and its
+# classify EXIT NAMELOOKUP CONNECT [NUM_CONNECTS]: prints the class of one probe, from curl's exit
+# code, its time_namelookup and time_connect, each 0.000000 when that step never completed, and its
 # num_connects, the TCP connects it completed, where the probe asked curl for that count (only the
-# origin's does, and only of some curls: see `count_connects`); an absent or empty count is read as
-# none asked. A target's connect timeout, 3 s, covers the lookup and the connect together; of the
-# origin's probe, which takes the origin's connect bound, only whether it is REACHED decides
-# anything. Bash has no floating point, so a time is non-zero when it holds a digit 1 to 9, and a
-# second or more when its whole part does; LC_ALL=C on the probe keeps the decimal point a point.
-# In this order:
+# origin's does, and only on a libcurl that counts a connect once it completed: see
+# `count_connects`); an absent or empty count is read as none asked. A target's connect timeout,
+# 3 s, covers the lookup and the connect together; of the origin's probe, which takes the origin's
+# connect bound, only whether it is REACHED decides anything. Bash has no floating point, so a time
+# is non-zero when it holds a digit 1 to 9, and a second or more when its whole part does; LC_ALL=C
+# on the probe keeps the decimal point a point. In this order:
 #   REACHED                        time_connect non-zero, or a count of 1 or more, whatever the
 #                                  exit code;
 #   unreachable                    exit 7 (refused);
@@ -223,10 +223,10 @@ address() {
 #   UNKNOWN (curl exit ...)        anything else, an empty or malformed exit code or time included,
 #                                  and a count that is not digits alone.
 classify() {
-  local code=${1-} lookup=${2-} connect=${3-} connects=${4-}
+  local code=${1-} lookup=${2-} connect=${3-} num_connects=${4-} answer
   if is_count "$code" && is_seconds "$lookup" && is_seconds "$connect" &&
-    { [ -z "$connects" ] || is_count "$connects"; }; then
-    case "$connect $connects" in *[1-9]*)
+    { [ -z "$num_connects" ] || is_count "$num_connects"; }; then
+    case "$connect $num_connects" in *[1-9]*)
       echo REACHED
       return
       ;;
@@ -258,51 +258,56 @@ classify() {
         ;;
     esac
   fi
-  printf 'UNKNOWN (curl exit %s, time_namelookup %s, time_connect %s%s)\n' "$code" "$lookup" \
-    "$connect" "${connects:+, num_connects $connects}"
+  curl_answer "$code" "$lookup" "$connect" "$num_connects"
+  printf 'UNKNOWN (%s)\n' "$answer"
 }
 
-# judge EXIT NAMELOOKUP CONNECT CONNECTS (once per round, one target's rounds in order, CONNECTS
-# empty where the probe printed no count): sets `class` to the target's class and `detail` to what
-# its line says after the address. Once `gated` is set, a round in which the origin did not
-# connect counts for nothing but a connect: it reads `uncounted` unless the target connected in
-# it. REACHED when any round connected, unreachable only when all of them were, and otherwise the
-# class of the first round that was neither; `detail` gives curl's answer in the round that
-# decided, then every round's class in order.
+# curl_answer EXIT NAMELOOKUP CONNECT NUM_CONNECTS: sets `answer` to curl's answer as a line
+# prints it, with the count only where the probe printed one.
+curl_answer() {
+  printf -v answer 'curl exit %s, time_namelookup %s, time_connect %s%s' "$1" "$2" "$3" \
+    "${4:+, num_connects $4}"
+}
+
+# judge EXIT NAMELOOKUP CONNECT NUM_CONNECTS (once per round, one target's rounds in order,
+# NUM_CONNECTS empty where the probe printed no count): sets `class` to the target's class and
+# `detail` to what its line says after the address. Once `gated` is set, a round in which the
+# origin did not connect counts for nothing but a connect: it reads `uncounted` unless the target
+# connected in it. REACHED when any round connected, unreachable only when all of them were, and
+# otherwise the class of the first round that was neither; `detail` gives curl's answer in the
+# round that decided, then every round's class in order.
 judge() {
-  local round=0 each code lookup connect connects decided='' seen='' f1 f2 f3 f4
+  local round=0 each code lookup connect num_connects answer decided='' seen=''
   class=''
   while [ "$round" -lt "$rounds" ]; do
-    code=$1 lookup=$2 connect=$3 connects=$4
+    code=$1 lookup=$2 connect=$3 num_connects=$4
     shift 4
-    each=$(classify "$code" "$lookup" "$connect" "$connects")
+    each=$(classify "$code" "$lookup" "$connect" "$num_connects")
     if [ -n "$gated" ] && [ "$each" != REACHED ] && [ -z "${origin_connected[round]-}" ]; then
       each="uncounted (round $((round + 1)) of $rounds: the probe could not connect to the origin in that round, so it proves nothing of this target)"
     fi
     seen="$seen, ${each%% *}"
+    curl_answer "$code" "$lookup" "$connect" "$num_connects"
     if [ "$each" = REACHED ]; then
       [ "$class" = REACHED ] || {
         class=REACHED
-        decided="$code $lookup $connect $connects"
+        decided=$answer
       }
     elif [ "$each" != unreachable ]; then
       case $class in '' | unreachable)
         class=$each
-        decided="$code $lookup $connect $connects"
+        decided=$answer
         ;;
       esac
     elif [ -z "$class" ]; then
       class=$each
-      decided="$code $lookup $connect $connects"
+      decided=$answer
     fi
     round=$((round + 1))
   done
   case $class in
     UNKNOWN*) detail="$class; probes: ${seen#, }" ;;
-    *)
-      fields "$decided"
-      detail="$class; curl exit $f1, time_namelookup $f2, time_connect $f3${f4:+, num_connects $f4}; probes: ${seen#, }"
-      ;;
+    *) detail="$class; $decided; probes: ${seen#, }" ;;
   esac
 }
 
@@ -319,10 +324,10 @@ fields() {
 if [ -n "${OUTSIDE_PATH_CLASSIFY+set}" ]; then
   recorded=$OUTSIDE_PATH_CLASSIFY
   case $recorded in *[![:space:]]*) ;; *)
-    unknown "OUTSIDE_PATH_CLASSIFY is set but empty: give it '<exit> <namelookup> <connect> [<connects>]', or $rounds of them separated by ';'"
+    unknown "OUTSIDE_PATH_CLASSIFY is set but empty: give it '<exit> <namelookup> <connect> [<num_connects>]', or $rounds of them separated by ';'"
     ;;
   esac
-  malformed="OUTSIDE_PATH_CLASSIFY is neither '<exit> <namelookup> <connect> [<connects>]' nor $rounds of them separated by ';': $recorded"
+  malformed="OUTSIDE_PATH_CLASSIFY is neither '<exit> <namelookup> <connect> [<num_connects>]' nor $rounds of them separated by ';': $recorded"
   rest=$recorded
   parts=0
   set --
@@ -518,30 +523,50 @@ done
 
 command -v curl >/dev/null 2>&1 || unknown "curl missing or too old: no curl on PATH; install curl 7.40 or later"
 command -v sleep >/dev/null 2>&1 || unknown "sleep missing: no sleep on PATH, which spaces the rounds of probes"
+# The first line of `curl --version` names two versions: its second word is the version of the
+# libcurl headers the curl tool was built against, and its `libcurl/` token the libcurl it runs on
+# (src/tool_version.h:30,34 and src/tool_help.c:320 at curl-8_14_1). The script needs the tool's
+# options and the library's behaviour, so both must be 7.40 or later.
 version=$(curl -q --version </dev/null 2>/dev/null)
 set -f
-# shellcheck disable=SC2086 # split on purpose: `curl <version> (<platform>) ...`
-set -- $version
+# shellcheck disable=SC2086 # split on purpose: `curl <version> (<platform>) libcurl/<version> ...`
+set -- ${version%%"$newline"*}
 set +f
-version=${2-}
-major=${version%%.*}
-minor=${version#*.}
-minor=${minor%%.*}
-if ! { is_count "$major" && is_count "$minor" && [ $((10#$major * 1000 + 10#$minor)) -ge 7040 ]; }; then
-  unknown "curl missing or too old: this curl is '${version}'; install curl 7.40 or later"
-fi
+tool=${2-} library=''
+for word; do
+  case $word in libcurl/*)
+    library=${word#libcurl/}
+    break
+    ;;
+  esac
+done
 
-# count_connects: what the origin's probe adds to its -w where this curl counts only TCP connects
-# that completed. curl's --connect-timeout bounds TLS as well as TCP, and from 7.88 curl reports
-# time_connect only once the whole connect chain, TLS included, is done, so an https origin whose
-# handshake is still running at that bound prints 0.000000 there though TCP connected (read from
-# curl's source; measured on 8.14.1 alone). num_connects counts a connection once its TCP connect
-# completed from 7.70 on (lib/connect.c: post_SOCKS, 7.70 :809 and 7.86 :852; post_connect, 7.87
-# :780; the happy-eyeballs winner once connected, 7.88 :909), but before 7.70 as soon as the
-# connect starts (Curl_connecthost, 7.40 :1159 and 7.69 :1351), where a SYN never answered would
-# count and read REACHED. Below 7.88 time_connect alone shows the TCP connect.
+# version_number VERSION: prints VERSION's major * 1000 + minor, one number to compare, or nothing
+# when VERSION does not start with two counts joined by a dot.
+version_number() {
+  local major=${1%%.*} minor=${1#*.}
+  minor=${minor%%.*}
+  case $1 in *.*) ;; *) return ;; esac
+  is_count "$major" && is_count "$minor" && echo $((10#$major * 1000 + 10#$minor))
+}
+tool_number=$(version_number "$tool")
+library_number=$(version_number "$library")
+[ "${tool_number:-0}" -ge 7040 ] && [ "${library_number:-0}" -ge 7040 ] ||
+  unknown "curl missing or too old: this curl is '$tool' on libcurl '$library'; install curl 7.40 or later"
+
+# count_connects: what the origin's probe adds to its -w where the libcurl curl runs on counts only
+# TCP connects that completed. libcurl does the counting, and the tool may run on a libcurl other
+# than the one it was built against, so the tool's version decides nothing here. curl's
+# --connect-timeout bounds TLS as well as TCP, and from 7.88 libcurl reports time_connect only once
+# the whole connect chain, TLS included, is done, so an https origin whose handshake is still
+# running at that bound prints 0.000000 there though TCP connected (read from curl's source;
+# measured on 8.14.1 alone). num_connects counts a connection once its TCP connect completed from
+# 7.70 on (lib/connect.c: post_SOCKS, 7.70 :809 and 7.86 :852; post_connect, 7.87 :780; the
+# happy-eyeballs winner once connected, 7.88 :909), but before 7.70 as soon as the connect starts
+# (Curl_connecthost, 7.40 :1159 and 7.69 :1351), where a SYN never answered would count and read
+# REACHED. Below 7.88 time_connect alone shows the TCP connect.
 count_connects=''
-[ $((10#$major * 1000 + 10#$minor)) -lt 7070 ] || count_connects=' %{num_connects}'
+[ "$library_number" -lt 7070 ] || count_connects=' %{num_connects}'
 
 now=''
 if command -v date >/dev/null 2>&1; then
@@ -551,7 +576,7 @@ fi
 # public CI log.
 printf 'outside-path-reach: origin %s\n' "$origin"
 printf 'outside-path-reach: time %s\n' "${now:-unknown (no date command answered)}"
-printf 'outside-path-reach: curl %s\n' "$version"
+printf 'outside-path-reach: curl %s\n' "$tool"
 printf 'outside-path-reach: targets %s (%s)\n' "$targets" "$count"
 [ "$addresses" -gt 0 ] ||
   echo "outside-path-reach: warning: every target is a name, and a name proves only where it resolves on this device; list each of our services' addresses on the path as lines of their own"

@@ -889,8 +889,8 @@ has, such as a tunnel, that is the device itself, not a VM, a container or a rem
 network is another one; for a public path, any host on the public internet will do, since a public
 load balancer answers every address alike. It is handed to that person as the one file with its
 target list, so it sources nothing and needs only bash (3.2, as macOS ships it, or later), curl
-7.40 or later and sleep, all three on a stock macOS or Linux; curl's own `--connect-timeout` and
-`--max-time` bound every
+7.40 or later on a libcurl of 7.40 or later, and sleep, all three on a stock macOS or Linux;
+curl's own `--connect-timeout` and `--max-time` bound every
 probe, so it needs no GNU `timeout`. A run takes about 29 seconds. Started by a shell that is not
 bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash` and stops; the
 `sh` of macOS is bash, and runs it. Its inputs:
@@ -940,10 +940,11 @@ Dispatch's own `NO_IDENTITY` refusal), then probes the origin and every target i
 started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The origin's probe is
 another read of `/healthz`, which ends when the answer comes, where a TCP connect to an HTTP server
 is held until curl's `--max-time`; a target's probe is a TCP connect to its host and port. The
-origin's connect bound covers TLS too, and curl 7.88 and later print no `time_connect` for a TCP
-connect whose handshake was still running when that bound ended, so a curl of 7.70 or later is
-also asked for `num_connects`, the TCP connects the probe completed (before 7.70 curl counts a
-connect as it starts; the script's `count_connects` names curl's source). The
+origin's connect bound covers TLS too, and curl 7.88 and later print `time_connect` 0.000000 for a
+TCP connect whose handshake was still running when that bound ended, so where curl runs on a
+libcurl of 7.70 or later the probe also asks for `num_connects`, the TCP connects it completed
+(before 7.70 libcurl counts a connect as it starts, and the count is the library's whatever version
+the curl tool was built at; the script's `count_connects` names curl's source). The
 rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
 WireGuard sends it again, after its `RekeyTimeout` of 5 s plus up to 334 ms; probes started
 together would all fall inside that.
@@ -976,15 +977,16 @@ in 240. Heavier or longer loss can still miss all five. `PASS` (exit 0) needs Di
 answers, a connect to the origin itself in every round and every target unreachable; `FAIL`
 (exit 1) names each target reached, or an origin that served a read with no credential; every
 run that proved nothing is `UNKNOWN` (exit 2), never a pass. Its classify mode,
-`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<connects>]"`, classifies one recorded
+`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<num_connects>]"`, classifies one recorded
 probe, and five of them separated by `;` are judged as one target's rounds in order; that mode
 exits 4, never `PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of
 its own in front of Dispatch, such as an identity-aware proxy, answers a request with no credential
 with that sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
 `cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
 listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier) and which curl's probe
-of the origin asks for `num_connects`, a row whose curl and sleep are stand-ins that answer at once,
+probe (the inputs it refuses, the origin's two answers and its classifier) and on which libcurl
+the probe of the origin asks for `num_connects`, a row whose curl and sleep are stand-ins that
+answer at once,
 `outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
 the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
 network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,

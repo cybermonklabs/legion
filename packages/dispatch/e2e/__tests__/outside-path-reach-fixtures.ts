@@ -2,8 +2,8 @@
  *  `c-outside-path-reach`, which measures which of our listed addresses a machine reaches over the
  *  path we give a person from outside.
  *  Four files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the
- *  origin's two answers, its classifier and which curl's probe of the origin asks for its count of
- *  TCP connects, none of which reaches a network or waits out a round),
+ *  origin's two answers, its classifier and on which libcurl the probe of the origin asks for its
+ *  count of TCP connects, none of which reaches a network or waits out a round),
  *  `outside-path-reach.test.ts` (runs that probe), `outside-path-reach-blackhole.test.ts` (the
  *  two runs that need a network dropping TEST-NET-1) and `outside-path-reach-tmout.test.ts` (a
  *  list on a pipe under an inherited TMOUT). The tests of the sibling HTTPS check
@@ -67,9 +67,10 @@ const mkdir = hostTool("mkdir") ?? "mkdir";
 const hostEnv = hostTool("env") ?? "env";
 
 /** What every curl a run is given answers `curl -q --version` with: a version line the script
- *  takes, 7.40.0 being the oldest it takes. The script reads only its second word. A row that
- *  needs another version answers `--version` itself first, as the too-old rows do. The stand-in
- *  echoes it in single quotes, so it holds none. */
+ *  takes, 7.40.0 being the oldest it takes for the tool and for its libcurl. The script reads only
+ *  its second word, the tool's version, and its `libcurl/` token. A row that needs other versions
+ *  answers `--version` itself first, as the too-old rows do. The stand-in echoes it in single
+ *  quotes, so it holds none. */
 export const CURL_VERSION_LINE =
   "curl 7.40.0 (a stand-in for the curl of this host) libcurl/7.40.0";
 
@@ -122,10 +123,10 @@ const originSeconds = String((2 * probingRowTimeout) / 1000);
 
 /** A bash `case` pattern for the script's probe of `origin` (as `OUTSIDE_ORIGIN` names it, with no
  *  trailing slash), a read of `/healthz` whose `-w` asks for the lookup and connect times and,
- *  where the run's curl is 7.70 or later, the count of TCP connects after them; and for neither of
- *  its two reads, whose `-w` asks for the status alone. An arm that answers the read of `/healthz`
- *  by its URL alone, as `*http://<host:port>/healthz` does, matches the probe too: only an order
- *  that puts this pattern's arm first keeps the probe out of it. */
+ *  where the run's libcurl is 7.70 or later, the count of TCP connects after them; and for neither
+ *  of its two reads, whose `-w` asks for the status alone. An arm that answers the read of
+ *  `/healthz` by its URL alone, as `*http://<host:port>/healthz` does, matches the probe too: only
+ *  an order that puts this pattern's arm first keeps the probe out of it. */
 export function originProbe(origin: string): string {
   return `*'%{time_connect}'*' ${origin}/healthz'`;
 }
@@ -639,6 +640,14 @@ export function reachFixtures() {
     return path;
   }
 
+  /** Puts a `sleep` in the PATH directory `path` that runs `body` (bash), in place of the symlink
+   *  to the host's sleep that `pathOf` put there, which a write would follow. */
+  function standInSleep(path: string, body: string): void {
+    const sleep = join(path, "sleep");
+    unlinkSync(sleep);
+    writeFileSync(sleep, `#!${bash}\n${body}\n`, { mode: 0o755 });
+  }
+
   /** A PATH directory, and the log it writes, for a run whose rounds a row tells apart. `paced`
    *  names hosts, each by its `host:port`: a target's probe is `telnet://host:port`, and the
    *  origin's is a read of `http://host:port/healthz` (`originProbe`). Its `curl` takes each probe
@@ -678,12 +687,9 @@ export function reachFixtures() {
         answers,
       ].join("\n")
     );
-    const sleep = join(path, "sleep");
-    unlinkSync(sleep); // the host's sleep by a symlink, which a write would follow
-    writeFileSync(
-      sleep,
+    standInSleep(
+      path,
       [
-        `#!${bash}`,
         `rounds=${shellQuote(rounds)} log=${shellQuote(log)}`,
         claim("sleep"),
         `for target in ${Object.keys(paced).join(" ")}; do`,
@@ -693,9 +699,7 @@ export function reachFixtures() {
         "status=$?",
         'echo "slept $*" >>"$log"',
         'exit "$status"',
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
+      ].join("\n")
     );
     return { path, log };
   }
@@ -713,6 +717,7 @@ export function reachFixtures() {
     list,
     pathOf,
     pathWithCurl,
+    standInSleep,
     pathRounds,
     v6Only,
   };
