@@ -2663,7 +2663,8 @@ type taskRecoveryGate struct {
 }
 
 func (g taskRecoveryGate) CreateFork(ctx context.Context, id uuid.UUID, actor event.Actor, spec sessionlog.SessionSpec, cp event.Event) (uuid.UUID, error) {
-	if g.boundary == "before_child" && spec.Parent != nil && *spec.Parent == g.parent {
+	if spec.Parent != nil && *spec.Parent == g.parent &&
+		(g.boundary == "before_child" || g.boundary == "other_call_child" && strings.HasSuffix(spec.Key, "_task2")) {
 		return uuid.Nil, g.wait(ctx)
 	}
 	return g.Log.CreateFork(ctx, id, actor, spec, cp)
@@ -2677,7 +2678,8 @@ func (g taskRecoveryGate) AppendInput(ctx context.Context, id uuid.UUID, actor e
 }
 
 func (g taskRecoveryGate) Write(ctx context.Context, id uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
-	if g.boundary == "before_result" && id == g.parent && len(evs) == 1 && evs[0].Kind == event.KindToolResult {
+	if (g.boundary == "before_result" || g.boundary == "child_ended") &&
+		id == g.parent && len(evs) == 1 && evs[0].Kind == event.KindToolResult {
 		return nil, g.wait(ctx)
 	}
 	return g.Log.Write(ctx, id, epoch, evs...)
@@ -2690,14 +2692,19 @@ func TestRecoverDriverTaskFromChildLog(t *testing.T) {
 		text     string
 	}{
 		{"before_child", event.StatusError, "No subagent was created"},
-		{"before_delivery", event.StatusError, "its task input was not committed"},
+		{"before_delivery", event.StatusOK, "Started the subagent "},
 		{"before_result", event.StatusOK, "Started the subagent "},
+		{"child_ended", event.StatusOK, "Started the subagent "},
+		{"other_call_child", event.StatusError, "No subagent was created"},
 	} {
 		t.Run(tc.boundary, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, rigOptions{lease: 2 * time.Second})
 			r.agent("lead", "You lead.")
 			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if tc.boundary == "other_call_child" && req.lastUser() == "second parent assignment" && len(req.results()) == 1 {
+					return calls(toolCall{"task2", "task", `{"fork":true,"task":"second child assignment","tools":["task"]}`}), nil
+				}
 				if !strings.Contains(req.userText(), "child assignment") && len(req.results()) == 0 {
 					return calls(toolCall{"task1", "task", `{"fork":true,"task":"child assignment","tools":["task"]}`}), nil
 				}
@@ -2714,6 +2721,20 @@ func TestRecoverDriverTaskFromChildLog(t *testing.T) {
 				}}
 			})
 			r.send(parent, "parent", "parent assignment")
+			callSuffix := "_task1"
+			if tc.boundary == "other_call_child" {
+				r.await(parent, "the first task's turn to end", turnEnded(1))
+				first := onlyChild(t, r, parent)
+				r.await(first, "the first child to publish its end", kind(event.KindChildEndPublished))
+				childEnd := r.await(parent, "the first child's end input", func(ev event.Event) bool {
+					return ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd
+				})
+				r.await(parent, "the turn that took the first child's end", func(ev event.Event) bool {
+					return ev.Kind == event.KindTurnEnded && slices.Contains(decode[event.TurnEnded](t, ev).InputSeqs, childEnd.Seq)
+				})
+				r.send(parent, "second", "second parent assignment")
+				callSuffix = "_task2"
+			}
 			testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the task to reach "+tc.boundary, func() bool {
 				select {
 				case <-atBoundary:
@@ -2722,7 +2743,6 @@ func TestRecoverDriverTaskFromChildLog(t *testing.T) {
 					return false
 				}
 			})
-			stop()
 			children, err := r.log.Children(testwait.Context(t), parent)
 			wantChildren := 0
 			if tc.boundary != "before_child" {
@@ -2731,15 +2751,39 @@ func TestRecoverDriverTaskFromChildLog(t *testing.T) {
 			if err != nil || len(children) != wantChildren {
 				t.Fatalf("at %s the log has children %v, %v; want %d", tc.boundary, children, err, wantChildren)
 			}
+			if tc.boundary == "child_ended" {
+				r.await(children[0], "the child to publish its end before recovery", kind(event.KindChildEndPublished))
+			}
+			stop()
 			r.start("recovered-task-driver", nil)
-			ev := r.await(parent, "the recovered task's result", kind(event.KindToolResult))
+			ev := r.await(parent, "the recovered task's result", func(ev event.Event) bool {
+				return ev.Kind == event.KindToolResult && strings.HasSuffix(decode[event.ToolResult](t, ev).CallID, callSuffix)
+			})
 			result := decode[event.ToolResult](t, ev)
+			if tc.boundary == "other_call_child" && len(result.Result.Content) == 1 &&
+				strings.Contains(result.Result.Content[0].Text, children[0].String()) {
+				t.Fatalf("the second call's recovery named the first call's child %s: %+v", children[0], result)
+			}
 			if result.Status != tc.status || len(result.Result.Content) != 1 ||
 				!strings.Contains(result.Result.Content[0].Text, tc.text) {
 				t.Fatalf("recovered task = %+v; want %s containing %q", result, tc.status, tc.text)
 			}
-			if len(children) != 0 && !strings.Contains(result.Result.Content[0].Text, children[0].String()) {
+			if tc.status == event.StatusOK && !strings.Contains(result.Result.Content[0].Text, children[0].String()) {
 				t.Fatalf("recovered task result does not name its child %s: %+v", children[0], result)
+			}
+			if tc.boundary == "before_delivery" {
+				child := children[0]
+				delivery := "task:" + child.String()
+				inputs := 0
+				for _, ev := range r.events(child) {
+					if ev.Kind == event.KindInput && decode[event.Input](t, ev).DeliveryID == delivery {
+						inputs++
+					}
+				}
+				if inputs != 1 {
+					t.Fatalf("recovered child %s holds %d task inputs; want one", child, inputs)
+				}
+				r.await(child, "the recovered child to end", kind(event.KindSessionEnded))
 			}
 			count := 0
 			for _, ev := range r.events(parent) {

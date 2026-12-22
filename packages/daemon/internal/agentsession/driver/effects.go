@@ -46,7 +46,7 @@ func (s *session) do(eff core.Effect) error {
 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
 		if plan, ok := s.planned[e.Call]; ok && plan.Placement == event.PlacementDriver && plan.Name == tools.Task {
-			return s.recoverTask(plan.CallID)
+			return s.recoverTask(plan)
 		}
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})

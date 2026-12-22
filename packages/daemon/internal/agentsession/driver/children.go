@@ -64,31 +64,52 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	if err != nil {
 		return uuid.Nil, childCreationError(err)
 	}
-	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
-		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
-		Items: []event.Item{event.Text(event.RoleUser, c.Task)},
-	})
-	if err != nil {
+	if err := s.giveTask(ctx, child, c.Task); err != nil {
 		return uuid.Nil, err
-	}
-	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{}); err != nil {
-		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
 	}
 	return child, nil
 }
 
-// recoverTask settles a started task without creating a child or repeating its input.
-func (s *session) recoverTask(callID string) error {
-	child, err := s.log().TaskChild(s.ctx(), s.id, callID)
+func (s *session) giveTask(ctx context.Context, child uuid.UUID, text string) error {
+	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, text)},
+	})
 	if err != nil {
 		return err
 	}
-	result := event.ToolResult{CallID: callID, Status: event.StatusError}
+	if _, _, err := s.log().AppendInput(ctx, child, event.SessionActor(s.id), task, sessionlog.AppendOpts{}); err != nil {
+		return fmt.Errorf("give the child %s its task: %w", child, err)
+	}
+	return nil
+}
+
+// recoverTask delivers a created child's task at most once without creating another child.
+func (s *session) recoverTask(plan event.ToolPlanned) error {
+	child, err := s.log().TaskChild(s.ctx(), s.id, plan.CallID)
+	if err != nil {
+		return err
+	}
+	result := event.ToolResult{CallID: plan.CallID, Status: event.StatusError}
 	switch {
 	case child.ID == uuid.Nil:
 		result.Result = event.TextResult("No subagent was created before the driver stopped.", true)
 	case !child.Delivered:
-		result.Result = event.TextResult(fmt.Sprintf("Subagent %s was created, but its task input was not committed before the driver stopped.", child.ID), true)
+		args, err := event.Decode[struct {
+			Task string `json:"task"`
+		}](plan.Args)
+		if err != nil {
+			return err
+		}
+		err = s.giveTask(s.ctx(), child.ID, args.Task)
+		if errors.Is(err, sessionlog.ErrEnded) {
+			result.Result = event.TextResult(fmt.Sprintf("Subagent %s ended before its task input was committed.", child.ID), true)
+			break
+		}
+		if err != nil {
+			return err
+		}
+		fallthrough
 	default:
 		result.Status = event.StatusOK
 		result.Result = tools.TaskStartedResult(child.ID, child.Agent, child.Fork)
