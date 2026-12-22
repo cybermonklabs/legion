@@ -1541,12 +1541,13 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // pipeline's read of artifact_versions also reads artifact_version_forms, the fourth (migration
 // 20261222010748_artifact_versions_text_form): a version's size falls back to the text length its
 // form row records (versionColumns, versions.SizeOf).
-// The block read also reads projects: the document check reads the project of the document its
-// path names and that project's visibility (withinSeenDocument, artifactProject), and what the
-// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// The block read reads no projects table of its own: it is sightPath on its document's row, so the
+// document check, which read the project of the document its path names (withinSeenDocument,
+// artifactProject), mounts nothing on it, and the sight gate reads no row for a caller that sees
+// every row, as this seed's reader does.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_forms", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_forms", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

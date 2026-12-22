@@ -13,6 +13,6 @@ import (
 func TestTheRegistrysLockWaitsPastTheRolesDefault(t *testing.T) {
 	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
-		{Name: "the registry (lockRegistry)", Hold: lockRegistry, Wait: lockRegistry},
+		{Name: "the registry (LockRegistry)", Hold: LockRegistry, Wait: LockRegistry},
 	})
 }

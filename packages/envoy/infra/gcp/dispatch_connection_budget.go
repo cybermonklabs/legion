@@ -21,8 +21,9 @@ const postgresReservedConnections = 3
 const dispatchServerRole = "server"
 
 // dispatchConnectionBudget is connectionBudget as the app's envoy-dispatch container takes it:
-// budget is roles.server, DISPATCH_CONNECTION_BUDGET, and processes the most app pods that hold
-// connections at one time, DISPATCH_CONNECTION_PROCESSES. The zero value is no block, where
+// budget is roles.server, DISPATCH_CONNECTION_BUDGET, and processes the most of the server's
+// processes (its app pods, and with migrateStep the migrate Job) that hold connections at one time,
+// DISPATCH_CONNECTION_PROCESSES. The zero value is no block, where
 // neither renders; a block sets both to at least 1.
 type dispatchConnectionBudget struct {
 	budget, processes int
@@ -46,41 +47,49 @@ func (t connectionTerm) String() string {
 	return fmt.Sprintf("%s %d × %d", t.kind, t.count, t.connections)
 }
 
-// dispatchServerProcesses are the app pods that can hold connections at one time, by kind, at
-// dispatchConnectionsPerPod each, for the update rule the app Deployment renders with: the
-// strategy its replica count gives it (dispatchStrategyFor), or the writer hold's
-// (heldReplacementStrategy) under replaceUnderHold. A rolling update runs the replicas new pods
-// and the maxSurge pods above them, while up to as many old pods as the replicas are still in
-// their grace period, each holding its connections until its server stops; maxUnavailable lets an
-// old pod go sooner, never more of them. A Recreate roll starts no new pod until every old pod has
-// gone, so it runs the replicas pods alone.
-func dispatchServerProcesses(replicas int, replaceUnderHold bool) []connectionTerm {
+// dispatchServerProcesses are the server's processes that can hold connections at one time, by
+// kind: the app pods, at dispatchConnectionsPerPod each, for the update rule the app Deployment
+// renders with, the strategy its replica count gives it (dispatchStrategyFor), or the writer
+// hold's (heldReplacementStrategy) under replaceUnderHold, and with migrateStep the migrate Job at
+// migrateJobConnections. A rolling update runs the replicas new pods and the maxSurge pods above
+// them, while up to as many old pods as the replicas are still in their grace period, each holding
+// its connections until its server stops; maxUnavailable lets an old pod go sooner, never more of
+// them. A Recreate roll starts no new pod until every old pod has gone, so it runs the replicas pods
+// alone. The migrate Job runs beside the earlier build's pods, and its pod can still be holding
+// connections while the roll runs, so the roll counts it in every rule; a migrateJobConnections of
+// 0, as without migrateStep, adds no term.
+func dispatchServerProcesses(replicas int, replaceUnderHold bool, migrateJobConnections int) []connectionTerm {
 	strategy := dispatchStrategyFor(replicas)
 	if replaceUnderHold {
 		strategy = heldReplacementStrategy
 	}
-	rolling := strategy.rollingUpdate
-	if rolling == nil {
-		return []connectionTerm{{"pods", replicas, dispatchConnectionsPerPod}}
+	var terms []connectionTerm
+	if rolling := strategy.rollingUpdate; rolling == nil {
+		terms = []connectionTerm{{"pods", replicas, dispatchConnectionsPerPod}}
+	} else {
+		terms = []connectionTerm{
+			{"new pods", replicas, dispatchConnectionsPerPod},
+			{"surge pods", rolling.maxSurge, dispatchConnectionsPerPod},
+			{"terminating pods", replicas, dispatchConnectionsPerPod},
+		}
 	}
-	return []connectionTerm{
-		{"new pods", replicas, dispatchConnectionsPerPod},
-		{"surge pods", rolling.maxSurge, dispatchConnectionsPerPod},
-		{"terminating pods", replicas, dispatchConnectionsPerPod},
+	if migrateJobConnections > 0 {
+		terms = append(terms, connectionTerm{"migrate Job", 1, migrateJobConnections})
 	}
+	return terms
 }
 
 // newDispatchConnectionBudget resolves connectionBudget for the app's replicas and update rule, as
 // newDispatchSettings resolved them: the zero value, rendering nothing and checking nothing, when
 // the block is unset. A block refuseDispatchConnectionBudget refuses is refused first. Then two
-// checks, each a core.InputError whose message carries the whole account: the server's pods
-// (dispatchServerProcesses) passing roles.server, which names connectionBudget.roles; and every
-// role's budget with every other process's count times its connections passing the instance's
-// budget, maxConnections less otherDatabases less postgresReservedConnections, which names
-// connectionBudget. The instance counts each role at its budget, the most its processes may hold,
-// so a role the component runs no Deployment for counts there alone. Each sum is exact (held), so
-// no value wraps past a budget.
-func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderHold bool) (dispatchConnectionBudget, error) {
+// checks, each a core.InputError whose message carries the whole account: the server's processes
+// (dispatchServerProcesses, the migrate Job's migrateJobConnections among them) passing
+// roles.server, which names connectionBudget.roles; and every role's budget with every other
+// process's count times its connections passing the instance's budget, maxConnections less
+// otherDatabases less postgresReservedConnections, which names connectionBudget. The instance
+// counts each role at its budget, the most its processes may hold, so a role the component runs no
+// Deployment for counts there alone. Each sum is exact (held), so no value wraps past a budget.
+func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderHold bool, migrateJobConnections int) (dispatchConnectionBudget, error) {
 	b := args.ConnectionBudget
 	if b == nil {
 		return dispatchConnectionBudget{}, nil
@@ -88,7 +97,7 @@ func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderH
 	if err := refuseDispatchConnectionBudget(b); err != nil {
 		return dispatchConnectionBudget{}, err
 	}
-	server := dispatchServerProcesses(replicas, replaceUnderHold)
+	server := dispatchServerProcesses(replicas, replaceUnderHold, migrateJobConnections)
 	processes, serverHeld := new(big.Int), new(big.Int)
 	serverTerms := make([]string, len(server))
 	for i, term := range server {
