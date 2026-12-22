@@ -75,13 +75,13 @@ type LensKindAttributes struct {
 
 func (LensKindAttributes) HasSupertag(name string) bool { return name == KindLensKind }
 
-// InteractionAttributes is what a run's interaction node carries (InteractionFacts): the words of
-// its question, the moment it ends as RFC 3339 text in UTC, and the table that projects it
-// (SourceGoingRequests). Its frames are value tuples alone, which no row carries.
+// InteractionAttributes carries the source of an interaction, and either the words and expiry
+// of a short answer or the conversation of a command-bar run. Frames are not node attributes.
 type InteractionAttributes struct {
-	Words  string `json:"words"`
-	EndsAt string `json:"ends_at"`
-	Source string `json:"source"`
+	Words        string `json:"words,omitzero"`
+	EndsAt       string `json:"ends_at,omitzero"`
+	Source       string `json:"source"`
+	Conversation string `json:"conversation,omitzero"`
 }
 
 func (InteractionAttributes) HasSupertag(name string) bool { return name == KindInteraction }

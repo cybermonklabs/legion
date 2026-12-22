@@ -400,7 +400,15 @@ export const HISTORICAL_TREE_SHAPES = {
     members: { host: N, machine: N, cwd: N, tmux: N, pane: N, session_title: N },
   },
   ActorAct: {
-    members: { session: N, session_proven: N, token_id: N, token_name: N, scopes: N },
+    members: {
+      session: N,
+      session_proven: N,
+      token_id: N,
+      token_name: N,
+      scopes: N,
+      agent: N,
+      run: N,
+    },
   },
 } as const satisfies Readonly<Record<string, HistoricalTreeShapeRule>>;
 
