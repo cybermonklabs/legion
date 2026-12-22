@@ -22,7 +22,19 @@ jobs:
             github.event_name == 'push' && github.ref == 'refs/heads/main' && 'MAIN' ||
             github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'DISPATCH' || '' }}
     steps:
+      - name: Check whether this ref can publish a report
+        id: eligible
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main &&
+              ! "$GITHUB_REF" =~ ^refs/heads/automation/merge-bot/[^/]+/[^/]+$ ]]; then
+            printf 'No test report for push ref %s; expected refs/heads/main or refs/heads/automation/merge-bot/*/*.\n' "$GITHUB_REF" >> "$GITHUB_STEP_SUMMARY"
+            echo 'report=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo 'report=true' >> "$GITHUB_OUTPUT"
       - name: Check the publisher's deployment settings
+        if: steps.eligible.outputs.report == 'true'
         shell: bash
         env:
           TAILNET_CLIENT_ID: ${{ vars[format('TEST_REPORT_TAILNET_CLIENT_ID_{0}', env.TAILNET_IDENTITY)] }}
@@ -48,28 +60,33 @@ jobs:
             fi
           done
       - name: Check out the publisher from main
+        if: steps.eligible.outputs.report == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cybermonklabs/legion
           ref: refs/heads/main
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: steps.eligible.outputs.report == 'true'
         with:
           go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
       - name: Build the publisher and grant client
+        if: steps.eligible.outputs.report == 'true'
         shell: bash
         run: |
           go build -o "$RUNNER_TEMP/ci-report" ./packages/envoy/cmd/ci-report
           go build -o "$RUNNER_TEMP/agent-secrets" ./packages/envoy/cmd/cipher
       - name: Download this attempt's test report input
+        if: steps.eligible.outputs.report == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: test-report-input-${{ github.run_attempt }}
           path: ${{ runner.temp }}/test-report-input
       - name: Prepare the test report
+        if: steps.eligible.outputs.report == 'true'
         shell: bash
         env:
           TESTED_COMMIT: ${{ github.event.inputs.commit || github.event.pull_request.head.sha || github.sha }}
@@ -81,7 +98,7 @@ jobs:
             --commit "$TESTED_COMMIT" --mode "$DISPATCH_MODE"
       - name: Upload this attempt's manual dispatch inputs
         id: event-fields
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.eligible.outputs.report == 'true' && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -90,7 +107,7 @@ jobs:
           if-no-files-found: error
       - name: Join the broker's tailnet
         id: tailnet
-        if: steps.event-fields.outcome != 'failure'
+        if: steps.eligible.outputs.report == 'true' && steps.event-fields.outcome != 'failure'
         continue-on-error: true
         uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
         with:
@@ -108,7 +125,7 @@ jobs:
           log-mode: quiet
       - name: Resolve the publisher's private origins
         id: origins
-        if: steps.tailnet.outcome == 'success'
+        if: steps.eligible.outputs.report == 'true' && steps.tailnet.outcome == 'success'
         continue-on-error: true
         shell: bash
         run: |
@@ -130,7 +147,7 @@ jobs:
             "$broker_origin" "$broker_origin" "$dispatch_origin" >> "$GITHUB_ENV"
       - name: Deliver the test report
         id: deliver
-        if: steps.origins.outcome == 'success'
+        if: steps.eligible.outputs.report == 'true' && steps.origins.outcome == 'success'
         continue-on-error: true
         shell: bash
         env:
@@ -142,19 +159,19 @@ jobs:
             exit 1
           fi
       - name: Explain missing manual dispatch inputs
-        if: steps.event-fields.outcome == 'failure'
+        if: steps.eligible.outputs.report == 'true' && steps.event-fields.outcome == 'failure'
         shell: bash
         run: echo 'The manual run inputs could not be uploaded. Dispatch did not receive a report.' >> "$GITHUB_STEP_SUMMARY"
       - name: Explain inability to join the tailnet
-        if: steps.tailnet.outcome == 'failure'
+        if: steps.eligible.outputs.report == 'true' && steps.tailnet.outcome == 'failure'
         shell: bash
         run: echo 'The publisher could not join the tailnet. Dispatch did not receive a report.' >> "$GITHUB_STEP_SUMMARY"
       - name: Explain inability to resolve the publisher's origins
-        if: steps.origins.outcome == 'failure'
+        if: steps.eligible.outputs.report == 'true' && steps.origins.outcome == 'failure'
         shell: bash
         run: echo 'The publisher could not resolve its private origins. Dispatch did not receive a report.' >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the undelivered report with this attempt
-        if: ${{ !cancelled() && (steps.event-fields.outcome == 'failure' || steps.tailnet.outcome == 'failure' || steps.origins.outcome == 'failure' || steps.deliver.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.eligible.outputs.report == 'true' && (steps.event-fields.outcome == 'failure' || steps.tailnet.outcome == 'failure' || steps.origins.outcome == 'failure' || steps.deliver.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -162,7 +179,7 @@ jobs:
           path: ${{ runner.temp }}/test-report/report.json
           if-no-files-found: error
       - name: Leave the tailnet
-        if: always()
+        if: always() && steps.eligible.outputs.report == 'true'
         shell: bash
         run: |
           if command -v tailscale > /dev/null && sudo tailscale status > /dev/null 2>&1; then

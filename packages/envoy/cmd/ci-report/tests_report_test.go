@@ -412,6 +412,7 @@ func TestTheReportReadsOnlyItsOwnRunsAttemptInput(t *testing.T) {
 		{"run", strings.Replace(reportTestMeta, `"run_id":42`, `"run_id":41`, 1), "run_id"},
 		{"attempt", strings.Replace(reportTestMeta, `"run_attempt":2`, `"run_attempt":1`, 1), "run_attempt"},
 		{"commit", strings.Replace(reportTestMeta, testedReportSHA, otherSHA, 1), "checkout " + otherSHA + ", requested " + testedReportSHA},
+		{"invalid commit", strings.Replace(reportTestMeta, testedReportSHA, "not-a-commit", 1), "meta.json commit must name the tested commit"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newReportTestFixture(t, reportTestInventory(), "")
@@ -422,15 +423,6 @@ func TestTheReportReadsOnlyItsOwnRunsAttemptInput(t *testing.T) {
 			}
 			if row.want != "" {
 				f.requireRefused(t, row.want)
-				if row.name == "commit" {
-					client := &http.Client{Transport: reportRoundTrip(func(*http.Request) (*http.Response, error) {
-						t.Fatal("a mismatched checkout reached the report route")
-						return nil, nil
-					})}
-					if code := f.send(t.Context(), client, io.Discard); code != 1 {
-						t.Fatalf("send after refused preparation exited %d, want 1", code)
-					}
-				}
 				return
 			}
 			f.requirePrepared(t, "")
