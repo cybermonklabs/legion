@@ -2030,7 +2030,7 @@ export function tokenExpiryOf(answer: Response): TokenExpiry | undefined {
  * answer on unchanged. A `DispatchClient` built on it reads every answer through it, since every
  * request of the client goes through its fetch (`DispatchClient`'s `#fetch`): the `dispatch`
  * command builds each client of a run on one such fetch, and warns of the run's personal token's
- * expiry from it (`dispatch-cli.ts`).
+ * expiry from it (`dispatch-token-expiry-warning.ts`).
  */
 export function readingTokenExpiry(
   fetchImpl: typeof fetch,

@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { fakeDispatchFetch } from "../../test/fake-dispatch";
+import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
+import { keyedLayer } from "../../test/keyed-layer";
+import { leastAnswerFor } from "../../test/route-answers";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -13,8 +17,10 @@ import { resetAdviceMemory } from "../dispatch-execute";
 // warning and never a refusal.
 //
 // Each row drives the real CLI through `runDispatchCli` with a fake Dispatch as its fetch and a
-// clock the row names, and runs `dispatch open-asks`, which asks Dispatch twice: whoami, then the
-// session's open asks.
+// clock the row names. Most run `dispatch open-asks` under a host, which asks Dispatch twice:
+// whoami, then the session's open asks. Two run with no host, as a program a timer starts runs a
+// command (`dispatch-hostless.test.ts`): a read command and a dry run, each of which builds a
+// Dispatch client of its own, so each is a path the warning must reach on its own.
 
 const makeDirectory = temporaryDirectories("dispatch-token-expiry-warning");
 
@@ -31,10 +37,20 @@ const HEADER = "Dispatch-Token-Expires";
 /** An expiry 6 days ahead of `NOW`, with the microseconds Dispatch writes. */
 const IN_SIX_DAYS = "2026-12-08T12:00:00.123456Z";
 
+/** The warning a run whose token expires `IN_SIX_DAYS` prints. */
+const WARNING_IN_SIX_DAYS =
+  "dispatch: warning: this personal token expires at 2026-12-08T12:00:00.123456Z; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.";
+
+/** The session the runs act as. */
+const SESSION = "ses-1";
+
+/** The environment of a run under a host: omp's session `SESSION`. */
+const HOSTED = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: SESSION };
+
 const WHOAMI = { kind: "agent", owner: "alice@example.com", service: null, scopes: ["person"] };
 
 const NO_OPEN_ASKS = {
-  session_id: "ses-1",
+  session_id: SESSION,
   as_of: "2026-12-02T12:00:00Z",
   opened_since: false,
   count: 0,
@@ -43,43 +59,67 @@ const NO_OPEN_ASKS = {
   asks: [],
 };
 
-let stateDir = "";
 beforeEach(() => {
-  stateDir = makeDirectory();
   resetAdviceMemory();
 });
 
-/** `dispatch open-asks` against a Dispatch whose every answer names `expires` as the token's
- *  expiry, or names none where it is undefined. */
-async function openAsksNaming(expires: string | undefined): Promise<{
-  code: number;
-  stdout: string;
-  stderr: string;
-  requests: number;
-}> {
+/** What one `dispatch` run printed and exited with, the requests Dispatch was given, and whether
+ *  the run kept any session's state. */
+interface Ran {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly calls: readonly FakeDispatchCall[];
+  readonly stateKept: boolean;
+}
+
+/**
+ * `dispatch <argv>`, presenting the personal token as DISPATCH_TOKEN, with `environment` (a run
+ * under a host where it is not given) laid over it, against a Dispatch whose every answer names
+ * `expires` as the token's expiry, or names none where it is undefined. Dispatch answers whoami,
+ * the session's open asks and a Markdown round trip, which keeps the text it is sent, and every
+ * other route its OpenAPI document declares with that route's least answer (`leastAnswerFor`),
+ * all behind its keyed layer (`keyedLayer`), so a keyed request's answer names its key back.
+ * DISPATCH_STATE_DIR names a directory no run has made, so a run that keeps a session's state
+ * makes it.
+ */
+async function runNaming(
+  argv: readonly string[],
+  expires: string | undefined,
+  environment: Readonly<Record<string, string>> = HOSTED
+): Promise<Ran> {
   const headers: Record<string, string> = expires === undefined ? {} : { [HEADER]: expires };
   const dispatch = fakeDispatchFetch({
     handler: (call) => {
-      if (call.url.pathname === "/api/v1/whoami") return Response.json(WHOAMI, { headers });
-      if (call.url.pathname === "/api/v1/asks/open")
-        return Response.json(NO_OPEN_ASKS, { headers });
-      return Response.json(
-        { code: "NOT_FOUND", error: call.url.pathname },
-        { status: 404, headers }
-      );
+      const route = `${call.method} ${call.url.pathname}`;
+      if (route === "GET /api/v1/whoami") return Response.json(WHOAMI, { headers });
+      if (route === "GET /api/v1/asks/open") return Response.json(NO_OPEN_ASKS, { headers });
+      if (route === "POST /api/v1/markdown/round-trip") {
+        const { markdown } = JSON.parse(call.body) as { markdown: unknown };
+        return Response.json({ markdown }, { headers });
+      }
+      const least = leastAnswerFor(call.method, call.url.pathname);
+      if (least === undefined) {
+        return Response.json(
+          { code: "NOT_FOUND", error: call.url.pathname },
+          { status: 404, headers }
+        );
+      }
+      return Response.json(least.body, { status: least.status, headers });
     },
   });
+  const home = makeDirectory();
+  const stateDir = join(home, "state");
   let stdout = "";
   let stderr = "";
   const code = await runDispatchCli(
-    ["open-asks"],
+    argv,
     {
-      HOME: stateDir,
+      HOME: home,
       DISPATCH_URL: "http://dispatch.test",
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: stateDir,
-      DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: "ses-1",
+      ...environment,
     },
     {
       stdout: (text) => {
@@ -89,12 +129,12 @@ async function openAsksNaming(expires: string | undefined): Promise<{
         stderr += text;
       },
       readText: () => "",
-      cwd: stateDir,
-      fetchImpl: dispatch.fetchImpl,
+      cwd: home,
+      fetchImpl: keyedLayer(dispatch.fetchImpl) as typeof fetch,
       now: () => NOW,
     }
   );
-  return { code, stdout, stderr, requests: dispatch.calls.length };
+  return { code, stdout, stderr, calls: [...dispatch.calls], stateKept: existsSync(stateDir) };
 }
 
 /** Every line of `text` that names a personal token's expiry. */
@@ -104,12 +144,10 @@ function expiryLines(text: string): string[] {
 
 describe("the dispatch command warns in a personal token's last 7 days", () => {
   test("a run of two requests whose token expires in 6 days prints the warning once, on standard error", async () => {
-    const run = await openAsksNaming(IN_SIX_DAYS);
+    const run = await runNaming(["open-asks"], IN_SIX_DAYS);
     expect(run.code).toBe(0);
-    expect(run.requests).toBeGreaterThanOrEqual(2);
-    expect(expiryLines(run.stderr)).toEqual([
-      "dispatch: warning: this personal token expires at 2026-12-08T12:00:00.123456Z; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.",
-    ]);
+    expect(run.calls.length).toBeGreaterThanOrEqual(2);
+    expect(expiryLines(run.stderr)).toEqual([WARNING_IN_SIX_DAYS]);
     expect(expiryLines(run.stdout)).toEqual([]);
     expect(cliRefusals(run.stderr)).toEqual([]);
   });
@@ -122,10 +160,48 @@ describe("the dispatch command warns in a personal token's last 7 days", () => {
     ["names a date with no time", "2026-12-08"],
     ["names no expiry", undefined],
   ] as const)("a run whose token %s prints no warning and runs as before", async (_, expires) => {
-    const run = await openAsksNaming(expires);
+    const run = await runNaming(["open-asks"], expires);
     expect(run.code).toBe(0);
-    expect(run.requests).toBeGreaterThanOrEqual(2);
+    expect(run.calls.length).toBeGreaterThanOrEqual(2);
     expect(expiryLines(run.stderr)).toEqual([]);
     expect(expiryLines(run.stdout)).toEqual([]);
+  });
+
+  test("a hostless read command (dispatch search) whose token expires in 6 days prints the warning once, on standard error", async () => {
+    const run = await runNaming(["search", "--query", "astrolabe"], IN_SIX_DAYS, {});
+    expect(run.code, run.stdout).toBe(0);
+    expect(run.calls.length).toBeGreaterThan(0);
+    for (const call of run.calls) {
+      expect(call.headers.get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    }
+    expect(expiryLines(run.stderr)).toEqual([WARNING_IN_SIX_DAYS]);
+    expect(expiryLines(run.stdout)).toEqual([]);
+    // With no host the command keeps no session's state.
+    expect(run.stateKept).toBe(false);
+  });
+
+  test("a hostless dry run (dispatch artifact --dry-run) whose token expires in 6 days prints the warning once, on standard error, and its JSON alone on standard output", async () => {
+    const argv = [
+      "artifact",
+      "--issue",
+      "DSP-1",
+      "--name",
+      "fresh.md",
+      "--content",
+      "# Fresh\n",
+      "--dry-run",
+    ];
+    // With no host a write, and so its dry run, acts as the session DISPATCH_SESSION_ID names.
+    const run = await runNaming(argv, IN_SIX_DAYS, { DISPATCH_SESSION_ID: SESSION });
+    expect(run.code, run.stdout).toBe(0);
+    expect(run.calls.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
+      "POST /api/v1/markdown/round-trip",
+    ]);
+    expect(JSON.parse(run.stdout)).toEqual({
+      issue: "DSP-1",
+      name: "fresh.md",
+      content: "# Fresh\n",
+    });
+    expect(expiryLines(run.stderr)).toEqual([WARNING_IN_SIX_DAYS]);
   });
 });

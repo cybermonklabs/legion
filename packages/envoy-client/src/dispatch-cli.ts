@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import type { RequestCredential } from "./bearer";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -48,7 +47,6 @@ import {
   DispatchClient,
   DispatchWriteLandedError,
   finishedWriteText,
-  readingTokenExpiry,
   stillRunningText,
 } from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
@@ -70,6 +68,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
+import { tokenExpiryWarningFetch } from "./dispatch-token-expiry-warning";
 import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
@@ -108,8 +107,9 @@ export interface DispatchCliIo {
   /** Waits between two polls of `dispatch login --device`'s code; a timer by default, a seam for
    *  a test that answers the poll at once. */
   readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
-  /** The clock a personal token's expiry is read against (`runDispatchCli`'s `dispatchFetch`);
-   *  `Date.now` by default, a seam for a test that names the time. */
+  /** The clock a personal token's expiry is read against (`tokenExpiryWarningFetch`,
+   *  dispatch-token-expiry-warning.ts); `Date.now` by default, a seam for a test that names the
+   *  time. */
   readonly now?: () => number;
 }
 
@@ -166,9 +166,6 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
-/** How long before its personal token's expiry a run warns of it: the token's last 7 days. */
-const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
-
 /** A line that refuses a call before it reaches Dispatch, each at the start of the line:
  *  `dispatch <command> was not called: …` (an argument problem of a spec command or of
  *  `dispatch login`, exit 2, wherever it is found), or a usage refusal (exit 2), which is
@@ -176,8 +173,8 @@ const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
  *  or of Dispatch's configuration. The proxy's own refusals (`dispatch proxy: …`) and
  *  `dispatch login`'s answers at the broker (`dispatch login: …`) are of neither form. The CLI's
  *  other `dispatch: ` lines refuse nothing: a warning (`dispatch: warning: `, including every
- *  physical line of a file-not-read notice, and a personal token's expiry, which `runDispatchCli`'s
- *  `dispatchFetch` prints), the note that the session's state was not written
+ *  physical line of a file-not-read notice, and a personal token's expiry, which
+ *  `tokenExpiryWarningFetch` prints), the note that the session's state was not written
  *  (STATE_WRITE_FAILED), older file-not-read notices matched by their form's start and fixed
  *  ending, and the line that says how many pictures of a result are not written to a file where
  *  no host runs the command (`unwrittenPicturesText`). File-not-read notices can precede a result
@@ -438,27 +435,9 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
-  // The fetch each Dispatch client of this run is built on, for the credential it presents. Where
-  // that is a bearer, as a personal token is, it reads every answer's expiry of the token
-  // (`readingTokenExpiry`), and the first one within the token's last TOKEN_EXPIRY_WARNING_MS,
-  // and not past, prints the run's one warning of it on standard error, however many requests the
-  // run makes. A broker token, a session's traded token and the token files present under DPoP,
-  // and Dispatch names no expiry to them nor to the shared token, so their runs print none.
-  let expiryWarned = false;
-  const dispatchFetch = (credential: RequestCredential): typeof fetch => {
-    const fetchImpl = io.fetchImpl ?? fetch;
-    if (credential.scheme !== "Bearer") return fetchImpl;
-    return readingTokenExpiry(fetchImpl, ({ text, at }) => {
-      const left = at - (io.now ?? Date.now)();
-      if (expiryWarned || left <= 0 || left > TOKEN_EXPIRY_WARNING_MS) return;
-      expiryWarned = true;
-      // The line is a warning, which refuses nothing (`NOT_A_REFUSAL`), and names the expiry as
-      // Dispatch wrote it.
-      io.stderr(
-        `dispatch: warning: this personal token expires at ${text}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.\n`
-      );
-    });
-  };
+  // Every Dispatch client of this run is built on this, hosted or not and dry run or not, so the
+  // run warns of its personal token's expiry on whichever path it takes.
+  const dispatchFetch = tokenExpiryWarningFetch(io);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined && value !== "") env[name] = value;
