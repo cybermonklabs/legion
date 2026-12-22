@@ -219,8 +219,7 @@ After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
-`packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
-(its "Session consumers" item).
+`sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side for every host.
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -332,11 +331,11 @@ so they do not return as cards, and writes one private `envoy-stop-withdrawn` tr
 with the turn id, message ids and time. That entry reaches neither the model nor a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
-A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
-the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
-warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
-Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
-returned by abort.
+A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
+the initial five-second deadline plus sixty seconds, so a turn whose abort outlasts the five
+seconds still reports that it stopped. Past that cutoff the reply expires, and its warning names
+each withdrawn message id, since those messages neither run nor show as **Not run**.
+Neither path waits on the promise returned by abort.
 Automatic reference context also excludes those message ids, including fresh reads, cached lists
 and lists rebuilt after a restart.
 A subagent's inherited list uses its parent's withdrawal records.
@@ -755,7 +754,13 @@ and hands the session's envoy.json on as `ENVOY_CONFIG_FILE`; each session start
 branch sets `DISPATCH_SESSION_ID` to the session's id, so a command acts as the session whose shell
 ran it and reads the file that session reads. It also sets `DISPATCH_STATE_DIR` when it is not
 set, so a command that changes `HOME` or `XDG_STATE_HOME` still finds the session's state
-directory.
+directory. On Linux it sets `OMP_SERVICE_REQUESTER` at load to name its own process
+(`<boot id>:<pid>:<start ticks>`), over any value the process inherited, so the `bash` services
+Oh My Pi's service broker runs for the session name this process, and agent-secrets-helper signs
+them as this session, within the limits `packages/envoy/cmd/cipher/README.md` lists under
+`register` (a project `.env` that declares the variable, a service started with its own value, a
+requester that exits); where `/proc` cannot name the process the value is empty, which the helper
+refuses, and the extension logs why.
 
 A session reads one envoy.json, with a section for Dispatch and one for Envoy:
 

@@ -26,7 +26,7 @@ func TestTheRigsIdentitiesStopReadingTheirIssuersWhenTheirTestEnds(t *testing.T)
 	before := goroutinetest.Running(issuerReadFrame)
 	var reads []uint64
 	t.Run("a registry that cannot read its second cluster issuer at boot", func(t *testing.T) {
-		newIdentities(t, oidctest.New(t), nil, second)
+		newIdentities(t, oidctest.New(t), nil, second, testwait.BoundArm(t))
 		testwait.Eventually(t, "the background read of the second issuer to start", func() bool {
 			reads = slices.DeleteFunc(goroutinetest.Running(issuerReadFrame), func(id uint64) bool { return slices.Contains(before, id) })
 			return len(reads) > 0
