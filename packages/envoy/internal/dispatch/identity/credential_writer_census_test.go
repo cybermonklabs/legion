@@ -221,7 +221,7 @@ type credentialWrite struct {
 // credentialWrites parses every Go file under roots that a build compiles - no test file, and
 // nothing under a directory named testdata or starting with _ or ., which go build passes over -
 // and answers each statement inside a function that writes a credential (writesACredential). A
-// statement outside any function is a declaration, such as revokeSessionsSQL, and is passed over:
+// statement outside any function is a declaration, such as a package-level SQL constant, and is passed over:
 // each function that runs it names the constant, and the constant map puts its text in that
 // function's statement.
 func credentialWrites(roots ...string) ([]credentialWrite, error) {

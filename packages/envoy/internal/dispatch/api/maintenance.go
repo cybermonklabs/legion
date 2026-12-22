@@ -34,8 +34,8 @@ const maintenanceLease = "suggestion-outcomes"
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
-// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
-// skips that step. It stops when ctx is done.
+// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). Dispatch also uses
+// the callback to recheck passkey listings. A nil callback skips that step. It stops when ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
