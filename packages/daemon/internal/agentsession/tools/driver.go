@@ -84,15 +84,22 @@ const (
 	historyChunks    = 1
 )
 
-// RunDriver runs the driver-side call callID: a log tool here, a compiled-in tool through its Run.
-// A refusal the model should read is a result with isError; an error is the session's failure, such
-// as a lost lease, which ends the turn rather than answer it.
-func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (event.CallToolResult, error) {
-	refuse := func(err error) (event.CallToolResult, error) {
-		return event.TextResult(fmt.Sprintf("%s: %v", name, err), true), nil
+// DriverResult distinguishes a harness refusal from a tool's execution error.
+type DriverResult struct {
+	event.CallToolResult
+	Refused bool
+}
+
+// RunDriver runs a log tool or calls a compiled-in tool's Run. Only a refusal
+// by the harness sets Refused; a tool that ran can still return IsError.
+// A Go error is a session failure, such as a lost lease.
+func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, name string, args json.RawMessage) (DriverResult, error) {
+	refuse := func(err error) (DriverResult, error) {
+		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
 	}
 	if t, ok := r.Lookup(name); ok && t.Run != nil {
-		return t.Run(ctx, args)
+		result, err := t.Run(ctx, args)
+		return DriverResult{CallToolResult: result}, err
 	}
 	switch name {
 	case Task:
@@ -109,18 +116,18 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		}
 		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
 		if err != nil {
-			return event.CallToolResult{}, err
+			return DriverResult{}, err
 		}
-		return event.TextResult(fmt.Sprintf("Started the subagent %s (agent %s). Its final message wakes this session when it ends.", id, a.Agent), false), nil
+		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("Started the subagent %s (agent %s). Its final message wakes this session when it ends.", id, a.Agent), false)}, nil
 	case Notes:
 		a, err := toolargs.Decode[notesArgs](args)
 		if err != nil {
 			return refuse(err)
 		}
 		if err := s.SaveNotes(ctx, *a.Text); err != nil {
-			return event.CallToolResult{}, err
+			return DriverResult{}, err
 		}
-		return event.TextResult(fmt.Sprintf("Saved the notes document (%d bytes).", len(*a.Text)), false), nil
+		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("Saved the notes document (%d bytes).", len(*a.Text)), false)}, nil
 	case History:
 		a, err := toolargs.Decode[historyArgs](args)
 		if err != nil {
@@ -130,20 +137,20 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 			to := min(a.ToChunk, a.FromChunk+historyChunks)
 			data, err := s.Chunks(ctx, a.CallID, a.FromChunk, to)
 			if err != nil {
-				return event.CallToolResult{}, err
+				return DriverResult{}, err
 			}
 			text := event.ValidText(data)
 			if to < a.ToChunk {
 				text += fmt.Sprintf("\n[read on from chunk %d]\n", to)
 			}
-			return event.TextResult(text, false), nil
+			return DriverResult{CallToolResult: event.TextResult(text, false)}, nil
 		}
 		to := min(a.ToSeq, a.FromSeq+historyEvents-1)
 		events, err := s.Range(ctx, a.FromSeq, to)
 		if err != nil {
-			return event.CallToolResult{}, err
+			return DriverResult{}, err
 		}
-		return event.TextResult(renderHistory(events, a.ToSeq), false), nil
+		return DriverResult{CallToolResult: event.TextResult(renderHistory(events, a.ToSeq), false)}, nil
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }

@@ -107,7 +107,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         name = "control_audit_readable_" + fixture.replace("-", "_"),
         data_override = _HARNESS + "e2e:testdata/credential-fixtures.json",
         data_override_env = "LEGION_HARNESS_CREDENTIAL_FIXTURES",
-        filter = "TestCredentialFilesUnreadableFromExecutor",
+        filter = "TestCredentialFilesUnreadableOnOneHost",
         library = "",
         message = "a tool read " + fixture,
         test = "e2e_tooluser",
@@ -134,6 +134,14 @@ audit_control(
     library = "//packages/daemon/internal/agentsession/driver",
     message = "an input was used before its commit",
     test = "driver",
+)
+
+audit_control(
+    name = "control_audit_tool_runs_as_pane_user",
+    filter = "TestToolUserCannotReadRunCredentials",
+    library = _HARNESS + "executor",
+    message = "the tool did not run as the tool user",
+    test = "e2e_tooluser",
 )
 
 audit_inventory()

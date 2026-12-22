@@ -641,6 +641,7 @@ filegroup(
         "//packages/daemon/internal/agentsession/auditcontrols:all_files",
         "//packages/daemon/internal/agentsession/driver:all_files",
         "//packages/daemon/internal/agentsession/e2e:all_files",
+        "//packages/daemon/internal/agentsession/e2e/credfixture:all_files",
         "//packages/daemon/internal/agentsession/e2e/historyfixture:all_files",
         "//packages/daemon/internal/agentsession/e2e/internal/stepreport:all_files",
         "//packages/daemon/internal/agentsession/e2e/mockmodel:all_files",

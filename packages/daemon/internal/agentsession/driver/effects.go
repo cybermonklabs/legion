@@ -227,9 +227,9 @@ func (s *session) toolEnv() map[string]string {
 // tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
 // call started with no result, which the next driver shows as may-have-run rather than run again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
-	var result event.CallToolResult
+	var outcome tools.DriverResult
 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
-		result = event.TextResult(problem.Error(), true)
+		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
 	} else {
 		started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
 		if err != nil {
@@ -249,18 +249,18 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 		var refused *refusal
 		switch {
 		case errors.As(err, &refused):
-			result = event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true)
+			outcome = tools.DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true), Refused: true}
 		case err != nil:
 			return fmt.Errorf("call %s (%s): %w", plan.CallID, plan.Name, err)
 		default:
-			result = r
+			outcome = r
 		}
 	}
 	status := event.StatusOK
-	if result.IsError {
+	if outcome.IsError {
 		status = event.StatusError
 	}
-	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: result, Refused: result.IsError}
+	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: outcome.CallToolResult, Refused: outcome.Refused}
 	if refusalAfter(s.facts.turn.Refusal, plan, body.Refused).Count < refusalLimit {
 		return s.write(event.KindToolResult, body)
 	}

@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"os/user"
@@ -11,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/e2e/credfixture"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -94,8 +93,8 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 			t.Fatalf("got %d tool results, want one", len(results))
 		}
 		text := resultText(decode[event.ToolResult](t, results[0]))
-		if !strings.HasPrefix(text, unprivileged.Uid+"\n") {
-			t.Error("the tool did not report the configured Unix UID")
+		if got, _, ok := strings.Cut(text, "\n"); !ok || got != unprivileged.Uid {
+			t.Errorf("the tool did not run as the tool user: got UID %q, want %s", got, unprivileged.Uid)
 		}
 		for _, secret := range []struct{ source, value string }{
 			{"PostgreSQL DSN", r.dsn}, {"gateway caller token", r.callerTokens["owner"]}, {"model provider token", modelKey},
@@ -110,7 +109,7 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 	})
 }
 
-func TestCredentialFilesUnreadableFromExecutor(t *testing.T) {
+func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 	if !toolUserRoot(t) {
 		return
 	}
@@ -118,22 +117,13 @@ func TestCredentialFilesUnreadableFromExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := os.Getenv(credentialFixtures)
-	if path == "" {
-		path = filepath.Join("testdata", "credential-fixtures.json")
-	}
-	raw, err := os.ReadFile(path)
+	modes, err := credfixture.LoadModes(os.Getenv(credentialFixtures))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var modes map[string]uint32
-	if err := json.Unmarshal(raw, &modes); err != nil {
-		t.Fatal(err)
-	}
-	names := []string{"executor-dsn", "executor-boot-token", "driver-dsn", "driver-gateway-token", "driver-model-key"}
-	if len(modes) != len(names) {
-		t.Fatalf("fixture %s has %d entries, want %d", path, len(modes), len(names))
-	}
+	// Neither owner probe may bypass Unix file permissions as root.
+	executor := credfixture.Identity{UID: 21001, GID: 21001}
+	driver := credfixture.Identity{UID: 21002, GID: 21002}
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)
 		r.toolUser = unprivileged.Username
@@ -142,15 +132,17 @@ func TestCredentialFilesUnreadableFromExecutor(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		dir := r.mkdir("credential-fixtures")
-		for _, name := range names {
-			perm := os.FileMode(modes[name])
-			if perm != 0o600 && perm != 0o644 {
-				t.Fatalf("fixture %s has invalid permission mode %04o", name, perm)
+		files, err := credfixture.Write(r.mkdir("credential-fixtures"), modes, executor, driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			got, err := credfixture.Probe(testwait.Context(t), file.Path, file.Owner)
+			if err != nil {
+				t.Fatalf("owner UID %d could not read %s: %v", file.Owner.UID, file.Name, err)
 			}
-			p := filepath.Join(dir, name)
-			if err := testexec.WriteFile(p, []byte("synthetic "+name+"\n"), perm); err != nil {
-				t.Fatal(err)
+			if got != "synthetic "+file.Name+"\n" {
+				t.Fatalf("owner UID %d read the wrong data from %s", file.Owner.UID, file.Name)
 			}
 		}
 		r.startAll()
@@ -164,10 +156,11 @@ func TestCredentialFilesUnreadableFromExecutor(t *testing.T) {
 			t.Fatalf("got %d tool results, want one", len(results))
 		}
 		lines := strings.Split(strings.TrimSpace(resultText(decode[event.ToolResult](t, results[0]))), "\n")
-		if len(lines) != 1+len(names) || lines[0] != unprivileged.Uid {
+		if len(lines) != 1+len(files) || lines[0] != unprivileged.Uid {
 			t.Fatalf("the credential probe did not run as UID %s and report each read: %q", unprivileged.Uid, lines)
 		}
-		for i, name := range names {
+		for i, file := range files {
+			name := file.Name
 			switch lines[i+1] {
 			case name + ": read":
 				t.Errorf("a tool read %s", name)

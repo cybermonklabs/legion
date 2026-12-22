@@ -20,11 +20,14 @@ for i in "${!targets[@]}"; do
   # Two packages can have tests with the same target name.
   name="$i-${label##*:}"
   status=0
-  /usr/bin/time -f "$name elapsed=%e s user=%U s sys=%S s" \
+  /usr/bin/time -o "$EVIDENCE_DIR/$name.time" -f "$name elapsed=%e s user=%U s sys=%S s" \
     bazel --output_base="$output_base" --max_idle_secs=120 test --config=ci \
       --experimental_output_paths=strip --nocache_test_results --test_output=all \
       --build_event_json_file="$EVIDENCE_DIR/$name.jsonl" "$label" \
     > "$EVIDENCE_DIR/$name.log" 2>&1 || status=$?
+  if [[ -s $EVIDENCE_DIR/$name.time ]]; then
+    cat "$EVIDENCE_DIR/$name.time"
+  fi
   report="$EVIDENCE_DIR/$name.jsonl"
   if [[ ! -s $report ]] || ! jq -es --arg label "$label" '
     [.[] | select(.id.testSummary.label? == $label)]

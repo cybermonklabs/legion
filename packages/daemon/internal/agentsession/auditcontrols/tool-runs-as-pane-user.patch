@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -455,7 +455,7 @@
+ 	spec := toolwrap.Spec{
+ 		Session: r.Session, Call: r.Call, Epoch: r.Epoch, Record: path,
+ 		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, File: prog.File, Env: environ(r.Env),
+-		Dir: e.cfg.Workdir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
++		Dir: e.cfg.Workdir, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
+ 	}
+ 	if err := os.MkdirAll(sessionDir(e.cfg.Dir, r.Session), 0o700); err != nil {
+ 		return fmt.Errorf("executor: %w", err)

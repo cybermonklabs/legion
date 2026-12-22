@@ -2310,7 +2310,7 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	want := "is in use by session " + other.String() + " of another owner"
 	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
 	result := decode[event.ToolResult](t, answer)
-	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) != 1 ||
+	if result.Status != event.StatusError || !result.Refused || !result.Result.IsError || len(result.Result.Content) != 1 ||
 		!strings.Contains(result.Result.Content[0].Text, want) {
 		t.Fatalf("the task answered %+v, want an error containing %q", result, want)
 	}
@@ -2327,6 +2327,142 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	}
 	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
 		t.Fatalf("the refused task created children %v (%v), want none", children, err)
+	}
+}
+
+func TestCompiledInToolExecutionErrorsDoNotCountAsRefusals(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	const name, args = "fail_after_running", `{"input":"same"}`
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) < 3 {
+			return calls(toolCall{"run", name, args}), nil
+		}
+		return say("the tool ran and returned errors"), nil
+	}
+	var runs atomic.Int32
+	_, stop := r.start("driver", nil, WithTools(tools.Tool{
+		Name: name, Description: "Returns an error after running.",
+		Schema: json.RawMessage(`{"type":"object","properties":{"input":{"type":"string"}}}`), Placement: event.PlacementDriver,
+		Run: func(_ context.Context, got json.RawMessage) (event.CallToolResult, error) {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, got); err != nil {
+				return event.CallToolResult{}, err
+			}
+			return event.TextResult(fmt.Sprintf("execution %d got %s", runs.Add(1), compact.String()), true), nil
+		},
+	}))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{name}})
+	r.send(sid, "run-errors", "run the same tool three times")
+	end := r.await(sid, "the turn to end", turnEnded(1))
+	testwait.Eventually(t, "the driver to release the finished session", func() bool {
+		return r.head(sid).LeaseOwner == ""
+	})
+	stop()
+	if code := decode[event.TurnEnded](t, end).Code; code != event.CodeDone {
+		t.Fatalf("execution errors ended the turn with %s, want done", code)
+	}
+	if n := runs.Load(); n != 3 {
+		t.Fatalf("compiled-in tool ran %d times, want 3", n)
+	}
+	started := make(map[string]bool)
+	var results int
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			started[decode[event.ToolStarted](t, ev).CallID] = true
+		case event.KindToolResult:
+			results++
+			b := decode[event.ToolResult](t, ev)
+			want := fmt.Sprintf("execution %d got %s", results, args)
+			if !started[b.CallID] || b.Status != event.StatusError || b.Refused || !b.Result.IsError ||
+				len(b.Result.Content) != 1 || b.Result.Content[0].Text != want {
+				t.Fatalf("stored result %d = %+v, want a started call's execution error %q, not a refusal", results, b, want)
+			}
+		}
+	}
+	if len(started) != 3 || results != 3 {
+		t.Fatalf("stored %d starts and %d results, want 3 of each", len(started), results)
+	}
+	if requests := r.model.seen(); len(requests) != 4 || len(requests[3].results()) != 3 {
+		t.Fatalf("the model got %d requests, want 4 with all 3 results in the last", len(requests))
+	}
+}
+
+func TestRefusedLoopSurvivesDriverTakeover(t *testing.T) {
+	r := newRig(t, rigOptions{lease: time.Minute})
+	r.agent("coder", "You code.")
+	const args = `{"agent":"coder","task":"inspect files","tools":["bash"]}`
+	beforeThird := make(chan struct{})
+	var requests atomic.Int32
+	r.model.script = func(ctx context.Context, _ request) (agentloop.CallResult, error) {
+		switch requests.Add(1) {
+		case 1, 2, 4:
+			return calls(toolCall{"child", "task", args}), nil
+		case 3:
+			close(beforeThird)
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		default:
+			return say("unexpected request after the third refusal"), nil
+		}
+	}
+	_, stopFirst := r.start("first", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"task"}, Depth: 1})
+	r.send(sid, "refusals", "request a child with an unavailable tool")
+	testwait.Receive(t, "the first driver's third request", beforeThird)
+	first := r.head(sid)
+	if first.LeaseOwner != "first" || first.OpenTurn != 1 {
+		t.Fatalf("first lease belongs to %q with turn %d open, want first with turn 1 open", first.LeaseOwner, first.OpenTurn)
+	}
+	var before []event.Event
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolResult {
+			before = append(before, ev)
+		}
+	}
+	if len(before) != 2 {
+		t.Fatalf("first driver wrote %d tool results before takeover, want 2", len(before))
+	}
+	stopFirst()
+	snap, err := r.log.Load(testwait.Context(t), sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Checkpoint == nil {
+		t.Fatal("no checkpoint to resume")
+	}
+	cp := decode[event.Checkpoint](t, *snap.Checkpoint)
+	if cp.CoversToSeq >= before[0].Seq {
+		t.Fatalf("checkpoint covers through %d, want both refusals in the tail starting at %d", cp.CoversToSeq, before[0].Seq)
+	}
+	_, stopSecond := r.start("second", nil)
+	end := r.await(sid, "the resumed turn to end", turnEnded(1))
+	testwait.Eventually(t, "the second driver to release the finished session", func() bool {
+		return r.head(sid).LeaseOwner == ""
+	})
+	stopSecond()
+	if code := decode[event.TurnEnded](t, end).Code; code != event.CodeRefusedLoop || end.Epoch <= first.Epoch {
+		t.Fatalf("turn ended with %s at epoch %d, want refused_loop at an epoch newer than %d", code, end.Epoch, first.Epoch)
+	}
+	var results int
+	for _, ev := range r.events(sid) {
+		if ev.Kind != event.KindToolResult {
+			continue
+		}
+		results++
+		wantEpoch := first.Epoch
+		if results == 3 {
+			wantEpoch = end.Epoch
+		}
+		b := decode[event.ToolResult](t, ev)
+		if ev.Epoch != wantEpoch || !b.Refused || b.Status != event.StatusError || !b.Result.IsError {
+			t.Fatalf("result %d = %+v at epoch %d, want a refusal at epoch %d", results, b, ev.Epoch, wantEpoch)
+		}
+	}
+	if results != 3 || requests.Load() != 4 {
+		t.Fatalf("got %d refusals and %d model requests, want 3 refusals and 4 requests including the interrupted request", results, requests.Load())
 	}
 }
 

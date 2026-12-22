@@ -14,7 +14,7 @@ MEMORY_TESTS = ["TestDriverMemory"]
 
 # keep
 TOOLUSER_TESTS = [
-    "TestCredentialFilesUnreadableFromExecutor",
+    "TestCredentialFilesUnreadableOnOneHost",
     "TestToolUserCannotReadRunCredentials",
 ]
 
@@ -66,6 +66,7 @@ go_test(
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/e2e/credfixture",
         "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
