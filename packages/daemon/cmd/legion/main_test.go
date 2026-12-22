@@ -759,12 +759,6 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	}
 }
 
-// releaseCommit and releaseVersion are the commit and the version releaseBuild links.
-const (
-	releaseCommit  = "0123456789abcdef0123456789abcdef01234567"
-	releaseVersion = "v9.9.9"
-)
-
 // `legion version` prints a second line naming the linked plugin pair (the release workflow links
 // both beside revision and release) only when both are linked: a build with neither stays one
 // line, and one of the two linked alone counts as neither, so a half-linked build is never read as

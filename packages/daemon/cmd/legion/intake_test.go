@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // intakeOperatorToken is the bearer of the daemons the `legion intake` tests reach.
@@ -226,12 +225,4 @@ func TestIntakeCommandsSendTheirSelector(t *testing.T) {
 			}
 		})
 	}
-}
-
-// resolvedRepositories serves every repository at main, which is all the workflow's engine asks of
-// the repositories for the issue events these tests replay.
-type resolvedRepositories struct{}
-
-func (resolvedRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
-	return workflow.Resolution{Repo: resolved, DefaultBranch: "main", GitHubRepo: resolved}, nil
 }
