@@ -7,8 +7,10 @@ package api
 // after it (documentSocketStillReadsRoom), and never as the browser of the token's person. Each
 // row builds a private-document rig of its own (newPrivateDocumentRig,
 // private_project_documents_test.go), whose broker-token check asks a stub secrets broker, and
-// opens its sockets through a server of its own around the rig's handler. The rows of a sign-in's
-// socket on the same rig are private_project_document_socket_test.go's.
+// opens its sockets through a server of its own around the rig's handler, but for the two rows of
+// a project read the lock holds (lockArtifacts), which build a documentSocketTokenRig
+// (document_socket_heartbeat_test.go). The rows of a sign-in's socket on the private-document rig
+// are private_project_document_socket_test.go's.
 
 import (
 	"context"
@@ -180,13 +182,13 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // steps. Each of the four sockets starts a project read at the check after the change
 // (server.roomReadsStarted).
 //
-// Controls: a check that asks a token only whether the broker still holds it live (brokerTokenCheck
-// alone, as the live socket's callerStillResolves asks), or that reads a token's room as the
-// browser of the token's person, who owns the project, leaves the first two sockets open, and the
-// row fails waiting for their close. A check that closes the socket with a close frame
-// (errCredentialExpired's) fails at the frame. A check that closes the socket of every token of a
-// private project, its list unread, closes the third token's socket, and one that reads a
-// sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
+// Controls: a project read that asks a token only whether the broker still holds it live
+// (brokerTokenCheck alone, as the live socket's callerStillResolves asks), or that reads a token's
+// room as the browser of the token's person, who owns the project, leaves the first two sockets
+// open, and the row fails waiting for their close. A project read that closes the socket with a
+// close frame (errCredentialExpired's) fails at the frame. A project read that closes the socket of
+// every token of a private project, its list unread, closes the third token's socket, and one that
+// reads a sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
 	const check = ciphertoken.AffirmativeCacheTTL
