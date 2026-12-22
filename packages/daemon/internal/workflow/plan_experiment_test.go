@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +156,9 @@ func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing
 		root := stepRoot(t, pool, phase.Admitted)
 		mustTake(t, "version 1 at the run's generation", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
 			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+		})
 		drawnInto(t, pool, root.Key, "planning", "b", "default")
 
 		firstStep(t, pool, engine, root.Key)
@@ -190,6 +194,117 @@ func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing
 	})
 }
 
+func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
+	t.Parallel()
+	for _, former := range []bool{false, true} {
+		name := "current owner"
+		if former {
+			name = "former owner"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), returnEngine()
+			issue := stepRoot(t, pool, phase.Admitted)
+			drawnInto(t, pool, issue.Key, "planning", "b", "default")
+			seedTasks(t, pool, issue.Key, 0,
+				planTask{id: "unused", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
+			// The binary used during a rollback accepted and ran an owner plan in this group.
+			seedTasks(t, pool, issue.Key, issue.Generation,
+				planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskWaiting})
+			branch := plan.TaskBranch(issue.Key, "b")
+			seedTaskBranch(t, pool, issue.Key, "b", branch)
+			seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
+			if former {
+				execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
+					issue.Key, string(treeRoleToken(t, "LEGION-209", claim.RoleArchitect)))
+			}
+			next := issue.Generation + 1
+			execSQL(t, pool, `update issues set generation = $2 where key = $1`, issue.Key, int64(next))
+
+			firstStep(t, pool, engine, issue.Key)
+			if pending := planStandingOf(t, pool, engine, issue.Key, 0).plan; pending != nil {
+				t.Fatalf("the unused pending plan was not passed over: %+v", pending.Version)
+			}
+
+			selected := planStandingOf(t, pool, engine, issue.Key, next).plan
+			task, ok := selected.TaskOf("b")
+			if !ok || selected.Version.Source != record.PlanSourceOwner || task.State != record.TaskRunning {
+				t.Fatalf("the first step selected %+v; want the owner plan running b", selected)
+			}
+			before := planStandingOf(t, pool, engine, issue.Key, issue.Generation).plan
+			if held, ok := before.TaskOf("b"); !ok || held.Branch != branch {
+				t.Fatalf("the earlier plan = %+v; want b's branch %s preserved", before, branch)
+			}
+			if !slices.ContainsFunc(noticesOf(t, pool, issue.Key, "plan-not-taken"), func(n record.Notice) bool {
+				return strings.Contains(n.Reason, "default steps") && strings.Contains(n.Reason, "task b has implementation work")
+			}) {
+				t.Fatal("the owner was not told why Legion did not take the default steps")
+			}
+			text := laterVersion(t, issue.Key, next, 2, keyed(t, "b", "Keep the same steps and update their task text.", []string{"implementer:b", "tester:b"}))
+			mustTake(t, "a text-only edit to the retained plan", applyFacts(t, pool, engine)("retained-text", text))
+			if after := planStandingOf(t, pool, engine, issue.Key, next).plan.Version; after.Source != record.PlanSourceOwner {
+				t.Fatalf("the text-only edit changed the plan's source to %q, want owner", after.Source)
+			}
+		})
+	}
+}
+
+func TestPlanningReadoutRemembersASelectedOwnerPlanAcrossLaterDefaultWork(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	issue := stepRoot(t, pool, phase.Admitted)
+	drawnInto(t, pool, issue.Key, "planning", "b", "default")
+	seedTasks(t, pool, issue.Key, issue.Generation,
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, issue.Key, "b", plan.TaskBranch(issue.Key, "b"))
+	seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
+	next := issue.Generation + 1
+	execSQL(t, pool, `update issues set generation = $2 where key = $1`, issue.Key, int64(next))
+	firstStep(t, pool, engine, issue.Key)
+	if got := planStandingOf(t, pool, engine, issue.Key, next).plan.Version.Source; got != record.PlanSourceOwner {
+		t.Fatalf("the first step selected %q, want the owner plan", got)
+	}
+	read := func() bool {
+		t.Helper()
+		var selected bool
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			state, err := records.Assignments(t.Context(), tx, issue.Project)
+			if err != nil {
+				return err
+			}
+			draw, err := records.AssignmentsFor(t.Context(), tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			if rows := draw[issue.Key]; len(rows) != 1 || rows[0].Plan != "default" || rows[0].OwnerPlanSelected {
+				t.Fatalf("the workflow draw = %+v, want immutable default without selection evidence", rows)
+			}
+			rows := state[issue.Key]
+			if len(rows) != 1 || rows[0].Plan != "default" {
+				t.Fatalf("the projection draw = %+v, want the unchanged default assignment", rows)
+			}
+			selected = rows[0].OwnerPlanSelected
+			return nil
+		})
+		return selected
+	}
+	if !read() {
+		t.Fatal("the first step selected the owner plan but the readout did not record it")
+	}
+
+	// A later next change starts from the merged work and takes the default steps.
+	execSQL(t, pool, `update issues set generation = $2, next_change = $2, newest_next_change = $2,
+		next_changes = 1, phase = 'admitted' where key = $1`, issue.Key, int64(next+1))
+	firstStep(t, pool, engine, issue.Key)
+	if got := planStandingOf(t, pool, engine, issue.Key, next+1).plan.Version.Source; got != record.PlanSourceDefault {
+		t.Fatalf("the next change selected %q, want the default plan", got)
+	}
+	if !read() {
+		t.Fatal("the owner plan that an earlier first step selected was lost from the experiment readout")
+	}
+}
+
 // After a way back that ran two or more generations, an issue holds a copy of its owner's plan at
 // each of them: each new run carried the plan from its start (record.Store's CarryPlan), the time
 // it was given with it. The first step of an issue whose group runs the project's default steps
@@ -202,6 +317,9 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedOwnersPlan(t, pool, root.Key, 1)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+	})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().CarryPlan(t.Context(), tx, root.Key, 1, 2, false); err != nil {
 			return err

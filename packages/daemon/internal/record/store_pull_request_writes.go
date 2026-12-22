@@ -266,13 +266,6 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	return nil
 }
 
-// Deleting a removed task's pull requests retires their numbers as well as keeping their clocks.
-// A later task can take the same ref, but not an earlier task's pull request.
-func (s *Postgres) DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error {
-	noteIssueWrite(ctx, issue)
-	return s.clearPullRequests(ctx, tx, "issue = $1 and branch = $2", fmt.Sprintf("delete the pull requests of %s on %s", issue, branch), "", 0, true, issue, branch)
-}
-
 // PutConflictNotice is Store.PutConflictNotice.
 func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error {
 	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and repo = $3 and number = $4 and head_sha = $5`,

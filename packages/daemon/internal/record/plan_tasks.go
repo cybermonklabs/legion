@@ -131,7 +131,7 @@ type RemovedPlanTask struct {
 	PullRequests []int
 }
 
-// A removal clears the task and pull request rows but does not dispose of their work.
+// The notice for a re-added ID needs evidence that deleting its task row would erase.
 func KeepTaskRemoval(ctx context.Context, tx pgx.Tx, task PlanTask, version int, branch, head string, pulls []int) error {
 	if pulls == nil {
 		pulls = []int{}

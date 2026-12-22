@@ -1822,7 +1822,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 // assessment answers it and only the look's check without a pass keeps the repair open. The
 // admitted case awaits gate registration; the held case stops its planner's task through the
 // owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// gate registration, or the owner's replan that gives the stopped task new steps, starts the repair
+// on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1991,11 +1992,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 
 			branch := claim.IssueBranch(r.key)
 			if scenario.held {
-				// Replacing the stopped task is the supported release; no store edit or
-				// forced execution stands in for the owner's decision.
-				const replacement = "a"
-				owner.givePlanFor(replacement, "implementer", "tester")
-				branch = planwords.TaskBranch(r.key, replacement)
+				owner.givePlanFor(planwords.DefaultTask, "implementer", "tester")
 			} else {
 				registerGate()
 				r.walkPlanning()

@@ -44,7 +44,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
-- `internal/claim` imports no Legion package but `fault`, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
+- `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` is the one rule that turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
 - `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
 
@@ -97,14 +97,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
 
-- At its first start, a task takes `legion/<KEY>.<task slug>`, except `default` takes `legion/<KEY>` when no other task keeps that ref, and `legion/<KEY>.default` when another task (a legacy task, or one a re-admission continues) keeps it.
-  An assigned branch, including a numbered branch or an existing pull request's branch, stays with its task.
+- At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
   When a plan re-adds a removed task, Legion tells the architect once about any earlier work or unkept commits it finds. An agent can archive a cancellation or record a transfer to another task.
-  If GitHub cannot verify that ref at registration, Legion takes the version and reports the ref as unverified; that task's branch preparation waits until the earlier work is proved kept, and other tasks go on.
+  If GitHub cannot verify the ref at registration, Legion takes the version but waits to prepare that task's branch until it can prove that the earlier work is kept. Other tasks go on.
   Legion moves a verified ref only if the earlier work is kept and the tip still matches the registration read. Otherwise it tells the architect that the task starts on the ref as found.
   If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
-  Legion also tells the architect about a pull request still open on the issue's own branch when a plan replaces its only task. An agent closes it if the work is done.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
+
+- A plan version cannot remove a task with implementation work. The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+  The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
+  Implementation work is a task's assigned branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
+  Removing that work requires a recorded disposition from the owner, which Legion does not accept through plan registration.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.

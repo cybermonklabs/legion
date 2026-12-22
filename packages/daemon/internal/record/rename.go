@@ -256,7 +256,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			// moment of this transaction, as every clear does (clearPullRequests). It deletes one
 			// row of the issue, so it has no merge to choose and names no generation.
 			describe := fmt.Sprintf("delete pull request #%d of %s, which %s holds on %s", collision.Number, issue, collision.Holder, to)
-			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and number = $3", describe, "", 0, false,
+			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and number = $3", describe, "", 0,
 				issue, from, collision.Number); err != nil {
 				return RenameWrite{}, err
 			}
