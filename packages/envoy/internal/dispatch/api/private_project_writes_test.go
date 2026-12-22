@@ -722,7 +722,7 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			dryRun: http.StatusOK,
 		},
 		{
-			name: "unlink_children over a private child", body: map[string]any{"status": "backlog", "unlink_children": true},
+			name: "unlink_children over a private child", body: map[string]any{"status": "icebox", "unlink_children": true},
 			scoped: below("Put back over a private child"), named: below("Put back by the naming token"),
 			dryRun: http.StatusOK,
 		},
@@ -730,7 +730,7 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	rig.makePrivate(t)
 	cases[0].own, cases[0].private, cases[0].moved = [2]string{"in_progress", cases[0].scoped.private}, [2]string{model.IssueStatusTriage, ""}, [2]string{"in_progress", ""}
 	cases[1].own, cases[1].private, cases[1].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{"todo", cases[1].named.own}
-	cases[2].own, cases[2].private, cases[2].moved = [2]string{"backlog", ""}, [2]string{model.IssueStatusTriage, cases[2].scoped.own}, [2]string{model.IssueStatusTriage, ""}
+	cases[2].own, cases[2].private, cases[2].moved = [2]string{"icebox", ""}, [2]string{model.IssueStatusTriage, cases[2].scoped.own}, [2]string{model.IssueStatusTriage, ""}
 	checker := ruleRig{database: rig.database}
 
 	for _, test := range cases {
@@ -829,8 +829,10 @@ func privateRow(written string) string {
 //   - a status change to done with include_children, and its dry run: 409 PARENT_STATUS_CONFLICT
 //     with no issue listed, since the call leaves the child out.
 //   - a status change to done, and its dry run: 409 PARENT_STATUS_CONFLICT with no issue listed.
-//   - a status change to backlog with include_children over a child in work, and its dry run: 409
-//     PARENT_STATUS_CONFLICT with no issue listed, since the call leaves the child out.
+//   - a status change to icebox with include_children over a child in work, and its dry run: 409
+//     PARENT_STATUS_CONFLICT with no issue listed, since the call leaves the child out. (Icebox and
+//     not backlog: a move to backlog is a person's or the project controller's alone, and neither
+//     token here is one, refuseStopWriter.)
 //   - a PATCH of the status to done: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //
 // With the token that names the private project, the status change to done and the PATCH list the
@@ -918,12 +920,12 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			[]string{closed.child}, statusChange(namingToken, closed, dryRun(body)))
 	})
 
-	t.Run("a status change to backlog with include_children over a child in work", func(t *testing.T) {
-		body := map[string]any{"status": "backlog", "include_children": true}
+	t.Run("a status change to icebox with include_children over a child in work", func(t *testing.T) {
+		body := map[string]any{"status": "icebox", "include_children": true}
 		refused(t, "the call", putBack, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, putBack, body))
 		refused(t, "the dry run", putBack, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, putBack, dryRun(body)))
 		requireTaken(t, "the call of the token that names the private project", statusChange(namingToken, putBack, body)(), http.StatusOK)
-		ruleRig{database: rig.database}.requireIssue(t, putBack.child, "backlog", putBack.parent)
+		ruleRig{database: rig.database}.requireIssue(t, putBack.child, "icebox", putBack.parent)
 	})
 
 	t.Run("a PATCH of the status to done", func(t *testing.T) {

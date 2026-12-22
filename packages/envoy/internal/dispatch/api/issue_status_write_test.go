@@ -540,13 +540,15 @@ func newMarkedWriteIDRig(t *testing.T, handler http.Handler, database *store.Sto
 // requireTaken sends, at each version, a marked write of key with the UUID id at the sequence key
 // stands at now, under a key of its own, as a caller's new request goes (the sequence it read and
 // a round no earlier request of the UUID took), and fails t unless each is refused with the code
-// the route declares for a UUID an event already carries and leaves key as it was.
+// the route declares for a UUID an event already carries and leaves key as it was. The write is to
+// icebox, a status its writer may write: a move to backlog is a person's or the project
+// controller's alone (refuseStopWriter), which would refuse it before its UUID is judged.
 func (r *markedWriteIDRig) requireTaken(t *testing.T, key, id string) {
 	t.Helper()
 	for _, version := range []string{"v1", "v2"} {
 		was := readMarkedIssueState(t, r.database, key)
 		r.round++
-		response := sendMarkedStatusWrite(t, r.handler, version, key, markedStatusWriteBody("backlog", was.lastSeq, id),
+		response := sendMarkedStatusWrite(t, r.handler, version, key, markedStatusWriteBody("icebox", was.lastSeq, id),
 			markedStatusWriteKey(id, was.lastSeq, r.round))
 		wantStatus, wantCode := r.code.Status(), r.code.Name()
 		if version == "v1" {
