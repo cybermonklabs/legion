@@ -2027,7 +2027,7 @@ func (g *stepGen) report() workflow.Report {
 	}
 	step := t.Line[place-1]
 	rep := workflow.Report{Key: g.key(), Claim: g.claimAt(&t, place), Role: step.Role, Task: t.ID, Generation: s.Generation,
-		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0, Place: place}
+		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], Place: place}
 	if i, ok := genLatest(s.Runs, t.ID, place, step.Role); ok {
 		rep.Claim, rep.Entry = s.Runs[i].Claim, s.Runs[i].Entry
 	}
@@ -2251,7 +2251,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 		}
 	case 9:
 		if rep.Rating != 0 {
-			rep.Rating, rep.Reason, rep.MustRate = 0, "", true
+			rep.Rating, rep.Reason = 0, ""
 		} else {
 			rep.Rating, rep.Reason = 3, "fit"
 		}
@@ -2310,7 +2310,6 @@ var stepRules = []string{
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
-	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",

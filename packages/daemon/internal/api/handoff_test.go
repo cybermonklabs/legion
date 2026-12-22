@@ -1150,8 +1150,7 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 // The implementer's retro writes no handoff, so it reports the commit the workspace stands on, the
 // one its implementing round already reported: the completion is retro's own, not a repeat. Retro
 // ends with no handoff record, and the workflow core refuses a completion carrying a report. Each
-// completion rates the plan, as a retro from a plugin at PlanRatingContract must
-// (handoff_rating_test.go).
+// completion rates the plan, as a production retro's does (handoff_rating_test.go).
 func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
 	t.Parallel()
 	github, facts := newHandoffGitHub(t), &factRecorder{}

@@ -294,7 +294,7 @@ func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 	testwait.Receive(t, "the controller secret's mint to start", held.entered)
 	t.Cleanup(func() {
 		close(held.release)
-		if code := <-minted; code != http.StatusOK {
+		if code := testwait.Receive(t, "the held mint's answer", minted); code != http.StatusOK {
 			t.Errorf("the held mint answered %d once released, want 200", code)
 		}
 	})
