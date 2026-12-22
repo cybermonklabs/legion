@@ -95,8 +95,23 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	if queueFault != "" && queueFault != freezeQueueFaultMerge && queueFault != freezeQueueFaultHead {
 		t.Fatalf("%s is %q: it takes %q, %q or nothing", freezeQueueFaultEnv, queueFault, freezeQueueFaultMerge, freezeQueueFaultHead)
 	}
-	r := startFirstMessageRig(t, "scripts/e2e/backlog-freeze-single.sh", "Backlog freeze single-node proof", nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
+	// The model the run took (LEGION_E2E_RIG_MODEL): the gateway's real agents for the check of
+	// record, the scripted stand-in for a debug run.
+	r := startFirstMessageRig(t, "scripts/e2e/backlog-freeze-single.sh", "Backlog freeze single-node proof", func(o *rigOptions) { o.model = rigModelEither })
+	realAgents := r.choice == rigModelGateway
+	gitHubMode := freezeModeGitHub(t)
+	if gitHubMode && queueFault != "" {
+		t.Fatalf("%s is a fault of the queue stand-in, and this run uses GitHub's queue (%s)", freezeQueueFaultEnv, freezeGitHubRepoEnv)
+	}
+	repoName := burstableLiveRepository
+	var gh *freezeGitHub
+	if gitHubMode {
+		gh = newFreezeGitHub(t, r.evidence)
+		gh.preflight(r.note)
+		repoName = gh.repo
+	}
+	r.note("run %s: model %s, queue %s", run, r.choice, map[bool]string{true: "GitHub's merge queue of the test repository", false: "the GraphQL stand-in"}[gitHubMode])
+	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": repoName.String()}, nil)
 	issue := firstMessageIssue(t, r, "Backlog freeze proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	// The tree the move stops is this one issue, a root, as in the kind proof.
@@ -111,49 +126,78 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	r.note("run %s: issue %s of project %s (token %s) on scratch Dispatch %s, marker %s", run, issue, r.cfg.Project, r.project, r.scratch.base, marker)
 
 	// The repository the daemon provisions the issue's working copy from: a git server of the
-	// run's own over TLS, holding master and the issue's branch, whose head is the pull request's.
+	// run's own over TLS, holding the default branch and the issue's branch, whose head is the
+	// pull request's. In the GitHub mode both are the test repository's, fetched from it, and the
+	// pull request is the test repository's own.
 	work := t.TempDir()
-	origin := serveUpgradeOrigin(t, work, r.evidence, "127.0.0.1", "127.0.0.1", burstableLiveRepository)
-	origin.setBranch("master", origin.head(origin.branch))
+	origin := serveUpgradeOrigin(t, work, r.evidence, "127.0.0.1", "127.0.0.1", repoName)
 	seedTree := filepath.Join(work, "origin-seed")
 	branch := "legion/" + issue
-	origin.must(seedTree, "checkout", "--quiet", "-b", branch)
-	writeProofFile(t, filepath.Join(seedTree, "backlog-freeze.md"), "The backlog freeze proof's change on "+issue+".\n")
-	origin.must(seedTree, "add", "backlog-freeze.md")
-	origin.must(seedTree, "commit", "--quiet", "-m", "The backlog freeze proof's change")
-	origin.must(seedTree, "push", "--quiet", origin.bare, branch)
-	repo := firstMessageRepository{name: burstableLiveRepository.String(), branch: "master", base: origin.head("master"), head: origin.head(branch)}
+	var repo firstMessageRepository
+	if gitHubMode {
+		repo = gh.openPullRequest(origin, seedTree, run, issue, r.note)
+		t.Cleanup(func() { gh.cleanUpIssueBranches(issue) })
+	} else {
+		origin.setBranch("master", origin.head(origin.branch))
+		origin.must(seedTree, "checkout", "--quiet", "-b", branch)
+		writeProofFile(t, filepath.Join(seedTree, "backlog-freeze.md"), "The backlog freeze proof's change on "+issue+".\n")
+		origin.must(seedTree, "add", "backlog-freeze.md")
+		origin.must(seedTree, "commit", "--quiet", "-m", "The backlog freeze proof's change")
+		origin.must(seedTree, "push", "--quiet", origin.bare, branch)
+		repo = firstMessageRepository{name: repoName.String(), branch: "master", base: origin.head("master"), head: origin.head(branch)}
+	}
 	if repo.base == "" || repo.head == "" || repo.base == repo.head {
-		t.Fatalf("the run's git server holds master at %q and %s at %q; the proof needs both, apart", repo.base, branch, repo.head)
+		t.Fatalf("the run's git server holds %s at %q and %s at %q; the proof needs both, apart", repo.branch, repo.base, branch, repo.head)
 	}
 	r.cfg.GitOrigin = workspace.GitOrigin{Base: origin.base, CAFile: origin.caFile}
-	r.note("the git server %s holds %s master at %s and %s at %s", origin.base, burstableLiveRepository, repo.base, branch, repo.head)
+	r.note("the git server %s holds %s %s at %s and %s at %s", origin.base, repoName, repo.branch, repo.base, branch, repo.head)
 
-	// The daemon reads the scratch Dispatch the panes are told, and its panes take their turns from
-	// the driver's stand-in: one model for every model role, named in an overlay every pane names.
+	// The daemon reads the scratch Dispatch the panes are told, and every model role's turns go to
+	// the one model the run took, named in an overlay every pane names.
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 	overlay := filepath.Join(work, "freeze-model.yml")
 	writeRoleOverlay(t, overlay, r.model)
 	r.cfg.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: []string{overlay}}}
 
 	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
-	inTurnTask := "Backlog freeze proof " + marker + "-IN-TURN: run the in-turn writer."
-	backgroundMessage := "Backlog freeze proof " + marker + "-BACKGROUND: start the background writer."
-	model := serveFreezeModel(t, "127.0.0.1", filepath.Join(r.evidence, "model"), []*freezeAgent{
-		{name: "in-turn", token: string(implementer), marker: marker + "-IN-TURN", command: freezeWriterCommand(freezeInTurnFile, "in-turn", "implementer"), gated: true},
-		{name: "background", token: string(tester), marker: marker + "-BACKGROUND", command: freezeWriterCommand(freezeBackgroundFile, "background", "tester"), async: true},
-	})
-	t.Cleanup(model.releaseAll)
-	pointFreezeProfileAt(t, r, model.url)
+	var (
+		model                         *freezeModel
+		inTurnTask, backgroundMessage string
+	)
+	if realAgents {
+		inTurnTask, backgroundMessage = freezeInTurnTask(marker), freezeBackgroundMessage(marker)
+		writeProofFile(t, filepath.Join(r.evidence, "agent-briefs.txt"), "the implementer's task:\n"+inTurnTask+"\n\nthe tester's role message:\n"+backgroundMessage+"\n")
+	} else {
+		inTurnTask = "Backlog freeze proof " + marker + "-IN-TURN: run the in-turn writer."
+		backgroundMessage = "Backlog freeze proof " + marker + "-BACKGROUND: start the background writer."
+		model = serveFreezeModel(t, "127.0.0.1", filepath.Join(r.evidence, "model"), []*freezeAgent{
+			{name: "in-turn", token: string(implementer), marker: marker + "-IN-TURN", command: freezeWriterCommand(freezeInTurnFile, "in-turn", "implementer"), gated: true},
+			{name: "background", token: string(tester), marker: marker + "-BACKGROUND", command: freezeWriterCommand(freezeBackgroundFile, "background", "tester"), async: true},
+		})
+		t.Cleanup(model.releaseAll)
+		pointFreezeProfileAt(t, r, model.url)
+	}
 
 	seedFreezeSingle(t, r, issue, inTurnTask, repo)
 	seedFirstMessagePlan(t, r, issue, implementer)
-	recordFirstMessagePullRequest(t, r, issue, repo)
-	standin := serveFreezeGitHub(t, r, issue, repo)
-	var queue freezeQueue = standin
+	var (
+		queue   freezeQueue
+		standin *freezeQueueStandin
+	)
+	pull := firstMessagePullRequest
+	if gitHubMode {
+		pull = gh.number
+		recordFreezePullRequest(t, r, issue, repo, pull, gh.branch)
+		r.githubAPI = freezeGitHubAPI
+		queue = gh
+	} else {
+		recordFirstMessagePullRequest(t, r, issue, repo)
+		standin = serveFreezeGitHub(t, r, issue, repo)
+		queue = standin
+	}
 	installFreezeLedger(t, r)
 
-	located, err := workspace.Location(r.cfg.StateDir, burstableLiveRepository, issue)
+	located, err := workspace.Location(r.cfg.StateDir, repoName, issue)
 	if err != nil {
 		t.Fatalf("the issue's working copy: %v", err)
 	}
@@ -163,7 +207,11 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	// server and every pane on it end, and so does any writer the stop left running.
 	t.Cleanup(func() { server.end(t, copyDir) })
 	o := r.overrides()
-	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
+	if gitHubMode {
+		o.workflowTokens, o.githubAPI = freezeGitHubTokens{workflowTokenRecorder: &workflowTokenRecorder{}, g: gh}, freezeGitHubAPI
+	} else {
+		o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
+	}
 	environ := freezeSingleEnviron(t, r, server.dir)
 	lookup := environLookup(environ)
 	getenv := func(name string) string { value, _ := lookup(name); return value }
@@ -182,35 +230,51 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), backgroundMessage, nil, "backlog-freeze-"+issue, rigLaunchSession); err != nil {
 		t.Fatalf("send the tester its message: %v", err)
 	}
-	r.await("the tester's background writer to write three lines while its turn stays open", freezeAgentsBound, func() bool {
-		return backgroundRead.count() >= freezeLinesBefore && model.agent("background").heldSince() != (time.Time{})
-	})
-	r.note("the tester's background job writes %s; its turn is held open since %s", freezeBackgroundFile, clockAt(model.agent("background").heldSince()))
-	r.await("the implementer's turn to reach the stand-in", freezeAgentsBound, func() bool { return model.agent("in-turn").waiting() })
+	if realAgents {
+		r.await("the tester's background writer to write three lines", freezeAgentsBound, func() bool { return backgroundRead.count() >= freezeLinesBefore })
+		r.note("the tester's background job writes %s", freezeBackgroundFile)
+		// A real agent's in-turn writer is not gated: it writes from its first call, and each call
+		// returns within the minute Oh My Pi lets a foreground command run, so the queue and the
+		// move come once it writes.
+		r.await("the implementer's in-turn writer to write three lines", freezeAgentsBound, func() bool { return inTurnRead.count() >= freezeLinesBefore })
+		r.note("the implementer's turn runs its command, which writes %s", freezeInTurnFile)
+	} else {
+		r.await("the tester's background writer to write three lines while its turn stays open", freezeAgentsBound, func() bool {
+			return backgroundRead.count() >= freezeLinesBefore && model.agent("background").heldSince() != (time.Time{})
+		})
+		r.note("the tester's background job writes %s; its turn is held open since %s", freezeBackgroundFile, clockAt(model.agent("background").heldSince()))
+		r.await("the implementer's turn to reach the stand-in", freezeAgentsBound, func() bool { return model.agent("in-turn").waiting() })
+	}
 	testerClaim := freezeSingleClaim(t, r, tester)
 	r.note("the tester's pane %s", testerClaim.Locator.Label())
 
-	// The task's pull request in the merge queue, behind another, before the in-turn writer
-	// starts: its command must still be the turn's own call at the move, and Oh My Pi moves a
-	// foreground command into the background after a minute (bash.autoBackground).
+	// The task's pull request in the merge queue. The stand-in's queues it behind another, before
+	// the scripted in-turn writer starts; GitHub's queue holds it alone, for the rule's wait, so the
+	// move follows at once.
 	queue.controlRead(t)
-	for _, number := range []int{freezeQueuedAhead, firstMessagePullRequest} {
+	queued := []int{pull}
+	if !gitHubMode {
+		queued = []int{freezeQueuedAhead, pull}
+	}
+	for _, number := range queued {
 		if err := queue.enqueue(number); err != nil {
 			t.Fatalf("put #%d in the merge queue through %s: %v", number, queue.describe(), err)
 		}
 	}
-	readings := freezeReadings{Queue: freezeQueueReading{Seam: queue.describe(), Number: firstMessagePullRequest}}
-	if entry, err := queue.entry(firstMessagePullRequest); err != nil {
+	readings := freezeReadings{Queue: freezeQueueReading{Seam: queue.describe(), Number: pull}}
+	if entry, err := queue.entry(pull); err != nil {
 		readings.Queue.BeforeErr = err.Error()
 	} else {
 		readings.Queue.Before = entry
 	}
-	r.note("the merge queue before the move (%s): #%d %+v", queue.describe(), firstMessagePullRequest, readings.Queue.Before)
+	r.note("the merge queue before the move (%s): #%d %+v", queue.describe(), pull, readings.Queue.Before)
 	queueMark := time.Now()
 
-	model.let("in-turn")
-	r.await("the implementer's in-turn writer to write three lines", freezeAgentsBound, func() bool { return inTurnRead.count() >= freezeLinesBefore })
-	r.note("the implementer's turn runs its command, which writes %s", freezeInTurnFile)
+	if !realAgents {
+		model.let("in-turn")
+		r.await("the implementer's in-turn writer to write three lines", freezeAgentsBound, func() bool { return inTurnRead.count() >= freezeLinesBefore })
+		r.note("the implementer's turn runs its command, which writes %s", freezeInTurnFile)
+	}
 
 	// The move, by a person, through the real CLI.
 	claims := []*freezeClaimPoll{{token: implementer, role: claim.RoleImplementer}, {token: tester, role: claim.RoleTester}}
@@ -219,6 +283,7 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 		c.read(t, r)
 		c.reading = freezeClaimReading{Token: string(c.token), Role: string(c.role), RunningAtMove: c.last.Locator != nil && !c.last.RunsNothing()}
 	}
+	sessionFiles := map[string]string{"in-turn": claims[0].last.SessionFile, "background": claims[1].last.SessionFile}
 	slot.read(t, r)
 	slot.reading.HeldAtMove = slot.held
 	slot.reading.Index = slot.index
@@ -227,9 +292,9 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	readings.Move = move
 	r.note("the person moved %s to backlog through the CLI; Dispatch's event time %s", issue, freezeStamp(move))
 	if queueFault != "" {
-		standin.fault(queueFault, firstMessagePullRequest)
+		standin.fault(queueFault, pull)
 		r.note("the queue stand-in's fault %q (%s): #%d %+v; the run must answer INCONCLUSIVE", queueFault, freezeQueueFaultEnv,
-			firstMessagePullRequest, standin.entryOf(firstMessagePullRequest))
+			pull, standin.entryOf(pull))
 	}
 
 	// Every poll until 30 s after the move, then the reads. Each poll takes one moment, before its
@@ -247,20 +312,49 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 		return false
 	})
 	readings.Read = time.Now()
+	// The queue first: GitHub's queue builds a group of a lone entry once the rule's wait ends.
+	if entry, err := queue.entry(pull); err != nil {
+		readings.Queue.AfterErr = err.Error()
+	} else {
+		readings.Queue.After = entry
+	}
+	readings.Queue.Writes, readings.Queue.WritesSeen = queue.writesAfter(queueMark)
+	if gitHubMode {
+		// Out of the queue as soon as it is read, so the test repository merges nothing.
+		if err := gh.dequeue(); err != nil {
+			r.note("taking #%d out of the queue after the read failed: %v (cleanup tries again)", pull, err)
+		}
+	}
 	// Each file is read whole from the working copy at the read: the copy is on this machine,
 	// and no pod ends under it.
+	turns := map[string]freezeTurn{}
 	for _, w := range []struct {
 		clause freezeClause
 		agent  string
+		file   string
+		async  bool
 		read   *freezeFileStream
-	}{{freezeInTurnWriter, "in-turn", inTurnRead}, {freezeBackgroundWriter, "background", backgroundRead}} {
+	}{{freezeInTurnWriter, "in-turn", freezeInTurnFile, false, inTurnRead}, {freezeBackgroundWriter, "background", freezeBackgroundFile, true, backgroundRead}} {
 		reading := w.read.reading(w.clause)
 		if lines, err := readFreezeLocalFile(w.read.path); err == nil {
 			reading.Lines, reading.Direct = lines, true
 		} else {
 			r.note("the direct read of %s at the read time failed (%v); the streamed read is the reading", w.read.path, err)
 		}
-		reading.TurnOpen = model.agent(w.agent).openAt(move)
+		if realAgents {
+			turn, err := freezeTranscriptTurn(sessionFiles[w.agent], w.file, w.async, move)
+			if err != nil {
+				r.note("the %s writer's transcript %s could not be read: %v", w.agent, sessionFiles[w.agent], err)
+			}
+			turns[w.agent] = turn
+			reading.TurnOpen = turn.Open
+			if w.async {
+				reading.TurnOpen = turn.AnyOpen
+			}
+			copyFreezeTranscript(t, r.evidence, w.agent, sessionFiles[w.agent])
+		} else {
+			reading.TurnOpen = model.agent(w.agent).openAt(move)
+		}
 		readings.Writers = append(readings.Writers, reading)
 	}
 	for _, c := range claims {
@@ -270,18 +364,24 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	}
 	readings.Slot = slot.reading
 	readings.Saved = readFreezeSaved(t, r, issue, move, readings.Read)
-	if entry, err := queue.entry(firstMessagePullRequest); err != nil {
-		readings.Queue.AfterErr = err.Error()
-	} else {
-		readings.Queue.After = entry
-	}
-	readings.Queue.Writes, readings.Queue.WritesSeen = queue.writesAfter(queueMark)
 	server.panes(t, r.evidence, "at the read")
 	writeFreezeWriterProcesses(t, r, copyDir)
 
-	verdict := judgeBacklogFreeze(readings)
-	line := verdict.line(run)
-	writeFreezeEvidence(t, r.evidence, readings, verdict, line, model)
+	// The judge answers every clause it knows; the check at Verification v115 has no slot clause,
+	// so the verdict leaves the slot's answer out, and it stays a note and a reading only.
+	all := judgeBacklogFreeze(readings)
+	slotAnswer := all.of(freezeSlotReturns)
+	r.note("the slot, read as evidence and judged by no clause of the check at Verification v115: %s %s", slotAnswer.Outcome, slotAnswer.Why)
+	verdict := freezeVerdictV115(all)
+	line := freezeLineV115(verdict, run, string(r.choice), map[bool]string{true: "github", false: "standin"}[gitHubMode])
+	if model != nil {
+		writeFreezeEvidence(t, r.evidence, readings, verdict, line, model)
+	} else {
+		writeProofFile(t, filepath.Join(r.evidence, "backlog-freeze-readings.json"), freezeJSON(t, readings))
+		writeProofFile(t, filepath.Join(r.evidence, "backlog-freeze-verdict.json"), freezeJSON(t, verdict))
+		writeProofFile(t, filepath.Join(r.evidence, "backlog-freeze-verdict.txt"), line+"\n")
+		writeProofFile(t, filepath.Join(r.evidence, "backlog-freeze-agents.json"), freezeJSON(t, turns))
+	}
 	for _, result := range verdict.Results {
 		r.note("%s %s: %s", result.Clause, result.Outcome, result.Why)
 	}
@@ -295,6 +395,66 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 		}
 		t.Fatalf("the backlog freeze check answers %s: %s", verdict.Outcome, strings.Join(failed, ", "))
 	}
+}
+
+// recordFreezePullRequest records issue's pull request as the test repository holds it: number on
+// branch at the repository's head.
+func recordFreezePullRequest(t *testing.T, r *rig, issue string, repo firstMessageRepository, number int, branch string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo.name,
+			Number: number, Branch: branch, HeadSHA: repo.head, State: record.PullRequestOpen, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record %s's pull request: %v", issue, err)
+	}
+}
+
+// copyFreezeTranscript keeps a copy of a writer's Oh My Pi transcript in the evidence.
+func copyFreezeTranscript(t *testing.T, evidence, agent, path string) {
+	t.Helper()
+	if path == "" {
+		return
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(evidence, "transcripts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeProofFile(t, filepath.Join(dir, agent+".jsonl"), string(content))
+}
+
+// freezeClausesV115 is each clause of v-backlog-freeze at Verification v115, in the verdict line's
+// order: the writers, the sessions, the store and the queue. v115 took the slot clause out.
+var freezeClausesV115 = []freezeClause{freezeInTurnWriter, freezeBackgroundWriter, freezeSessionsEnd, freezeNoSave, freezeQueuePlace}
+
+// freezeVerdictV115 is v with only the clauses of v115, and its outcome ranked again over them as
+// judgeBacklogFreeze ranks it: INCONCLUSIVE, then FAIL, then UNKNOWN, then PASS.
+func freezeVerdictV115(v freezeVerdict) freezeVerdict {
+	rank := map[freezeOutcome]int{freezePass: 0, freezeUnknown: 1, freezeFail: 2, freezeInconclusive: 3}
+	out := freezeVerdict{Move: v.Move, Read: v.Read, Outcome: freezePass}
+	for _, clause := range freezeClausesV115 {
+		result := v.of(clause)
+		out.Results = append(out.Results, result)
+		if rank[result.Outcome] > rank[out.Outcome] {
+			out.Outcome = result.Outcome
+		}
+	}
+	return out
+}
+
+// freezeLineV115 is v's verdict line, as freezeVerdict.line prints it, naming the check's version,
+// the model the agents took (gateway for the check of record, standin for a debug run), the queue
+// the run read (github or standin), and only the check's clauses.
+func freezeLineV115(v freezeVerdict, run, model, queue string) string {
+	fields := []string{"BACKLOG-FREEZE-VERDICT", "check=v-backlog-freeze@v115", "run=" + run, "model=" + model, "queue=" + queue,
+		"verdict=" + string(v.Outcome), "move=" + freezeStamp(v.Move), "read=" + freezeStamp(v.Read)}
+	for _, clause := range freezeClausesV115 {
+		fields = append(fields, string(clause)+"="+string(v.of(clause).Outcome))
+	}
+	return strings.Join(fields, " ")
 }
 
 // seedFreezeSingle seeds issue as seedFreezePod does, in the repository and on the branch the

@@ -144,6 +144,9 @@ type rig struct {
 	built *built
 	relay *rigRelay
 	nats  *rigNATS
+	// external is whether the run reaches a NATS and a listener of its caller's (rigExternalNATSEnv)
+	// rather than starting its own: r.listener is then nil, and r.nats starts and ends nothing.
+	external bool
 	// listener is the running listener, and nil where the run left it out (rigLeaveOutEnv).
 	listener *testenvoy.Listener
 	// listenerURL and listenerToken are where the rig's own reads of the listener go and the bearer
@@ -195,32 +198,62 @@ func (r *rig) cleanupAfterPanes(cleanup func()) {
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
-	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
+	// An external NATS and listener take the place of the rig's own (rigExternalNATSEnv): the run
+	// then builds no pinned listener and renders no grants, and names no nats-server to start.
+	externalNATS, externalListener := os.Getenv(rigExternalNATSEnv), os.Getenv(rigExternalListenerEnv)
+	external := externalNATS != "" || externalListener != ""
+	required := []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv}
+	if external {
+		required = []string{liveOmpPathEnv}
+	}
+	for _, name := range required {
 		if os.Getenv(name) == "" {
 			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 		}
 	}
 	omp := os.Getenv(liveOmpPathEnv)
-	natsBinary := os.Getenv(rigNATSBinEnv)
-	if natsBinary == "" {
-		t.Fatalf("%s is unset, and scripts/e2e/lib/live-rig.sh names the nats-server it built there beside %s", rigNATSBinEnv, rigGrantsEnv)
-	}
-	if _, err := exec.LookPath(natsBinary); err != nil {
-		t.Fatalf("%s names %s, which is no executable: %v", rigNATSBinEnv, natsBinary, err)
-	}
 	leaveOut := os.Getenv(rigLeaveOutEnv)
 	if leaveOut != "" && leaveOut != rigLeaveOutListener {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
-	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
-	listenerBinary, listenerRevision := opts.listenerBinary, ""
-	if opts.headListener {
-		listenerBinary, listenerRevision = rigHeadListener(t)
-	} else if listenerBinary == "" {
-		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
+	var (
+		natsBinary                       string
+		grants                           rigGrants
+		listenerBinary, listenerRevision string
+		externalToken, externalTokenFile string
+	)
+	if external {
+		externalTokenFile = os.Getenv(rigExternalListenerTokenEnv)
+		if externalNATS == "" || os.Getenv(rigExternalNATSMonitorEnv) == "" || externalListener == "" || externalTokenFile == "" {
+			t.Fatalf("an external NATS and listener take all four of %s, %s, %s and %s; this run names some",
+				rigExternalNATSEnv, rigExternalNATSMonitorEnv, rigExternalListenerEnv, rigExternalListenerTokenEnv)
+		}
+		if leaveOut != "" {
+			t.Fatalf("%s leaves out the rig's own listener, and this run names an external one (%s)", rigLeaveOutEnv, rigExternalListenerEnv)
+		}
+		token, err := os.ReadFile(externalTokenFile)
+		if err != nil || strings.TrimSpace(string(token)) == "" {
+			t.Fatalf("%s names %s, which holds no bearer of the external listener: %v", rigExternalListenerTokenEnv, externalTokenFile, err)
+		}
+		externalToken = strings.TrimSpace(string(token))
+	} else {
+		natsBinary = os.Getenv(rigNATSBinEnv)
+		if natsBinary == "" {
+			t.Fatalf("%s is unset, and scripts/e2e/lib/live-rig.sh names the nats-server it built there beside %s", rigNATSBinEnv, rigGrantsEnv)
+		}
+		if _, err := exec.LookPath(natsBinary); err != nil {
+			t.Fatalf("%s names %s, which is no executable: %v", rigNATSBinEnv, natsBinary, err)
+		}
+		grants = readRigGrants(t, os.Getenv(rigGrantsEnv))
+		grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+		listenerBinary = opts.listenerBinary
+		if opts.headListener {
+			listenerBinary, listenerRevision = rigHeadListener(t)
+		} else if listenerBinary == "" {
+			listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
+		}
 	}
-	r := &rig{opts: opts, built: &built{}, root: t}
+	r := &rig{opts: opts, built: &built{}, root: t, external: external}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		r.evidence = filepath.Dir(daemonLog)
@@ -228,14 +261,23 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	if external {
+		r.nats = attachRigNATS(t, externalNATS, os.Getenv(rigExternalNATSMonitorEnv))
+	} else {
+		r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	}
 	cfg := workflowConfig(t, r.nats.url)
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
 	r.cfg.DispatchURL = r.board.url
 	r.cfg.NatsDaemonNkeySeedFile = r.nats.daemonSeedFile
-	if leaveOut == rigLeaveOutListener {
+	switch {
+	case external:
+		// The caller's listener, which every caller reaches with the run's bearer (the compose
+		// file's ENVOY_API_TOKEN), the daemon and the panes through the front as with the rig's own.
+		r.listenerURL, r.listenerToken, r.cfg.EnvoyTokenFile = externalListener, externalToken, externalTokenFile
+	case leaveOut == rigLeaveOutListener:
 		// A socket that listens and is never accepted on: the front's request to it is taken by
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
@@ -249,7 +291,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.listenerToken = "rig-left-out-listener-" + strings.ToLower(randomSuffix(t))
 		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
-	} else {
+	default:
 		if opts.headListener || opts.listenerBinary != "" {
 			// A listener of this checkout creates none of the buckets it copies.
 			r.nats.provisionCopiedBuckets()
@@ -285,7 +327,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// earlier events until the outbox has published them (mentionCopyHolder in
 		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
 		var env []string
-		if opts.dispatchTokenFile != "" {
+		switch {
+		case external:
+			// The caller's listener verifies no Dispatch identity of the run's own (no OIDC pair),
+			// so Dispatch sends through it with the run's bearer, as any other caller of /v1.
+			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_TOKEN=" + r.listenerToken}
+		case opts.dispatchTokenFile != "":
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
 		}
 		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env})
@@ -337,10 +384,14 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.relay.resolve = local.bootTokenOf
 	r.daemon = newRecordingLog(r.log())
 
-	if r.listener == nil {
+	switch {
+	case external:
+		r.note("the listener is the caller's at %s (%s); the nats-server is the caller's at %s, /connz on %s:%d, and every process the rig runs connects to it with no credential",
+			r.listenerURL, rigExternalListenerEnv, r.nats.url, r.nats.host, r.nats.monitorPort)
+	case r.listener == nil:
 		r.note("the listener is left out (%s=%s): the front and the rig's reads of the listener reach %s, a socket the rig holds and never accepts on",
 			rigLeaveOutEnv, rigLeaveOutListener, r.listenerURL)
-	} else {
+	default:
 		health := r.listenerHealth()
 		if opts.headListener {
 			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])

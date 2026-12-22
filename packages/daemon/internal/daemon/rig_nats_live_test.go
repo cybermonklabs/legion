@@ -192,6 +192,43 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	return n
 }
 
+// The external NATS and listener a run names in place of the rig's own (RIG.md, "An external NATS
+// and listener"): a nats-server and an Envoy listener the caller runs, such as the compose file's
+// on the single-node deployment (scripts/e2e/single-node-env.sh). lib/live-rig.sh refuses a run
+// that names some of the four and not all.
+const (
+	rigExternalNATSEnv          = "LEGION_E2E_RIG_NATS_URL"
+	rigExternalNATSMonitorEnv   = "LEGION_E2E_RIG_NATS_MONITOR_URL"
+	rigExternalListenerEnv      = "LEGION_E2E_RIG_LISTENER_URL"
+	rigExternalListenerTokenEnv = "LEGION_E2E_RIG_LISTENER_TOKEN_FILE"
+)
+
+// attachRigNATS is the caller's nats-server at natsURL, its monitoring port at monitorURL. It takes
+// no credential, as the compose file's takes none: every process the rig runs connects with none,
+// so Dispatch's URL is natsURL itself and the daemon has no seed. The rig's own reads go through a
+// connection of the harness's; nothing ends the server, which its caller runs.
+func attachRigNATS(t *testing.T, natsURL, monitorURL string) *rigNATS {
+	t.Helper()
+	monitor, err := url.Parse(monitorURL)
+	if err != nil || monitor.Hostname() == "" || monitor.Port() == "" {
+		t.Fatalf("%s is %q, which names no host and port of a monitoring server", rigExternalNATSMonitorEnv, monitorURL)
+	}
+	port, err := strconv.Atoi(monitor.Port())
+	if err != nil {
+		t.Fatalf("%s is %q: %v", rigExternalNATSMonitorEnv, monitorURL, err)
+	}
+	n := &rigNATS{t: t, host: monitor.Hostname(), monitorPort: port, url: natsURL, dispatchURL: natsURL}
+	conn, err := nats.Connect(natsURL, nats.Name("legion-rig harness"), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
+	if err != nil {
+		t.Fatalf("connect the rig's harness to the external nats-server %s: %v", natsURL, err)
+	}
+	t.Cleanup(conn.Close)
+	if n.js, err = jetstream.New(conn); err != nil {
+		t.Fatalf("open JetStream on the external nats-server %s: %v", natsURL, err)
+	}
+	return n
+}
+
 // configuration is the server's file: listen and monitor addresses, JetStream, and the users. Both
 // ports are -1, the kernel's own pick, which start reads back from the server's log.
 func (n *rigNATS) configuration() string {

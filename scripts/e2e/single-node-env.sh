@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # The environment the single-node live proofs run in on one machine: a private PostgreSQL, the
-# compiled tools the daemon's tmux runtime runs, the Oh My Pi `.omp-pin` names, and directories of
-# the run's own for TMPDIR, the Go build cache and the daemon's private tmux servers. Each proof
-# then runs on the daemon's rig (packages/daemon/internal/daemon/RIG.md), which starts its own
-# nats-server, Envoy listener, scratch Dispatch and daemon inside it; nothing here is shared with
-# production or staging.
+# compose file's NATS and Envoy listener (packages/envoy/deploy/compose/single-node.compose.yml),
+# the compiled tools the daemon's tmux runtime runs, the Oh My Pi `.omp-pin` names, and
+# directories of the run's own for TMPDIR, the Go build cache and the daemon's private tmux
+# servers. Each proof then runs on the daemon's rig (packages/daemon/internal/daemon/RIG.md), which
+# reaches that NATS and listener (LEGION_E2E_RIG_NATS_URL, LEGION_E2E_RIG_LISTENER_URL) and starts
+# its own scratch Dispatch and daemon; nothing here is shared with production or staging.
 #
-#   bash scripts/e2e/single-node-env.sh up STATE_DIR       # starts it and writes STATE_DIR/env.sh
+#   bash scripts/e2e/single-node-env.sh up STATE_DIR       # starts PostgreSQL, writes STATE_DIR/env.sh
+#   bash scripts/e2e/single-node-env.sh compose STATE_DIR  # runs NATS and Envoy until stopped: a service
 #   . STATE_DIR/env.sh                                       # the exports a proof's script reads
-#   bash scripts/e2e/single-node-env.sh down STATE_DIR     # stops what up started, by pid
-#   bash scripts/e2e/single-node-env.sh status STATE_DIR   # what runs, by pid
+#   bash scripts/e2e/single-node-env.sh down STATE_DIR     # stops what up and compose started
+#   bash scripts/e2e/single-node-env.sh status STATE_DIR   # what runs
+#
+# compose runs in the foreground: start it as a persistent service of the caller's (an omp `bash`
+# with a name, ready on the line `single-node-env: compose ready`), never detached. It brings the
+# stack up (`docker compose up -d --wait`), writes STATE_DIR/compose/images.txt (the compose file's
+# commit and blob, and each service's image and digest), prints that line, and follows the
+# services' logs into STATE_DIR/compose/compose.log; a TERM or INT stops the services, keeping
+# their NATS volume.
 #
 # STATE_DIR must exist (mktemp -d makes one) and is kept: down stops processes and removes nothing,
 # so the evidence under it stays. scripts/e2e/docs/single-node-env.md says what each export is.
@@ -60,7 +69,15 @@ mise_which() { command -v mise >/dev/null && mise which "$1" 2>/dev/null || true
 # it carries the pgvector and pg_textsearch extensions Dispatch's migrations create.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 
+# envoy_image_tag is the compose file's ENVOY_IMAGE_TAG: the listener production runs, by its
+# commit's tag and its digest (testenvoy.PinnedRelease legion-envoy-v36.7.0, PinnedRevision
+# 6cece6d2631c, production's image), so `docker compose` pulls exactly that image.
+envoy_image_tag=6cece6d2631cdcae657df24b08c873a9acc6e08d@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4
+compose_file=$root/packages/envoy/deploy/compose/single-node.compose.yml
+
 container_id() { [ -s "$pg/container" ] && head -n 1 "$pg/container" || true; }
+compose_project() { printf 'single-node-%s\n' "$(basename "$state" | tr -c 'a-z0-9\n' '-' | tr -s '-')"; }
+compose() { docker compose -p "$(compose_project)" --env-file "$state/compose/.env" -f "$compose_file" "$@"; }
 
 tmux_servers() {
   # Every server socket the proofs' private tmux servers made under the state's TMUX_TMPDIR.
@@ -110,6 +127,27 @@ up)
   git=$(compiled git "${LEGION_GIT_PATH:-}" "$(mise_which git)" /usr/bin/git) || fail "no compiled git on PATH; set LEGION_GIT_PATH"
   jj=$(compiled jj "${LEGION_JJ_PATH:-}" "$(mise_which jj)") || fail "no compiled jj on PATH; set LEGION_JJ_PATH"
   gh=$(compiled gh "${LEGION_GH_PATH:-}" "$(mise_which gh)") || fail "no compiled gh on PATH; set LEGION_GH_PATH"
+  # The compose file's NATS and Envoy listener (packages/envoy/deploy/compose/single-node.compose.yml,
+  # the file Verification names for Envoy and NATS on the single-node deployment), configured here
+  # and run by `compose` as a service of the caller's: its ports on loopback, each the kernel's
+  # pick; the listener's image the one production runs, by tag and digest; a bearer of the run's own
+  # for the listener's /v1 API, which every caller sends.
+  mkdir -p "$state/compose"
+  free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+  nats_port=$(free_port)
+  nats_monitor=$(free_port)
+  listener_port=$(free_port)
+  umask 077
+  python3 -c 'import secrets; print(secrets.token_hex(32))' >"$state/compose/envoy-token"
+  umask 022
+  {
+    printf '# Written by scripts/e2e/single-node-env.sh up %s at %s.\n' "$state" "$(date -u +%FT%TZ)"
+    printf 'ENVOY_IMAGE_TAG=%s\n' "$envoy_image_tag"
+    printf 'ENVOY_MACHINE_ID=%s\n' "$(hostname -s)"
+    printf 'ENVOY_LISTENER_PORT=%s\nNATS_PORT=%s\nNATS_MONITOR_PORT=%s\n' "$listener_port" "$nats_port" "$nats_monitor"
+    printf 'ENVOY_API_TOKEN=%s\n' "$(cat "$state/compose/envoy-token")"
+  } >"$state/compose/.env"
+  chmod 600 "$state/compose/.env"
 
   {
     printf '# Written by scripts/e2e/single-node-env.sh up %s at %s.\n' "$state" "$(date -u +%FT%TZ)"
@@ -120,6 +158,9 @@ up)
     printf 'export LEGION_TMUX_PATH=%q LEGION_GIT_PATH=%q LEGION_JJ_PATH=%q LEGION_GH_PATH=%q\n' "$tmux" "$git" "$jj" "$gh"
     printf 'export TMPDIR=%q GOCACHE=%q\n' "$state/tmp" "$state/go-build"
     printf 'export SINGLE_NODE_TMUX_TMPDIR=%q\n' "$state/t"
+    printf 'export LEGION_E2E_RIG_NATS_URL=%q LEGION_E2E_RIG_NATS_MONITOR_URL=%q\n' "nats://127.0.0.1:$nats_port" "http://127.0.0.1:$nats_monitor"
+    printf 'export LEGION_E2E_RIG_LISTENER_URL=%q LEGION_E2E_RIG_LISTENER_TOKEN_FILE=%q\n' "http://127.0.0.1:$listener_port" "$state/compose/envoy-token"
+    printf 'export SINGLE_NODE_COMPOSE_PROJECT=%q\n' "$(compose_project)"
   } >"$state/env.sh"
   echo "single-node-env: PostgreSQL $(docker exec "$id" postgres --version | awk '{print $3}') in container $id (pid $(docker inspect -f '{{.State.Pid}}' "$id")) on 127.0.0.1:$port"
   echo "single-node-env: Oh My Pi $omp; nats-server ${nats:-built by each run}; tmux $tmux; git $git; jj $jj; gh $gh"
@@ -147,7 +188,42 @@ down)
       echo "single-node-env: ended tmux server pid $spid ($sock)"
     fi
   done < <(tmux_servers)
+  if [ -s "$state/compose/.env" ] && [ -n "$(compose ps -q 2>/dev/null)" ]; then
+    if compose down --timeout 40 >>"$state/compose/compose.log" 2>&1; then
+      echo "single-node-env: stopped and removed the compose services of $(compose_project); their NATS volume is kept"
+    else
+      echo "single-node-env: could not stop the compose services of $(compose_project); see $state/compose/compose.log" >&2
+      status=1
+    fi
+  fi
   exit "$status"
+  ;;
+compose)
+  [ -s "$state/compose/.env" ] || { echo "single-node-env: $state has no compose configuration; run up first" >&2; exit 2; }
+  log=$state/compose/compose.log
+  compose up -d --wait --quiet-pull >>"$log" 2>&1 || fail "the compose services did not come up healthy; see $log"
+  {
+    printf 'compose file: %s\n' "${compose_file#"$root"/}"
+    printf 'checkout commit: %s\n' "$(git -C "$root" rev-parse HEAD)"
+    printf 'compose file blob: %s\n' "$(git -C "$root" hash-object "$compose_file")"
+    printf 'compose file changed in the checkout: %s\n' "$(git -C "$root" status --short -- "$compose_file" | wc -l)"
+    for service in nats buckets listener; do
+      cid=$(compose ps -a -q "$service" 2>/dev/null | head -n 1)
+      [ -n "$cid" ] || { printf '%s: no container\n' "$service"; continue; }
+      image=$(docker inspect -f '{{.Config.Image}}' "$cid")
+      iid=$(docker inspect -f '{{.Image}}' "$cid")
+      printf '%s: image %s, image id %s, repo digests %s\n' "$service" "$image" "$iid" \
+        "$(docker image inspect -f '{{join .RepoDigests " "}}' "$iid" 2>/dev/null)"
+    done
+  } >"$state/compose/images.txt"
+  stop() {
+    compose stop --timeout 40 >>"$log" 2>&1 || true
+    exit 0
+  }
+  trap stop TERM INT
+  echo "single-node-env: compose ready: NATS, buckets and the listener of $(compose_project); images in $state/compose/images.txt"
+  compose logs -f --no-color >>"$log" 2>&1 &
+  wait $!
   ;;
 status)
   id=$(container_id)
@@ -161,6 +237,9 @@ status)
     [ -n "$sock" ] || continue
     echo "tmux server $("$tmux_bin" -S "$sock" display-message -p '#{pid}' 2>/dev/null || echo '(not answering)') at $sock"
   done < <(tmux_servers)
+  if [ -s "$state/compose/.env" ]; then
+    compose ps --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null | sed 's/^/compose: /'
+  fi
   ;;
 *) usage ;;
 esac
