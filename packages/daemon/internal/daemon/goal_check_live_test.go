@@ -1850,10 +1850,18 @@ func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
 	t.Run("a filename cannot supply the issue or version", func(t *testing.T) {
 		wrong := `"argv":["dispatch","doc-read","--issue-file","name --issue ` + child + ` --version 2","--artifact","` + childDoc + `","--version","1"]`
 		trace := bytes.Replace(data, []byte(childRead), []byte(wrong), 1)
+		rootRead := false
 		for read := range goalLiveToolEvents(trace) {
+			if !read.answered {
+				continue
+			}
+			rootRead = rootRead || goalLiveDocRead(read, root, rootDoc, "plan-md", 2)
 			if goalLiveDocRead(read, child, childDoc, "plan-md", 2) {
 				t.Fatal("credited v2 from a filename inside argv even though the command read v1")
 			}
+		}
+		if !rootRead {
+			t.Fatal("the unaffected root read must still be credited")
 		}
 	})
 }
