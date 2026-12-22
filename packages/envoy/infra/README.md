@@ -494,9 +494,11 @@ pulumi-kubernetes replaces a ConfigMap whose `data` changes unless its provider 
 one. A users change rewrites the chart's ConfigMap, so under a provider without that setting it
 would delete the ConfigMap under three running servers, and a hub pod scheduled in that window
 could not mount its configuration. Only a provider the component builds can promise the setting,
-so the hub takes `kubeconfig` and builds `<n>-kubernetes` from it, with `enableConfigMapMutable`
-and `enableServerSideApply` both on, as `gcp:Dispatch` builds its own. Pass the hub no provider:
-it requires none, and it creates every resource, the chart's included, through the one it builds.
+so the hub takes `kubeconfig` and builds `<n>-kubernetes` from it, with `enableConfigMapMutable`,
+`enableSecretMutable`, and `enableServerSideApply` on, as `gcp:Dispatch` builds its own.
+Changing the tailnet auth key updates its Secret in place, so new pods can still read it.
+Pass the hub no provider: it requires none, and it creates every resource, the chart's included,
+through the one it builds.
 
 The kubeconfig's identity is the one the deployment acts as in the cluster, so it needs the grants
 [Before the first deployment](#before-the-first-deployment) lists. A kubeconfig that runs an exec
@@ -1130,7 +1132,8 @@ RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two D
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
-It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`.
+It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`, and
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`.
 It holds no sign-in client secret because the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
@@ -1455,10 +1458,10 @@ tailnetAuthKey or tailnetIdentity)`.
 The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor`, `databasePassword` and `existingDatabaseInstance` are Pulumi
-inputs and may come from another resource or stack.
-`signInClientSecret` and `databasePassword` are secrets. The tailnet group's two credential inputs
-are:
+`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the three
+fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
+`signInClientSecret`, `databasePassword` and `eventStore.schemaPassword` are secrets. The tailnet
+group's two credential inputs are:
 
 | Input | Default | What it is |
 | --- | --- | --- |
@@ -2184,6 +2187,31 @@ does not name it.
 Setting, changing or unsetting it replaces the app's pods as any change to its pod
 template does.
 
+`eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
+Dispatch applies. It is an object of three fields, all required: `url`, the base URL of
+ClickHouse's HTTP interface, such as `http://<name>.<namespace>.svc.cluster.local:8123`;
+`schemaUser`, the ClickHouse user the schema's migrations run as; and `schemaPassword`, that
+user's password, a secret, which is the empty string for a user with no password, as Dispatch
+reads it. Each is a Pulumi input, which a deployment takes from the outputs of
+the program that runs its store; that store meets "What a deployment must provide" in
+`packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
+`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
+`envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
+name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
+once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
+applied, so the app starts and serves while the store is down or not yet made. Once each value
+resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
+`eventStore.url`, and never quoting a URL or the password: a URL that is not an absolute http(s)
+URL, or that carries a user, a password, a query or a fragment; a blank user; and a value that
+holds an nkey seed. In a preview where a value is unknown, as it is while the
+store is made in the same update, the component judges it at the update. The app's
+NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the store:
+the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input. Unset,
+nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
+always had. Setting, changing or unsetting it replaces the app's pods as any change to its pod
+template does, and a new password alone rolls them by the Secret's checksum. An `envoyImage`
+whose `envoy-dispatch` predates the three settings ignores them.
+
 `parentStatusRuleProjects`, empty by default, lists the projects that Dispatch's parent-status
 rule holds in: a list renders `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, the keys joined by commas,
 on the `envoy-dispatch` container alone, in every mode that runs Dispatch, right after
@@ -2854,12 +2882,14 @@ only when it restarts. The component's own Secrets restart their readers by them
 template carries a `checksum/<secret>` annotation holding the resourceVersion of every component
 Secret its environment reads, `<hostname>-dispatch` and `<hostname>-listener` on the app,
 `<hostname>-listener` on the listener, and `<hostname>-tailnet-auth-key` on the front door only
-with `tailnetAuthKey`. The Kubernetes provider replaces a Secret whose data changes, so a new
-value (a new `signInClientSecret` or `tailnetAuthKey`, a replaced generated secret) gives the
-Secret a new resourceVersion and rolls the pods that read it once the new Secret exists, and
-an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` in
-`<hostname>-listener`, is on both templates, since the listener serves with it and
-`envoy-dispatch` sends it as `ENVOY_TOKEN`:
+with `tailnetAuthKey`. The Kubernetes provider updates Secret data in place, so the fixed-name
+Secret remains available to starting pods. Its new resourceVersion rolls the pods that read it
+after the update; an unchanged Secret never rolls a pod.
+When the new Secret value is known at preview (for example, a new `signInClientSecret`,
+`tailnetAuthKey`, or `databasePassword`), the preview shows the Secret update but not the rollout
+of the Deployments that read it; applying the update still rolls those Deployments.
+The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
+since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a
 listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
@@ -3004,9 +3034,9 @@ With `tailnetAuthKey`, each new node logs in once with the key (`TS_AUTH_ONCE`).
 since every new pod logs in with it, preauthorized, since a node waiting for an admin's approval
 never serves, and ephemeral, so the control server removes a node that stopped without logging
 out. Mint it with `tags`, which the Service's auto-approval names. Note its expiry and re-mint
-it before then, since a pod started after it cannot join. A new `tailnetAuthKey` replaces the
-Secret `<hostname>-tailnet-auth-key` and rolls the front door through the pod template's checksum
-of that Secret. The Secret and its checksum exist only with `tailnetAuthKey`.
+it before then, since a pod started after it cannot join. A new `tailnetAuthKey` updates the
+Secret `<hostname>-tailnet-auth-key` in place and rolls the front door through the pod template's
+checksum of that Secret. The Secret and its checksum exist only with `tailnetAuthKey`.
 
 With `tailnetIdentity`, each new node logs in once by the federated identity. Containerboot reads
 `TS_CLIENT_ID` and `TS_AUDIENCE` instead of `TS_AUTHKEY`. The component sets `TS_CLIENT_ID` to
@@ -6092,7 +6122,7 @@ for it, `auth_users` holds no key of it, and `privateProjects` has no user of it
 ([The session listener](#the-session-listener)). With `privateProjects`, a hub also refuses an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
-<machineId|listenerMachineId|dispatchMachineId|daemon> user, whose seed its client stores; the auth
+<machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
 service connects as a permissions user of its own`). `host:Listener` runs no NATS server and takes
 none.
 
@@ -7015,15 +7045,35 @@ starts. A daemon user that should delete that consumer takes `permissions` in pl
 
 This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
+`ClickHousePermissions()` is the grant of the event store's NATS reader, Redpanda Connect
+(`natsgrant.ClickHouse()`). It publishes, for `clickhouse-notifications` on `ENVOY_NOTIFICATIONS`
+and then `clickhouse-ci` on `ENVOY_CI_EVENTS`, the durable's info
+(`$JS.API.CONSUMER.INFO.<stream>.<durable>`), which the reader reads when it binds the durable, its
+pull (`$JS.API.CONSUMER.MSG.NEXT.<stream>.<durable>`) and its acknowledgements
+(`$JS.ACK.<stream>.<durable>.>`). It subscribes every reply inbox, `_INBOX.>`, since the reader
+takes no inbox prefix of its own, and it has no deny list. It names each durable whole, so it
+reads no other consumer of either stream, and it holds no consumer create, since a create carries
+any filter subject in its body: the reader binds only a durable a listener or
+`envoy-infra topology apply` made. Its `_INBOX.>` subscription receives every reply any client on
+the server gets on nats.go's default prefix, as the daemon's does, and a client that may publish
+under `_INBOX.`, as a host's sessions may, can put a message on the reader's reply subject, which
+the reader would store as one its durable delivered. A `gcp:NatsHub` or `gcp:ClusteredNatsHub`
+user with `clickHouse: true` receives this set; the auth service answers the reader's
+broker-minted credential with the same grant. `core/clickhouse_permissions_test.go` runs a user
+holding it against nats-server: it reads the info of each durable, pulls its message and
+acknowledges it, and is refused a publish on Dispatch's lane.
+
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+on every Legion daemon's state lane); the info, both create forms, pull and acknowledgements of
+`merge-bot-runner-events`, but no delete of that durable; the key-value calls for
+`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+subscription to every session's agent-stream frames; and publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
+`gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
@@ -7089,7 +7139,10 @@ must be allowed to read message bodies from the whole notification stream. List 
 `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
-answered with `natsgrant.ClickHouse`. The CONNECT user selects the grant for the account's
+answered with `natsgrant.ClickHouse`. A hub with static users admits the reader without the auth
+service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
+([The hub's users](docs/nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
+by that user's seed. The CONNECT user selects the grant for the account's
 verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
 `service` for the other service entries.
 `natsgrant.Operator(phase)` is the

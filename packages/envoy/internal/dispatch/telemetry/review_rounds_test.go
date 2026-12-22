@@ -13,7 +13,7 @@ import (
 )
 
 // reviewRoundsMigration is the migration that makes events.review_rounds.
-const reviewRoundsMigration = "schema/20261222055528_review_rounds.up.sql"
+const reviewRoundsMigration = "schema/20261222110857_review_rounds.up.sql"
 
 // The heads of the review fixture: the commits GitHub took each review at, and the pull request's
 // head when each was delivered.
