@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -120,7 +121,7 @@ func newTreesRig(t *testing.T, n int, at phase.Phase) *treesRig {
 	for i, root := range r.roots {
 		r.seq[root.key] = 1
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutIssue(ctx, tx, record.Issue{Key: root.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+			return recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: root.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
 				Project: cfg.Project, Tree: root.key, Title: root.key, Phase: at, Generation: 1, Status: workflowStatus(at),
 				HandedOver: true, Rank: fmt.Sprintf("M%04d", i+1), LastDispatchSeq: 1})
 		}); err != nil {
@@ -311,7 +312,7 @@ func (r *treesRig) pullRequestBaseMoved(number int) string {
 func (r *treesRig) barrierHolder(mode string) int32 {
 	r.t.Helper()
 	var pid int32
-	err := r.pool.QueryRow(context.Background(), `select pid from pg_locks where granted and mode = $2 and `+barrierWhere+` limit 1`,
+	err := r.pool.QueryRow(context.Background(), `select pid from pg_locks where granted and mode = $2 and `+thisDatabase+` and `+barrierWhere+` limit 1`,
 		r.cfg.Project, mode).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0
@@ -423,7 +424,7 @@ func treeKeyWaiting(t *testing.T, pool *store.Pool, root string) bool {
 func (r *treesRig) treeHolder(root string) int32 {
 	r.t.Helper()
 	var pid int32
-	err := r.pool.QueryRow(context.Background(), `select pid from pg_locks where `+treeLockWhere+` and granted limit 1`, root).Scan(&pid)
+	err := r.pool.QueryRow(context.Background(), `select pid from pg_locks where `+thisDatabase+` and `+treeLockWhere+` and granted limit 1`, root).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0
 	}
@@ -466,7 +467,7 @@ func (r *treesRig) lockModes(pid int32) (barrier []string, applyFact bool) {
 // barrierWaiters is every backend waiting on the barrier, with the mode it asks for.
 func (r *treesRig) barrierWaiters() map[int32]string {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select pid, mode from pg_locks where not granted and `+barrierWhere, r.cfg.Project)
+	rows, err := r.pool.Query(context.Background(), `select pid, mode from pg_locks where not granted and `+thisDatabase+` and `+barrierWhere, r.cfg.Project)
 	if err != nil {
 		r.t.Fatalf("read the barrier's waiters: %v", err)
 	}

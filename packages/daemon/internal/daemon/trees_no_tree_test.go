@@ -54,6 +54,18 @@ func (r *treesRig) publishPull(e pullEvent) string {
 	return r.publish(subject, "github", e.eventID(), "", string(payload))
 }
 
+// requireKeptFact checks the durable row for this delivery, not just its processed mark.
+func (r *treesRig) requireKeptFact(root treesRoot, eventID, kind string) {
+	r.t.Helper()
+	var matches int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from kept_pull_request_facts
+		where project = $1 and lower(repo) = lower($2) and number = $3 and source = 'github'
+		and event_id = $4 and kind = $5 and stream_seq > 0`,
+		r.cfg.Project, liveRepo, root.number, eventID, kind).Scan(&matches); err != nil || matches != 1 {
+		r.t.Fatalf("kept %s of #%d for %s: %d rows, %v; want one", kind, root.number, eventID, matches, err)
+	}
+}
+
 // forgetPullRequest deletes the record of root's pull request, as a clear of an issue's pull
 // requests takes it: the daemon then records no pull request of that number.
 func (r *treesRig) forgetPullRequest(root treesRoot) {
@@ -179,13 +191,10 @@ func (h *recordWhenTaken) take(_ context.Context, scope treelock.Scope, roots []
 // recorded pull request based on the branch, the push's read in its transaction finds it, the
 // attempt ends with no write (its fallback names the condition, not the write fence), and the push
 // runs again exclusive, holding legion.apply_fact, and sets base_moved on that pull request. The
-// synchronize of a pull request runs the same two cases: with the pull request not recorded, it
-// holds the shared barrier and no tree key and writes nothing; with the pull request recorded after
-// the fact's take resolved it as unrecorded and before its handlers read it, the read finds it, and
-// the synchronize runs again exclusive and writes the new head. The opened fact of a pull request
-// the daemon does not record holds legion.apply_fact in the attempt that commits. (A close and a
-// dequeue of an unrecorded pull request run exclusive in C3:
-// TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive.)
+// synchronize of a pull request runs the same two cases: with no recorded pull request, it holds
+// the shared barrier and no tree key and writes only its kept fact; with the pull request recorded
+// after the take resolved it as unrecorded, the transaction finds it and retries exclusively.
+// The opened fact of an unrecorded pull request holds legion.apply_fact in the attempt that commits.
 //
 // Controls (c-no-tree-order): let a fact whose read finds its condition false commit with no write
 // in place of running again, and the based pull request has no base_moved and the recorded one no
@@ -241,7 +250,10 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 			return ok && f.Number == a.number
 		}
 		unrecorded := newTreesFactHold(synchronized)
-		r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, unrecorded) })
+		late := newTreesFactHold(synchronized)
+		r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, unrecorded, late) })
+		defer unrecorded.let()
+		defer late.let()
 		r.forgetPullRequest(a)
 		synchronize := func(head string) pullEvent {
 			return pullEvent{action: "synchronize", number: a.number, branch: claim.IssueBranch(a.key), base: "main", before: a.head,
@@ -256,6 +268,7 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 		}
 		unrecorded.let()
 		r.awaitApplied("github", id)
+		r.requireKeptFact(a, id, "synchronize")
 		if wrote := r.wroteSince(a, mark); wrote != "" {
 			t.Fatalf("the synchronize of the unrecorded pull request wrote %s", wrote)
 		}
@@ -266,6 +279,11 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 		hook.armed.Store(true)
 		head := strings.Repeat("2", 40)
 		id = r.publishPull(synchronize(head))
+		late.await(t, "the synchronize of the pull request recorded after its first take")
+		if got := r.heldLocks(r.heldBy()); got != "barrier [ExclusiveLock granted], legion.apply_fact true, tree keys []" {
+			t.Fatalf("the late synchronize's committing attempt holds %s; want the barrier exclusive and legion.apply_fact", got)
+		}
+		late.let()
 		r.awaitApplied("github", id)
 		if hook.armed.Load() {
 			t.Fatalf("the synchronize took no shared take with no tree key, so nothing recorded #%d during its transaction; fallbacks %v", a.number, r.fallbacks())
@@ -273,6 +291,9 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 		if got := r.pullRequestRow(a.number); got != head+" open" {
 			t.Fatalf("after the synchronize of #%d, recorded during its transaction, #%d records %q; want it open at %s; fallbacks %v",
 				a.number, a.number, got, head, r.fallbacks())
+		}
+		if n := keptOf(t, r.pool, a.number); n != 1 {
+			t.Fatalf("#%d has %d kept facts; want only the first synchronize", a.number, n)
 		}
 		if got := r.fallbacks(); !slices.Equal(got, []string{"intake.PullRequestSynchronized (condition)"}) {
 			t.Fatalf("fallbacks %v; want the synchronize's one, its read finding #%d recorded", got, a.number)
@@ -302,24 +323,19 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 	})
 }
 
-// A close and a dequeue of a pull request the daemon does not record run exclusive in C3, as on
-// main:
-// with no record, the take of the pull request's tree raises LGT03, and the attempt that commits
-// holds the barrier exclusive and legion.apply_fact, and writes nothing. The issue stands in
-// merging at its pull request's head, where a dequeue of a recorded pull request writes its read.
-//
-// Control: give them the scope a synchronize has (treelock.ForPullRequestIfRecorded), and the
-// attempt that commits holds the barrier shared and no legion.apply_fact.
-func TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive(t *testing.T) {
+// A durable close or dequeue of a pull request the daemon does not record keeps only its fact,
+// under the shared barrier with no tree key. Neither takes the exclusive key nor queues work
+// for an unlinked pull request. The linked and replay cases are covered by the kept-fact tests.
+func TestACloseAndADequeueOfAnUnrecordedPullRequestRunShared(t *testing.T) {
 	// Not parallel: a daemon's boot sets the process's state.
 	for _, tc := range []struct {
-		action, fact string
-		match        func(number int) func(intake.Fact) bool
+		action string
+		match  func(number int) func(intake.Fact) bool
 	}{
-		{"closed", "intake.PullRequestClosed", func(number int) func(intake.Fact) bool {
+		{"closed", func(number int) func(intake.Fact) bool {
 			return func(fact intake.Fact) bool { f, ok := fact.(intake.PullRequestClosed); return ok && f.Number == number }
 		}},
-		{"dequeued", "intake.PullRequestDequeued", func(number int) func(intake.Fact) bool {
+		{"dequeued", func(number int) func(intake.Fact) bool {
 			return func(fact intake.Fact) bool {
 				f, ok := fact.(intake.PullRequestDequeued)
 				return ok && f.Number == number
@@ -331,19 +347,21 @@ func TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive(t *testing.T) {
 			a := r.roots[0]
 			held := newTreesFactHold(tc.match(a.number))
 			r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, held) })
+			defer held.let()
 			r.forgetPullRequest(a)
 
 			mark := r.markTree(a)
 			id := r.publishPull(pullEvent{action: tc.action, number: a.number, branch: claim.IssueBranch(a.key), base: "main", head: a.head,
 				updated: time.Now()})
 			held.await(t, "the "+tc.action+" of the unrecorded pull request")
-			if got := r.heldLocks(r.heldBy()); got != "barrier [ExclusiveLock granted], legion.apply_fact true, tree keys []" {
-				t.Fatalf("the attempt of the %s of an unrecorded pull request that commits holds %s; want the barrier exclusive and legion.apply_fact", tc.action, got)
+			if got := r.heldLocks(r.heldBy()); got != "barrier [ShareLock granted], legion.apply_fact false, tree keys []" {
+				t.Fatalf("the %s of an unrecorded pull request holds %s; want the shared barrier, no tree key and no legion.apply_fact", tc.action, got)
 			}
 			held.let()
 			r.awaitApplied("github", id)
-			if got := r.fallbacks(); !slices.Equal(got, []string{tc.fact + " (unrecorded)"}) {
-				t.Fatalf("fallbacks %v; want the %s's one, for its unrecorded pull request", got, tc.action)
+			r.requireKeptFact(a, id, tc.action)
+			if got := r.fallbacks(); len(got) != 0 {
+				t.Fatalf("the %s of an unrecorded pull request fell back: %v", tc.action, got)
 			}
 			if wrote := r.wroteSince(a, mark); wrote != "" {
 				t.Fatalf("the %s of the unrecorded pull request wrote %s", tc.action, wrote)

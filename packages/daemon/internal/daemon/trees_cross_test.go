@@ -117,14 +117,14 @@ func readCrossIssue(t *testing.T, pool *store.Pool, key string) crossIssue {
 	return got
 }
 
-// heldWrite is a fact's one planted handler: it sets the title of the issue key to title, then
+// treesHeldWrite is a fact's one planted handler: it sets the title of the issue key to title, then
 // waits on hold until the test lets it go (a nil hold waits on nothing).
-type heldWrite struct {
+type treesHeldWrite struct {
 	key, title string
 	hold       *treesHold
 }
 
-func (h heldWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+func (h treesHeldWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
 	if h.key != "" {
 		if _, err := tx.Exec(ctx, `update issues set title = $2 where key = $1`, h.key, h.title); err != nil {
 			return intake.Result{}, err
@@ -158,6 +158,15 @@ func secondPool(t *testing.T, pool *store.Pool, project string) *store.Pool {
 	t.Cleanup(st.Close)
 	st.Pool().UseProject(project)
 	return st.Pool()
+}
+
+// treesCopyRuntime uses the copy board but sets the pool's project before driving any facts:
+// a test of CAPTURE's barrier cannot rely on the fixture pool's default project.
+func treesCopyRuntime(t *testing.T, pool *store.Pool, slots int) *workflowRuntime {
+	t.Helper()
+	w := copyRuntime(t, pool, &copyBoard{}, slots)
+	w.pool.UseProject(w.dispatchProject)
+	return w
 }
 
 // fallbackLines captures the runner's fallback lines (treelock.NoteFallback writes them to the
@@ -235,15 +244,20 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	// barrier does.
 	t.Run("adoption", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{}, 2)
+		w := treesCopyRuntime(t, pool, 2)
 		seedLiveTree(t, pool, tree)
 		seedWaitingRoot(t, pool, queued, "B")
 		held := newTreesHold()
 		t.Cleanup(held.let)
-		fact := applyingOutcome(t.Context(), w.pool, "test", "x-held", labelledUpdate(queued), heldWrite{hold: held})
+		fact := applyingOutcome(t.Context(), w.pool, "test", "x-held", labelledUpdate(queued), treesHeldWrite{hold: held})
 		held.await(t, "the fact of tree A")
-		adopted := applyingOutcome(t.Context(), w.pool, "api", "waves/adopt", adoption, w.handlers...)
-		time.Sleep(500 * time.Millisecond)
+		adopted := applyingOutcome(t.Context(), secondPool(t, pool, w.pool.Project()), "api", "waves/adopt", adoption, w.handlers...)
+		testwait.Eventually(t, "the adoption to wait on the barrier or end", func() bool {
+			return barrierWaiting(t, pool, w.pool.Project(), "ExclusiveLock") || len(adopted) != 0
+		})
+		if len(adopted) != 0 {
+			t.Fatal("the adoption ended while the fact of the old tree held its key")
+		}
 		if got := readCrossIssue(t, pool, queued); got.tree != queued {
 			t.Fatalf("%s is in tree %s while the fact of its tree is held, want %s: the adoption did not wait", queued, got.tree, queued)
 		}
@@ -269,7 +283,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	// parent would remove the adopted parent, a move between trees, and begin exclusive (tree_move).
 	t.Run("moved-issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{}, 2)
+		w := treesCopyRuntime(t, pool, 2)
 		seedLiveTree(t, pool, tree)
 		seedWaitingRoot(t, pool, queued, "B")
 		takes := &takeRecord{}
@@ -282,7 +296,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		// meets the adoption at the database's barrier, where pg_locks shows its wait.
 		lateFact := intake.DispatchIssue{Key: queued, Status: "todo", HandedOver: true, Seq: 1}
 		late := applyingOutcome(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", lateFact,
-			heldWrite{key: queued, title: "written by the late fact"})
+			treesHeldWrite{key: queued, title: "written by the late fact"})
 		testwait.Eventually(t, "the late fact of X to wait on the barrier", func() bool { return barrierWaiting(t, pool, w.pool.Project(), "ShareLock") })
 		adopting.let()
 		if err := receive(t, "the adoption", adopted); err != nil {
@@ -403,7 +417,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	// second pass then counts the slot free that the first took, and the slots pass the cap.
 	t.Run("grant-last-slot", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{}, 1)
+		w := treesCopyRuntime(t, pool, 1)
 		seedWaitingRoot(t, pool, queued, "A")
 		seedTickMirror(t, pool, queued, "todo", 1)
 		seedWaitingRoot(t, pool, other, "B")
@@ -453,7 +467,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	})
 	t.Run("grant-last-slot/the stale generation", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{}, 1)
+		w := treesCopyRuntime(t, pool, 1)
 		seedWaitingRoot(t, pool, queued, "A")
 		seedTickMirror(t, pool, queued, "todo", 1)
 		// The fact that moves the generation is held after its take and before its write, so it
@@ -467,13 +481,15 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		// committed while that fact is held.
 		granted := applyingOutcome(t.Context(), secondPool(t, pool, w.pool.Project()), "dispatch", "grant", intake.DispatchIssue{Key: queued, Seq: 2,
 			Type: "issue.updated", Status: "todo", Title: queued, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, w.handlers...)
-		time.Sleep(500 * time.Millisecond)
+		testwait.Eventually(t, "the grant to wait on the tree key or barrier, or end", func() bool {
+			return treeKeyWaiting(t, pool, queued) || barrierWaiting(t, pool, w.pool.Project(), "ExclusiveLock") || len(granted) != 0
+		})
 		var committed bool
 		if err := pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'dispatch' and event_id = 'grant')`).Scan(&committed); err != nil {
 			t.Fatal(err)
 		}
-		if committed {
-			t.Fatal("the grant committed while the fact that moves the granted tree's generation was held")
+		if committed || len(granted) != 0 {
+			t.Fatal("the grant ended while the fact that moves the granted tree's generation was held")
 		}
 		held.let()
 		if err := receive(t, "the fact that moves the generation", bump); err != nil {
@@ -496,7 +512,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	// transaction on the write fence and runs again exclusive, and both commit with no deadlock.
 	t.Run("no-upgrade", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{}, 2)
+		w := treesCopyRuntime(t, pool, 2)
 		seedWaitingRoot(t, pool, queued, "A")
 		seedWaitingRoot(t, pool, other, "B")
 		takes := &takeRecord{}

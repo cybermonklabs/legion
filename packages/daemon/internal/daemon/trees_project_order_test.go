@@ -402,7 +402,7 @@ func TestTwoProjectsTakeTheirBarriersInOneOrder(t *testing.T) {
 			t.Logf("%s's registration, backend %d, holds %v; waiting: %v", held, heldPID, w.barriersOf(heldPID),
 				w.awaitWaiters(1, other+"'s admission pass to wait on "+other+"'s barrier"))
 			w.apply(other+"'s exclusive registration", other, registrationOn(other+"-3", held+"-1"),
-				heldWrite{key: other + "-4", title: "written outside the held trees"})
+				treesHeldWrite{key: other + "-4", title: "written outside the held trees"})
 			w.awaitWaiters(2, other+"'s exclusive registration to wait on a barrier")
 			w.apply(other+"'s shared registration", other, registrationOn(other+"-2", held+"-5"))
 			w.awaitWaiters(3, other+"'s shared registration to wait on a barrier")

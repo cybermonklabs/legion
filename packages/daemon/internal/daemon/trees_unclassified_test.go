@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // unclassifiedLine is the line admission writes, once for the run, for an issue its tick holds that
@@ -108,7 +109,7 @@ func TestUnclassifiedLoggedIsGuardedForTwoFactsAtOnce(t *testing.T) {
 	meeting := &unclassifiedMeeting{ended: make(chan struct{}), both: make(chan struct{})}
 	records := projectRecords{Store: record.NewStore(), project: "CAPTURE"}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		quietLogger())
+		quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "CAPTURE", slog.New(meeting))
 	var ended sync.Once
 	errs := make(chan error, len(pools))

@@ -271,12 +271,12 @@ func (w *stackedWriter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 
 // Tree B records pull request #9 based on fix/foo, the head of tree A's linked pull request #7.
 // B's writer, applied outside the daemon under #9's tree, reads #9 and waits holding B's key. The
-// push to fix/foo is the base push of fix/foo too, and its write of base_moved on #9 raises LGT01:
-// it falls back with reason fence, and its exclusive request waits on B's shared hold, which
-// pg_locks shows. Once B writes its row back and commits, the push runs exclusive and sets
-// base_moved, and #9 ends with it set. The control drops pull_requests_tree_fence: the push then
-// writes base_moved on #9 under A's scope while B is held, B writes back the row it read before,
-// base_moved is lost, and the test fails.
+// push to fix/foo is also a base push of fix/foo. Its read finds #9 outside its held trees and
+// ProjectReadOfIssues refuses the shared attempt before it can write #9. The exclusive request
+// waits on B's shared hold, which pg_locks shows. Once B writes its row back and commits, the push
+// runs exclusive and sets base_moved. To remove this protection a control must bypass both the
+// read guard and the write fence; the push would then finish early and B's write-back would lose
+// base_moved.
 func TestALinkedHeadPushWithAStackedPullRequestOfAnotherTreeRunsAgainExclusive(t *testing.T) {
 	// Not parallel: a daemon's boot sets the process's one fact scope (treelock.UseSerial).
 	r := newTreesRig(t, 2, phase.Implementing)
@@ -286,6 +286,8 @@ func TestALinkedHeadPushWithAStackedPullRequestOfAnotherTreeRunsAgainExclusive(t
 	r.boot(nil)
 
 	writer := &stackedWriter{number: 9, read: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(writer.release) })
+	t.Cleanup(release)
 	pool := r.outsidePool()
 	written := make(chan error, 1)
 	go func() {
@@ -300,7 +302,7 @@ func TestALinkedHeadPushWithAStackedPullRequestOfAnotherTreeRunsAgainExclusive(t
 	after := strings.Repeat("8", 40)
 	push := r.publishPush("fix/foo", strings.Repeat("7", 40), after)
 	r.waitOn("ExclusiveLock", "the push's exclusive attempt")
-	close(writer.release)
+	release()
 	if err := <-written; err != nil {
 		t.Fatalf("B's writer: %v", err)
 	}
@@ -308,7 +310,7 @@ func TestALinkedHeadPushWithAStackedPullRequestOfAnotherTreeRunsAgainExclusive(t
 	if moved := r.pullRequestBaseMoved(9); moved != after {
 		t.Fatalf("#9 records its base moved to %q, want %q: a write was lost", moved, after)
 	}
-	if got := r.fallbacks(); !slices.Equal(got, []string{"intake.Push (fence)"}) {
-		t.Fatalf("fallbacks %v; want the push's one, for the fence", got)
+	if got := r.fallbacks(); !slices.Equal(got, []string{"intake.Push (needs exclusive)"}) {
+		t.Fatalf("fallbacks %v; want one refusal of the push's shared read outside its held trees", got)
 	}
 }

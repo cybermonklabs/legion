@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // todoCheckMeeting is the interleaving the held todo wake's test forces at admission's check
@@ -60,13 +61,12 @@ func (m *todoCheckMeeting) reached(string) {
 // (admit's holdTodoWake). Two such events of two issues are applied at once from two goroutines
 // through intake.ApplyFact (store.TransactScoped), each on a store pool of its own on the same
 // database, so they meet only at the database's barrier, and the hook after the check forces their
-// interleaving (todoCheckMeeting). Each update is of an issue that does not carry the legion label,
-// so its scope is exclusive (intake.ScopeOf; were it labelled, its unrecorded issue would raise
-// LGT03 at the take): the second waits on the barrier, the first holds the wake and
-// commits, and the second's check finds it pending. Exactly one held wake is in the outbox. The
-// negative control gives DispatchIssue the shared barrier with no fence
-// (treelock.SharedUnfencedForTests): both checks answer none before either inserts, two wakes are
-// held, and the test fails.
+// interleaving (todoCheckMeeting). Each update takes its own issue key, then the project's
+// todo-wake read refuses that shared attempt. The second exclusive attempt waits on the barrier
+// while the first holds the wake and commits; then the second's check finds it pending. Exactly
+// one held wake is in the outbox. The negative control gives DispatchIssue the shared barrier
+// with no fence (treelock.SharedUnfencedForTests): both checks answer none before either inserts,
+// two wakes are held, and the test fails.
 func TestTwoUnlabelledTodoEventsHoldOneWake(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -89,11 +89,11 @@ func TestTwoUnlabelledTodoEventsHoldOneWake(t *testing.T) {
 	}
 	pools := []*store.Pool{poolOf(), poolOf()}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Clock: func() time.Time { return now }}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Clock: func() time.Time { return now }}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 2, project, log)
 	meeting := &todoCheckMeeting{both: make(chan struct{}), waiting: func() bool {
 		var waits bool
-		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_locks where not granted and `+barrierWhere+`)`, project).Scan(&waits); err != nil {
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_locks where not granted and `+thisDatabase+` and `+barrierWhere+`)`, project).Scan(&waits); err != nil {
 			t.Errorf("read the barrier's waiters: %v", err)
 			return true
 		}

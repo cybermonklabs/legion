@@ -306,13 +306,17 @@ func runNoTreeOrder(t *testing.T, at phase.Phase, pair noTreePair) {
 				r.awaitApplied("github", m.publish(r))
 				g.settle(r, "after "+m.name)
 			}
+			latest := orderOf(noTreeFirst, noTree, opened)[1].view
+			if row, want := r.pullRequestRow(r.roots[0].number), latest.head+" "+latest.state; row != want {
+				t.Fatalf("the serial run recorded %q, want %q from the last message", row, want)
+			}
 			reference = r.noTreeRecord(r.roots[0].number)
 			t.Logf("stream order %s applied one at a time: %s", stream, reference)
 		})
 		for _, openedCommitsFirst := range []bool{true, false} {
 			commits := map[bool]string{true: "opened-commits-first", false: "no-tree-fact-commits-first"}[openedCommitsFirst]
 			t.Run(stream+"/"+commits, func(t *testing.T) {
-				if reference == "" {
+				if reference == "" || reference == "no pull request" {
 					t.Fatal("the serial run of this stream order recorded nothing")
 				}
 				runNoTreeCommits(t, at, pair, noTreeFirst, openedCommitsFirst, reference)
@@ -331,7 +335,7 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 	got := make(chan workflowApply, 1)
 	// heldDelivered holds the delivered fact after its handlers, inside its transaction, where it
 	// is the one held first: the opened in its exclusive attempt, or the fact with no tree in its
-	// attempt with no tree, which wrote nothing.
+	// attempt with no tree, which touched no pull request or outbox row.
 	heldDelivered := newTreesFactHold(func(intake.Fact) bool { return false })
 	var delivered, applied noTreeMessage
 	r, g, noTree, opened := newNoTreeRun(t, at, pair, noTreeFirst, func(o *overrides) {
@@ -344,6 +348,7 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 		}
 		return afterFactHolds(t, heldDelivered)
 	})
+	defer heldDelivered.let()
 	var applyOn workflowApply
 	select {
 	case applyOn = <-got:
@@ -351,6 +356,14 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 		t.Fatal("the daemon handed over no function that applies a fact with the workflow's handlers")
 	}
 	outside := r.outsidePool()
+	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("read the notification stream's epoch: %v", err)
+	}
+	// ApplyOn substitutes for the second delivery before it can actually happen. Give that
+	// delivery a position in the same epoch strictly after the first published message.
+	// The exact sequence is immaterial: neither message's position is used as a checkpoint.
+	second := intake.StreamPoint{Created: stream.CachedInfo().Created, Seq: 1 << 62}
 	noTreeTake := func(scope treelock.Scope, roots []string) bool {
 		return scope.Kind != treelock.KindExclusive && len(roots) == 0
 	}
@@ -386,11 +399,18 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 			heldNoTree = newTreesTakeHold(byTest(noTreeTake))
 		}
 	}
+	defer heldApplied.let()
+	defer heldNoTree.let()
 	useTakeHolds(t, nil, heldApplied, heldNoTree)
 	apply := func() chan error {
 		done := make(chan error, 1)
 		go func() {
-			_, err := applyOn(pg.InClass(markHold(context.Background(), "applied"), pg.ClassFacts), outside, "github", applied.id, applied.fact)
+			ctx := markHold(t.Context(), "applied")
+			ctx = intake.WithStreamPositionForTests(ctx, r.cfg.Project, second, time.Now())
+			result, err := applyOn(pg.InClass(ctx, pg.ClassFacts), outside, "github", applied.id, applied.fact)
+			if err == nil && (result.Refusal != nil || result.Duplicate) {
+				err = fmt.Errorf("the direct delivery answered %+v", result)
+			}
 			done <- err
 		}()
 		return done
@@ -434,6 +454,7 @@ func runNoTreeCommits(t *testing.T, at phase.Phase, pair noTreePair, noTreeFirst
 	}
 	r.awaitApplied("github", delivered.id)
 	r.awaitApplied("github", applied.publish(r))
+	r.awaitAcknowledged()
 	g.settle(r, "after both facts")
 	if got := r.noTreeRecord(r.roots[0].number); got != reference {
 		t.Fatalf("the run ends with\n  %s\nwant, as the two applied one at a time in stream order,\n  %s\nfallbacks %v", got, reference, r.fallbacks())
@@ -514,9 +535,8 @@ func TestASharedBasePushAndABasedOpenedEndAsStreamOrder(t *testing.T) {
 // The interleaving of the synchronize of a pull request the daemon does not record with the opened
 // fact of that pull request. GitHub shows the pull request at the synchronize's new head once it
 // happened. Each stream order's final record is that of the two applied one at a time in that
-// order, in both commit orders, so no head is lost. A close and a dequeue of an unrecorded pull
-// request run exclusive in C3 (TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive), so
-// they are not pairs here.
+// order, in both commit orders, so no head is lost. The close and dequeue interleavings are
+// covered by the kept-fact replay tests.
 //
 // Control (c-no-tree-order): give the synchronize its condition from a read before its transaction
 // and skip the read in it, and in the opened-first stream, with the opened committing first, the

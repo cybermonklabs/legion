@@ -65,6 +65,7 @@ func TestTheMinuteLineCountsExclusiveFactsByType(t *testing.T) {
 		o.owedRest = time.Hour
 		o.afterFactHandlers = afterFactHolds(t, held)
 	})
+	defer held.let()
 	// The boot's own exclusive facts, its repairs among them, and every earlier test's in this
 	// process, count in the minutes before. A fact is counted just after its commit makes its mark
 	// visible, so the second minute takes in one counted after the first was read.
@@ -75,8 +76,9 @@ func TestTheMinuteLineCountsExclusiveFactsByType(t *testing.T) {
 
 	first := r.publishPush("main", strings.Repeat("a", 40), strings.Repeat("c", 40))
 	r.awaitApplied("github", first)
+	r.awaitAcknowledged()
 	if err := applyOutside(context.Background(), r.outsidePool(), "api", "gate-falls-back", intake.GateRegistered{Issue: a.key, ArtifactID: "artifact-" + a.key, Version: 1},
-		heldWrite{key: b.key, title: "written outside the registration's held trees"}); err != nil {
+		treesHeldWrite{key: b.key, title: "written outside the registration's held trees"}); err != nil {
 		t.Fatalf("the registration that falls back: %v", err)
 	}
 	issue := r.publishIssue(a, "in_progress")
@@ -110,6 +112,7 @@ func TestTheMinuteLineCountsExclusiveFactsByType(t *testing.T) {
 	}
 	held.let()
 	r.awaitApplied("github", rolled)
+	r.awaitAcknowledged()
 	if got, want := r.nextMinuteLine(clock, time.Minute).ExclusiveByType, map[string]int{"BasePush": 1}; !maps.Equal(got, want) {
 		t.Fatalf("the minute the second base push committed reads exclusiveByType %v, want %v", got, want)
 	}

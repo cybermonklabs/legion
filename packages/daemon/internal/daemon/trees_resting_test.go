@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // factOutcome is what intake.ApplyFact answered for one fact.
@@ -63,7 +65,7 @@ func receiveOutcome(t *testing.T, what string, done <-chan factOutcome) factOutc
 // a database every project shares runs it.
 func projectEngine(project string) *workflow.Engine {
 	return workflow.New(projectRecords{Store: record.NewStore(), project: project}, workflow.Config{Project: project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 }
 
 // waitsOnAncestorOrBarrier says whether a backend of pool's database waits on the tree key of
@@ -174,13 +176,13 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 	t.Cleanup(held.let)
 	registrationHandlers := []intake.Handler{projectEngine(rootProject)}
 	if v.registrationFallsBack {
-		registrationHandlers = slices.Concat([]intake.Handler{heldWrite{key: restingOutside, title: "written outside the held trees"}}, registrationHandlers)
+		registrationHandlers = slices.Concat([]intake.Handler{treesHeldWrite{key: restingOutside, title: "written outside the held trees"}}, registrationHandlers)
 	}
 	signOffHandlers := []intake.Handler{projectEngine("LEGION")}
 	if registrationFirst {
-		registrationHandlers = slices.Concat(registrationHandlers, []intake.Handler{heldWrite{hold: held}})
+		registrationHandlers = slices.Concat(registrationHandlers, []intake.Handler{treesHeldWrite{hold: held}})
 	} else {
-		signOffHandlers = slices.Concat(signOffHandlers, []intake.Handler{heldWrite{hold: held}})
+		signOffHandlers = slices.Concat(signOffHandlers, []intake.Handler{treesHeldWrite{hold: held}})
 	}
 	start := map[string]func() <-chan factOutcome{
 		"registration": func() <-chan factOutcome {
@@ -284,6 +286,8 @@ func unnamedWriteRun(t *testing.T) {
 	fallbacks := fallbackLines(t)
 
 	writer := &stackedWriter{number: 9, read: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(writer.release) })
+	defer release()
 	written := applyingOutcome(t.Context(), bet, "trees-test", "bet-writer", intake.PullRequestReviewRequests{Repo: liveRepo, Number: 9}, writer)
 	select {
 	case <-writer.read:
@@ -310,7 +314,7 @@ func unnamedWriteRun(t *testing.T) {
 		}
 		return barrierWaiting(t, pool, "BET", "ExclusiveLock")
 	})
-	close(writer.release)
+	release()
 	if outcome := receiveOutcome(t, "BET's fact", written); outcome.err != nil || outcome.result.Refusal != nil {
 		t.Fatalf("BET's fact: %+v, %v", outcome.result, outcome.err)
 	}

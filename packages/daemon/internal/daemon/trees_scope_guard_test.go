@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
@@ -32,16 +34,17 @@ import (
 // someone adds it, and the guard's walk of intake's source fails naming it.
 var everyFactType = []intake.Fact{
 	intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
-	intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{},
-	intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.Push{}, intake.ListenerWake{},
+	intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{},
+	intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
+	intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{}, intake.Push{}, intake.ListenerWake{},
 	intake.DefectReport{}, intake.DefectWithdrawal{}, intake.Handover{}, intake.DispatchIssue{}, intake.DispatchArtifact{},
 	intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{}, intake.ReparentRead{},
 	intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
-	intake.DispatchApprovalMoved{}, intake.DispatchClaim{}, intake.DispatchResultChanged{}, intake.MergeQueueReadDone{},
-	intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.ForwardMergeComputed{}, intake.MergeRead{},
+	intake.DispatchApprovalMoved{}, intake.DispatchClaim{}, intake.DispatchCheckState{}, intake.DispatchResultChanged{}, intake.MergeQueueReadDone{},
+	intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.ForwardMergeComputed{}, intake.MergeRead{}, intake.MergeUnread{},
 	intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{},
 	intake.PullRequestMissing{}, intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{},
-	intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{},
+	intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.TaskJoined{},
 	intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},
 	intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.TaskConfirmed{},
 	intake.GateRequestFound{}, intake.CatchUpApplied{}, intake.LingerExpired{}, intake.CheckReport{}, intake.CheckWakeDue{},
@@ -50,7 +53,7 @@ var everyFactType = []intake.Fact{
 	intake.ControllerTick{}, intake.EntrySweep{}, intake.LingerDeadline{}, intake.OwedPass{}, intake.ProjectResumed{},
 	intake.SignalDeadline{}, intake.P0BoundChanged{}, intake.ControllerMemoryGuardKill{}, intake.DaemonBooted{},
 	intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.ProjectUpdated{}, intake.ForeignIssue{},
-	intake.RankDecisionRead{}, intake.RankExpired{}, intake.BasePush{},
+	intake.RankDecisionRead{}, intake.RankExpired{}, intake.BasePush{}, intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 }
 
 // intakeFactTypeNames is every type of package intake's production files with a namedIssue
@@ -104,7 +107,7 @@ func intakeFactTypeNames(t *testing.T) []string {
 // answer: the rare events that end other roots' waits (an issue leaving, a request closed
 // unanswered) read other trees' steps by design and run exclusive by falling back. A fact so
 // named takes that tree's key under intake.ScopeOf.
-func representative(fact intake.Fact, issue, repo string, number int, branch, head string, role claim.Token) intake.Fact {
+func representative(fact intake.Fact, issue, repo string, number int, branch, head string, role claim.Token, run record.StepRef) intake.Fact {
 	value := reflect.New(reflect.TypeOf(fact)).Elem()
 	set := func(name string, to any) {
 		if field := value.FieldByName(name); field.IsValid() && field.CanSet() && field.Type() == reflect.TypeOf(to) {
@@ -135,6 +138,8 @@ func representative(fact intake.Fact, issue, repo string, number int, branch, he
 		set("Seq", int64(2))
 	case intake.DispatchAskClosed:
 		set("State", "answered")
+	case intake.WaitDeclared:
+		set("Run", run)
 	}
 	return value.Interface().(intake.Fact)
 }
@@ -161,8 +166,8 @@ func guardRuntime(t *testing.T, pool *store.Pool) *workflowRuntime {
 	// As copyRuntime: the pool takes its daemon's own project's barrier, as the boot gives it.
 	st.Pool().UseProject(cfg.Project)
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, "project-id", dispatch.BearerTransport(workflowDispatchToken, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
+	w, err := openWorkflow(ctx, cfg, st, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -216,12 +221,18 @@ func TestNoTreeScopedFactTypeFallsBack(t *testing.T) {
 		string(role), token, tree, member); err != nil {
 		t.Fatalf("record the claim: %v", err)
 	}
+	// A declared wait names a stored worker run, not the architect's planning entry.
+	const waitIssue = "CAPTURE-2"
+	seedTickIssue(t, pool, record.Issue{Key: waitIssue, Tree: waitIssue, Project: "CAPTURE", Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: "worker wait", Phase: phase.Implementing,
+		Status: "in_progress", Generation: 1})
+	run := seedEntryRun(t, pool, waitIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Time{}).Ref
 	fallbacks := fallbackLines(t)
 	// Not parallel, so the trace's records from here on are this test's.
 	mark, scopedBefore := sqlcheck.Process.Mark(), sqlcheck.Process.Scoped()
 	var scoped, failed []string
 	for i, zero := range everyFactType {
-		fact := representative(zero, member, "acme/widgets", 42, claim.IssueBranch(tree), head, role)
+		fact := representative(zero, member, "acme/widgets", 42, claim.IssueBranch(tree), head, role, run)
 		if intake.ScopeOf(fact).Kind == treelock.KindExclusive {
 			continue
 		}

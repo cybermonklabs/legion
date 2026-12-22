@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A listener's ready report takes no tree (intake.ScopeOf gives it treelock.None()): its one write
@@ -33,7 +34,7 @@ func TestAListenerReadyReportCommitsWithNoTree(t *testing.T) {
 	if cfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(record.NewStore(), cfg, quietLogger())
+	engine := workflow.New(record.NewStore(), cfg, quietLogger(), workflowtest.Core)
 	takes := &takeRecord{}
 	useTakeHolds(t, takes.hook)
 	fallbacks := fallbackLines(t)
