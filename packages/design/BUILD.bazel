@@ -5,14 +5,19 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
 # row writes, compiled against checks/fixtures/app.css with the install's Tailwind; and the
-# consumer page's import test (consumer/imports.test.ts) and design-rule test
-# (consumer/design.test.ts).
+# consumer tests: import boundary, design rules, and instruments over its sources and Vite build.
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]),
     data = glob(
         ["**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
     ),
 )
 
@@ -83,8 +88,8 @@ with_tools_test(
     ],
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+# The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
+# and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -94,6 +99,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [
@@ -101,6 +107,15 @@ filegroup(
         "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "contrast_inputs",
+    srcs = [
+        "checks/contrast.ts",
+        "package.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

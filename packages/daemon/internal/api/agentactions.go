@@ -38,6 +38,8 @@ type AgentActionResponse struct {
 	// still failed or retired after a retry of a phase worker, whose start the issue's phase
 	// queued and runs once that start comes (the 202 answer, retryStart).
 	State string `json:"state"`
+	// Claim is the token of the stopped claim, present on a stop answer.
+	Claim string `json:"claim,omitempty"`
 	// SuspendedBy is who suspended the agent while its claim is suspended — operator, controller,
 	// daemon, exit, released or unknown (supervise.SuspendSource) — and absent otherwise.
 	SuspendedBy string `json:"suspendedBy,omitempty"`
@@ -174,7 +176,7 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 // no agent action undoes a project pause.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
-		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
+		if s.releaseRefused(w, r, "resume") || s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
 		issue, architect := target.issue, target.architect
@@ -222,7 +224,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer target.release()
-	if s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
+	if s.releaseRefused(w, r, "retry") || s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
 		return
 	}
 	if target.machine.View().State == supervise.StateWorking {
@@ -385,6 +387,9 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 		SuspensionHeld:    view.SuspensionHeld,
 		SuspensionHeldBy:  string(view.SuspensionHeldBy),
 		PhaseNotRestarted: notRestarted,
+	}
+	if did == stopOp.did {
+		answer.Claim = string(target.token)
 	}
 	if view.State == supervise.StateSuspended {
 		answer.SuspendedBy = string(view.SuspendedBy)

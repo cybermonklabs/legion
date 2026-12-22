@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "session",
@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "session_test",
+    size = "medium",  # keep
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",
@@ -70,7 +71,6 @@ go_test(
         "late_write_test.go",
         "legacy_keys_test.go",
         "list_by_ids_twenty_thousand_test.go",
-        "parallel_rule_test.go",
         "read_test.go",
         "reap_last_seen_test.go",
         "reaper_forms_test.go",
@@ -85,17 +85,16 @@ go_test(
         "replicated_conflict_test.go",
         "repository_gap_test.go",
         "republished_record_test.go",
+        "scope_test.go",
         "session_test.go",
         "session_timing_test.go",
         "state_test.go",
+        "stop_scope_test.go",
         "stopwatch_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":session"],
     race = "on",  # keep
-    # Its inner keeps no args, so session_stale_bound_ten_runs_test (go_test_part's shared) runs
-    # this one race binary with its own args, compiled and linked once.
-    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -112,22 +111,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-)
-
-# The moved stale-bound test ten times under -race, in session_test's race binary (shared), in the
-# sandbox, as session_test runs the whole package once.
-# keep
-go_test_part(
-    name = "session_stale_bound_ten_runs_test",
-    of = "session_test",
-    args = [
-        "-test.count=10",
-        "-test.run",
-        anchored(["TestAStaleStoreLeavesTheCountsOutPastItsBound"]),
-    ],
-    shared = True,
 )

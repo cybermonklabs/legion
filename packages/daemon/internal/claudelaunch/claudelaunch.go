@@ -23,7 +23,6 @@ import (
 	"regexp"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -79,41 +78,18 @@ func PluginFiles() []string {
 	return files
 }
 
-// Args are what one launch of Claude Code names beyond its host's Paths: the Role, the Type of its
-// step that the launch is told (runtime.RoleTypeVariable, "" where it is told none), the path of
+// Args are what one launch of Claude Code names beyond its host's Paths: the Role, the path of
 // the worker's MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with
 // Resume the one ResumeSession read — the file PromptFile the runtime wrote the system prompt to,
 // and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
 // Code runs its own default.
 type Args struct {
 	Role       claim.Role
-	Type       string
 	MCPConfig  string
 	Session    string
 	Resume     bool
 	PromptFile string
 	Model      string
-}
-
-// stepTypeRows is the row a role that is none of Legion's takes by the type of its step: the row
-// of Legion's role of that type, as pi-legion's sessionSkills gives it on Oh My Pi. The design type
-// and a deployment's own types have none.
-var stepTypeRows = map[plan.Type]claim.Role{
-	plan.TypePlanning:       claim.RolePlanner,
-	plan.TypeImplementation: claim.RoleImplementer,
-	plan.TypeTesting:        claim.RoleTester,
-	plan.TypeReview:         claim.RoleReviewer,
-}
-
-// pluginRow is the row whose generated plugins a launch loads: Legion's role's own, or for a role
-// that is none of Legion's the row of its step's type (stepTypeRows); ok is false for such a role
-// with no row of its type.
-func pluginRow(args Args) (row claim.Role, ok bool) {
-	if !claim.IsDeploymentRole(args.Role) {
-		return args.Role, true
-	}
-	row, ok = stepTypeRows[plan.Type(args.Type)]
-	return row, ok
 }
 
 // Argv is the current-layout agent command a Legion phase worker's Claude Code runs under.
@@ -173,24 +149,17 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 		"--plugin-dir", paths.PluginDir,
 	}
 	var legionDir string
-	row, rowed := pluginRow(args)
-	switch {
-	case legacy:
+	if legacy {
 		legionDir = filepath.Join(paths.PluginDir, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
-	case rowed:
+	} else {
 		for _, plugin := range rolePlugins {
-			dir := rolePluginDir(paths.PluginDir, row, plugin)
+			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
 			if plugin == "legion" {
 				legionDir = dir
 			}
 			argv = append(argv, "--plugin-dir", dir)
 		}
-	default:
-		// A role with no row of its type loads the implementer's Legion plugin alone: it keeps the
-		// phase hooks and task agents, and loads no community skill of another role's row.
-		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
-		argv = append(argv, "--plugin-dir", legionDir)
 	}
 	if args.Model != "" {
 		argv = append(argv, "--model", args.Model)
@@ -278,12 +247,10 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
-// ResumeSession is the session id a recorded transcript continues, refusing a recorded session
-// that is not a transcript (Transcript) of the claim's own Claude Code directory: an Oh My Pi
-// session, recorded before the role's backend changed, which `--resume` could not continue.
+// ResumeSession validates that the transcript belongs to this Claude Code configuration directory.
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
-		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s: the role's backend changed since it was recorded", file, configDir)
+		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
 	}
 	session, ok := Transcript(file)
 	if !ok {

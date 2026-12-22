@@ -87,9 +87,9 @@ func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) 
 // it - read once at boot (schemanodes.InstallFromStore), then again on each wake by an Installer
 // whose OnSwitch closes the document sockets (Service.CloseDocumentSockets) - over a real socket
 // of this package's own server.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAStoreSchemaAboveTheBuildInstallsItsOwnVersionAndClosesTheDocumentSockets(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
-	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	ctx := context.Background()
 	// The installed schema is the process's, not this test's: the hook puts back the schema
 	// installed before the test once it is over, after the server's own cleanup has stopped it.

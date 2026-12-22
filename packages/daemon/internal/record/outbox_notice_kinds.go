@@ -15,11 +15,10 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // The notices of the composed core's obligations. An owner notice tells the owner its obligation is
 // open after its work point. A controller notice tells the project's controller that a step's
-// start was refused because the deployment no longer defines its role or model (workflow's
-// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
-// (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
-// route, keyed by its row so the alert sink posts it once, and never the controller
-// (ObligationAlert writes it beside the issue's message).
+// start was refused because the deployment no longer lists its model. An alert notice names an
+// obligation still open at its alert point (R7): a ControllerNotice row of the alert class,
+// which the outbox delivers once per row to the deployment's alert route, not to the controller.
+// ObligationAlert writes it beside the issue's message.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -134,20 +133,17 @@ func (n ControllerNotice) validateObligation() error {
 // reached, or has not moved.
 //
 // A pod-wait-held controller notice is a row an earlier release queued, which still decodes and is
-// delivered: the daemon tells the issue's architect of such a wait instead, in an architect's
-// notice of the same kind (validNoticeKinds). That notice names an issue whose pod was built
-// before the deployment defined a role that waits for it — a start (the outbox's
-// roleWaitsForItsPod) or a claim whose launch the runtime refused for the pod's update round —
-// where something holds back what would end that wait: the idle rule keeps the pod because a
-// suspension the operator or the controller holds keeps a claim of it (the daemon's
-// releaseUnownedPod, told once per streak of that hold); no claim records the pod, no update round
-// is open over it and no pause's hold keeps it, so no round can open, and the deployment's idle
-// release is off or a decline of the pod stands (told once per wait by the start's fence); or the
-// daemon's walk holds back the pod's update round, because the hold of a pause that has ended keeps
-// the pod, or a claim records the pod and a decline of it or a limit of the project on its update
-// rounds holds that round back (told once per holder). Its Role is the first waiting role, and its
-// Reason what its reader is told, in words built from structured fields alone, with who lifts each
-// hold. It tells nobody to delete the pod: the pod's disk can hold work a role did not push.
+// delivered. The daemon now queues an architect's notice of the same kind (validNoticeKinds).
+// It names the start or claim that waits on the issue's pod. The pod may lack the agent's slot,
+// have been built before the issue's plan named the role, or lack the review commits it needs.
+// The idle rule keeps the pod if an operator's or controller's suspension holds its claim
+// (releaseUnownedPod, told once per streak of that hold). Where no claim records the pod, no
+// round is open and no pause's hold keeps it, a start's fence tells once per wait if idle
+// release is off or a decline stands. The daemon's walk tells once per holder if an ended
+// pause keeps the pod, or if a claim records it but a decline or the project's limit on open
+// rounds holds the round back. Role is the first waiting role; Reason says what holds the wait
+// and who can lift that hold. It does not ask anyone to delete the pod: its disk can hold work
+// a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -228,6 +224,10 @@ const (
 	// architect, and Reason the daemon's own sentence built from the report's typed fields.
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
+
+// An earlier daemon would retry this notice instead of delivering later writes on its lane.
+// A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
+const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
 // mark that keeps one wake to one root, one run and one arm (ArchitectStall,
@@ -332,10 +332,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-// PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:
-// a non-default branch recorded as the head of another issue's pull request in the same project
-// and repository, or one whose name is another issue's Legion branch (workflow's
-// Engine.OtherIssueBase; validNoticeKinds says when it is written).
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a base that holds no merge of
+// the issue: another Legion issue's branch, a non-default branch recorded as the head of another
+// issue's pull request in the same project and repository, or one whose name is another issue's
+// Legion branch, or any join branch, the issue's own among them (workflow's Engine.OtherIssueBase;
+// validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its
@@ -347,17 +348,19 @@ const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
-// CloseWaitStandingNotice is the owning architect's notice of each term that still holds the close
-// of its issue in verifying, which workflow's tellEachStanding writes once each UTC day
-// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
-// issue is in verifying.
+// CloseWaitStandingNotice is the owning architect's daily notice of the terms that hold the close
+// of its issue in verifying, which workflow's tellEachStanding writes (validNoticeKinds says when
+// it is written). An agreed check without a pass is not one of them: the controller reads that
+// wait from close_waits. While such a check stands the notice names no production check either,
+// and a production fail only as the reason its fail recorded. The daemon's delivery publishes it
+// only while the issue is in verifying.
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 // CloseWaitNoResultNotice is the owning architect's notice that checks of its issue have no
-// result, which workflow's closeNoResultAtRead writes after a production check closed and
-// tellAtOnce writes where no role of the project runs the checks after the merge
-// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
-// issue is in the workflow (InWorkflow).
+// result, which workflow's closeNoResultAtRead writes after a production check closed
+// (validNoticeKinds says when it is written). The daemon's delivery publishes it while the issue
+// is in the workflow (InWorkflow), an open next change included, since a next change can open
+// before the notice is delivered.
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request

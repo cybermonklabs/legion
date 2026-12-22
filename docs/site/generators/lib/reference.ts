@@ -1,8 +1,4 @@
-// Shared by the generators that read a reference table from a binary this repository builds.
-// scripts/generate.ts puts the binaries scripts/build-binaries.sh built from this commit first on
-// PATH. To run such a generator alone, build the binaries into a directory and put that first on
-// PATH:
-// `docs/site/scripts/build-binaries.sh <dir> && PATH=<dir>:$PATH bun <generator> <out>`.
+// Shared by the generators that read a reference table from a binary on PATH.
 import { inline } from "./markdown.ts";
 
 /** The vocabulary a table row's `required` is written in, the Dispatch settings table's
@@ -26,7 +22,7 @@ export function readTable(
   const path = Bun.which(binary);
   if (path === null) {
     throw new Error(
-      `${binary} is not on PATH: run this generator through docs/site/scripts/generate.ts, which builds it (scripts/build-binaries.sh) and puts it there`
+      `${binary} is not on PATH: run bun run generate in docs/site to use the Bazel-built binaries`
     );
   }
   const command = `${binary} ${args.join(" ")}`;

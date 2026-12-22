@@ -237,9 +237,8 @@ theorem NoPlanTask.unstarted {t : Task} (h : NoPlanTask t) : Unstarted t := by
 re-entry, `workflow/engine_children.go:121-165`, opens its new generation the same way), as the next load reads it
 before the run's first step writes its plan (`FirstPlan`; citations at #10082's head 0d2156a2):
 - the generation is new (`:2311`) and holds no plan rows (`CarryPlan` runs for an orphan alone, `:2330-2334`): the
-  loader reads its one task (`NoPlanTask`, `load.go:90-100`), on a plan that does not attest and defines no role
-  (`load.go:84-85`), with no run of the generation (`UnreadRules.lean:13-16`) and no attestation of it
-  (`load.go:122-126`);
+  loader reads its one task (`NoPlanTask`, `load.go:90-100`), on a plan that does not attest, with no run of the
+  generation (`UnreadRules.lean:13-16`) and no attestation of it (`load.go:122-126`);
 - the issue stands at admitted (`:2293`), in the workflow (`record.InWorkflow`, `record/project.go:130-148`;
   `load.go:86`), its wait on its open children cleared (`:2284`) and no merger completion owed (`:2318`); admitted is
   at no step, so no running step is read (`record/record_running.go:113-116`);
@@ -251,7 +250,7 @@ before the run's first step writes its plan (`FirstPlan`; citations at #10082's 
 The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then `engineMove`). -/
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
-    s'.evidence = [] ∧ s'.attests = false ∧ s'.planRoles = [] ∧ s'.outOfWorkflow = false ∧
+    s'.evidence = [] ∧ s'.attests = false ∧ s'.outOfWorkflow = false ∧
     s'.childrenWait = default ∧ s'.mergerOwed = false ∧ s'.runningAgents = [] ∧
     WaitersReadAgain s s' ∧
     s'.issue = s.issue ∧ s'.owed = s.owed ∧ s'.openRuns = s.openRuns ∧ s'.entries = s.entries ∧
@@ -264,14 +263,14 @@ def ReadmittedFresh (s s' : State) : Prop :=
 `record/plan.go:1554-1556`: each task waiting, its runtime state cleared), or the project's default steps
 (`plan.go:166-183`, `defaultRows`). The loader reads each task running at place 0 waiting for nothing
 (`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,
-line and needs the plan's: it has not started. The plan's roles, and the rows and runs read along its lines, are the
-plan's; nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
+line and needs the plan's: it has not started. The rows and runs are read along the plan's lines; nothing else of the
+state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
 the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
 engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
 def FirstPlan (s s' : State) : Prop :=
   (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
-    s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs }
+    s' = { s with tasks := s'.tasks, rows := s'.rows, runs := s'.runs }
 
 /-- The line of a task that merges, as its run walks the retro beside the merge (`corerun/workflowcore/line.go:38-42`,
 `record/plan.go:731-741`): the steps, then the merge, the retro before the merge taken off. -/
@@ -322,21 +321,20 @@ def readKey (t : Task) : String := "read:" ++ t.id
 def readComparedKey (t : Task) : String := "read:" ++ t.id ++ ".compared"
 
 /-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
-`workflow/attestation.go:634-690` at #10082's head 0d2156a2). The engine records nothing for an answer outside it:
-- the read is of the task's joined head, which is not empty (`:636`, `:647-649`, `ATTESTATION_STALE_READ`);
-- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:654-657`; the copy's `readInputs`);
+`workflow/attestation.go:614-666`). The engine records nothing for an answer outside it:
+- the read is of the task's joined head, which is not empty (`:615-616`, `:627-629`, `ATTESTATION_STALE_READ`);
+- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:634-637`; the copy's `readInputs`);
 - each input of the answer is the task's own head at its joined head (`record.HeadReadKey`), or the head the read
-  expects under its key (`:661-668`); `:658-660` compares the source heads the read was asked with, which the copy's
-  read does not carry, so that check is the read being asked of the inputs the task needs now;
-- where the task has a pull request (the loader reads `pullState` and `pullHead` from one row), it stands at the read's
-  head (`:669-676`). The copy reads a pull request as present where its state is not empty, as `passedHeadCurrent` does.
-`:635-646` (the plan attests, the join attempt, branch and needs, the task passed or waiting for its attestation, the
-run the read names) are the read being due and asked. -/
+  expects under its key (`:641-648`); `:638-640` compares the source heads the read was asked with, which the copy's
+  read does not carry, so that check is the read being asked of the inputs the task needs now.
+The read is of the joined head, a commit that does not change, so the head the task's pull request stands at does not
+fence it: whether a pass at the joined head stands at the pull request's head is the core's to read (`carriedTo`,
+`passedHeadCurrent`). `:615-626` (the plan attests, the join attempt, branch and needs, the task passed or
+waiting for its attestation, the run the read names) are the read being due and asked. -/
 def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
   let t := s.tasks.getD i default
   t.joinedHead ≠ "" ∧ (readInputs s t).2 = true ∧
-    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head) ∧
-    (t.pullState = "" ∨ t.pullHead = t.joinedHead)
+    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head)
 
 instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
   unfold ReadAnswerOK; infer_instance
@@ -585,10 +583,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   the loader reads (`corerun/workflowcore/load.go:110, 331-337`). -/
   | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
       HandoffCleared s id rows linked → EngineWrite s { s with rows, linked } [] []
-  /-- The stop of a ready task whose first step's role the deployment no longer defines (`stopLostRole`,
-  `workflow/engine_phase_start.go:454`, from `startReady`, `workflow/tasks.go:145-153`, at #10082's head 0d2156a2):
-  `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
-  which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
+  /-- This modelled write holds an unstarted task at its place and clears its wait. The resulting state does not
+  satisfy `NoHolds`. -/
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
   /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,

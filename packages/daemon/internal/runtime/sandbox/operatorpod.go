@@ -110,8 +110,8 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, the role
-// catalog, runtime.RoleProfileVariable, the type of the step of a role of the deployment or of a
-// plan, runtime.RoleTypeVariable, which that launch alone carries, the git base URL,
+// catalog, runtime.RoleProfileVariable, the type of the step of a custom plan role,
+// runtime.RoleTypeVariable, which that launch alone carries, the git base URL,
 // runtime.GitBaseURLVariable, which a launch
 // of a daemon with git_base_url alone carries, and each launch secret's `<NAME>_FILE` pointer),
 // the pod baseline, the names this
@@ -191,7 +191,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
 	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
-	add(runtime.RoleTypeVariable, "the launch of a role of the deployment or of a plan sets (the type of its step, which picks its skills)", false)
+	add(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)", false)
 	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
 	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {
@@ -229,9 +229,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // providers Secret's key that holds the session database's URL (Store.DSNSecretKey, which the
 // postgres store alone has: under cloudsql-iam each pod signs in as itself, or as the service
 // account it impersonates, and mounts no session key at all), which the shim would export into Oh
-// My Pi's environment under the provider key's name. issueRoles are the roles of an issue pod of
-// the deployment, Legion's six and each role of `roles` in any order: their own volumes and the
-// controller's, whose launchers a pod of the deployment can run, the operator's may not name.
+// My Pi's environment under the provider key's name. issueRoles are the roles of an issue pod,
+// Legion's six in any order: their own volumes and the controller's, whose launchers a pod of the
+// deployment can run, the operator's may not name.
 // launchSecrets are the secrets every launch's
 // spec carries, by name, and providersSecrets those of them the providers Secret carries, none of
 // which may be the session database's URL key. exchange is what the deployment's pods trade
@@ -356,9 +356,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 // hold such a name, so the daemon takes it with a warning, and register_plan refuses each plan
 // whose agent would take it (plan.Validate, over the volume names config.Config.Deployment hands
 // it). A role's own slot volume gets no warning, since CheckPod refuses it for each role a
-// launcher runs, and neither does the slot volume of an agent of a role no deployment defines yet,
+// launcher runs, and neither does the slot volume of an agent of a role that is none of roles,
 // such as `gh-cache` where no role is `cache`: register_plan refuses the plan that defines a role
-// `cache`. roles are the roles of an issue the deployment defines, Legion's and its own.
+// `cache`. roles are the roles of an issue pod, Legion's six.
 func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
 	var warnings []string
 	for i, volume := range pod.Volumes {

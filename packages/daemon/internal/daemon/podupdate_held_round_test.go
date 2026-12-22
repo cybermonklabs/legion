@@ -89,23 +89,24 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 
 // A round held past its bound by the operator's or the controller's suspension is told to the
 // issue's architect alone, and the controller's role topic gets nothing: the architect decides what
-// its tree does while the pod waits, asks a person to lift an operator's hold and resumes an agent
-// the controller holds itself. The notice names the held agent, its holder and who lifts the hold,
-// and lists every claim the round asks.
+// its tree does while the pod waits, asks a person to lift an operator's hold, and escalates a
+// controller's hold to the controller. The notice names the held agent, its holder and who lifts
+// the hold, and lists every claim the round asks.
 //
 // The negative control is the controller's role topic, whose live holder takes every controller
 // notice the sweep writes, and which this test holds to none.
 func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *testing.T) {
 	t.Parallel()
+	implementer := holdName(t, claim.RoleImplementer)
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
 		words string
 		// lift is what the notice tells the architect to do to have the hold lifted.
 		lift string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it.",
+		{by: supervise.SuspendedByOperator, words: "An operator suspended " + implementer + " (suspended). Only the operator can resume it.",
 			lift: "To have this lifted, ask a person."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). Only the controller can resume it.",
+		{by: supervise.SuspendedByController, words: "The controller suspended " + implementer + " (suspended). Only the controller can resume it.",
 			lift: "ask the controller to resume it with the `legion` tool's `escalate`"},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
@@ -193,7 +194,7 @@ func TestARoundItsRootArchitectsSuspensionHoldsIsWrittenOnTheIssue(t *testing.T)
 				t.Fatalf("messages on %s = %q, want one", podUpdateIssue, messages)
 			}
 			architect := rig.tokens[claim.RoleArchitect]
-			for _, want := range []string{"update-stalled notice", "suspended architect (suspended)", "legion claims resume --claim " + string(architect)} {
+			for _, want := range []string{"update-stalled notice", "suspended architect " + string(architect) + " (suspended)", "legion claims resume --claim " + string(architect)} {
 				if !strings.Contains(messages[0], want) {
 					t.Errorf("the message on the issue %q does not say %q", messages[0], want)
 				}

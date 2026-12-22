@@ -639,8 +639,8 @@ type sentences struct{ abandoned, ended bool }
 // text that tells the two apart, since two such texts can be the same word for word. The
 // relaunch's record is no task, and gets no such sentence.
 //
-// Each prompt to a review role — the reviewer, or a role of type review the deployment or the
-// claim's issue's plan defines (Machine.reviewsRecordedHead), the roles whose launch records a
+// Each prompt to a review role — the reviewer, or a role of type review the claim's issue's plan
+// defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
 // full commit ID: a reviewer's task names it just before its closing sentence, which
@@ -750,9 +750,10 @@ func MergingTask(task, issue string, comment bool) string {
 	if comment {
 		names = "the pull request and the head"
 	}
-	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names " + names + ". Send no `report`: the merger writes no handoff. The call moves nothing. " +
+	return task + "\n\nBefore each merge, enqueue or submission to a deployment merge route, call `handoff_complete` with a summary that names " + names + ". Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
-		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
+		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body. " +
+		"After GitHub confirms a merge, report it as your role instructions say."
 }
 
 // MergerRulesApply says whether a message to role of phase at ends with the merger's rules before
@@ -1298,6 +1299,13 @@ func (c Claim) openRoundHoldsTask() bool {
 // could be worked with. So such a task waits for the credit and then for the replacement
 // process's ready, which is the same wait every other task of that claim is already in.
 //
+// A daemon whose project release holds every start hands no claim anything at all
+// (Deps.ProjectReleaseHolds): the release deletes the pod at its bound, so a task a role took up
+// when its turn ended would be work held open to that bound and lost with the pod. The task stays
+// pending, and the ready of the process the next boot starts sends it, or, when the release's
+// record did not commit and the mark was cleared in this process, the ProjectReleaseCleared event the daemon
+// posts to every machine then (internal/daemon's sendHeldTasks).
+//
 // This daemon queues no ask of an update round as a task: it publishes the ask to the role's
 // Envoy topic (record.UpdateAsk). A task under an `update:` delivery id (updateTaskPrefix) is one
 // an older daemon queued, and a claim restored from the store can hold one. Such a task is
@@ -1361,6 +1369,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
+	// Nor is any claim while the daemon's project release holds every start (the doc above).
+	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
+		return nil
+	}
 	// A claim that answered its open update round is handed nothing until the round ends.
 	if m.claim.answeredOpenRound() {
 		return nil
@@ -1370,12 +1382,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return nil
 	}
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
-	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
-	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
-	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
-	// every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim(ctx) {
+	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim).
+	if m.staleRefusesClaim() {
 		return nil
 	}
 	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)
@@ -1389,7 +1397,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
 	// (Deps.DeliveryWaits), told whether the claim's role is a review role on its issue: a review
-	// role the deployment or the issue's plan defines whose process runs in a pod whose role-init
+	// role the issue's plan defines whose process runs in a pod whose role-init
 	// prepares no recorded review commits for it is handed its task in the pod that replaces it,
 	// once its process runs there and is ready. The task is the held thing, under the one hold
 	// source a machine has (PendingTaskHold), since a claim holds at most one pending task, so the
@@ -2270,7 +2278,7 @@ func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
 	if d.LookID == "" {
 		return false, nil
 	}
-	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, d.CheckLook, d.LookID)
+	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, m.claim.Role, d.CheckLook, d.LookID)
 	if err != nil {
 		return false, fmt.Errorf("read the production check look of %s: %w", m.claim.Token, err)
 	}
@@ -2602,8 +2610,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err != nil {
 			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Err: err, send: send}
 		}
-		if err := m.Handle(working, ev); err != nil {
-			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		if handleErr := m.Handle(working, ev); handleErr != nil {
+			m.log.Log(working, DecisionErrorLevel(handleErr), "supervise: prompt outcome", "delivery", d.ID, "error", handleErr)
 		}
 		m.finishGoroutine()
 	}()
@@ -2693,7 +2701,7 @@ func (m *Machine) roleEntry() int64 {
 
 // roleCommits is whether the claim's role commits to its issue's shared working copy in its phase
 // (Deps.RoleCommits, plan.RoleCommits.InPhase): by the definition of the role the issue's plan in
-// force gives it, else the deployment's or Legion's. It is read once for the launch the claim
+// force gives it, else Legion's. It is read once for the launch the claim
 // names (Claim.Generation) and the phase entry of its pending task (roleEntry), and kept for them
 // (Machine.committing): the launch that starts a process keeps the answer its spec carries
 // (runtime.SpawnSpec.PhaseCommits), or reads it as it builds the spec where the builder gave none

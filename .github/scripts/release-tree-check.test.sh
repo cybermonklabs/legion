@@ -4,9 +4,11 @@
 #
 # release-tree-check.sh fetches data from GitHub through gh and makes the decision. Each case
 # sets RELEASE_TREE_CHECK_GH to a stub gh that returns fixture data, sets COMMIT_SHA, COMMIT_TREE
-# and GITHUB_REPOSITORY, and runs the script. The stub handles `gh run list` and `gh api` with
+# and GITHUB_REPOSITORY, and runs the script. The stub handles `gh api` with
 # their --jq flag, keying fixtures on the URL, so the script's own jq filters (including the
 # tree_id select) run against the fixture data and produce the right answer for each tree.
+# The admission cases also run in a real checkout, with the event SHA, staging head,
+# checked-out revision and current origin/main represented separately.
 #
 # Run from anywhere: .github/scripts/release-tree-check.test.sh
 # CI runs it as //.github/scripts:release_tree_check_test, in a test leg of ci.yaml.
@@ -19,7 +21,11 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+if [[ ${RELEASE_TREE_CHECK_KEEP_FIXTURES:-} == 1 ]]; then
+  printf 'Release tree check fixtures: %s\n' "$work"
+else
+  trap 'rm -rf "$work"' EXIT
+fi
 
 # --- Fixture data ---
 # A merge-bot group: the last commit has the tested tree; earlier ones do not.
@@ -53,8 +59,11 @@ repo="cybermonklabs/legion"
 # STUB_CHECK_RUNS_<sha> variables provide per-commit check-run responses.
 # STUB_EVENT_FIELDS_<run id> holds the event-fields.json of that run's event-fields artifact;
 # `gh run download` of a run with none, or of another artifact name, fails as gh does.
-# STUB_ATTEMPT_<run id>_<n> holds the login of the account that started attempt n of that run;
-# a read of an attempt with none fails, as GitHub's 404 does.
+# STUB_ATTEMPT_<run id>_<n> holds attempt n of that run as the attempts API serves it, the account
+# that started it and its conclusion; a read of an attempt with none fails, as GitHub's 404 does.
+# STUB_JOBS_<run id> holds that run's jobs as `actions/runs/<id>/jobs?filter=latest` serves them,
+# or `raw:<text>`, which the stub prints as gh would print an answer that is no JSON; a read of a
+# run with none, or without filter=latest, fails.
 stub_dir="$work/stub"
 mkdir -p "$stub_dir"
 cat > "$stub_dir/gh" << 'STUB'
@@ -89,8 +98,6 @@ if [ "${a[0]} ${a[1]:-}" = "run download" ]; then
   mkdir -p "$dir"
   printf '%s\n' "${!var}" > "$dir/event-fields.json"
   exit 0
-elif [ "${a[0]}" = run ]; then
-  d="${STUB_MG_RUNS:-[]}"
 elif [ "${a[0]}" = api ]; then
   # Find URL: first positional after "api", skipping flag+value pairs.
   url=""
@@ -118,10 +125,24 @@ elif [ "${a[0]}" = api ]; then
       echo "gh: Not Found (HTTP 404)" >&2
       exit 1
     fi
-    d=$(jq -nc --arg login "${!var}" '{triggering_actor: {login: $login}}')
+    d="${!var}"
+  elif [[ "$url" =~ /actions/runs/([0-9]+)/jobs\? ]]; then
+    var="STUB_JOBS_${BASH_REMATCH[1]}"
+    latest='[?&]filter=latest(&|$)'
+    if [ -z "${!var:-}" ] || ! [[ "$url" =~ $latest ]]; then
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
+    if [[ ${!var} == raw:* ]]; then
+      printf '%s\n' "${!var#raw:}"
+      exit 0
+    fi
+    d="${!var}"
   elif [[ "$url" == *"/runs?"* ]]; then
     if [[ "$url" == *"event=push"* ]]; then
       d="${STUB_PUSH_RUNS:-"{\"workflow_runs\": []}"}"
+    elif [[ "$url" == *"event=merge_group"* ]]; then
+      d="${STUB_MG_API_RUNS:-"{\"workflow_runs\": []}"}"
     else
       d="${STUB_DISPATCH_RUNS:-"{\"workflow_runs\": []}"}"
     fi
@@ -139,13 +160,15 @@ chmod +x "$stub_dir/gh"
 
 # --- Fixture builders ---
 
-# Staging push CI run as the runs API returns it.
+# Staging push CI run as the runs API returns it: staging_push_response <tree> [<head>]
+# [<attempts>], at staging_head with one attempt by default.
 staging_push_response() {
   jq -n --argjson id "$staging_run_id" --arg branch "$staging_branch" \
-    --arg head "$staging_head" --arg tree "$1" --argjson suite "$staging_suite" \
+    --arg head "${2:-$staging_head}" --arg tree "$1" --argjson suite "$staging_suite" \
+    --argjson attempt "${3:-1}" \
     '{"workflow_runs": [{id: $id, event: "push", head_branch: $branch,
       head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "success",
-      check_suite_id: $suite}]}'
+      check_suite_id: $suite, run_attempt: $attempt}]}'
 }
 
 # Train dispatch CI run: train_dispatch_response <tree> [<branch>] [<attempts>]. By default on
@@ -168,16 +191,30 @@ event_fields() {
                "migration-base": "", "two-builds-previous": $previous}}'
 }
 
-# attempts <run id> <login>...: the account that started each attempt of the run, attempt 1
-# first, as the attempts API serves it; an attempt not given has none to read.
+# attempts <run id> <login>[:<conclusion>]...: the account that started each attempt of the run,
+# attempt 1 first, and the attempt's conclusion, success unless given, as the attempts API serves
+# them; an attempt not given has none to read.
 attempts() {
-  local id=$1 n=1 var login
+  local id=$1 n=1 var spec
   shift
   for var in $(compgen -v "STUB_ATTEMPT_${id}_"); do unset "$var"; done
-  for login in "$@"; do
-    export "STUB_ATTEMPT_${id}_${n}=$login"
+  for spec in "$@"; do
+    export "STUB_ATTEMPT_${id}_${n}=$(jq -nc --argjson n "$n" --arg login "${spec%%:*}" \
+      --arg conclusion "$([[ $spec == *:* ]] && echo "${spec#*:}" || echo success)" \
+      '{run_attempt: $n, triggering_actor: {login: $login}, conclusion: $conclusion}')"
     n=$((n + 1))
   done
+}
+
+# latest_jobs <run id> <name>=<conclusion>...: the jobs of the run's latest attempt, as
+# `actions/runs/<id>/jobs?filter=latest` serves them; the conclusion `null` is a job not ended.
+latest_jobs() {
+  local id=$1 spec
+  shift
+  export "STUB_JOBS_${id}=$(for spec in "$@"; do
+    jq -nc --arg name "${spec%=*}" --arg conclusion "${spec##*=}" \
+      '{name: $name, conclusion: (if $conclusion == "null" then null else $conclusion end)}'
+  done | jq -sc '{total_count: length, jobs: .}')"
 }
 
 # Check-runs response with one passing ci-ok keyed to a suite.
@@ -186,9 +223,14 @@ passing_ci_ok_suite() {
     '{"check_runs": [{name: $name, conclusion: "success", check_suite: {id: $suite}}]}'
 }
 
-# Check-runs response with one passing ci-ok (no suite filter needed for rule A).
-passing_ci_ok() {
-  jq -n --arg name "${1:-ci-ok}" '{"check_runs": [{name: $name, conclusion: "success", check_suite: {id: 0}}]}'
+native_suite=136987866030
+native_run_id=123
+native_runs() {
+  jq -n --arg sha "$queued_sha" --argjson suite "$native_suite" --argjson id "$native_run_id" \
+    --arg branch gh-readonly-queue/main/pr-1-fixture '{"workflow_runs": [
+      {id: $id, event: "merge_group", head_branch: $branch, head_sha: $sha, conclusion: "success", check_suite_id: $suite, run_attempt: 1},
+      {id: ($id + 1), event: "merge_group", head_branch: $branch, head_sha: $sha, conclusion: "failure", check_suite_id: ($suite + 1), run_attempt: 1}
+    ]}'
 }
 
 no_runs='{"workflow_runs": []}'
@@ -219,7 +261,6 @@ staging_ci_ok_fixture=$(passing_ci_ok_suite ci-ok "$staging_suite")
 echo "=== Merge-bot group: prefix commit (untested tree) is not released ==="
 
 echo "case: prefix commit has no matching CI run"
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$staging_fixture"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${prefix_sha}=$no_check_runs"
@@ -235,7 +276,6 @@ echo "=== Merge-bot group: last commit (tested tree) is released ==="
 
 echo "case: last commit's tree matches the staging push run"
 # Same fixtures as prefix: same run, same ci-ok. Only the commit and tree differ.
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$staging_fixture"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
@@ -244,13 +284,24 @@ run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
+echo "case: a staging push re-run whose latest attempt left a test job skipped is NOT released"
+# ci-ok's first step fails any attempt of a staging push after the first where ci-ok runs; the
+# check does not rest on that step.
+STUB_PUSH_RUNS=$(staging_push_response "$tested_tree" "$staging_head" 2)
+export STUB_PUSH_RUNS
+latest_jobs "$staging_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=skipped" "ci-ok=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped test job" "$(contains "$err" "has 2 attempts, and in its latest attempt test-browser (1) concluded skipped")"
+
 # =============================================================================
 echo "=== Staging push uses plain ci-ok, not ci-ok (dispatch) ==="
 # =============================================================================
 
 echo "case: staging push with only ci-ok (dispatch) in its suite is NOT released"
 # If the script wrongly asked for ci-ok (dispatch) on a push event, this would pass.
-export STUB_MG_RUNS='[]'
 STUB_PUSH_RUNS=$(staging_push_response "$tested_tree")
 export STUB_PUSH_RUNS
 export STUB_DISPATCH_RUNS="$no_runs"
@@ -266,15 +317,20 @@ echo "=== Merge queue: queue-landed commit is released ==="
 # =============================================================================
 
 echo "case: merge-group run at commit with passing ci-ok"
-mg_runs=$(jq -n --arg sha "$queued_sha" \
-  '[{conclusion: "success", headSha: $sha, workflowName: "CI"}]')
-export STUB_MG_RUNS="$mg_runs"
-export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok)"
+STUB_MG_API_RUNS=$(native_runs)
+export STUB_MG_API_RUNS
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$native_suite")"
 export STUB_PUSH_RUNS="$no_runs"
 export STUB_DISPATCH_RUNS="$no_runs"
 run_tree_check "$queued_sha" "$queued_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a successful queue run cannot borrow a passing ci-ok from a failed run's suite"
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$((native_suite + 1))")"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested (different suite at the same head)" "$(is "$out" "tested=false")"
 
 echo "case: merge-group run with failing ci-ok is NOT released"
 export "STUB_CHECK_RUNS_${queued_sha}=$no_check_runs"
@@ -282,12 +338,77 @@ run_tree_check "$queued_sha" "$queued_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 
+echo "case: a merge-group run re-run after a cancel that left a test job skipped is NOT released"
+# A merge group's ci-ok runs on a cancelled attempt too, under always(); the check reads the latest
+# attempt's test jobs whatever ci-ok's judge did with the skip.
+STUB_MG_API_RUNS=$(native_runs | jq -c '.workflow_runs[0].run_attempt = 2')
+export STUB_MG_API_RUNS
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$native_suite")"
+latest_jobs "$native_run_id" "targets=success" "test-arm64 (1)=skipped" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped test job" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has 2 attempts, and in its latest attempt test-arm64 (1) concluded skipped")"
+
+echo "case: a merge-group run re-run whose latest attempt passed every test job is released"
+latest_jobs "$native_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a merge-group run on its third attempt whose latest attempt left a test job skipped is NOT released"
+STUB_MG_API_RUNS=$(native_runs | jq -c '.workflow_runs[0].run_attempt = 3')
+export STUB_MG_API_RUNS
+latest_jobs "$native_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=skipped" "ci-ok=success"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped test job" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has 3 attempts, and in its latest attempt test-browser (1) concluded skipped")"
+
+echo "case: a merge-group run whose attempt count is too large to read is NOT released"
+# A merge-group run has no account loop, so only the read of the latest attempt holds the count to
+# four digits.
+STUB_MG_API_RUNS=$(native_runs | jq -c '.workflow_runs[0].run_attempt = 9223372036854775808')
+export STUB_MG_API_RUNS
+latest_jobs "$native_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no attempt count" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has no attempt count to read")"
+
+echo "case: a merge-group run with no attempt count to read is NOT released"
+STUB_MG_API_RUNS=$(native_runs | jq -c '.workflow_runs[0] |= del(.run_attempt)')
+export STUB_MG_API_RUNS
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no attempt count" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has no attempt count to read")"
+
+echo "case: a passing merge-group run listed after one the latest-attempt read refused is released"
+# A refused run moves the check on to the next run; it does not end the event's list.
+STUB_MG_API_RUNS=$(native_runs | jq -c '.workflow_runs[0].run_attempt = 2
+  | .workflow_runs += [.workflow_runs[0] + {id: (.workflow_runs[0].id + 2),
+      check_suite_id: (.workflow_runs[0].check_suite_id + 2), run_attempt: 1}]')
+export STUB_MG_API_RUNS
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$((native_suite + 2))")"
+latest_jobs "$native_run_id" "targets=success" "test-arm64 (1)=skipped" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "tested" "$(is "$out" "tested=true")"
+check "refused the re-run first" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has 2 attempts, and in its latest attempt test-arm64 (1) concluded skipped")"
+check "counted the next run" "$(contains "$err" "tested by merge_group CI run $((native_run_id + 2)) ")"
+unset STUB_MG_API_RUNS
+
 # =============================================================================
 echo "=== Train dispatch: ci-ok (dispatch) for off-main dispatch ==="
 # =============================================================================
 
 echo "case: train dispatch on force-march with ci-ok (dispatch) is released"
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree")
 export STUB_DISPATCH_RUNS
@@ -355,14 +476,20 @@ echo "case: a train run that another account re-ran in between is NOT released"
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 3)
 export STUB_DISPATCH_RUNS
 export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch")"
-attempts "$train_run_id" "sjawhar-agent[bot]" "legion-implementer[bot]" "sjawhar-agent[bot]"
+attempts "$train_run_id" "sjawhar-agent[bot]:failure" "legion-implementer[bot]" "sjawhar-agent[bot]"
+# The jobs answer gives every test job as passed, unlike the shape above, so that the account
+# check alone refuses the run.
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 check "names the attempt another account started" "$(contains "$err" "attempt 2, started by legion-implementer\[bot\]")"
 
 echo "case: a train run whose every attempt a train account started is released"
-attempts "$train_run_id" "sjawhar-agent[bot]" "sjawhar" "sjawhar-agent[bot]"
+attempts "$train_run_id" "sjawhar-agent[bot]:failure" "sjawhar" "sjawhar-agent[bot]"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
@@ -374,6 +501,94 @@ check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 check "names the attempt it could not read" "$(contains "$err" "attempt 3, whose account could not be read")"
 
+echo "case: a train run whose cancelled attempt left a test job skipped is NOT released"
+# Attempt 1, the train account's, was cancelled, and test-arm64, whose if: GitHub read after the
+# cancel, was skipped, since its if: holds only while the run is not cancelled. Attempt 2, the
+# train account's re-run of one test-x86_64 leg, ran ci-ok again, and ci-ok-judge.sh passes a test
+# job skipped while targets succeeded. The inputs are empty and a train account started every
+# attempt, so only the test jobs of the latest attempt tell the run apart.
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 2)
+export STUB_DISPATCH_RUNS
+export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch")"
+attempts "$train_run_id" "sjawhar:cancelled" "sjawhar"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=skipped" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "private-names (not run)=skipped" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped test job" "$(contains "$err" "has 2 attempts, and in its latest attempt test-arm64 (1) concluded skipped")"
+
+echo "case: a train run whose latest attempt passed every test job after a cancelled one is released"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "private-names (not run)=skipped" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a train run whose second of three attempts was cancelled and left a browser leg skipped is NOT released"
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 3)
+export STUB_DISPATCH_RUNS
+attempts "$train_run_id" "sjawhar" "sjawhar:cancelled" "sjawhar"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-arm64 (2)=success" \
+  "test-x86_64 (1)=success" "test-browser (1)=success" "test-browser (2)=skipped" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped browser leg" "$(contains "$err" "has 3 attempts, and in its latest attempt test-browser (2) concluded skipped")"
+
+echo "case: a train run re-run after a failed attempt, not a cancelled one, is NOT released over a test job that did not succeed"
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 2)
+export STUB_DISPATCH_RUNS
+attempts "$train_run_id" "sjawhar-agent[bot]:failure" "sjawhar-agent[bot]"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=cancelled" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the test job that did not succeed" "$(contains "$err" "has 2 attempts, and in its latest attempt test-x86_64 (1) concluded cancelled")"
+
+echo "case: a train run with more than one attempt whose jobs cannot be read is NOT released"
+attempts "$train_run_id" "sjawhar:cancelled" "sjawhar"
+unset "STUB_JOBS_${train_run_id}"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it could not read the jobs" "$(contains "$err" "has 2 attempts, and the jobs of its latest attempt could not be read")"
+
+echo "case: a train run with more than one attempt whose latest attempt lists no test job is NOT released"
+latest_jobs "$train_run_id" "targets=success" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no test job" "$(contains "$err" "has 2 attempts, and its latest attempt lists no test job")"
+
+echo "case: a train run with more than one attempt whose latest attempt has a test job not ended is NOT released"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=null" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the job not ended" "$(contains "$err" "has 2 attempts, and in its latest attempt test-x86_64 (1) concluded nothing yet")"
+
+echo "case: a train run with more than one attempt whose jobs answer is no JSON is NOT released"
+export "STUB_JOBS_${train_run_id}=raw:<html>Bad Gateway</html>"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it could not read the jobs" "$(contains "$err" "has 2 attempts, and the jobs of its latest attempt could not be read")"
+
+echo "case: a train run whose attempt count is too large to read is NOT released"
+# Bash arithmetic wraps 2^63 to a negative number, so a loop to it would read no attempt's account.
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 9223372036854775808)
+export STUB_DISPATCH_RUNS
+attempts "$train_run_id" "legion-implementer[bot]"
+latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok (dispatch)=success"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no attempt count" "$(contains "$err" "has no attempt count to read")"
+
 # =============================================================================
 echo "=== No runs at all ==="
 # =============================================================================
@@ -381,7 +596,6 @@ echo "=== No runs at all ==="
 echo "case: commit with no CI runs is not released"
 nobody=0000000000000000000000000000000000000001
 nobody_tree=0000000000000000000000000000000000000002
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${nobody}=$no_check_runs"
@@ -394,7 +608,6 @@ echo "=== Run with failing ci-ok ==="
 # =============================================================================
 
 echo "case: tree-matching run with failing ci-ok is NOT released"
-export STUB_MG_RUNS='[]'
 STUB_PUSH_RUNS=$(staging_push_response "$tested_tree")
 export STUB_PUSH_RUNS
 export STUB_DISPATCH_RUNS="$no_runs"
@@ -416,11 +629,10 @@ bypass_run_id=50700000001
 bypass_suite=999999990
 
 echo "case: main dispatch with plain ci-ok is released, whatever account started its attempts"
-export STUB_MG_RUNS='[]'
 export STUB_PUSH_RUNS="$no_runs"
 # A workflow_dispatch on main uses ci-ok (plain), not ci-ok (dispatch). The bypass check starts it
 # as github-actions[bot], no train account; on main no job's if: reads the account, so the
-# script reads no attempt of it.
+# script reads no attempt of it. Its second attempt makes it read the latest attempt's test jobs.
 bypass_dispatch=$(jq -n --argjson id "$bypass_run_id" --arg head "$bypass_sha" \
   --arg tree "$bypass_tree" --argjson suite "$bypass_suite" \
   '{"workflow_runs": [{id: $id, event: "workflow_dispatch", head_branch: "main",
@@ -431,24 +643,51 @@ export "STUB_CHECK_RUNS_${bypass_sha}"
 export "STUB_CHECK_RUNS_${bypass_sha}=$(passing_ci_ok_suite ci-ok "$bypass_suite")"
 export "STUB_EVENT_FIELDS_${bypass_run_id}=$(event_fields refs/heads/main)"
 attempts "$bypass_run_id" "github-actions[bot]" "github-actions[bot]"
+latest_jobs "$bypass_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
 run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a main dispatch whose cancelled attempt left a test job skipped is NOT released"
+# A cancel skips a test job on main too, and a re-run of one leg runs ci-ok again over the skip,
+# whatever account started it.
+attempts "$bypass_run_id" "github-actions[bot]:cancelled" "sjawhar"
+latest_jobs "$bypass_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=skipped" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$bypass_sha" "$bypass_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "names the skipped test job" "$(contains "$err" "has 2 attempts, and in its latest attempt test-x86_64 (1) concluded skipped")"
+
+echo "case: a main dispatch whose latest attempt passed every test job after a cancelled one is released"
+latest_jobs "$bypass_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$bypass_sha" "$bypass_tree"
+check "decides" "$(is "$status" 0)"
+check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a main dispatch with no attempt count to read is NOT released"
+STUB_DISPATCH_RUNS=$(jq -c '.workflow_runs[0] |= del(.run_attempt)' <<<"$bypass_dispatch")
+export STUB_DISPATCH_RUNS
+run_tree_check "$bypass_sha" "$bypass_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no attempt count" "$(contains "$err" "on main has no attempt count to read")"
 
 # =============================================================================
 echo "=== Tree-matching run that did not conclude success ==="
 # =============================================================================
 
 echo "case: a run with conclusion=failure and passing ci-ok is NOT released"
-# This exercises the .conclusion == "success" check in rule B.
+# This exercises the run list's .conclusion == "success" check.
 failed_run_head=dddddddddddddddddddddddddddddddddddddddd
 failed_run_suite=777777770
 failed_push=$(jq -n --argjson id 50700000099 --arg head "$failed_run_head" \
   --arg tree "$tested_tree" --argjson suite "$failed_run_suite" \
   '{"workflow_runs": [{id: $id, event: "push", head_branch: "automation/merge-bot/xyz/1",
     head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "failure",
-    check_suite_id: $suite}]}')
-export STUB_MG_RUNS='[]'
+    check_suite_id: $suite, run_attempt: 1}]}')
 export STUB_PUSH_RUNS="$failed_push"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
@@ -456,6 +695,170 @@ export "STUB_CHECK_RUNS_${failed_run_head}=$(passing_ci_ok_suite ci-ok "$failed_
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
+
+echo "=== Release admission: only a tested main commit can supply a release SHA ==="
+
+history="$work/history"
+checkout="$work/checkout"
+git init -q -b main "$history"
+git -C "$history" config user.name "Release admission test"
+git -C "$history" config user.email "release-test@example.invalid"
+git -C "$history" config core.hooksPath /dev/null
+git -C "$history" config commit.gpgSign false
+mkdir -p "$history/packages/envoy" "$history/docs"
+printf 'base\n' > "$history/packages/envoy/README.md"
+git -C "$history" add packages/envoy/README.md
+git -C "$history" commit -qm "Base checkout"
+project_sha=$(git -C "$history" rev-parse HEAD)
+
+git -C "$history" switch -qc "$staging_branch"
+printf 'new service version\n' > "$history/packages/envoy/README.md"
+git -C "$history" commit -qam "Stage service changes"
+printf 'new service notes\n' > "$history/docs/deployment.md"
+git -C "$history" add docs/deployment.md
+git -C "$history" commit -qm "Stage the final pull request (docs only)"
+stage_sha=$(git -C "$history" rev-parse HEAD)
+stage_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
+
+git -C "$history" switch -q main
+printf 'new service version\n' > "$history/packages/envoy/README.md"
+git -C "$history" commit -qam "Squash service changes onto main"
+main_prefix=$(git -C "$history" rev-parse HEAD)
+prefix_real_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
+check "prefix tree differs from the staged tree" \
+  "$([[ "$prefix_real_tree" != "$stage_tree" ]] && echo true || echo false)"
+git clone -q --no-checkout "$history" "$checkout"
+git -C "$checkout" switch -q --detach "$project_sha"
+
+# The event is a cue; list-runs and check-runs are the evidence read by the real gate.
+route_push_runs=$(staging_push_response "$stage_tree" "$stage_sha")
+stage_ci_ok=$(passing_ci_ok_suite ci-ok "$staging_suite")
+completion_payload() {
+  jq -c --arg repo "$repo" '
+    .workflow_runs[0] + {name: "CI", path: ".github/workflows/ci.yaml", status: "completed",
+      head_repository: {full_name: $repo}, repository: {full_name: $repo, default_branch: "main"}} |
+    {action: "completed", workflow_run: ., repository: .repository}
+  ' <<< "$1"
+}
+
+push_payload() {
+  jq -nc --arg repo "$repo" --arg before "$1" --arg after "$2" '
+    {ref: "refs/heads/main", before: $before, after: $after, head_commit: {id: $after},
+      deleted: false, forced: false, repository: {full_name: $repo, default_branch: "main"}}
+  '
+}
+
+run_admission() {
+  local event="$1" ref="$2" sha="$3" payload="$4"
+  shift 4
+  printf '%s\n' "$payload" > "$work/event.json"
+  status=0
+  out=$(cd "$checkout" &&
+    env COMMIT_SHA= COMMIT_TREE= GITHUB_REPOSITORY="$repo" GITHUB_EVENT_NAME="$event" \
+      GITHUB_EVENT_PATH="$work/event.json" GITHUB_REF="$ref" GITHUB_SHA="$sha" \
+      RELEASE_TREE_CHECK_GH="$stub_dir/gh" \
+      STUB_PUSH_RUNS="$no_runs" STUB_DISPATCH_RUNS="$no_runs" \
+      "$@" timeout 60 "$script_dir/release-tree-check.sh") || status=$?
+}
+
+check_pin() {
+  local expected="$1" line actual="" pins=0
+  while IFS= read -r line; do
+    if [[ "$line" == release_sha=* ]]; then
+      actual=${line#release_sha=}
+      pins=$((pins + 1))
+    fi
+  done <<< "$out"
+  check "gate makes a decision (exit $status)" "$(is "$status" 0)"
+  if [[ "$actual" == "$expected" && "$pins" -le 1 ]]; then
+    check "release pin: ${expected:-none}" true
+  else
+    printf '  gate stdout: %q\n' "$out"
+    check "release pin: expected ${expected:-none}, got ${actual:-none} ($pins pin lines)" false
+  fi
+}
+
+stage_cue=$(completion_payload "$route_push_runs")
+echo "case: staging CI completes before its tested tree reaches main"
+run_admission workflow_run refs/heads/main "$main_prefix" "$stage_cue" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+git -C "$history" merge -q --squash "$staging_branch"
+git -C "$history" commit -qm "Squash the final pull request onto main"
+main_final=$(git -C "$history" rev-parse HEAD)
+git -C "$checkout" fetch -q origin
+check "final main tree is the staging tree" "$(is "$(git -C "$history" rev-parse 'HEAD^{tree}')" "$stage_tree")"
+check "final main differs from the staging, prefix and checkout SHAs" \
+  "$([[ "$main_final" != "$stage_sha" && "$main_final" != "$main_prefix" && "$main_final" != "$project_sha" ]] && echo true || echo false)"
+check "final push changes only docs/deployment.md" \
+  "$(is "$(git -C "$history" diff --name-only "$main_prefix" "$main_final")" docs/deployment.md)"
+
+echo "case: the docs-only final push pins the tested squash commit"
+run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin "$main_final"
+
+echo "case: a staging cue names a different CI head but pins the tested receiving source"
+run_admission workflow_run refs/heads/main "$main_final" "$stage_cue" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin "$main_final"
+
+echo "case: a stale untested receiving SHA cannot use a tested current tip"
+run_admission workflow_run refs/heads/main "$main_prefix" "$stage_cue" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+echo "case: the tested staging SHA is not a receiving source on main"
+run_admission workflow_run refs/heads/main "$stage_sha" "$stage_cue" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+echo "case: listener branch dispatch does not get a production pin even when main is tested"
+listener_dispatch=$(jq -nc --arg repo "$repo" --arg ref "$staging_branch" '
+  {ref: $ref, workflow: ".github/workflows/release-envoy-listener.yaml",
+    inputs: {request_id: "candidate-test"}, repository: {full_name: $repo, default_branch: "main"}}
+')
+run_admission workflow_dispatch "refs/heads/$staging_branch" "$stage_sha" "$listener_dispatch" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+printf 'emergency service fix\n' > "$history/packages/envoy/README.md"
+git -C "$history" commit -qam "Emergency push to main"
+main_bypass=$(git -C "$history" rev-parse HEAD)
+bypass_real_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
+git -C "$checkout" fetch -q origin
+
+echo "case: an emergency push does not get a pin before full CI"
+run_admission push refs/heads/main "$main_bypass" "$(push_payload "$main_final" "$main_bypass")"
+check_pin ""
+
+# One attempt, so these cases reach the run's ci-ok read without a jobs answer for its latest
+# attempt; bypass_dispatch has two.
+bypass_runs=$(jq -c --arg head "$main_bypass" --arg tree "$bypass_real_tree" \
+  '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree | .run_attempt = 1)' <<< "$bypass_dispatch")
+bypass_ci_ok=$(passing_ci_ok_suite ci-ok "$bypass_suite")
+echo "case: failed emergency CI does not get a pin even with a passing ci-ok"
+bypass_failed=$(jq -c '.workflow_runs[0].conclusion = "failure"' <<< "$bypass_runs")
+run_admission workflow_run refs/heads/main "$main_bypass" "$(completion_payload "$bypass_failed")" \
+  STUB_DISPATCH_RUNS="$bypass_failed" "STUB_CHECK_RUNS_${main_bypass}=$bypass_ci_ok"
+check_pin ""
+
+echo "case: a successful partial run cannot borrow ci-ok from another suite"
+bypass_foreign_ci_ok=$(passing_ci_ok_suite ci-ok "$staging_suite")
+run_admission workflow_run refs/heads/main "$main_bypass" "$(completion_payload "$bypass_runs")" \
+  STUB_DISPATCH_RUNS="$bypass_runs" "STUB_CHECK_RUNS_${main_bypass}=$bypass_foreign_ci_ok"
+check_pin ""
+
+echo "case: completed full CI pins the emergency main SHA"
+run_admission workflow_run refs/heads/main "$main_bypass" "$(completion_payload "$bypass_runs")" \
+  STUB_DISPATCH_RUNS="$bypass_runs" "STUB_CHECK_RUNS_${main_bypass}=$bypass_ci_ok"
+check_pin "$main_bypass"
+
+echo "case: a tested receiving SHA remains eligible after an untested main push"
+run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin "$main_final"
 
 # =============================================================================
 summary "release-tree-check"

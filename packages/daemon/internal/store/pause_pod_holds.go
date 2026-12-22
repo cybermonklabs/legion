@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The holds a project's pause puts on its issues' pods (project_pause_pod_holds, decisions 12 and
@@ -27,7 +28,7 @@ import (
 // every key project_pauses admits (^[A-Z][A-Z0-9]*$).
 
 // LockIssueForPause takes the transaction-scoped advisory lock every writer of issue's pod hold
-// takes first, after treelifecycle.Serialize where that writer takes it at all (decisions 6 and 13
+// takes first, after the project barrier where that writer takes it at all (decisions 6 and 13
 // of dispatch://INFRA-3759): two stops of one pod's roles, a resume's end of the pod's hold and
 // a role's ready then run one after another, and the later reads what the earlier wrote. The
 // lock is released when tx ends.
@@ -115,16 +116,13 @@ type PausePodHold struct {
 	// fields. A round can treat the hold as unused when all those claims await that round.
 	// Decline is the issue's decline on record (idle_release_declines, as the idle view reads it,
 	// with the newest confirmation of its pod) beside such a hold, and the zero pods.IdleDecline
-	// otherwise; LaunchWaitTold is whether that row is the keep of a held pod a launch waits on whose
-	// notice was queued: its role is LaunchWaitKeepRole, and its told pod is its pod (recordDecline).
-	// That notice is the issue's architect's update-stalled notice, or the controller's on a row an
-	// earlier release wrote. The sweep opens no round over the pod again while a read of its disk
-	// since the pause keeps it and that notice was queued (internal/daemon's
-	// podHolds.keptForWaitingLaunch), so no silent keep holds the round back unannounced.
+	// otherwise. Decline.LaunchWaitTold records that an update-stalled notice was queued for this
+	// pod. A recent keep with that notice or a no-reader decline can hold back another round;
+	// the caller also checks pause-stop coverage and whether consent can be used
+	// (internal/daemon's podHolds.keptForWaitingLaunch).
 	ClaimsOnlySince time.Time
 	ClaimsOnly      []claim.Token
 	Decline         pods.IdleDecline
-	LaunchWaitTold  bool
 	// RolesOnlySince is the end of the latest pause since this hold opened (holdEnded) when the
 	// hold still stands, no pause of the project stands, no held outbox row is queued, no claim
 	// records a process (pausePodNeededOnlyByRoles), and at least one role still needs the pod by
@@ -277,18 +275,28 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
-			where project = $1 and ended_at is null order by issue`, project)
-		if err != nil {
-			return err
-		}
-		holds, err = pgx.AppendRows(holds, rows, func(row pgx.CollectableRow) (PausePodHold, error) { return scanPausePodHold(row) })
+		var err error
+		holds, err = openPausePodHolds(ctx, tx, project)
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the pod holds of %s: %w", project, err)
 	}
 	return holds, nil
+}
+
+// openPausePodHolds is OpenPausePodHolds read in tx, so a release's refusal reads the holds in
+// StartProjectRelease's own transaction (releasePauseRefusal). project is the Dispatch key.
+func openPausePodHolds(ctx context.Context, tx pgx.Tx, project string) ([]PausePodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
+		where project = $1 and ended_at is null order by issue`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.AppendRows([]PausePodHold(nil), rows, func(row pgx.CollectableRow) (PausePodHold, error) { return scanPausePodHold(row) })
 }
 
 // owedRolesOfHold is the roles the pauses of the hold h (holdsPauses) still owe a launch in its
@@ -449,6 +457,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		// Join avoids a left-deep expression.
 		query := strings.Join([]string{
 			candidates, `select `, pausePodHoldColumns, `,
@@ -460,9 +471,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				d.role = '`, string(LaunchWaitKeepRole), `' and d.told_pod is not null
-					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
-				dc.id, dc.started_row, dc.turn_start
+				`, declineLaunchWaitTold, `, dc.id, dc.started_row, dc.turn_start
 			from candidate_holds candidate
 			cross join lateral (select * from project_pause_pod_holds h where h.id = candidate.id offset 0) h
 			cross join lateral (select * from project_pauses p where p.id = h.pause_id offset 0) p
@@ -511,9 +520,8 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				}
 				if declinedAt != nil {
 					h.Decline = pods.IdleDecline{At: *declinedAt, CheckedAt: orZero(checkedAt), Reason: *reason,
-						StartedRow: *startedRow, PodUID: *declinePod, Work: *work,
+						StartedRow: *startedRow, PodUID: *declinePod, Work: *work, LaunchWaitTold: *launchWaitTold,
 						Confirmation: confirmationOfDecline(*declinePod, confirmation, confirmedRow, confirmedTurn)}
-					h.LaunchWaitTold = *launchWaitTold
 				}
 			}
 			return h, nil

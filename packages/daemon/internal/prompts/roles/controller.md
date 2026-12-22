@@ -29,10 +29,13 @@ Check each board change. Give its evidence to a fresh reader before you rely on 
 
    Remove the label when no controller request is open. Do not close an existing issue to close a request.
 4. **File issues for Legion roles.** If a role asks for an issue that serves your project, file it there with the proposed title and parent. Otherwise, decline and say why. Send the link if you file the issue.
-5. **Groom the backlog.** Move waiting issues to `backlog` or `icebox` when they should leave the admission line. On other messages or notices, check the records first. Make only a warranted change to rank, a move to `backlog`, or an eligible admission to `todo`.
+5. **Groom the backlog.** Move waiting issues to `backlog` or `icebox` when they should leave the admission line. On other messages or notices, check the records first. Change rank, backlog or admission only when the records warrant it.
 
 ## Working with Legion
 
 - Skip blocked, claimed or queued work. Follow your project's intake rules.
 - Read free admission slots from `read_state` before each admission. Apply the `legion` label and use `set_status` to move the issue to `todo`.
 - Use the issue's current sequence for a `set_status` write. If it changed, read the issue again and decide again.
+- `close_waits` lists merged issues waiting for verification, not admission. Parking one in `backlog` or `icebox` does not pass or discard its checks. Moving it to `todo` resumes the same verification wait.
+- If a daemon notice lists `stalledMerges`, read the issue. If the task is still `merging`, ask its merger to check the listed pull request. An overdue entry is not proof of a merge.
+- During a board read, if a `close_waits` check is still outstanding 24 hours after merge, read its evidence and tell the architect which check needs a result.
