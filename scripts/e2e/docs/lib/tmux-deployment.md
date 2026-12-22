@@ -20,10 +20,10 @@ Each item below names a function, then what it does.
   An operator's own Envoy and Dispatch variables stay, since on the proxy route the daemon's token command trades in that session at the secrets broker;
   `role_environment_dropped` holds the names it dropped, never their values
 
-- `start_postgres`, `start_nats`, `stop_rig_services`, `db_value`
+- `start_postgres`, `start_nats`, `stop_rig_services`
 
   the rig's Postgres and NATS, docker containers where `docker` is on `PATH`, and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
-  `db_value` reads the daemon's database on whichever started
+  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started
 
 - `resolve_omp`
 

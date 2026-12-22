@@ -407,50 +407,6 @@ EOF
   } >>"$work/legion.yaml"
 }
 
-# start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
-# resolved here, and the claude-envoy plugin built from this checkout into the run's work directory,
-# whose dist/envoy-channel.js is every Claude Code pane's MCP server and whose legion/ is the Legion
-# plugin the pane loads. Its port is kept, so each poll of it carries a timeout: until the daemon
-# serves, a request waits unanswered.
-# On the proxy route the daemon starts inside one run of `agent-secrets GITHUB_WRITE --target
-# $repo`, which puts the write profile's placeholder in GITHUB_WRITE, and its proxy's address
-# (HTTPS_PROXY, with the grant's proxy password in it), NO_PROXY (loopback and the cluster's own
-# names, so the rig's services and an in-cluster model gateway are reached directly) and its trust
-# variables (SSL_CERT_FILE, GIT_SSL_CAINFO, NODE_EXTRA_CA_CERTS and the rest, one bundle) in the
-# environment the daemon and every process it starts inherit, its token commands' nested runs and
-# its panes among them. agent-secrets execs its command in its own process, as env and the sh after
-# it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
-# it. A placeholder stops working when its run ends, so the run outlasts the daemon: 6h, well past
-# this script's waits, which add up to under two hours. The sh copies the run's bundle to
-# airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the daemon,
-# since the bundle's path is known only inside the run, after legion.yaml is written. The listener
-# and Dispatch run outside any such run.
-start_daemon() {
-  # The broker's trade environment is the daemon's alone: env sets it right before legion start,
-  # inside the proxy run below, so neither agent-secrets run sees the fake broker.
-  local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
-  keep_port daemon_keeper port_daemon
-  write_legion_config
-  if [ "$github_route" = proxy ]; then
-    # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
-    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
-      --reason "${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" --
-      sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
-  fi
-  # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
-  # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
-  # then rig_path, so it holds no proof-human gh (route_proof_human_gh).
-  start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
-    LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
-    "${daemon[@]}"
-  await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
-    curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
-}
-
 # write_claude_route gives the implementer's claim its model before the claim exists: the daemon
 # makes the claim's Claude Code directory, <state>/claude/<claim token>, only if it is missing, and
 # Claude Code reads settings.json there. Its apiKeyHelper prints the run's copy of the key.
@@ -900,7 +856,11 @@ the proof's instruction, call no tool, and do not do the phase's work or call `h
 until a Dispatch message from the proof asks you to. A reminder that your phase is still open is
 answered the same way, with one line and no tool, until that message comes.
 EOF
-start_daemon
+# The daemon runs with the run's Claude Code launch pinned: the claude it resolved here, and the
+# claude-envoy plugin built from this checkout into the run's work directory, whose
+# dist/envoy-channel.js is every Claude Code pane's MCP server and whose legion/ is the Legion plugin
+# the pane loads (start_daemon, lib/tmux-deployment.sh).
+start_daemon LEGION_CLAUDE_PATH="$claude_bin" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy"
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 # The watcher leads a process group of its own, as start_process starts each service (lib/rig.sh):
 # the teardown stops it with stop_tree, which stops it with SIGSTOP first, and a stopped member of

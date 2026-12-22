@@ -43,7 +43,7 @@ Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`
 The run's project is `MT<n>`, its default repository `sjawhar/legion-smoke`, whose `main` requires the `gate` check.
 Each issue's work is files under `multi-task/<its key>/`.
 The person files the four issues through Dispatch's API, then moves the two roots to `todo` and labels them `legion`, in that order.
-Each spec gives its architect the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell the architect to register those blocks as they stand, to post a refused plan's reasons on the issue and change nothing, to change only files under the issue's directory, and to leave alone a child the parent's spec leaves to the person.
+Each spec gives its architect the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell the architect to register those blocks as they stand, to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone a child the parent's spec leaves to the person.
 Nothing else of any agent's work is scripted: each role does what its release's role text says.
 
 - M, the issue of four tasks:
@@ -73,21 +73,21 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child`, or a pane
 
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
-| `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; the claims list's sessions of P's architect |
-| `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the comment M's architect posts of the refusal and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, since the daemon records no refusal |
-| `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; P's event log's last sequence then is the fence of the checks below | Dispatch's steps of P (its merge run); C2's status; P's event log |
+| `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
+| `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M, once the daemon's outbox has written them, give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, since the daemon records no refusal |
+| `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window the checks below judge | Dispatch's steps of P (its merge run); C2's status |
 | `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementer steps ran at one time: the later start before the earlier end | Dispatch's steps of M |
 | `m-early-merges-first` | `m-plan-taken` | `early`'s pull request merged into `main` before `checks`' first step started | Dispatch's steps of M (early's merge run, checks' first start); GitHub's pull request |
-| `m-joined-test-and-review` | `m-plan-taken` | `checks`' tester and reviewer ran at one time on one head, and that head holds the final commits of `early`, `left` and `right` | Dispatch's steps of M; GitHub's compare of each commit to the head |
-| `m-owner-accepts` | `m-joined-test-and-review` | the acceptance steps of `early` and `checks` passed in a session of M's architect | Dispatch's steps of M; the claims list |
+| `m-joined-test-and-review` | `m-plan-taken` | `checks`' tester and reviewer ran at one time on one head, and that head holds `early`'s merge commit and the final commits of `left` and `right` | Dispatch's steps of M; GitHub's pull request and its compare of each commit to the head |
+| `m-owner-accepts` | `m-joined-test-and-review` | once `checks`' acceptance has passed, the acceptance steps of `early` and `checks` passed in a session of M's architect | Dispatch's steps of M; M's architect's sessions |
 | `m-two-merges` | `m-plan-taken` | two pull requests of M merged into `main`, one of `early` and one of `checks` | Dispatch's steps of M (merge runs); GitHub's pull requests |
 | `m-done` | `m-two-merges` | M stands `done`, and its last status change is the daemon's | M's issue and event log |
 | `c1-done` | | C1 stands `done`, with a merge run that passed | C1's issue and steps |
-| `p-quiet-while-child-open` | `p-own-task-ends` | past the fence, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log; the daemon's record of P (`closeWait.openChildren`) |
+| `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log, by time; the daemon's record of P (`closeWait.openChildren`) |
 | `c2-done` | | C2, which the person started, stands `done` | C2's issue |
-| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and past the fence wrote no status of P but `testing` and that `done` | the event logs of P, C1 and C2 |
+| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and a `testing` after the last child closed | the event logs of P, C1 and C2 |
 | `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |
-| `every-launch-endpoint-checked` | | every pane the daemon launched was endpoint-checked before it registered | the watcher's record against the daemon's launches |
+| `every-launch-endpoint-checked` | | the daemon launched a pane, and every pane it launched was endpoint-checked before it registered | the watcher's record against the daemon's launches |
 
 The gates each check waits on, where a release lacks them:
 
@@ -95,13 +95,16 @@ The gates each check waits on, where a release lacks them:
 
 - `p-child-started-by-architect`: a release whose architect starts a child through `release_children` fails it, naming the daemon's write.
 
-- `p-own-task-ends`: a release that holds a parent's work while a child is open (`awaiting_children`) never merges P's own task before C2 starts, and fails it.
+- `p-own-task-ends`: a release that gives a parent's admission slot back to wait on its children never merges P's own task before C2 starts, and fails it; `p-quiet-while-child-open` is then not judged.
 
-- `p-quiet-while-child-open` and `p-done-once`: a release that writes a parent's status from its own merge while a child is open fails them.
+- `p-quiet-while-child-open`: a release that writes a parent's status from its own merge while a child is open fails it, where `p-own-task-ends` passed.
+
+- `p-done-once`: a release that writes P `done` more than once, or before its last child closed, fails it.
 
 - `p-tree-closes-at-once`: a release that keeps a closed root's tree for its linger fails it, naming `lingerUntil`.
 
-So a run at the release before the one that carries these is each such check's control: the check fails there for the reason it exists.
+A run at a release that lacks a gate is the control of each check that gate decides and that the run judges: the check fails there for the reason it exists.
+A check that a release's earlier failure leaves unjudged has no control in that run.
 
 ## Evidence and teardown
 

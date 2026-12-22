@@ -260,31 +260,6 @@ EOF
   } >>"$work/legion.yaml"
 }
 
-# start_daemon runs the release's daemon. On the proxy route it starts inside one run of
-# `agent-secrets GITHUB_WRITE --target $repo`, whose proxy and trust variables it and every process
-# it starts inherit, as claude-backend-tmux.sh's start_daemon says; the run lasts 6 hours, past this
-# script's waits.
-start_daemon() {
-  local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
-  keep_port daemon_keeper port_daemon
-  write_legion_config
-  if [ "$github_route" = proxy ]; then
-    # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
-    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
-      --reason "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy" --
-      sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
-  fi
-  start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
-    LEGION_BUN_PATH="$realbin/bun" \
-    "${daemon[@]}"
-  await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
-    curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
-}
-
 # agent_descendant INCARNATION prints the pane's agent: the one process below the pane's shim
 # (pane_shim) that runs the Oh My Pi the daemon launches ($omp_exe), never read by its argv[0]. The
 # shim is held to the incarnation again after the walk, so the children read were its own.
@@ -316,7 +291,7 @@ Work as your role says, with these facts of this deployment:
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   Its architect writes those blocks into the issue's \`plan.md\` word for word, without the fence, and registers that version.
   It adds, drops or changes no task, step or attribute.
-  If Legion refuses the plan, the architect posts the refusal's reasons as a comment on the issue, changes nothing, and does nothing more on that issue.
+  If Legion or Dispatch refuses the plan, the architect posts a comment on the issue that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue.
 
 - An issue's work changes only files under \`multi-task/<the issue's key>/\` of the repository.
   Each task's work is the file its text names, and a tester or a reviewer judges that and nothing else.
@@ -547,6 +522,10 @@ scenario() {
   else
     outcome[$name]=fail
   fi
+  # A pane whose endpoints left the rig ends the run here, before any later write of the person's:
+  # the watcher has killed the tmux server, and nothing after it is evidence.
+  [ ! -s "$evidence/pane-endpoint-violation.txt" ] ||
+    fail "the watcher found a pane outside the rig: $(<"$evidence/pane-endpoint-violation.txt")"
 }
 
 # Each predicate a wait polls reads the daemon or Dispatch once and, when it does not hold, rests
@@ -558,9 +537,17 @@ rest() {
 }
 
 # architect_sessions ISSUE prints, one a line, each session a claim of ISSUE's architect registered,
-# from the operator's listing of the daemon's claims.
+# from Dispatch's claim events on ISSUE (an architect's claim names it "Legion architect · ISSUE",
+# and each relaunch claims again in a new session) and from the operator's listing of the daemon's
+# claims, which holds the current one.
 architect_sessions() {
-  claims_list | jq -r --arg issue "$1" '.claims[] | select(.issue == $issue and .role == "architect" and (.session // "") != "") | .session' | sort -u
+  local events claims
+  events=$(dispatch_events "$1") || return 1
+  claims=$(claims_list) || return 1
+  {
+    jq -r '.[] | select(.type == "issue.claimed" and ((.payload.claim.actor.origin.session_title // "") | startswith("Legion architect"))) | .actor.id' <<<"$events"
+    jq -r --arg issue "$1" '.claims[] | select(.issue == $issue and .role == "architect" and (.session // "") != "") | .session' <<<"$claims"
+  } | sort -u
 }
 # architect_ready ISSUE waits for ISSUE's architect to be live: the daemon first makes the issue's
 # workspace, a clone of the smoke repository, which a loaded host takes minutes to make. The run
@@ -572,18 +559,26 @@ architect_ready() { until_true 1800 "the live architect of $1 to register" archi
 
 # ---- M, the issue of four tasks -------------------------------------------------------------------
 m_tasks() { record "$issue_m" | jq -c '[.tasks[]?.id] | sort'; }
-# architect_comments ISSUE prints, as one JSON array, each comment ISSUE's log holds by a session of
-# ISSUE's architect: the deployment's instructions have an architect whose plan Legion refuses, or
-# Dispatch refuses to store, post the reasons as a comment and stop.
-architect_comments() {
-  local sessions
-  sessions=$(architect_sessions "$1" | jq -R . | jq -s -c .)
-  dispatch_events "$1" | jq -c --argjson sessions "$sessions" \
-    '[.[] | select(.type == "comment.created" and (.actor.id as $id | $sessions | index($id))) | {seq, at: .created_at, body: .payload.body}]'
+# plan_refusals ISSUE prints, as one JSON array, each comment ISSUE's log holds by a session of
+# ISSUE's architect that begins `Plan refused:`, the words the deployment's instructions have an
+# architect open its comment with when Legion or Dispatch refuses its plan. An architect posts other
+# comments too, verdicts among them, which settle nothing.
+plan_refusals() {
+  local sessions events
+  sessions=$(architect_sessions "$1" | jq -R . | jq -s -c .) || return 1
+  events=$(dispatch_events "$1") || return 1
+  jq -c --argjson sessions "$sessions" '[.[] | select(.type == "comment.created" and (.actor.id as $id | $sessions | index($id))
+    and ((.payload.body // "") | test("^\\s*\\**Plan refused:"; "i"))) | {seq, at: .created_at, body: .payload.body}]' <<<"$events"
 }
+# A read that fails settles nothing: an empty answer is not a refusal.
 m_plan_settled() {
-  [ "$(m_tasks)" = '["checks","early","left","right"]' ] || [ "$(architect_comments "$issue_m")" != '[]' ] || rest
+  local refusals
+  [ "$(m_tasks)" = '["checks","early","left","right"]' ] && return 0
+  refusals=$(plan_refusals "$issue_m") && [ -n "$refusals" ] && [ "$refusals" != '[]' ] && return 0
+  rest
 }
+# The daemon writes a plan's tasks to Dispatch through its outbox, after its own record holds them.
+m_steps_name_checks() { dispatch_steps "$issue_m" | jq -e 'any(.tasks[]; .task == "checks")' >/dev/null || rest; }
 # m-plan-taken: the architect wrote and registered the spec's plan, and the daemon holds it in force:
 # its record has the four tasks, and Dispatch's steps of M name checks' needs and steps as the spec
 # gives them. A refused plan fails it with the architect's comment of the refusal, and the refusal
@@ -596,9 +591,10 @@ m_plan_taken() {
   record "$issue_m" | keep m-plan-taken record.json >/dev/null
   if [ "$(m_tasks)" != '["checks","early","left","right"]' ]; then
     refusal=$(plan_refusal "$issue_m" | keep m-plan-taken refusal.txt)
-    comment=$(architect_comments "$issue_m" | keep m-plan-taken architect-comments.json | jq -r 'map(.body) | join(" / ")')
+    comment=$(plan_refusals "$issue_m" | keep m-plan-taken plan-refusals.json | jq -r 'map(.body) | join(" / ")')
     fail "the daemon holds no plan of M's four tasks (its tasks: $(m_tasks)); the architect's comment: ${comment//$'\n'/ }${refusal:+; register_plan answered: ${refusal//$'\n'/ }}"
   fi
+  until_true 600 "Dispatch's steps of M to name checks" m_steps_name_checks
   steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
   checks=$(jq -c '.tasks[] | select(.task == "checks") | {needs: (.needs | sort), planned: [.planned[]?.name]}' <<<"$steps")
   [ "$checks" = '{"needs":["early","left","right"],"planned":["tester","reviewer","acceptance:owner"]}' ] ||
@@ -647,9 +643,10 @@ m_joined_ended() {
     | select((.role == "tester" or .role == "reviewer") and .kind == "step" and .ended_at != null and .result == "passed") | .role] | unique | length == 2' >/dev/null || rest
 }
 # m-joined-test-and-review: checks' tester and reviewer, joined, ran at one time on one head, and
-# that head holds the final commits of early, left and right (GitHub's compare of each to it).
+# that head holds early's merge commit and the final commits of left and right (GitHub's compare of
+# each to it).
 m_joined_test_and_review() {
-  local steps tester reviewer overlap head input commit
+  local steps tester reviewer overlap head input commit merge
   until_true 5400 "checks' tester and reviewer steps to end passed" m_joined_ended
   steps=$(dispatch_steps "$issue_m" | keep m-joined-test-and-review steps.json)
   tester=$(runs_of "$steps" checks tester | jq -c 'map(select(.result == "passed")) | last')
@@ -661,18 +658,32 @@ m_joined_test_and_review() {
   head=$(jq -r .start_commit <<<"$tester")
   [ -n "$head" ] && [ "$head" != null ] && [ "$(jq -r .start_commit <<<"$reviewer")" = "$head" ] ||
     fail "checks' tester started at $head and its reviewer at $(jq -r .start_commit <<<"$reviewer"): not one head"
-  for input in early left right; do
+  # early merged into main before checks started, as a merge commit or a squash, so checks' head
+  # holds the commit its pull request merged as; left's and right's final commits come in as they
+  # are.
+  merge=$(merges_of "$steps" | jq -r '[.[] | select(.task == "early")] | first | .pull_request // empty')
+  [ -n "$merge" ] || fail "early has no merge run that passed"
+  commit=$(pull "$merge" | jq -r '.merge_commit_sha // empty')
+  [ -n "$commit" ] || fail "early's pull request #$merge has no merge commit"
+  compare_holds "$commit" "$head" || fail "checks' head $head does not hold early's merge commit $commit (pull request #$merge)"
+  for input in left right; do
     commit=$(runs_of "$steps" "$input" implementer | jq -r 'map(select(.result == "passed")) | last | .end_commit')
     [ -n "$commit" ] && [ "$commit" != null ] || fail "$input's implementer recorded no end commit"
     compare_holds "$commit" "$head" || fail "checks' head $head does not hold $input's final commit $commit"
   done
-  note "checks' tester and reviewer ran together on $head ($(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$tester") and $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$reviewer")), which holds the final commits of early, left and right"
+  note "checks' tester and reviewer ran together on $head ($(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$tester") and $(jq -r '"\(.started_at) to \(.ended_at)"' <<<"$reviewer")), which holds early's merge commit and the final commits of left and right"
 }
 
+m_accepted() {
+  dispatch_steps "$issue_m" | jq -e '[.tasks[] | select(.task == "checks") | .steps[]
+    | select(.role == "acceptance" and .kind == "step" and .result == "passed")] | length > 0' >/dev/null || rest
+}
 # m-owner-accepts: the acceptance steps of early and of checks were run by M's architect, its own
-# session, and passed.
+# session, and passed. checks' acceptance starts only once its tester and reviewer have both passed,
+# and takes the architect a turn, so the check waits for it first.
 m_owner_accepts() {
   local steps sessions task run
+  until_true 3600 "checks' acceptance to pass" m_accepted
   steps=$(dispatch_steps "$issue_m" | keep m-owner-accepts steps.json)
   sessions=$(architect_sessions "$issue_m" | keep m-owner-accepts architect-sessions.txt)
   for task in early checks; do
@@ -736,16 +747,21 @@ p_child_started_by_architect() {
 }
 
 p_own_ended() { merges_of "$(dispatch_steps "$issue_p")" | jq -e 'any(.[]; .task == "own")' >/dev/null || rest; }
-# p-own-task-ends: P's own task merged while C2, its child, stays open in backlog. The last
-# sequence of P's event log then is the fence p-quiet-while-child-open reads from.
+# p-own-task-ends: P's own task merged while C2, its child, stays open in backlog. The window
+# p-quiet-while-child-open and p-done-once judge starts when that merge run started, read from
+# Dispatch's record of the run: a status write the merge brings on lies inside it however late this
+# check reads.
 p_own_task_ends() {
-  local steps
+  local steps merge started
   until_true 2700 "P's own task to merge" p_own_ended
-  fact p-own-fence "$(dispatch_events "$issue_p" | jq '[.[].seq] | max')"
   steps=$(dispatch_steps "$issue_p" | keep p-own-task-ends steps.json)
+  merge=$(merges_of "$steps" | jq -c '[.[] | select(.task == "own")] | first')
+  started=$(jq -r '[.tasks[] | select(.task == "own") | .steps[] | select(.kind == "merge" and .result == "passed")] | first | .started_at // empty' <<<"$steps")
+  [ -n "$started" ] || fail "P's own merge run records no start: $merge"
+  fact p-own-merge-start "$started"
   record "$issue_p" | keep p-own-task-ends record.json >/dev/null
   [ "$(dispatch_get "issues/$issue_c2" | jq -r .status)" = backlog ] || fail "C2 is no longer in backlog, so no child was open when P's own task ended"
-  note "P's own task merged ($(merges_of "$steps" | jq -c '[.[] | select(.task == "own")] | first')) while C2 stands in backlog; P's event log stood at sequence $(fact p-own-fence)"
+  note "P's own task merged ($merge), its merge run started at $started, while C2 stands in backlog"
 }
 
 # c1-done: C1 ran to done, its own pull request merged.
@@ -755,18 +771,21 @@ c1_done() {
   note "C1 is done, its merge $(merges_of "$(dispatch_steps "$issue_c1")" | jq -c first)"
 }
 
-# p-quiet-while-child-open: from the end of P's own task until now, while C2 stands open in
+# p-quiet-while-child-open: from the start of P's own merge run until now, while C2 stands open in
 # backlog, the daemon wrote no status of P, and its record of P waits on C2 (closeWait's open
 # children).
 p_quiet_while_child_open() {
-  local fence writes
-  fence=$(fact p-own-fence)
-  writes=$(dispatch_events "$issue_p" | keep p-quiet-while-child-open events.json | status_changes |
-    jq -c --argjson fence "$fence" --arg daemon "$(daemon_actor)" '[.[] | select(.seq > $fence and .actor.id == $daemon)]' | keep p-quiet-while-child-open daemon-writes.json)
+  local started events writes state
+  started=$(fact p-own-merge-start)
+  [ -n "$started" ] || fail "p-own-task-ends kept no start of P's merge run"
+  events=$(dispatch_events "$issue_p" | keep p-quiet-while-child-open events.json) || fail "P's event log could not be read"
+  writes=$(status_changes <<<"$events" | jq -c --arg started "$started" --arg daemon "$(daemon_actor)" "$jq_time"'
+    [.[] | select(.actor.id == $daemon and (.at | t) >= ($started | t))]' | keep p-quiet-while-child-open daemon-writes.json)
   [ "$writes" = '[]' ] || fail "while C2 was open and P had no open task, the daemon wrote P's status: $writes"
-  record "$issue_p" | keep p-quiet-while-child-open record.json | jq -e --arg c2 "$issue_c2" 'any(.closeWait.openChildren[]?; .key == $c2)' >/dev/null ||
-    fail "the daemon's record of P does not wait on C2: $(record "$issue_p" | jq -c .closeWait)"
-  note "past sequence $fence of P's log the daemon wrote no status of P, and its record of P waits on C2"
+  state=$(record "$issue_p" | keep p-quiet-while-child-open record.json)
+  jq -e --arg c2 "$issue_c2" 'any(.closeWait.openChildren[]?; .key == $c2)' <<<"$state" >/dev/null ||
+    fail "the daemon's record of P does not wait on C2: $(jq -c .closeWait <<<"$state")"
+  note "since P's merge run started at $started the daemon wrote no status of P, and its record of P waits on C2"
 }
 
 # c2-done: C2, which the person started, ran to done.
@@ -775,23 +794,29 @@ c2_done() {
   note "C2 is done, its merge $(merges_of "$(dispatch_steps "$issue_c2")" | keep c2-done merges.json | jq -c first)"
 }
 
-# p-done-once: once C1 and C2 closed, the daemon wrote P `done` once, after both, and past the
-# fence wrote P no status but `testing` and that `done`.
+# p-done-once: once C1 and C2 closed, the daemon wrote P `done` once, after both, and since P's own
+# merge run started wrote P no status but `testing` after its last child closed and that `done`.
 p_done_once() {
-  local changes fence children_closed dones
+  local changes started closed key last dones
   until_true 1800 "P to stand done" issue_done "$issue_p"
-  fence=$(fact p-own-fence)
-  changes=$(dispatch_events "$issue_p" | keep p-done-once events.json | status_changes | keep p-done-once status-changes.json)
+  started=$(fact p-own-merge-start)
+  changes=$(dispatch_events "$issue_p" | keep p-done-once events.json | status_changes | keep p-done-once status-changes.json) ||
+    fail "P's event log could not be read"
   dones=$(jq -c --arg daemon "$(daemon_actor)" '[.[] | select(.status == "done" and .actor.id == $daemon)]' <<<"$changes")
   [ "$(jq length <<<"$dones")" = 1 ] || fail "the daemon wrote P done $(jq length <<<"$dones") times: $dones"
-  children_closed=$(for key in "$issue_c1" "$issue_c2"; do dispatch_events "$key" | status_changes | jq -c '[.[] | select(.status == "done")] | last | .at'; done |
-    jq -s -c "$jq_time"' max_by(t)')
-  jq -e --argjson closed "$children_closed" "$jq_time"' .[0].at | t > ($closed | t)' <<<"$dones" >/dev/null ||
-    fail "the daemon wrote P done at $(jq -r '.[0].at' <<<"$dones"), before its last child closed at $children_closed"
-  [ -z "$fence" ] || jq -e --argjson fence "$fence" --arg daemon "$(daemon_actor)" \
-    'all(.[] | select(.seq > $fence and .actor.id == $daemon); .status == "testing" or .status == "done")' <<<"$changes" >/dev/null ||
-    fail "past sequence $fence the daemon wrote P statuses other than testing and done: $(jq -c --argjson fence "$fence" '[.[] | select(.seq > $fence)]' <<<"$changes")"
-  note "the daemon wrote P done once, at $(jq -r '.[0].at' <<<"$dones"), after its last child closed at $children_closed"
+  closed=
+  for key in "$issue_c1" "$issue_c2"; do
+    last=$(dispatch_events "$key" | status_changes | jq -r '[.[] | select(.status == "done")] | last | .at // empty') ||
+      fail "$key's event log could not be read"
+    [ -n "$last" ] || fail "$key's event log holds no move to done"
+    closed=$(jq -rn --arg a "${closed:-$last}" --arg b "$last" "$jq_time"' if ($a | t) > ($b | t) then $a else $b end')
+  done
+  jq -e --arg closed "$closed" "$jq_time"' .[0].at | t > ($closed | t)' <<<"$dones" >/dev/null ||
+    fail "the daemon wrote P done at $(jq -r '.[0].at' <<<"$dones"), before its last child closed at $closed"
+  [ -z "$started" ] || jq -e --arg started "$started" --arg closed "$closed" --arg daemon "$(daemon_actor)" "$jq_time"'
+    all(.[] | select(.actor.id == $daemon and (.at | t) >= ($started | t)); .status == "done" or (.status == "testing" and (.at | t) > ($closed | t)))' <<<"$changes" >/dev/null ||
+    fail "since P's merge run started at $started the daemon wrote P statuses other than done and a testing after its last child closed at $closed: $(jq -c --arg daemon "$(daemon_actor)" '[.[] | select(.actor.id == $daemon)]' <<<"$changes")"
+  note "the daemon wrote P done once, at $(jq -r '.[0].at' <<<"$dones"), after its last child closed at $closed"
 }
 
 # p-tree-closes-at-once: P's done closed its tree at once: the daemon's record of P has no linger
@@ -799,6 +824,7 @@ p_done_once() {
 p_tree_closes_at_once() {
   local state
   state=$(daemon_state | keep p-tree-closes-at-once state.json)
+  jq -e --arg p "$issue_p" '.issues[$p] != null' <<<"$state" >/dev/null || fail "the daemon's state holds no record of P"
   jq -e --arg p "$issue_p" '.issues[$p] | (.lingerUntil // null) == null' <<<"$state" >/dev/null ||
     fail "P's tree lingers until $(jq -r --arg p "$issue_p" '.issues[$p].lingerUntil' <<<"$state")"
   jq -e --arg p "$issue_p" '(.issues[$p].treeRuns // false) == false and ((.admission.trees // []) | index($p) | not)' <<<"$state" >/dev/null ||
@@ -811,6 +837,8 @@ p_tree_closes_at_once() {
 # every-launch-endpoint-checked: every pane the daemon launched was endpoint-checked by the
 # watcher before it registered (lib/tmux-deployment.sh's pane_watcher).
 every_launch_endpoint_checked() {
+  [ -n "$(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
+    fail "the daemon's log names no launch, so the watcher's record proves nothing"
   timeout_hook=report_unchecked_launches
   until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
   note "$(wc -l <"$evidence/pane-endpoints-checked.txt") launched panes endpoint-checked before registration"
@@ -946,6 +974,7 @@ envoy_manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --pac
 manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
 omp_exe=$(omp_program "$pin") || fail "the Oh My Pi the daemon would run for $pin is not one the kernel runs: $omp_exe"
 write_instructions
+# shellcheck disable=SC2119 # the multi-task proof's daemon takes no setting of its own
 start_daemon
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 set -m

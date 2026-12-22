@@ -33,8 +33,8 @@
 # NATS settings (NATS_*). An operator's own session carries its session file (PI_SESSION_FILE), its
 # config overlays (PI_CONFIG_FILES) and its session id, which a pane would take for its own, and
 # NATS_AUTH=broker, with which a pane's plugin asks the secrets broker for a NATS credential its
-# machine identity cannot prove, and exits at its claim's boot, as every architect pane of a run on a
-# devbox did; the run gives the daemon, the listener and the panes its own NATS. When LEGION_ROLE says
+# machine identity cannot prove, and exits at its claim's boot; the run gives the daemon, the
+# listener and the panes its own NATS. When LEGION_ROLE says
 # the script runs inside a role's process, as in an issue pod, it also drops the role's production
 # Envoy and Dispatch (ENVOY_*, DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and
 # GIT_CONFIG_COUNT with its GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper
@@ -46,9 +46,9 @@
 # files, and the Go and Bun caches; and with LEGION_ROLE unset, as in an operator's own session on a
 # devbox, its GitHub routing, since the devbox's proof human is that session's gh
 # (require_proof_human), and its Envoy and Dispatch variables: on the proxy route the daemon's token
-# command's nested agent-secrets run must trade in the same broker session as the daemon's own proxy
-# run, and a run on a devbox that dropped DISPATCH_* and ENVOY_* had every workspace fetch refused by
-# the airlock ("this request still carries a placeholder after the swap"). The daemon gives no pane
+# command's nested agent-secrets run trades in the broker session they name, the same as the
+# daemon's own proxy run, and without them the airlock swaps no placeholder of the nested run, so
+# every git fetch of the daemon's is refused. The daemon gives no pane
 # another agent's session variables, and the watcher holds every pane's Dispatch and listener to the
 # rig. role_environment_dropped holds the names it dropped, which prerequisites notes, never their
 # values; the names are read from the exported environment, so a variable a later release adds goes
@@ -68,11 +68,12 @@ drop_role_environment() {
 }
 
 # ---- the rig's Postgres and NATS, and the Oh My Pi it runs ---------------------------------------
-# start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
-# db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
-# they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
-# pod's legion-testpg in $work and NATS the nats-server packages/envoy pins. Either way
-# start_postgres sets pg_url, from which write_legion_config and start_dispatch build their DSNs.
+# start_postgres and start_nats start the rig's Postgres and NATS and stop_rig_services stops them
+# (lib/workflow.sh's db_value reads the daemon's database); each picks its way by whether docker is
+# on PATH. With docker they are containers. With none, as in a Legion issue pod, Postgres is a
+# private cluster of the pod's legion-testpg in $work and NATS the nats-server packages/envoy pins.
+# Either way start_postgres sets pg_url, from which write_legion_config and start_dispatch build
+# their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
     # The password reaches the container through a file of the run's own that only its user reads
@@ -153,18 +154,6 @@ stop_rig_services() {
   stop_tree "$nats_pid" || true
 }
 
-# db_value SQL prints what SQL reads from the daemon's database, one bare value a line, in place of
-# lib/workflow.sh's, which reads it inside the Postgres container alone. It picks its way by whether
-# docker is on PATH, as start_postgres does: with docker it is that same `docker exec … psql`, since
-# a host with docker need not have psql; with none it is psql on legion-testpg's cluster, through
-# the DSN start_postgres built, as start_postgres runs it.
-db_value() {
-  if command -v docker >/dev/null; then
-    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
-  else
-    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
-  fi
-}
 # resolve_omp readies the Oh My Pi every Oh My Pi pane runs. The daemon starts from this shell's
 # environment, where a set LEGION_OMP_PATH outranks legion.yaml's `mise x $pin -- omp`
 # (ResolveInvocation, packages/daemon/internal/omplaunch), so with it set the run installs nothing
@@ -322,6 +311,48 @@ start_dispatch() {
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
   dispatch_base="http://127.0.0.1:$port_dispatch"
+}
+
+# start_daemon [VAR=VALUE…] writes legion.yaml with the caller's write_legion_config and runs the
+# Go daemon built at $work/legion, each VAR=VALUE a setting of the caller's own added to the daemon's
+# environment (the Claude Code proof's Claude Code launch). Its port is kept, so each poll of it
+# carries a timeout: until the daemon serves, a request waits unanswered.
+# On the proxy route the daemon starts inside one run of `agent-secrets GITHUB_WRITE --target
+# $repo`, which puts the write profile's placeholder in GITHUB_WRITE, and its proxy's address
+# (HTTPS_PROXY, with the grant's proxy password in it), NO_PROXY (loopback and the cluster's own
+# names, so the rig's services and an in-cluster model gateway are reached directly) and its trust
+# variables (SSL_CERT_FILE, GIT_SSL_CAINFO, NODE_EXTRA_CA_CERTS and the rest, one bundle) in the
+# environment the daemon and every process it starts inherit, its token commands' nested runs and
+# its panes among them. agent-secrets execs its command in its own process, as env and the sh after
+# it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
+# it. A placeholder stops working when its run ends, so the run is 6h long, and a proof must end
+# within it. The sh copies the run's bundle to airlock_bundle, the fixed path legion.yaml's pane_env
+# names, right before it execs the daemon, since the bundle's path is known only inside the run,
+# after legion.yaml is written. The listener and Dispatch run outside any such run.
+start_daemon() {
+  # The broker's trade environment is the daemon's alone: env sets it right before legion start,
+  # inside the proxy run below, so neither agent-secrets run sees the fake broker.
+  local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
+  keep_port daemon_keeper port_daemon
+  write_legion_config
+  if [ "$github_route" = proxy ]; then
+    # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
+    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
+      --reason "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy" --
+      sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
+cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
+  fi
+  # HOME, OMP_PROFILE, PATH and the caller's settings are the daemon's alone, set by its env, not
+  # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
+  # then rig_path, so it holds no proof-human gh (route_proof_human_gh).
+  start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
+    LEGION_BUN_PATH="$realbin/bun" "$@" \
+    "${daemon[@]}"
+  await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
+    curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
 
 # ---- the runtime seam: a pane's session file and its issue's workspace live on this host --------
