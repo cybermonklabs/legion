@@ -249,20 +249,21 @@ func TestAnEntryHandedToACoreThatHoldsThePlanTakesNothingAndFailsNothing(t *test
 // explicitly (takeMerge, through stoppedMergeVerifies), and keeps, as every take of the workflow
 // core does (record.KeepTakenMerge), the mark of the merge the task took on the generation
 // (record.TakenMergeSource, <issue>:<generation>:<task>:<repository>#<number>), in the same fact, so
-// the core reads the task's work as on main (Task.TakenMerge). The fault this catches is an
-// explicit take that keeps no mark.
+// the core reads the task's work as on main (Task.TakenMerge). The merge of #43 can keep #43 as a's
+// witness already (the core's keepWitness), so the case takes the child's marks away before the
+// done, as a record kept before the daemon kept witnesses holds none: the take's own mark is then
+// the one the record holds. The fault this catches is an explicit take that keeps no mark.
 func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
-	architectsDone(rig)
-	rig.stands(waitChild, phase.Verifying, "testing")
-	var marks []string
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		marks, err = record.ProcessedUnder(t.Context(), tx, record.TakenMergeSource, waitChild+":")
+		_, err := tx.Exec(t.Context(), `delete from processed_events where source = $1 and starts_with(event_id, $2)`,
+			record.TakenMergeSource, waitChild+":")
 		return err
 	})
-	if want := []string{fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber)}; !slices.Equal(marks, want) {
+	architectsDone(rig)
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if marks, want := childTakenMergeMarks(t, rig), []string{fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber)}; !slices.Equal(marks, want) {
 		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want %v", waitChild, marks, want)
 	}
 }
@@ -270,26 +271,35 @@ func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 // A task that keeps a witness that its work is on main before its architect's explicit take (an
 // earlier merge of its own pull request to main, which the workflow core keeps as its TakenMerge,
 // keepWitness) keeps that one witness through the take: the record keeps one mark per task and
-// generation, the first (record.KeepTakenMerge), and the take writes no second. The fault
-// this catches is an explicit take that marks its merge beside the witness, a record the core's
-// load refuses ("it took both", record.TakenMerges).
+// generation, the first (record.KeepTakenMerge), and the take writes no second. The witness #42 is
+// kept before GitHub's merge of #43, which then keeps no witness of its own. The fault this catches
+// is an explicit take that marks its merge beside the witness, which the record refuses
+// (record.KeepTakenMerge), failing the take.
 func TestTheArchitectsExplicitTakeKeepsTheWitnessItsTaskHolds(t *testing.T) {
 	t.Parallel()
-	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
 	witness := fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber-1)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := rig.engine.store.MarkProcessed(t.Context(), tx, record.TakenMergeSource, witness)
 		return err
 	})
+	rig.mergeChild()
 	architectsDone(rig)
 	rig.stands(waitChild, phase.Verifying, "testing")
+	if marks, want := childTakenMergeMarks(t, rig), []string{witness}; !slices.Equal(marks, want) {
+		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want the witness alone %v", waitChild, marks, want)
+	}
+}
+
+// childTakenMergeMarks is each taken-merge mark the record holds for the wait rig's child, in id
+// order.
+func childTakenMergeMarks(t *testing.T, rig *waitRig) []string {
+	t.Helper()
 	var marks []string
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
 		marks, err = record.ProcessedUnder(t.Context(), tx, record.TakenMergeSource, waitChild+":")
 		return err
 	})
-	if want := []string{witness}; !slices.Equal(marks, want) {
-		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want the witness alone %v", waitChild, marks, want)
-	}
+	return marks
 }
