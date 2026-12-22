@@ -1284,15 +1284,6 @@ func SameCount(a, b *int) bool {
 	return *a == *b
 }
 
-// FirstConflictReadWaits says whether a first read that found the pull request's current head
-// conflicting with its base waits for the second read that confirms or releases it
-// (record.PullRequest.ConflictRead, dispatch://INFRA-4374 R2). While it does, GitHub's answer for
-// the head is no conflict the daemon holds, and an approval of the head waits for that second
-// read (workflow's reviewRound).
-func FirstConflictReadWaits(pr record.PullRequest) bool {
-	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
-}
-
 // MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
 // stands whose first step of the type implementation is at implementation (the workflow's
 // Walk.implementationStart: the implementer's step on the default steps and for an issue with no

@@ -144,7 +144,7 @@ func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task stri
 	if len(state.Issues) != 1 {
 		return false, fmt.Errorf("read startup pull request %s#%d: loaded %d issues, want one", pr.Repo, pr.Number, len(state.Issues))
 	}
-	return workflow.ReadPullRequestMergeState(state.Issues[0], at, p), nil
+	return workflow.ReadPullRequestMergeState(state.Issues[0], p), nil
 }
 
 // reviewRoundPullKey carries the observed non-linked pull request for a review whose run names none.

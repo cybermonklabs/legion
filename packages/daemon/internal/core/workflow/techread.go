@@ -75,8 +75,9 @@ func (st *stepping) forgetTechnicalRead(ref WorkPoint) {
 	}
 }
 
-// technicalReadRow selects the handoff that owns this episode, not just the reviewer's current row.
-func technicalReadRow(s State, ref WorkPoint) (Row, bool) {
+// TechnicalReadRow selects the handoff that owns this episode, not just the reviewer's current row.
+// The loader reads the awaited pull request of the same row (workflowcore's technicalReadSubject).
+func TechnicalReadRow(s State, ref WorkPoint) (Row, bool) {
 	for _, row := range s.Rows {
 		if row.Role == Reviewer && row.Decision.Deferred.Episode == ref.Episode && ref.Episode != 0 &&
 			TechnicalReadSubject(s.Issue, row.Task, row.Place) == ref.Subject {
@@ -105,7 +106,7 @@ func technicalReadTask(s State, row Row) (Task, bool) {
 
 func technicalReadPoint(s State, at core.Time, ref WorkPoint) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	row, found := technicalReadRow(s, ref)
+	row, found := TechnicalReadRow(s, ref)
 	if !found {
 		// A record write may have already removed the row but left its table entry.
 		if slices.Contains(s.TechnicalReads, ref) {
@@ -180,7 +181,7 @@ func (st *stepping) reconcileTechnicalReads(before State, observed *PullRequestE
 		}
 	}
 	for _, ref := range before.TechnicalReads {
-		if _, found := technicalReadRow(before, ref); !found {
+		if _, found := TechnicalReadRow(before, ref); !found {
 			st.mootTechnicalRead(ref)
 		}
 	}

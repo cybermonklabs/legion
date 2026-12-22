@@ -646,26 +646,19 @@ func roundDecision(t Task, row Row, pr PullRequest, own bool) (ReviewDecision, b
 // head does not end the round (approvalWaits). pr is the task's own pull request
 // (State.OwnsPullRequest) or one of its linked ones; a pull request the round does not hold waits on
 // nothing. The state serves the round's mergeWait where it holds (projection's mergeWaitView). It
-// decides nothing.
+// decides nothing. It is false where the task is not in s or its round does not stand.
 func RoundWaitsOnMergeState(s State, task string, pr PullRequestKey) bool {
-	return roundAsks(s, task, pr, approvalWaits)
-}
-
-// roundAsks is judge over the review round of task in s and the pull request key names, the task's
-// own (State.OwnsPullRequest) or one of its linked ones (linkedIndex): false where the task is not in
-// s, its round does not stand (roundStands), or the round holds no such pull request.
-func roundAsks(s State, task string, key PullRequestKey, judge func(t Task, row Row, pr PullRequest, own bool) bool) bool {
 	ti, ok := taskIndex(s.Tasks, task)
 	if !ok || !roundStands(s.Tasks[ti]) {
 		return false
 	}
 	t := s.Tasks[ti]
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if s.OwnsPullRequest(PullRequest{Repo: key.Repo, Number: key.Number}) {
-		return judge(t, row, s.PullRequest, true)
+	if s.OwnsPullRequest(PullRequest{Repo: pr.Repo, Number: pr.Number}) {
+		return approvalWaits(t, row, s.PullRequest, true)
 	}
-	if li, ok := linkedIndex(s.Linked, key.Repo, key.Number); ok {
-		return judge(t, row, s.Linked[li], false)
+	if li, ok := linkedIndex(s.Linked, pr.Repo, pr.Number); ok {
+		return approvalWaits(t, row, s.Linked[li], false)
 	}
 	return false
 }

@@ -359,6 +359,64 @@ func TestAnOwedMergeForwardTakesThePlaceOfAnExpiredTechnicalReviewsNotice(t *tes
 	}
 }
 
+// A deferred technical review's wait on a pull request of the repository the issue left, after a
+// correction moved the issue (record.LeftBehind), names no pull request of the issue's: its work
+// point ends the wait and tells nobody (workflowcore's technicalReadSubject loads no awaited pull
+// request). The control is the same wait with the issue still on the pull request's repository,
+// whose point tells the owner the round is stuck.
+func TestATechnicalReadOnAPullRequestTheIssueLeftEndsWithoutANotice(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name      string
+		corrected bool
+		notices   int
+	}{
+		{"the issue still on the pull request's repository", false, 1},
+		{"the issue corrected to another repository", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+			engine := readsAfter(time.Minute)
+			engine.cfg.ReadMergeState = func(PullRequestKey) {}
+			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+				Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+				HandoffRecord: "review-1", HandoffVersion: 1})
+			if got := reviewerDecision(t, pool); got == nil || got.DeferredStuck == nil {
+				t.Fatalf("UNKNOWN: the technical review's completion left the decision %+v, want its wait: the case's premise", got)
+			}
+			if tc.corrected {
+				var corrected bool
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					var err error
+					corrected, err = record.NewStore().CorrectIssueRepository(t.Context(), tx, key, "acme/elsewhere", "main",
+						"acme/elsewhere", firstConflictRead.Add(2*time.Minute))
+					return err
+				})
+				if !corrected {
+					t.Fatalf("UNKNOWN: the correction left %s on sjawhar/legion: the case's premise", key)
+				}
+				if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestOpen ||
+					pr.Issue != key || pr.Linked || pr.HeadSHA != conflictHead {
+					t.Fatalf("UNKNOWN: sjawhar/legion#42 is %+v, want it open, %s's, not linked, at %s: the case's premise", pr, key, conflictHead)
+				}
+			}
+			bound := 31 * time.Minute // The handoff at minute 1 gets 30 minutes.
+			if applied := heldReleaseDuePoints(t, pool, readsAfter(bound), key); len(applied) != 1 ||
+				applied[0] != "technical_read LEGION-208/default/4/technical-read work" {
+				t.Fatalf("points at the bound = %q, want the review's work point", applied)
+			}
+			if got := noticeCount(t, pool, "review-stuck"); got != tc.notices {
+				t.Fatalf("review-stuck notices after the expiry = %d, want %d", got, tc.notices)
+			}
+			if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
+				t.Fatalf("the expiry left the decision %+v, want its wait ended", got)
+			}
+		})
+	}
+}
+
 // standSerialReviewFixture moves the task, not the issue's derived phase copy, while preserving
 // the reviewer's deferred decision and its run.
 func standSerialReviewFixture(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase) {

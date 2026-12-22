@@ -111,7 +111,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		}
 		pr := coreworkflow.PullRequest{Repo: own.Repo, Number: int64(own.Number), State: string(own.State)}
 		s := coreworkflow.State{PullRequest: pr, OutOfWorkflow: !record.InWorkflow(*issue)}
-		if coreworkflow.ReadPullRequestMergeState(s, 0, coreworkflow.PullRequestEvent{Cause: coreworkflow.CauseBasePushed, PullRequest: pr}) {
+		if coreworkflow.ReadPullRequestMergeState(s, coreworkflow.PullRequestEvent{Cause: coreworkflow.CauseBasePushed, PullRequest: pr}) {
 			owed = append(owed, BaseRead{PullRequestKey: keyOf(*own), Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}

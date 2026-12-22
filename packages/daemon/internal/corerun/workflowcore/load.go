@@ -280,41 +280,40 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 }
 
 func (c Core) technicalReadSubject(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, point workflow.WorkPoint, s *workflow.State) error {
-	for _, row := range s.Rows {
-		wait := row.Decision.Deferred
-		if row.Role != workflow.Reviewer || wait.Episode == 0 || wait.Episode != point.Episode ||
-			workflow.TechnicalReadSubject(issue.Key, row.Task, row.Place) != point.Subject {
-			continue
-		}
-		// A pull request of the repository the issue left is none of the issue's (subjectOf), so the
-		// wait it names reads as one of no pull request of the issue's, which the point ends unread.
-		own, err := c.pullRequestRow(ctx, tx, issue.Key, stored, row.Task)
-		if err != nil {
-			return err
-		}
-		if own != nil && c.flow.LeftBehind(&issue, own) {
-			own = nil
-		}
-		pr := own
-		if pr == nil || pr.Repo != wait.Repo || int64(pr.Number) != wait.Number {
-			pr, err = c.store.PullRequestRowByNumber(ctx, tx, wait.Repo, int(wait.Number))
-		}
-		if err != nil || pr == nil || pr.Issue != issue.Key || c.flow.LeftBehind(&issue, pr) {
-			return err
-		}
-		if own == nil && !pr.Linked {
-			own = pr
-		}
-		if err := c.roundPulls(ctx, tx, issue, own, s); err != nil {
-			return err
-		}
-		if pr == own {
-			s.TechnicalReadPull = s.PullRequest
-		} else {
-			s.TechnicalReadPull = workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Repo: pr.Repo, Number: int64(pr.Number),
-				Task: pr.Task, MergeForward: mergeForwardOf(pr.MergeForward)}
-		}
+	// The core selects the episode's row by the same rule (workflow.TechnicalReadRow), so the pull
+	// request loaded here is the one the core judges the wait on.
+	row, found := workflow.TechnicalReadRow(*s, point)
+	if !found {
 		return nil
+	}
+	wait := row.Decision.Deferred
+	// A pull request of the repository the issue left is none of the issue's (subjectOf), so the
+	// wait it names reads as one of no pull request of the issue's, which the point ends unread.
+	own, err := c.pullRequestRow(ctx, tx, issue.Key, stored, row.Task)
+	if err != nil {
+		return err
+	}
+	if own != nil && c.flow.LeftBehind(&issue, own) {
+		own = nil
+	}
+	pr := own
+	if pr == nil || pr.Repo != wait.Repo || int64(pr.Number) != wait.Number {
+		pr, err = c.store.PullRequestRowByNumber(ctx, tx, wait.Repo, int(wait.Number))
+	}
+	if err != nil || pr == nil || pr.Issue != issue.Key || c.flow.LeftBehind(&issue, pr) {
+		return err
+	}
+	if own == nil && !pr.Linked {
+		own = pr
+	}
+	if err := c.roundPulls(ctx, tx, issue, own, s); err != nil {
+		return err
+	}
+	if pr == own {
+		s.TechnicalReadPull = s.PullRequest
+	} else {
+		s.TechnicalReadPull = workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Repo: pr.Repo, Number: int64(pr.Number),
+			Task: pr.Task, MergeForward: mergeForwardOf(pr.MergeForward)}
 	}
 	return nil
 }

@@ -6,10 +6,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// RoundWaitsOnMergeState and approvalReads are the core's two answers over one rule of a review
-// round that GitHub's answer about merging a pull request's head can end: the state serves a
+// RoundWaitsOnMergeState and ReadPullRequestMergeState are the core's two answers over one rule of a
+// review round that GitHub's answer about merging a pull request's head can end: the state serves a
 // mergeWait where the round waits (projection's mergeWaitView), and the core asks a read wherever
-// the round stands on an approval that answer can end (ReadPullRequestMergeState), the rounds that wait
+// the round stands on an approval that answer can end (approvalReads), the rounds that wait
 // and also those whose recorded state would end them, which no event has moved yet: a CI settlement
 // that concludes the head's last check under a recorded `blocked` moves no round, and GitHub's next
 // answer is the fact that ends it (deep review of c9979fe5). Every way they answer is here, since a
@@ -149,8 +149,11 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 			if got := RoundWaitsOnMergeState(tc.s, task, tc.pr); got != tc.want {
 				t.Errorf("RoundWaitsOnMergeState of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, tc.want, tc.name)
 			}
-			if got, want := roundAsks(tc.s, task, tc.pr, approvalReads), tc.want || tc.ends; got != want {
-				t.Errorf("approvalReads of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, want, tc.name)
+			// A push moves no head and settles no conflict, so its read is the round's alone.
+			read := ReadPullRequestMergeState(tc.s, PullRequestEvent{Task: task, Cause: CausePush,
+				PullRequest: PullRequest{Repo: tc.pr.Repo, Number: tc.pr.Number}})
+			if want := tc.want || tc.ends; read != want {
+				t.Errorf("ReadPullRequestMergeState of a push of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, read, want, tc.name)
 			}
 		})
 	}

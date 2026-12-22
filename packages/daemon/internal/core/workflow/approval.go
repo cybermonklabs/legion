@@ -774,7 +774,7 @@ func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect
 	if len(st.effects) != 0 {
 		effects = append(st.effects, effects...)
 	}
-	if !ReadPullRequestMergeState(s, at, p) {
+	if !ReadPullRequestMergeState(s, p) {
 		return s, effects
 	}
 	read := stepping{s: s, effects: effects, at: at}

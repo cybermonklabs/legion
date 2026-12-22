@@ -1,7 +1,5 @@
 package workflow
 
-import "github.com/sjawhar/legion/daemon/internal/core"
-
 // PullRequestSnapshot is what the locked record held for the observed pull request before the
 // fact's writes. The post-write row still supplies ownership and the implementing gate's input.
 type PullRequestSnapshot struct {
@@ -24,7 +22,7 @@ const (
 
 // ReadPullRequestMergeState also serves the base-push walk and startup recovery, which have their
 // own read carriers. Neither of those callers applies a pull-request event.
-func ReadPullRequestMergeState(s State, at core.Time, p PullRequestEvent) bool {
+func ReadPullRequestMergeState(s State, p PullRequestEvent) bool {
 	pr, own, held := readPullRequest(s, p.PullRequest)
 	if !held || pr.State != PullRequestOpen || s.OutOfWorkflow {
 		return false
