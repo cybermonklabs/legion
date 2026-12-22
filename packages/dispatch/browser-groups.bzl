@@ -450,13 +450,14 @@ BROWSER_REAL_GROUPS = [
             "e2e/issues-table.e2e.ts",
         ],
     },
+    # The Firefox row of scroll-box-names' page sweep runs alone near the end of the run, up
+    # to 90 s on a slow runner, so this group holds less than the budget.
     {
-        "seconds": 170,
+        "seconds": 122,
         "specs": [
             "e2e/inbox-reading-pane.e2e.ts",
             "e2e/insert-menu-items.e2e.ts",
             "e2e/scroll-box-names.e2e.ts",
-            "e2e/spec-form.e2e.ts",
         ],
     },
     {
@@ -480,12 +481,13 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 110,
+        "seconds": 158,
         "specs": [
             "e2e/bare-references.e2e.ts",
             "e2e/conversation.e2e.ts",
             "e2e/document-table-edit.e2e.ts",
             "e2e/rich-list-tab.e2e.ts",
+            "e2e/spec-form.e2e.ts",
         ],
     },
 ]
