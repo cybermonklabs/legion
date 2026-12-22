@@ -1212,10 +1212,12 @@ func (h *heldEvents) Stop() {
 // newRig builds a runtime over its fakes. It clears testOptions' boot timeout, applies the caller's
 // options, and only where none set a finite BootTimeout gives the runtime's waits
 // testwait.Remaining (withWaitsToTheirSpan). Its context parent is testwait.Context, which ends
-// testwait's margin before the test binary's deadline at the latest, unless withTestBootTimeout or
-// withMeasuredBootTimeout cleared spanWaits, in which case it is context.Background with no
-// earlier deadline, so a finite-timeout row can assert its own bound even under a short -timeout.
-// A finite BootTimeout set through withOptions keeps testwait.Context.
+// testwait.DefaultSpan after the rig is made, or testwait's margin before the test binary's
+// deadline where that is sooner: one context for the rig's whole life, which the package's tests
+// stay well inside. Where withTestBootTimeout or withMeasuredBootTimeout cleared spanWaits it is
+// context.Background with no earlier deadline, so a finite-timeout row can assert its own bound
+// even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured

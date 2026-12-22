@@ -160,7 +160,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 			return err
 		})
 	}()
-	heldAt := <-holding
+	heldAt := testwait.Receive(t, "the transaction to hold the pool's connection", holding)
 	if err := w.replayTerminal(ctx, claims, budget); err != nil {
 		t.Fatalf("a replay waiting %s behind the pool's one connection, on a %s budget = %v, want it done: the wait is not the budget's", held, budget, err)
 	}
@@ -243,7 +243,7 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	}
 	err := w.replayTerminal(context.Background(), replayed, budget)
 	took := time.Since(started)
-	live.Wait()
+	testwait.Returns(t, "the live failures' terminal facts to be applied", live.Wait)
 	if err != nil {
 		t.Fatalf("the replay of %d unapplied facts beside %d live failures = %v after %s, want it finished", len(replayed), len(failing), err, took)
 	}
