@@ -70,7 +70,7 @@ export LEGION_E2E_REPO_ROOT="$root"
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 previous=$(mktemp -d "${TEST_TMPDIR:?}/previous.XXXXXXXX")
 tar -xzf "$(runfile "${LEGION_E2E_PREVIOUS_CLIENT:?}")" -C "$previous" --strip-components=1 \
-  --wildcards '*/packages/pi-shared/*' '*/packages/pi-legion/package.json' \
+  --wildcards '*/package.json' '*/packages/pi-shared/*' '*/packages/cipher-client/*' \
   '*/packages/envoy-client/*' '*/packages/contracts/*' '*/scripts/daemon-contract.sh'
 bash "$LEGION_BUN_CHECKOUT_TOOL" publish "$LEGION_BUN_CHECKOUT_INSTALL" "$previous"
 export LEGION_E2E_PREVIOUS_CLIENT=$previous
