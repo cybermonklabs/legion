@@ -247,6 +247,9 @@ export const focusBorder = "focus:border-focus";
 /** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
+/** `focusRing` for a box that shows the focus held anywhere inside it: the new token's panel on
+ *  Settings, whose first line takes the focus when the panel is drawn, as a script focuses it. */
+export const focusWithinRing = "focus-within:ring-focus";
 /** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
  *  whose button is a larger tap target around it. */
 export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
