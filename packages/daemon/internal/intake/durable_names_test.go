@@ -608,7 +608,7 @@ func TestADialEndsWithItsContext(t *testing.T) {
 		t.Fatalf("OpenConsumers returned after %s, want it at its context's deadline, not the dial's end", waited)
 	}
 	oneErrorLine(t, logs, dispatchConsumerName(spec.Project), operationConnect)
-	conn := <-late
+	conn := testwait.Receive(t, "the late connection", late)
 	testwait.Eventually(t, "the late connection closed", func() bool { return conn != nil && conn.IsClosed() })
 }
 
@@ -657,7 +657,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		for i := range errs {
 			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec) })
 		}
-		boots.Wait()
+		testwait.Returns(t, "the two boots to end", boots.Wait)
 		for i, err := range errs {
 			if err != nil {
 				t.Fatalf("daemon %d: OpenConsumers = %v", i+1, err)
