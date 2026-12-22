@@ -467,58 +467,89 @@ const (
 // under the rendered listener grant, in CLIENTS, receives every value past the flow-control window,
 // its connection told of no permissions violation, and its reply to the flow control crosses into
 // the account that holds the bucket through CLIENTS' import; its grant holds neither context-bucket
-// deny. With the flag on, KVWrite's first-form allow misses the watcher's second-form reply, which
-// no deny here changes.
+// deny. With the flag on, the watcher's reply takes the second form, which KVWrite's first-form
+// allow does not cover and nothing here widens: the server refuses the watcher's publish of it,
+// read from the watcher's connection, and no flow-control reply of the bucket reaches the account
+// that holds it. The flag-off row is the flag-on row's twin: there the same watcher's reply crosses.
 func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepFirstHold)
-	l := h.layout(t, nil)
-	holder := holderOf(t, l, kvStream(bus.InterestBucket))
-	store := &rigStatic{name: "layout-admin-" + strings.ToLower(holder), account: holder, grant: adminGrant}
-	observer := &rigStatic{name: "fixture-interests-flow-control-observer", account: holder,
-		grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
-	s := startRigServer(t, "layout-first-hold-watcher", "", withStatic(t, h.text(t, l), store, observer))
+	for _, row := range flagRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, natslayout.StepFirstHold)
+			l := h.layout(t, nil)
+			holder := holderOf(t, l, kvStream(bus.InterestBucket))
+			store := &rigStatic{name: "layout-admin-" + strings.ToLower(holder), account: holder, grant: adminGrant}
+			observer := &rigStatic{name: "fixture-interests-flow-control-observer", account: holder,
+				grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
+			s := startRigServer(t, "layout-first-hold-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer))
 
-	interests, err := rigJetStream(t, static(t, s.url, store.name, store.seed).Conn).CreateKeyValue(rigContext(t),
-		jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
-	require.NoError(t, err)
-	value := []byte(strings.Repeat("v", interestsValueSize))
-	for i := range interestsValues {
-		_, err := interests.Put(rigContext(t), fmt.Sprintf("k%d", i), value)
-		require.NoError(t, err)
-	}
-	watching := static(t, s.url, observer.name, observer.seed)
-	answered, err := watching.SubscribeSync("$JS.FC." + kvStream(bus.InterestBucket) + ".>")
-	require.NoError(t, err)
-	require.NoError(t, watching.Flush())
-
-	listener := static(t, s.url, rigListener, h.seeds[rigListener])
-	kv, err := rigJetStream(t, listener.Conn).KeyValue(rigContext(t), bus.InterestBucket)
-	require.NoError(t, err)
-	watcher, err := kv.WatchAll(rigContext(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = watcher.Stop() })
-	var received atomic.Int64
-	go func() {
-		for update := range watcher.Updates() {
-			if update != nil {
-				received.Add(1)
+			i := slices.IndexFunc(h.auth.Users, func(u core.User) bool { return u.Name == rigListener })
+			require.GreaterOrEqual(t, i, 0)
+			grant := h.auth.Users[i].Publish
+			require.Contains(t, grant.Allow, "$JS.FC."+kvStream(bus.InterestBucket)+".>")
+			for _, form := range contextFlowForms {
+				require.NotContains(t, grant.Deny, form, "the listener grant denies a context-bucket flow-control form for its interests-bucket allow")
 			}
-		}
-	}()
-	testwait.Until(t, "the watcher receives every value past the flow-control window", func() (int64, bool) {
-		n := received.Load()
-		return n, n == interestsValues
-	})
-	_, err = answered.NextMsg(testwait.UntilGiveUp(t))
-	require.NoError(t, err, "no flow-control reply of the watcher reached %s", holder)
-	require.NotContains(t, listener.errs.String(), "Permissions Violation", "the watcher's connection was refused a publish")
 
-	i := slices.IndexFunc(h.auth.Users, func(u core.User) bool { return u.Name == rigListener })
-	require.GreaterOrEqual(t, i, 0)
-	grant := h.auth.Users[i].Publish
-	require.Contains(t, grant.Allow, "$JS.FC."+kvStream(bus.InterestBucket)+".>")
-	for _, form := range contextFlowForms {
-		require.NotContains(t, grant.Deny, form, "the listener grant denies a context-bucket flow-control form for its interests-bucket allow")
+			interests, err := rigJetStream(t, static(t, s.url, store.name, store.seed).Conn).CreateKeyValue(rigContext(t),
+				jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
+			require.NoError(t, err)
+			value := []byte(strings.Repeat("v", interestsValueSize))
+			for i := range interestsValues {
+				_, err := interests.Put(rigContext(t), fmt.Sprintf("k%d", i), value)
+				require.NoError(t, err)
+			}
+			watching := static(t, s.url, observer.name, observer.seed)
+			answered, err := watching.SubscribeSync("$JS.FC.>")
+			require.NoError(t, err)
+			require.NoError(t, watching.Flush())
+
+			listener := static(t, s.url, rigListener, h.seeds[rigListener])
+			kv, err := rigJetStream(t, listener.Conn).KeyValue(rigContext(t), bus.InterestBucket)
+			require.NoError(t, err)
+			watcher, err := kv.WatchAll(rigContext(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = watcher.Stop() })
+			var received atomic.Int64
+			go func() {
+				for update := range watcher.Updates() {
+					if update != nil {
+						received.Add(1)
+					}
+				}
+			}()
+			if row.on {
+				secondForm := "$JS.FC._.*." + kvStream(bus.InterestBucket) + ".>"
+				refused := func() bool {
+					for _, line := range strings.Split(listener.errs.String(), "\n") {
+						if m := permissionsViolation.FindStringSubmatch(line); m != nil && m[1] == "Publish" && natsserver.SubjectMatchesFilter(m[2], secondForm) {
+							return true
+						}
+					}
+					return false
+				}
+				crossed := func() int {
+					pending, _, err := answered.Pending()
+					require.NoError(t, err)
+					return pending
+				}
+				testwait.Until(t, "the watcher's flow-control reply on "+secondForm+" refused, or a reply of it reaching "+holder, func() (string, bool) {
+					errs := listener.errs.String()
+					return errs, refused() || crossed() > 0
+				})
+				testwait.Span(t, noAnswer, "a refused reply comes with no answer, so the test listens for the wait before it reads what reached the bucket's account")
+				require.Zero(t, crossed(), "a flow-control reply of the watcher reached %s", holder)
+				require.True(t, refused(), "the server refused no flow-control reply of the watcher on %s; its connection's errors: %s", secondForm, listener.errs.String())
+				return
+			}
+			testwait.Until(t, "the watcher receives every value past the flow-control window", func() (int64, bool) {
+				n := received.Load()
+				return n, n == interestsValues
+			})
+			_, err = answered.NextMsg(testwait.UntilGiveUp(t))
+			require.NoError(t, err, "no flow-control reply of the watcher reached %s", holder)
+			require.NotContains(t, listener.errs.String(), "Permissions Violation", "the watcher's connection was refused a publish")
+		})
 	}
 }
