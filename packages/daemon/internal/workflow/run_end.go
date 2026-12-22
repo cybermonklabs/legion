@@ -154,9 +154,9 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // (retroReported), the starts the fact made of the issue's steps go to the core, which decides each
 // (CoreEvents.Start, giveStarts), and the core settles the issue (CoreEvents.Settle): its
 // attestations, its own runs that are over, of every generation and the boot's uncounted ones among
-// them, its own retro held for its children, and its own join waits a re-admission carried. Where
-// that settle ended a run of the issue, in any phase, the start of its next change is judged again
-// then (changeAfterRunEnds), since a next change waits for no run of its issue to be open
+// them, and its own join waits a re-admission carried. Where that settle ended a run of the issue,
+// in any phase, the start of its next change is judged again then (changeAfterRunEnds), since a
+// next change waits for no run of its issue to be open
 // (startChangeIfDue). Once each start the turn handed is given (giveStarts), the starts the settles
 // made among them, the core hands on the agents the fact freed of each issue the turn settled
 // (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts

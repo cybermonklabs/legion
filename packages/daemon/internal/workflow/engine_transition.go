@@ -51,7 +51,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 
 // transitionReporting is transition for the move of a join, reports being its steps' phases rows
 // in place order: its start tells the report of each of them in place of the report of handoff
-// alone (moveReport), a hold of that start keeps each (holdForChildren, holdBeforeRetro), and the
+// alone (moveReport), a hold of that start keeps each (holdForChildren), and the
 // architect is told the end of each step in place of the one the move ends (endNotices); nil
 // reports is transition itself. The join's move is its one caller with reports (settleJoin).
 func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow,

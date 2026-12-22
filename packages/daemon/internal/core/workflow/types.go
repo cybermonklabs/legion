@@ -322,10 +322,10 @@ const (
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
 	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
-	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
-	// release of its own retro held for children once nothing holds it, and the join of its own tasks
-	// that a re-admission carried a join wait for. It is the one settler of those decisions for the
-	// issue's own objects; what a settle decides of other issues of the tree stays the engine's.
+	// has decided it: the attestation settle, the end of the issue's own runs that are over, and
+	// the join of its own tasks that a re-admission carried a join wait for. It is the one settler
+	// of those decisions for the issue's own objects; what a settle decides of other issues of the
+	// tree stays the engine's.
 	EventSettle EventKind = "settle"
 	// EventSettleStart is the settle before a start of a step (the engine's settleStart): it ends
 	// the issue's own runs that are over, the run of the place starting again among them, and runs

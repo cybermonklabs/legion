@@ -293,8 +293,7 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // start adds once after the words naming the return and children that merged. A rebuilt testing
 // task carries the implementer's handoff and the return's reason (taskReported). For a move of a
 // join, reports contains every step's row, and the held task tells each report (moveReport). The
-// release of a hold (retryPhase) holds the task the same way. The notice carries what noticeFor
-// would have carried, with ended, the role whose step the move ends.
+// notice carries what noticeFor would have carried, with ended, the role whose step the move ends.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 	reports []record.PhaseRow, disclosure ...string,

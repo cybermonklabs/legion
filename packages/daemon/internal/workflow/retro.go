@@ -177,10 +177,10 @@ func (p retroClosePlan) runningAgent() claim.Token {
 // issue in its retro, which only a run whose row of run_retros holds retro_beside_merge false
 // enters, as migration 20261201090000 wrote it on every row it found (its last step moves it
 // there, before its merge; the retro of a run whose row holds true is a task of no phase beside
-// its merge, giveRetroBesideMerge), and not held for its children, whose retro has not started,
-// has that retro, and the close keeps it rather than owing another: running, or queued and not yet
-// delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
-// start queued for news alone brings it none). Its bound counts from the start of the retro's row
+// its merge, giveRetroBesideMerge), has that retro, and the close keeps it rather than owing
+// another: running, or queued and not yet delivered, as a start of the agent queued for the retro
+// phase's work says (queuedStartActs: a start queued for news alone brings it none). Its bound
+// counts from the start of the retro's row
 // that runs, which, in a run whose work went back from an earlier retro, is later than the run's
 // first retro start.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {

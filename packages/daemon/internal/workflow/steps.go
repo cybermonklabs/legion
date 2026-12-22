@@ -925,9 +925,9 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. The step at
-// the place of a task whose start the fact holds for the workflow core (a promotion's start of its
-// phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
+// the task at its first step. The step at the place of a task whose start the fact holds for the
+// workflow core (a promotion's start of its phase worker, StartPromotedWorker's hand-off) gets no
+// run here: the core's entry opens that run,
 // through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
 // ended as over by the settle before that start and leave the start two runs (the copy's
 // HandOffUnopened). The core's start opens the step at the task's place alone, so a later
