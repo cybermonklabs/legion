@@ -140,3 +140,47 @@ func TestTheSkewReadingJudgesEachPairsRangeAndOrders(t *testing.T) {
 		}
 	}
 }
+
+// The report tells a run that ran its phases and its tail to the end from one that stopped: the
+// run writes ended.json either way. A complete run's end reading passes; a stopped run's is
+// UNKNOWN with the reason it stopped, so its report can never read as a pass; a run directory with
+// no ended.json is UNKNOWN too.
+func TestTheRunsEndReadingTellsAStoppedRunFromACompleteOne(t *testing.T) {
+	for _, c := range []struct {
+		name, ended, want, says string
+	}{
+		{"complete", `{"complete":true}`, Pass, "every phase and the tail ran"},
+		{"stopped", `{"complete":false,"stopped":"the listener refused every send for 10m0s"}`, Unknown, "the listener refused every send for 10m0s"},
+		{"no ended.json", "", Unknown, "ended.json"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "world.json"), []byte(worldJSON(drawnSkew(503, 119.9))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c.ended != "" {
+			if err := os.WriteFile(filepath.Join(dir, "ended.json"), []byte(c.ended), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := reportCmd([]string{"-dir", dir}); err != nil {
+			t.Fatal(err)
+		}
+		var r Report
+		if err := readJSONFile(filepath.Join(dir, "report.json"), &r); err != nil {
+			t.Fatal(err)
+		}
+		var end *Reading
+		for i := range r.Readings {
+			if r.Readings[i].Name == "the run's end" {
+				end = &r.Readings[i]
+			}
+		}
+		if end == nil {
+			t.Errorf("%s: the report holds no reading of the run's end", c.name)
+			continue
+		}
+		if end.Verdict != c.want || !strings.Contains(end.Value, c.says) {
+			t.Errorf("%s: the run's end reads %s (%s), want %s naming %q", c.name, end.Verdict, end.Value, c.want, c.says)
+		}
+	}
+}
