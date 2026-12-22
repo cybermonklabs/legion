@@ -171,6 +171,10 @@ instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold Wor
 
 end SettleAttest
 
+def claimOf (s : State) (t : Task) (place : Int64) : String :=
+  let (step, _) := stepAt t place
+  if step.phase == Retro && t.ownersRetro then s.ownArchitect else step.claim
+
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
