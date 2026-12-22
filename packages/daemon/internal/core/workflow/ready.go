@@ -159,7 +159,7 @@ func NeedsDone(s State, t Task) bool {
 func needLets(s State, t, need Task) bool {
 	switch {
 	case !Merges(need):
-		return isDone(need) || s.Attests && need.State == TaskPassed
+		return true
 	case taskAttestsInput(s, t, need.ID):
 		return isDone(need) || WaitsAtMergeGate(need) || need.At > stepCount(need)
 	}
