@@ -48,10 +48,15 @@ body: |-
   waits until every request the listener can have sent under it has ended, however long the
   listener's read of the gate took (the latest `until` less 25 seconds, plus 20 for the request, 3
   for its strike and 1 for the clocks' offset: at most 28 seconds after SIGTERM, and never longer
-  than that, since a gate open further ahead was written by no Dispatch of this release), carries the
-  listener's `hold` into the backoff's scope, lowers the fence to the end of that hold or to now,
-  and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep
-  back its lease`, with `drained_until`). A holder that is killed leaves the fence up: no earlier
+  than that, since a gate open further ahead was written by no Dispatch of this release), settles
+  as a strike at its claim each redelivery request the hold still owes (the listener writes each
+  request into the hold's `owed` before it sends it, and its strike, written before the claim's
+  undo, or the write right after any other answer, removes it; one a refused write left is a limit
+  that may be lost), carries the listener's `hold`, read from the bucket stream's leader, into the
+  backoff's scope, lowers the fence to the end of that hold or to now, and only then gives the
+  lease back (`dispatch: webhook redelivery gate: handed the earlier sweep back its lease`, with
+  `drained_until`); a read of the hold that fails ends the hand-back with the fence up. A sweep
+  settles the same way a request owed past its claim's 60 seconds. A holder that is killed leaves the fence up: no earlier
   sweep runs until a Dispatch of this release takes the lease again or `envoy-dispatch
   redelivery-handoff` hands it back by hand. The command takes the lease (it waits `--wait`, 30
   seconds, while another session holds it, and then refuses naming that session), closes the gate
