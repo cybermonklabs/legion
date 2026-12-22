@@ -170,8 +170,12 @@ test("a worded link to an issue draws the status mark before its author's words 
     const drawn = await within(view.container).findByRole("link", {
       name: "In progress the rollout plan",
     });
-    const mark = drawn.firstElementChild;
-    expect(mark?.matches("svg[data-status-glyph]")).toBeTrue();
+    const mark = drawn.querySelector("svg[data-status-glyph]");
+    const authored = document.createTreeWalker(drawn, NodeFilter.SHOW_TEXT).nextNode();
+    if (mark === null || authored === null) throw new Error("missing glyph or authored words");
+    expect(
+      Boolean(mark.compareDocumentPosition(authored) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBeTrue();
     expect(mark).toHaveAttribute("aria-label", "In progress");
     expect(words(drawn)).toBe("the rollout plan");
   } finally {

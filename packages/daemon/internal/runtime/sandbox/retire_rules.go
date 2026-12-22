@@ -1,13 +1,17 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
@@ -41,62 +45,154 @@ func projectRulesCandidate(u *unstructured.Unstructured, target string) bool {
 func (r *Runtime) retireProjectRulesTemplates(ctx context.Context, candidates []*unstructured.Unstructured) {
 	maintenance, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	for _, u := range candidates {
+	maintenance = context.WithValue(maintenance, rulesRetirementRequest{}, true)
+
+	preview := !r.retireProjectRulesApply
+	start := 0
+	if preview {
+		if !r.rulesPreviewMu.TryLock() {
+			return
+		}
+		defer r.rulesPreviewMu.Unlock()
+		slices.SortFunc(candidates, func(a, b *unstructured.Unstructured) int {
+			return cmp.Compare(a.GetName(), b.GetName())
+		})
+		var found bool
+		start, found = slices.BinarySearchFunc(candidates, r.rulesPreviewAfter, func(u *unstructured.Unstructured, after string) int {
+			return cmp.Compare(u.GetName(), after)
+		})
+		if found {
+			start++
+		}
+	}
+	for i := range candidates {
 		if maintenance.Err() != nil {
 			break
 		}
-		if err := r.retireProjectRules(maintenance, u); err != nil && ctx.Err() == nil {
-			r.log.Warn("sandbox runtime: could not retire the project rules projection", "sandbox", u.GetName(), "error", err)
+		index := start + i
+		if index >= len(candidates) {
+			index -= len(candidates)
+		}
+		u := candidates[index]
+		if preview {
+			// Start after the last attempt next time, even if it used the whole budget.
+			r.rulesPreviewAfter = u.GetName()
+		}
+		patched, err := r.retireProjectRules(maintenance, u)
+		if preview {
+			status := "skipped"
+			switch {
+			case err != nil:
+				status = "refused"
+			case patched:
+				status = "verified"
+			}
+			// An admission error can include template values. Keep the receipt to fixed
+			// statuses and the identity of the Sandbox we attempted.
+			r.log.Info("sandbox runtime: project rules retirement preview",
+				"sandbox", u.GetName(), "uid", string(u.GetUID()), "status", status)
+		} else if err != nil && ctx.Err() == nil {
+			r.log.Warn("sandbox runtime: could not retire the project rules projection",
+				"sandbox", u.GetName(), "uid", string(u.GetUID()), "status", "refused")
 		}
 	}
 }
 
-// retireProjectRules changes the stored template, not the Pod that is already using it.
-func (r *Runtime) retireProjectRules(ctx context.Context, seen *unstructured.Unstructured) error {
+// retireProjectRules reports whether the fenced template patch was applied or verified in preview.
+// It does not patch the Pod that is already using the template.
+func (r *Runtime) retireProjectRules(ctx context.Context, seen *unstructured.Unstructured) (bool, error) {
 	labels := seen.GetLabels()
 	kind, err := podKindOf(labels)
 	if err != nil || labels[labelProject] != r.project || seen.GetUID() == "" {
-		return nil
+		return false, nil
 	}
 	name := seen.GetName()
 	// A busy launch can finish before the next sweep. Do not hold up other reconciliation.
 	unlock, ok := r.tryLockPod(name)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	defer unlock()
 
 	live, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 	if err != nil && fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read current template: %w", err)
+		return false, fmt.Errorf("read current template: %w", err)
 	}
 	labels = live.GetLabels()
 	liveKind, err := podKindOf(labels)
 	if err != nil || liveKind != kind || labels[labelProject] != r.project || labels[labelProbe] != "" || labels[labelCache] != "" ||
 		live.GetKind() != "Sandbox" || live.GetNamespace() != r.namespace || live.GetName() != name ||
 		live.GetUID() != seen.GetUID() || live.GetDeletionTimestamp() != nil {
-		return nil
+		return false, nil
 	}
 	ops, err := projectRulesRemovals(live, r.retireProjectRulesConfigMap)
 	if err != nil || len(ops) == 0 {
-		return err
+		return false, err
 	}
 	version := live.GetResourceVersion()
 	if version == "" {
-		return fmt.Errorf("current template has no resourceVersion")
+		return false, fmt.Errorf("current template has no resourceVersion")
 	}
-	// The launch turn covers this daemon's writes. The patch tests both UID (patch) and
-	// resourceVersion to cover a replacement or any other writer changing the array indices.
+	// The launch turn covers this daemon's writes. Testing both UID and resourceVersion
+	// covers a replacement or any other writer changing the array indices.
 	ops = slices.Insert(ops, 0, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: version})
 	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	body, err := sandboxPatchBody(live.GetUID(), ops)
+	if err != nil {
+		return false, err
+	}
+	options := metav1.PatchOptions{}
+	if !r.retireProjectRulesApply {
+		options.DryRun = []string{metav1.DryRunAll}
+	}
+	updated, err := r.sandboxClient().Patch(ctx, name, types.JSONPatchType, body, options)
+	if err != nil {
+		return false, fmt.Errorf("patch current template: %w", err)
+	}
+	if r.retireProjectRulesApply {
+		_, err = decodeSandbox(updated)
+		if err != nil {
+			return false, fmt.Errorf("patch current template: %w", err)
+		}
+		return true, nil
+	}
+	err = verifyProjectRulesPreview(live, body, updated)
+	return err == nil, err
+}
+
+func verifyProjectRulesPreview(live *unstructured.Unstructured, body []byte, projected *unstructured.Unstructured) error {
+	raw, err := live.MarshalJSON()
+	if err != nil {
 		return err
 	}
-	s := sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, UID: live.GetUID()}}
-	if _, err := r.patch(ctx, &s, ops...); err != nil {
-		return fmt.Errorf("patch current template: %w", err)
+	patch, err := jsonpatch.DecodePatch(body)
+	if err != nil {
+		return err
+	}
+	result, err := patch.Apply(raw)
+	if err != nil {
+		return err
+	}
+	var expected unstructured.Unstructured
+	if err := expected.UnmarshalJSON(result); err != nil {
+		return err
+	}
+	// The Sandbox custom resource advances generation once for this spec change even
+	// on dry run. No storage write means the original resourceVersion still applies.
+	// Only the API server's field-ownership bookkeeping can otherwise differ.
+	expected.SetGeneration(live.GetGeneration() + 1)
+	if projected == nil {
+		return fmt.Errorf("preview returned no Sandbox")
+	}
+	unstructured.RemoveNestedField(expected.Object, "metadata", "managedFields")
+	unstructured.RemoveNestedField(projected.Object, "metadata", "managedFields")
+	if !reflect.DeepEqual(expected.Object, projected.Object) {
+		return fmt.Errorf("preview returned a Sandbox different from the fenced patch result")
 	}
 	return nil
 }
