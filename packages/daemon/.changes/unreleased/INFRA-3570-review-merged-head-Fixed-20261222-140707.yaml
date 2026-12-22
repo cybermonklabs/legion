@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A review round whose own pull request a person merged to main while the round was open no longer
+  stalls. `POST /legion/v1/reviews/submit` takes the reviewer's `approve` of the task's own pull
+  request merged to main at the head it merged at (the `head` the request names, or the recorded
+  head where it names none): the daemon posts the approval as the review App, the approval decides
+  the round, the task moves to its merge step, and the workflow core takes the merge already made,
+  with no merger. Before, the route refused it `409 REVIEW_NO_PULL_REQUEST`, nothing decided the
+  round, and the task stayed at its reviewer's step in `needs_review`. A `request_changes` or
+  `comment` on that pull request, an approval of another head, and any review of a pull request
+  closed unmerged or merged into another issue's branch are still refused
+  `REVIEW_NO_PULL_REQUEST`, and nothing is posted.
+time: 2026-12-22T14:07:07Z
+custom:
+    Issue: INFRA-3570
