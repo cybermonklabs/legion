@@ -3,22 +3,12 @@ import Cores.Workflow.Witnesses.ConsumeDeciding
 /-!
 # ConsumeBeforeDecides: a review that decides nothing is consumed
 
-`reviewOn` is the copy's with the order it had before only a review that decides was consumed: the line
-`let st := consume st` planted back right after `if !reviewFresh pr rv then return st`, before the tests of who
-decides, in place of the two consumptions after them (Legion's own review at a head the pull request has left, and a
-review that decides). `step` routes each widened pull request event through it.
+The historical plant consumes a fresh raw review before checking whether its author can decide.
+An outsider's first delivery writes submission time 200 and its review ID. The live core leaves
+those fields unchanged and waits for the authorized reviewer's completion.
 
-On `Witnesses/ConsumeDeciding.lean`'s table, each review that decides nothing (a person without write access approving,
-the same requesting changes, a review the review App posted for another claim), submitted at 200 and delivered first,
-marks the pull request (`seenAt` 200); the review App's approval for the reviewer, submitted at 100 and delivered after
-it, then reads as stale and decides nothing: task `a` stays at its review (`fires`). The engine refused such an author
-before it consumed (`workflow/review.go:1111-1127` and `:1159` at 3e5132c7), and the S3 rule sheet's W1(c) counts only
-a deciding review as consumed.
-
-- `refutes`: `LaterDeliveredDecides` refuses the planted step; the copy meets it
-  (`Witnesses.ConsumeDeciding.later_delivered_decides`).
-- `control`: a review that decides (a person with write access approving, submitted at 200) is consumed in the plant
-  and in the copy alike, and the approval submitted at 100 delivered after it decides nothing in both.
+`fires` exercises that write; `refutes` rejects the sequence before it reaches the completion.
+`control` contrasts the historical authorized human review with the live inert raw event.
 -/
 
 namespace Workflow.Faults.ConsumeBeforeDecides
@@ -127,22 +117,21 @@ theorem fires :
 
 /-- CLOSED: `LaterDeliveredDecides` refuses the planted step. -/
 theorem refutes : ¬ LaterDeliveredDecides step := fun h => by
-  have d := (h (outsider DecisionApproved 21) (by simp [nonDeciding])).2
-  have f := (fires (outsider DecisionApproved 21) (by simp [nonDeciding])).2.2
-  exact absurd (d.symm.trans f) (by decide)
+  have hRaw := (h (outsider DecisionApproved 21) (by simp [nonDeciding])).1
+  have mark := congrArg (fun out : State × List Effect => out.1.pullRequest.seenAt) hRaw
+  have f := (fires (outsider DecisionApproved 21) (by simp [nonDeciding])).1
+  exact absurd (f.symm.trans mark) (by decide +kernel)
 
-/-- The control: a person with write access approving at 200 decides, and is consumed in the plant and in the copy
-alike; the approval submitted at 100 delivered after it decides nothing in both, the reviewer's row keeping review 31
-and task `a` at its review. -/
+/-- The historical engine consumed the later human review; the live core ignores both raw deliveries. -/
 theorem control :
     (afterFirst step writer).pullRequest.seenAt = 200 ∧ (afterFirst step writer).pullRequest.seenId = 31 ∧
-      (afterFirst Workflow.step writer).pullRequest.seenAt = 200 ∧
-      (afterFirst Workflow.step writer).pullRequest.seenId = 31 ∧
+      ConsumesNothing Workflow.step writer ∧
       (rowAt (thenApproval step writer).rows "a" 2 Reviewer).decision.review = 31 ∧
       (thenApproval step writer).tasks.map (·.«at») = [2] ∧
-      (rowAt (thenApproval Workflow.step writer).rows "a" 2 Reviewer).decision.review = 31 ∧
-      (thenApproval Workflow.step writer).tasks.map (·.«at») = [2] := by
-  decide +kernel
+      Workflow.step state (Workflow.Witnesses.Round.reviewEvent appApproval MergeStateClean) = (state, []) := by
+  unfold ConsumesNothing
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /-- info: 'Workflow.Faults.ConsumeBeforeDecides.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires

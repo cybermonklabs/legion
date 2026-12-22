@@ -1004,6 +1004,37 @@ info: 'Workflow.Progress.Close.returnLacking_keeps' depends on axioms: [propext,
 -/
 #guard_msgs in #print axioms returnLacking_keeps
 
+private def rerunReviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "cx", agent := "B" }
+
+private def rerunTask : Task :=
+  { (default : Task) with
+    id := "x", line := [rerunReviewStep, { (default : LineStep) with phase := Merging, role := Merger }], «at» := 2,
+    state := TaskRunning, wait := "", reruns := [1] }
+
+private def rerunWait : AgentWaiter :=
+  { generation := 3, task := "x", place := 1, role := Reviewer, claim := "cx", agent := "B", claimAgent := "cx",
+    since := 0, episode := 2, childrenHeld := false,
+    start := { (default : Owe) with claim := "cx", role := Reviewer, task := "x", place := 1, phase := Reviewing } }
+
+def rerunRows : State :=
+  { (default : State) with
+    issue := "L-1", tree := "L-1", generation := 3, owner := "L-1/architect", tasks := [rerunTask], lastEffect := 2,
+    agentWaiters := [rerunWait],
+    rows := [{ (default : Row) with
+      task := "x", place := 1, role := Reviewer, claim := "cx",
+      decision := { (default : ReviewDecision) with state := "approved" } }] }
+
+/-- Starting the held rerun can clear its stale review row without moving the task at merge. -/
+theorem frame_rerun_rows_witness :
+    (rerunRows.tasks.map (·.id)).Nodup ∧ rerunRows.beneath = [] ∧ rerunRows.resting = [] ∧
+      rerunRows.openChildren = [] ∧
+      (∀ u ∈ rerunRows.tasks, u.id = "x" → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) ∧
+      MergeRerunAt (rerunRows.tasks.getD 0 default) 1 ∧
+      (agentAvailable rerunRows 100 3 none).1.tasks = rerunRows.tasks ∧
+      rowOf (agentAvailable rerunRows 100 3 none).1.rows "x" 1 Reviewer ≠ rowOf rerunRows.rows "x" 1 Reviewer := by
+  decide +kernel
+
 end Close
 end Progress
 end Workflow

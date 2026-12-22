@@ -708,4 +708,159 @@ theorem start_of_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String
 /-- info: 'Workflow.Rows.start_of_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_of_enter
 
+/-! ### Effects after the completion of a stale step -/
+
+private theorem ext_emit {pre : List Effect} (st : Stepping) (e : Effect) (h : pre <+: st.effects) :
+    pre <+: (emit st e).2.effects :=
+  h.trans (List.prefix_append _ _)
+
+private theorem ext_tellEnded {pre : List Effect} (st : Stepping) (n : Notice) (h : pre <+: st.effects) :
+    pre <+: (tellEnded st n).effects := by
+  unfold tellEnded
+  split
+  · exact ext_emit _ _ h
+  · exact h
+
+private theorem ext_owe {pre : List Effect} (st : Stepping) (k : EffectKind) (o : Owe) (h : pre <+: st.effects) :
+    pre <+: (owe st k o).effects :=
+  h.trans ((List.prefix_append _ _).trans (List.prefix_append _ _))
+
+private theorem ext_mootOwed {pre : List Effect} (st : Stepping) (m : Owed → Bool) (why : Core.Withdrawal)
+    (h : pre <+: st.effects) : pre <+: (mootOwed st m why).effects := by
+  unfold mootOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    refine forIn_inv (β := Stepping × List Owed) _ _ _ (fun q => pre <+: q.1.effects) h ?_
+    intro o q hq
+    split
+    · exact hq
+    · exact ext_emit _ _ hq
+
+private theorem ext_withdrawAgentWaits {pre : List Effect} (st : Stepping) (which : AgentWaiter → Bool)
+    (why : Core.Withdrawal) (h : pre <+: st.effects) : pre <+: (withdrawAgentWaits st which why).effects := by
+  unfold withdrawAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => pre <+: q.1.effects) h ?_
+  intro _ q hq
+  split
+  · exact hq
+  · split
+    · exact hq
+    · show pre <+: (removeAgentWait (emit q.1 _).2 q.2).effects
+      exact ext_emit _ _ hq
+
+private theorem ext_waitAgent {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
+    (since : Core.Time) (h : pre <+: st.effects) : pre <+: (waitAgent st t step start since).effects := by
+  have h1 := ext_withdrawAgentWaits st (·.task == t.id) Core.EntrySuperseded h
+  unfold waitAgent
+  simp only [mootAgentTask, Id.run_bind, Id.run_pure, id_pure, id_run]
+  exact h1.trans ((List.prefix_append _ _).trans (List.prefix_append _ _))
+
+private theorem ext_remember {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (h : pre <+: st.effects) : pre <+: (rememberRunningAgent st t step claim).effects := by
+  unfold rememberRunningAgent
+  split <;> exact h
+
+private theorem ext_ite {pre : List Effect} {c : Prop} [Decidable c] {a b : Stepping}
+    (ha : pre <+: a.effects) (hb : pre <+: b.effects) : pre <+: (if c then a else b).effects := by
+  split <;> assumption
+
+macro "rerun_ext" : tactic =>
+  `(tactic| repeat' (first
+    | with_reducible assumption
+    | with_reducible refine ext_ite ?_ ?_
+    | with_reducible refine ext_emit _ _ ?_
+    | with_reducible refine ext_tellEnded _ _ ?_
+    | with_reducible refine ext_owe _ _ _ ?_
+    | with_reducible refine ext_mootOwed _ _ _ ?_
+    | with_reducible refine ext_withdrawAgentWaits _ _ _ ?_
+    | with_reducible refine ext_waitAgent _ _ _ _ _ ?_
+    | with_reducible refine ext_remember _ _ _ _ ?_
+    | dsimp only))
+
+theorem ext_takeMerge {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (ended : Notice) (h : pre <+: st.effects) : pre <+: (takeMerge st t step claim ended).effects := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  rerun_ext
+
+private theorem ext_enterReady {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
+    (h : pre <+: st.effects) : pre <+: (enterReady st t step claim mb c reason ended fromAgent failed).effects := by
+  unfold enterReady
+  simp only [mootAgentTask, Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  rerun_ext
+  all_goals
+    refine ext_takeMerge _ _ _ _ _ ?_
+    rerun_ext
+
+theorem ext_oweRerun {pre : List Effect} (st : Stepping) (ti : Nat) (why : String) (h : pre <+: st.effects) :
+    pre <+: (oweRerun st ti why).effects := by
+  unfold oweRerun
+  dsimp only
+  split
+  · exact h
+  · split
+    · split
+      · exact h.trans (tellStaleAcceptance_effects_prefix _ _ _)
+      · unfold rerunStart
+        split
+        · unfold holdRerun
+          dsimp only
+          refine ext_waitAgent _ _ _ _ _ (ext_mootOwed _ _ _ ?_)
+          split <;> simpa only [forgetRunningAgent_effects] using h
+        · exact ext_enterReady _ _ _ _ _ _ _ _ _ _ (by rw [forgetRunningAgent_effects]; exact h)
+    · exact h
+
+private theorem ext_tellMergerApproval {pre : List Effect} (st : Stepping) (ti : Nat)
+    (h : pre <+: st.effects) : pre <+: (tellMergerApproval st ti).effects := by
+  unfold tellMergerApproval
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  rerun_ext
+
+private theorem ext_supersedeReruns {pre : List Effect} (st : Stepping) (t : Task)
+    (h : pre <+: st.effects) : pre <+: (supersedeReruns st t).effects := by
+  unfold supersedeReruns
+  dsimp only [Id.run, pure, bind]
+  apply ext_withdrawAgentWaits
+  refine forIn_inv (β := Stepping) _ _ _ (fun x => pre <+: x.effects) h ?_
+  intro _ x hx
+  split
+  · exact ext_mootOwed _ _ _ hx
+  · exact hx
+
+private theorem ext_rerunAgain {pre : List Effect} (st : Stepping) (ti : Nat) (why : String) (stale : List Int64)
+    (fresh : Bool) (h : pre <+: st.effects) : pre <+: (rerunAgain st ti why stale fresh).effects := by
+  have hb : (bindMergePull st ti).effects = st.effects := by unfold bindMergePull; split <;> rfl
+  unfold rerunAgain
+  dsimp only
+  split
+  · apply ext_oweRerun
+    apply ext_supersedeReruns
+    split <;> simpa only [clearAcceptance_keeps_effects, hb] using h
+  · apply ext_supersedeReruns
+    split <;> simpa only [clearAcceptance_keeps_effects, hb] using h
+
+private theorem ext_carryLegacyApproval {pre : List Effect} (st : Stepping) (ti : Nat) (head : String)
+    (discarded : Bool) (h : pre <+: st.effects) : pre <+: (carryLegacyApproval st ti head discarded).effects := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact ext_rerunAgain _ _ _ _ _ h
+    | unfold markApprovalRerunUnavailable; split <;> exact h
+
+private theorem ext_checkMergerApproval {pre : List Effect} (st : Stepping) (ti : Nat) (h : pre <+: st.effects) :
+    pre <+: (checkMergerApproval st ti).2.effects := by
+  unfold checkMergerApproval discardUnbackedApproval
+  dsimp only
+  repeat' split
+  all_goals first | exact h | exact ext_carryLegacyApproval _ _ _ _ h
+
+theorem ext_tellMerger {pre : List Effect} (st : Stepping) (ti : Nat) (h : pre <+: st.effects) :
+    pre <+: (tellMerger st ti).effects :=
+  ext_tellMergerApproval _ _ (ext_checkMergerApproval _ _ h)
+
 end Workflow.Rows

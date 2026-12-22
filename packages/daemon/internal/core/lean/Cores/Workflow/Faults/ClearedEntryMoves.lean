@@ -16,8 +16,8 @@ On `Witnesses/ClearedEntryReview.lean`'s state, Legion's own approval of entry 1
 
 - `refutes`: `ReviewMovesOnlyGiven` refuses the planted step; the copy meets it
   (`Witnesses.ClearedEntryReview.review_moves_only_given`).
-- `control`: where the entry stands with its task given (entry 1 given, and entry 2 after the promotion), the plant and
-  the copy answer the review alike: the plant changes only a review of a cleared entry.
+- `control`: with a given entry, the historical route's read agrees with the read
+  the live core records on the authorized completion of that same entry.
 -/
 
 namespace Workflow.Faults.ClearedEntryMoves
@@ -140,10 +140,9 @@ def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEvent s e.«at» e.pullRequest
   else Workflow.step s e
 
-/-- The fault fires: under the plant, Legion's own approval of the cleared entry 1 moves the reviewer's commit to `h2`
-and records its review read. -/
+/-- The raw approval writes the launch head and its read even though no task was given. -/
 theorem fires :
-    (reviewerRow step cleared (ownApproval 1)).reviewedHead = "h2" ∧
+    (reviewerRow step cleared (ownApproval 1)).reviewedHead = reviewHead ∧
       (reviewerRow step cleared (ownApproval 1)).reviews = [readAt 1] := by
   decide +kernel
 
@@ -152,11 +151,12 @@ theorem refutes : ¬ ReviewMovesOnlyGiven step := fun h => by
   have f := fires
   exact absurd (h.1.symm.trans f.1) (by decide)
 
-/-- The control: where the entry stands with its task given, entry 1 given and entry 2 after the promotion, the plant
-answers Legion's own approval as the copy does. -/
+/-- Both routes record the same per-run read for a given entry, on their respective inputs. -/
 theorem control :
-    step givenHere (ownApproval 1) = Workflow.step givenHere (ownApproval 1) ∧
-      step promoted (ownApproval 2) = Workflow.step promoted (ownApproval 2) := by
+    (reviewerRow step givenHere (ownApproval 1)).reviews =
+      (reviewerRow Workflow.step givenHere (approvalCompletion 1)).reviews ∧
+    (reviewerRow step promoted (ownApproval 2)).reviews =
+      (reviewerRow Workflow.step promoted (approvalCompletion 2)).reviews := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.ClearedEntryMoves.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

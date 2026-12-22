@@ -68,42 +68,47 @@ theorem facts : Facts mergeEvent ∧ Facts closeEvent := by
   decide +kernel
 
 /-- A plant at an event of time 300 whose facts hold does not end the hold. -/
-theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
+theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest)
+    (hc : e.pullRequest.cause = "") (hf : Facts e) :
     ¬ HoldEndsRule (foreverAt e) := by
   intro h
   obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho (by rw [hc]; decide)
+    (by rw [hc, roundOnly_gate]) (by rw [hc]; decide) hn hJ hl hm
   rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hW] at h1
   exact hne h1
 
 /-- A plant at an event of time 300 whose facts hold is not the rule's answer. -/
 theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hk : e.kind = EventPullRequest)
-    (hf : Facts e) : ¬ PullRequestEventRule (foreverAt e) := by
+    (hc : e.pullRequest.cause = "") (hf : Facts e) : ¬ PullRequestEventRule (foreverAt e) := by
   intro h
   obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
   have hs : step (heldAt e) (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
         (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
-    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho (by rw [hc]; decide)
+      (by rw [hc, roundOnly_gate]) (by rw [hc]; decide) hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
   have h1 := h (heldAt e) e hk
   rw [← pull_request_event_rule (heldAt e) e hk, forever_at, he] at h1
   exact hne (h1.trans hs)
 
 /-- A plant at an event of time 300 whose facts hold leaves the held task no next move. -/
-theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
+theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest)
+    (hc : e.pullRequest.cause = "") (hf : Facts e) :
     ¬ NextMoveAfterEnd (foreverAt e) := by
   intro h
   obtain ⟨ho, hn, hJ, hl, -, hS, hW, -, hno⟩ := hf
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hS hW
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho (by rw [hc]; decide)
+    (by rw [hc, roundOnly_gate]) (by rw [hc]; decide) hn hJ hl hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 
-theorem refutes_ends_merged : ¬ HoldEndsRule mergedForever := refutes_ends_of rfl facts.1
-theorem refutes_ends_closed : ¬ HoldEndsRule closedForever := refutes_ends_of rfl facts.2
-theorem refutes_rule_merged : ¬ PullRequestEventRule mergedForever := refutes_rule_of rfl rfl facts.1
-theorem refutes_rule_closed : ¬ PullRequestEventRule closedForever := refutes_rule_of rfl rfl facts.2
-theorem refutes_next_move_merged : ¬ NextMoveAfterEnd mergedForever := refutes_next_move_of rfl facts.1
-theorem refutes_next_move_closed : ¬ NextMoveAfterEnd closedForever := refutes_next_move_of rfl facts.2
+theorem refutes_ends_merged : ¬ HoldEndsRule mergedForever := refutes_ends_of rfl rfl facts.1
+theorem refutes_ends_closed : ¬ HoldEndsRule closedForever := refutes_ends_of rfl rfl facts.2
+theorem refutes_rule_merged : ¬ PullRequestEventRule mergedForever := refutes_rule_of rfl rfl rfl facts.1
+theorem refutes_rule_closed : ¬ PullRequestEventRule closedForever := refutes_rule_of rfl rfl rfl facts.2
+theorem refutes_next_move_merged : ¬ NextMoveAfterEnd mergedForever := refutes_next_move_of rfl rfl facts.1
+theorem refutes_next_move_closed : ¬ NextMoveAfterEnd closedForever := refutes_next_move_of rfl rfl facts.2
 
 /-- The controls: at each event the copy owes the implementer at place 2 with the refusal's words and leaves `a` a next
 move, and the plant answers with nothing and leaves `a` none; at the merged head `h2` a plant is the copy, which moves

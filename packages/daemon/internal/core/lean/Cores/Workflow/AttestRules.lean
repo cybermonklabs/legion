@@ -97,32 +97,24 @@ def Settled (pr : PullRequest) (r : Report) : Prop :=
 
 instance (pr : PullRequest) (r : Report) : Decidable (Settled pr r) := by unfold Settled; infer_instance
 
-/-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
-row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
-
-Of the two codes FAILED_INPUTS_ON_MAIN, the first is LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes
-a task whose own pull request merged to main except to close it, so a report that would send it back is refused,
-first and whether or not the plan attests, also for an integration task whose failure names inputs not merged, their
-work being on main through its merged head (confirmed 2026-12-18 00:00Z). The second is the refusal of a failure that
-names only work on main (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the no-input case, so
-whatever evidence it would keep; it does NOT refuse a LATE report, which is taken as main takes it (LEGION 2026-12-18
-17:14Z; main 689380f4 `workflow/attestation.go:43-45` keeps no evidence for a late report, and `:510-529` with
-`:182-188` reads that evidence). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its
-progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull request can change no more
-and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in implementing; one with no
-pull request known yet is held, as on main, and not refused. Each records nothing. -/
-def attestCodeAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) (current late : Bool) : String :=
-  if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
+/-- The attestation refusal reads the exact report and its run, never an earlier decision. -/
+def attestCodeAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64)
+    (current _late : Bool) : String :=
+  let step := (stepAt t place).1
+  let review := r.role == Reviewer || step.type == TypeReview || entry.reviewType
+  let inputs := attestedInputs s t place
+  let fails := r.verdict == VerdictFail || review && !r.failedTasks.isEmpty
+  let (failed, named, _) := attestationReport t.id inputs r.failedTasks fails
+  if current = true ∧ review = false ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
   else if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t place = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
-  else if namedCode (attestedInputs s t place) row r ≠ "" then namedCode (attestedInputs s t place) row r
-  else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t place) row r ∧
-      row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
-  else if r.role = Reviewer ∧ Fails row r ∧ onMain t = true then ""
-  else if late = false ∧ AllOnMain s (Names (attestedInputs s t place) row r) then "FAILED_INPUTS_ON_MAIN"
-  else if attestedInputs s t place = [] ∧ (stepAt t place).1.implements = false ∨ late = true then ""
+  else if named ≠ "" then named
+  else if review && decide (failed.length > 0) && r.verdict == VerdictPass then "FAILED_TASKS_NEED_REJECTION"
+  else if (review || place != t.«at») && fails && onMain t then ""
+  else if review = false ∧ AllOnMain s failed then "FAILED_INPUTS_ON_MAIN"
+  else if inputs = [] ∧ step.implements = false then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t place).2 = false then "ATTESTATION_INPUT_RUNNING"
   else if StaleRead { t with «at» := place } entry r (completionInputs s t place).1 then "ATTESTATION_STALE_READ"
@@ -444,16 +436,13 @@ theorem attestationOfAt_code (s : State) (t : Task) (row : Row) (entry : Run) (r
     (attestationOfAt s t row entry r place current late).2.1 = attestCodeAt s t row entry r place current late := by
   unfold attestationOfAt attestCodeAt
   simp only [Id.run, pure, bind_id]
-  by_cases hO : current = true ∧ OwnOnMain t row r
-  · have hb : (current && ownOnMainFailure t row r) = true := by
-      simp only [Bool.and_eq_true]
-      exact ⟨hO.1, (ownOnMainFailure_iff t row r).mpr hO.2⟩
-    rw [ite_t hb, ite_t hO]
-  have hb : ¬ ((current && ownOnMainFailure t row r) = true) := by
-    intro h
-    simp only [Bool.and_eq_true] at h
-    exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
-  rw [ite_f hb, ite_f hO]
+  let review := r.role == Reviewer || (stepAt t place).1.type == TypeReview || entry.reviewType
+  have hO : (current && !review && ownOnMainFailure t row r) = true ↔
+      current = true ∧ review = false ∧ OwnOnMain t row r := by
+    simp only [Bool.and_eq_true, Bool.not_eq_true', ownOnMainFailure_iff, and_assoc]
+  by_cases h : current = true ∧ review = false ∧ OwnOnMain t row r
+  · rw [ite_t (hO.mpr h), ite_t h]
+  rw [ite_f (fun hp => h (hO.mp hp)), ite_f h]
   by_cases hP : current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r
   · have hb2 : (current && implementsOnSettledPullRequest s t r) = true := by
       simp only [Bool.and_eq_true]
@@ -476,71 +465,55 @@ theorem attestationOfAt_code (s : State) (t : Task) (row : Row) (entry : Run) (r
   rw [ite_f hc,
     ite_f (show ¬¬ (current = true ∧ s.attests = true ∧ isStepPlace t place = true) from fun h => h h0)]
   rcases heq : attestationReport t.id (attestedInputs s t place) r.failedTasks
-    (r.verdict == VerdictFail ||
-      r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested))
-    with ⟨failed, code, words⟩
-  try dsimp only
-  obtain ⟨hcode, hfailed⟩ := report_rule heq (fails_iff row r)
-  by_cases hn : namedCode (attestedInputs s t place) row r ≠ ""
-  · rw [ite_t hn, ← hcode, ite_t (show (code != "") = true by rw [hcode]; simpa using hn)]
-  have hc0 : code = "" := by rw [hcode]; exact Classical.not_not.mp hn
-  rw [ite_f hn, ite_f (show ¬ ((code != "") = true) by rw [hc0]; decide)]
-  have hrej : (r.role == Reviewer && decide (failed.length > 0) && row.decision.state == DecisionApproved) = true ↔
-      (r.role = Reviewer ∧ FailedHolds (attestedInputs s t place) row r ∧
-        row.decision.state = DecisionApproved) := by
-    rw [← hfailed hc0]
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, gt_iff_lt, List.length_pos_iff, and_assoc]
-  by_cases hR : r.role = Reviewer ∧ FailedHolds (attestedInputs s t place) row r ∧
-      row.decision.state = DecisionApproved
-  · rw [ite_t (hrej.mpr hR), ite_t hR]
-  rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
-  have hMain : (r.role == Reviewer &&
-      (r.verdict == VerdictFail ||
-        r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested)) &&
-      onMain t) = true ↔ (r.role = Reviewer ∧ Fails row r ∧ onMain t = true) := by
-    rw [Bool.and_eq_true, Bool.and_eq_true, fails_iff]
-    simp only [beq_iff_eq, and_assoc]
-  by_cases hmain : r.role = Reviewer ∧ Fails row r ∧ onMain t = true
-  · rw [ite_t (hMain.mpr hmain), ite_t hmain]
-  rw [ite_f (fun h => hmain (hMain.mp h)), ite_f hmain]
-  have hnames : failed = Names (attestedInputs s t place) row r := report_names heq (fails_iff row r) hc0
-  by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t place) row r)
-  · rw [ite_t (show (!late && onMainFailure s failed) = true by
-      simp only [Bool.and_eq_true, Bool.not_eq_true']
-      exact ⟨hM.1, by rw [hnames]; exact (onMainFailure_iff _ _).mpr hM.2⟩), ite_t hM]
-  rw [ite_f (show ¬ ((!late && onMainFailure s failed) = true) by
-    intro h
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    exact hM ⟨h.1, by rw [hnames] at h; exact (onMainFailure_iff _ _).mp h.2⟩), ite_f hM]
-  have hT : ((attestedInputs s t place).length == 0 && !(stepAt t place).1.implements || late) = true ↔
-      (attestedInputs s t place = [] ∧ (stepAt t place).1.implements = false ∨ late = true) := by
-    simp [List.length_eq_zero_iff]
-  by_cases hT1 : attestedInputs s t place = [] ∧ (stepAt t place).1.implements = false ∨ late = true
-  · rw [ite_t (hT.mpr hT1), ite_t hT1]
-  rw [ite_f (fun h => hT1 (hT.mp h)), ite_f hT1]
-  by_cases hW : t.wait ≠ ""
-  · rw [ite_t (show (t.wait != "") = true by simpa using hW), ite_t hW]
-  rw [ite_f (show ¬ ((t.wait != "") = true) by simpa using hW), ite_f hW]
-  rcases hci : completionInputs s t place with ⟨expected, ready⟩
-  try dsimp only
-  by_cases hRd : ready = false
-  · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]
-  rw [ite_f (show ¬ ((!ready) = true) by simpa using hRd), ite_f hRd]
-  have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != place || r.read.entry != entry.entry ||
-      r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
-      r.read.inputs != expected)) = true ↔ StaleRead { t with «at» := place } entry r expected := by
-    unfold StaleRead
-    simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, or_assoc]
-  by_cases hSt : StaleRead { t with «at» := place } entry r expected
-  · rw [ite_t (hS.mpr hSt), ite_t hSt]
-  rw [ite_f (fun h => hSt (hS.mp h)), ite_f hSt]
+    (r.verdict == VerdictFail || review && !r.failedTasks.isEmpty) with ⟨failed, code, words⟩
+  try simp only [heq]
+  by_cases hn : code ≠ ""
+  · rw [ite_t (show (code != "") = true by simpa using hn), ite_t hn]
+  rw [ite_f (show ¬ ((code != "") = true) by simpa using hn), ite_f hn]
   split
-  · rename_i o heq2
-    obtain ⟨h1, h2⟩ := head_some (t := t) (r := r) (by head_steps) heq2
-    rw [ite_t h2]
-    exact h1
-  · rename_i heq2
-    rw [ite_f (head_none (t := t) (r := r) (by head_steps) heq2)]
+  · rename_i hResult
+    rw [ite_t hResult]
+  · rename_i hResult
+    rw [ite_f hResult]
+    split
+    · rename_i hMain
+      rw [ite_t hMain]
+    · rename_i hMain
+      rw [ite_f hMain]
+      have hM : (!review && onMainFailure s failed) = true ↔ review = false ∧ AllOnMain s failed := by
+        simp only [Bool.and_eq_true, Bool.not_eq_true', onMainFailure_iff]
+      by_cases hm : review = false ∧ AllOnMain s failed
+      · rw [ite_t (hM.mpr hm), ite_t hm]
+      rw [ite_f (fun hg => hm (hM.mp hg)), ite_f hm]
+      have hT : ((attestedInputs s t place).length == 0 && !(stepAt t place).1.implements) = true ↔
+          (attestedInputs s t place = [] ∧ (stepAt t place).1.implements = false) := by
+        simp [List.length_eq_zero_iff]
+      by_cases ht : attestedInputs s t place = [] ∧ (stepAt t place).1.implements = false
+      · rw [ite_t (hT.mpr ht), ite_t ht]
+      rw [ite_f (fun hg => ht (hT.mp hg)), ite_f ht]
+      by_cases hW : t.wait ≠ ""
+      · rw [ite_t (show (t.wait != "") = true by simpa using hW), ite_t hW]
+      rw [ite_f (show ¬ ((t.wait != "") = true) by simpa using hW), ite_f hW]
+      rcases hci : completionInputs s t place with ⟨expected, ready⟩
+      try dsimp only
+      by_cases hRd : ready = false
+      · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]
+      rw [ite_f (show ¬ ((!ready) = true) by simp [hRd]), ite_f hRd]
+      have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != place || r.read.entry != entry.entry ||
+          r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
+          r.read.inputs != expected)) = true ↔ StaleRead { t with «at» := place } entry r expected := by
+        unfold StaleRead
+        simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, or_assoc]
+      by_cases hSt : StaleRead { t with «at» := place } entry r expected
+      · rw [ite_t (hS.mpr hSt), ite_t hSt]
+      rw [ite_f (fun h => hSt (hS.mp h)), ite_f hSt]
+      split
+      · rename_i o heq2
+        obtain ⟨h1, h2⟩ := head_some (t := t) (r := r) (by head_steps) heq2
+        rw [ite_t h2]
+        exact h1
+      · rename_i heq2
+        rw [ite_f (head_none (t := t) (r := r) (by head_steps) heq2)]
 
 theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     (attestationOf s t row entry r current late).2.1 = attestCode s t row entry r current late :=
