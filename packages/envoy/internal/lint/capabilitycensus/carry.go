@@ -27,9 +27,11 @@ import (
 // and an at-call counts only where its result is carried. An edge that does not carry reaches
 // nothing beneath it, so a rule beneath it is unreached and reports; the write's own walk stays
 // plain reachability. Carry is judged per call: what a call that does not carry brings (what its
-// callees reach along edges that carry, and the rules its at-calls name) is unreached on the walk
-// even where another call reaches it, since a refusal another call reaches is not the one this call
-// drops. judgeStep's call of its judge parameter is the edge to every declared judge, so a judge
+// callees reach along edges that carry, the rules its at-calls name, and what each call beneath it
+// that does not carry brings in turn) is unreached on the walk even where another call reaches it,
+// since a refusal another call reaches is not the one this call drops; a call beneath it that the
+// census proves the same call as one the dropping function carries loses nothing (sameCarried).
+// judgeStep's call of its judge parameter is the edge to every declared judge, so a judge
 // reaches nothing where that call does not carry.
 //
 // On a judge's walk the census reports besides (carry:) each result of a part or an interface the
@@ -39,10 +41,11 @@ import (
 // other than unbound, as _ or logged; each return of a carry helper that answers neither its error
 // nor a verdict; each call that carries of the function of a translation that leaves its error to
 // a later call (Translation.Later) whose caller makes no such call after it that answers for it
-// (laterAnswers); each entry of Translations and Results whose function's code no longer hashes
-// to its pin (Translation.Code); and each entry of the table that names nothing.
+// (laterAnswers); each entry of Translations, Results, Joins, Contexts, Rewrites and CarryHelpers
+// whose function's code no longer hashes to its pin (Translation.Code); and each entry of the
+// table that names nothing.
 // CAPABILITY_CENSUS_CARRY_OUT=<path> writes the answers record: each call of a function the
-// judges reach that does not carry.
+// judges reach that does not carry, and each call that does not carry beneath one.
 
 // carryOutVar names the file the census writes the answers record of the carry rule to.
 const carryOutVar = "CAPABILITY_CENSUS_CARRY_OUT"
@@ -51,20 +54,29 @@ const carryOutVar = "CAPABILITY_CENSUS_CARRY_OUT"
 var verdicts = []string{"api.ruleAtCallOf", "api.deniedStep", "api.inputRefusedStep", "api.atCallStep", "api.unreadableTargetStep"}
 
 // carrying is the carry rule's state for one run: the census table's part it reads, each
-// function's keeping and each call's runs, read once, and what the judges' walks found.
+// function's keeping, each call's runs and each body's read of what its variables reach, read
+// once, and what the judges' walks found.
 type carrying struct {
-	helpers      map[string]string
-	translations map[SiteKey]Translation
-	joins        map[SiteKey]string
-	results      map[SiteKey]ResultCarry
-	contexts     map[string]string
-	rewrites     map[SiteKey]string
-	// rewritten is each entry of rewrites a judge's walk met, and promised each entry of
-	// translations with a later call whose function a call that carries on a judge's walk runs.
+	helpers         map[string]CarryEntry
+	translations    map[SiteKey]Translation
+	joins           map[SiteKey]CarryEntry
+	results         map[SiteKey]ResultCarry
+	contexts        map[string]CarryEntry
+	rewrites        map[SiteKey]CarryEntry
+	laterInterfaces map[string]string
+	laterOutside    map[string]string
+	// rewritten is each entry of rewrites a judge's walk met, promised each entry of
+	// translations with a later call whose function a call that carries on a judge's walk runs,
+	// and laterRead each entry of laterInterfaces and laterOutside a later call's check read.
 	rewritten map[SiteKey]bool
 	promised  map[SiteKey]bool
+	laterRead map[string]bool
 	keepings  map[*node]*keeping
 	runs      map[*call]*callRuns
+	throughs  map[*node]*program.ThroughRead
+	// unchanged is whether a function changes nothing a parameter reaches before a call
+	// (boundExpr), read once.
+	unchanged map[unchangedKey]bool
 	faults    []finding
 	record    map[string]bool
 }
@@ -72,7 +84,9 @@ type carrying struct {
 func newCarrying(table Census) *carrying {
 	return &carrying{
 		helpers: table.CarryHelpers, translations: table.Translations, joins: table.Joins, results: table.Results, contexts: table.Contexts,
-		rewrites: table.Rewrites, rewritten: map[SiteKey]bool{}, promised: map[SiteKey]bool{}, keepings: map[*node]*keeping{}, runs: map[*call]*callRuns{},
+		rewrites: table.Rewrites, laterInterfaces: table.LaterInterfaces, laterOutside: table.LaterOutside, rewritten: map[SiteKey]bool{},
+		promised: map[SiteKey]bool{}, laterRead: map[string]bool{}, keepings: map[*node]*keeping{}, runs: map[*call]*callRuns{},
+		throughs: map[*node]*program.ThroughRead{}, unchanged: map[unchangedKey]bool{},
 		record: map[string]bool{},
 	}
 }
@@ -283,6 +297,15 @@ type carrySpread struct {
 	origins  map[*node]bool
 }
 
+// spread is what a carry spread reaches from its seeds (carrySpread.from): each function along
+// edges that carry, each call of those functions that does not carry, once, and what each of
+// their calls that carries runs (carrySpread.targets), as passed holds it once the spread ends.
+type spread struct {
+	reached   map[*node]bool
+	uncarried []uncarriedCall
+	runs      map[*call][]*node
+}
+
 // uncarriedCall is a call of n's on a judge's walk that runs ran, or calls n's params, and does
 // not carry, for why.
 type uncarriedCall struct {
@@ -314,12 +337,12 @@ func (w *walk) carried() *carryReach {
 		s.origins[origin] = true
 	}
 	passed := map[paramKey][]*node{}
-	reached, uncarried := s.from(w.origins, passed)
-	reach.reached = reached
-	reach.names, reach.atCalls = s.names(reached)
-	for _, each := range uncarried {
+	walked := s.from(w.origins, passed)
+	reach.reached = walked.reached
+	reach.names, reach.atCalls = s.names(walked.reached)
+	for _, each := range walked.uncarried {
 		line := r.uncarried(each.n, each.c, each.ran, r.runsOf(each.n, each.c).params, each.why)
-		brought, _ := s.names(s.brings(each, passed))
+		brought, _ := s.names(s.brings(each, each, passed, nil, map[*call]bool{each.c: true}))
 		for name := range brought {
 			if !slices.Contains(reach.dropped[name], line) {
 				reach.dropped[name] = append(reach.dropped[name], line)
@@ -329,19 +352,18 @@ func (w *walk) carried() *carryReach {
 	for name := range reach.dropped {
 		delete(reach.names, name)
 	}
-	r.laterFaults(s, reached, passed)
+	r.laterFaults(walked)
 	r.carryFaultsOf(w, reach, passed)
 	return reach
 }
 
 // from is what seeds reach along edges that carry, with passed, the functions each parameter is
-// passed by a call that carries, which it grows; and each call of a function it reaches that does
-// not carry, once.
-func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) (map[*node]bool, []uncarriedCall) {
+// passed by a call that carries, which it grows (spread).
+func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) spread {
 	r := s.w.run
-	reached := map[*node]bool{}
+	found := spread{reached: map[*node]bool{}, runs: map[*call][]*node{}}
+	reached := found.reached
 	met := map[*call]bool{}
-	var uncarried []uncarriedCall
 	var queue []*node
 	add := func(n *node) {
 		if n != nil && s.w.visited[n] && !reached[n] {
@@ -374,11 +396,12 @@ func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) (map[*node
 			if carries, why := r.carries(n, c); !carries {
 				if !met[c] {
 					met[c] = true
-					uncarried = append(uncarried, uncarriedCall{n: n, c: c, ran: ran, why: why})
+					found.uncarried = append(found.uncarried, uncarriedCall{n: n, c: c, ran: ran, why: why})
 				}
 				continue
 			}
 			targets := s.targets(n, c, runs, passed)
+			found.runs[c] = targets
 			for _, callee := range targets {
 				add(callee)
 			}
@@ -403,7 +426,7 @@ func (s carrySpread) from(seeds []*node, passed map[paramKey][]*node) (map[*node
 			}
 		}
 	}
-	return reached, uncarried
+	return found
 }
 
 // targets is what c, a call of n's that carries, runs: what it runs itself on the walk, and
@@ -432,10 +455,16 @@ func (s carrySpread) targets(n *node, c *call, runs *callRuns, passed map[paramK
 	return targets
 }
 
-// brings is what each, a call that does not carry, would reach along edges that carry if it
-// carried: what it would run (targets), with what it passes them, read off passed.
-func (s carrySpread) brings(each uncarriedCall, passed map[paramKey][]*node) map[*node]bool {
-	runs := s.w.run.runsOf(each.n, each.c)
+// brings is what each, a call that does not carry, would reach if it carried: what it would run
+// (targets), with what it passes them, read off passed, along edges that carry, and what each call
+// beneath it that does not carry brings in turn, since a refusal a nested drop loses is lost to
+// each as each's own is. A nested drop the census proves the same call as one that top's function
+// carries loses nothing (sameCarried). top is the drop of the walk's spread that each lies beneath,
+// or each itself; bound is the expression of top's function each parameter of each's function
+// holds (bindings), and seen each drop already read beneath top.
+func (s carrySpread) brings(top, each uncarriedCall, passed map[paramKey][]*node, bound map[*node][]ast.Expr, seen map[*call]bool) map[*node]bool {
+	r := s.w.run
+	runs := r.runsOf(each.n, each.c)
 	seeds := s.targets(each.n, each.c, runs, passed)
 	handed := map[paramKey][]*node{}
 	for index, got := range runs.arguments {
@@ -447,8 +476,20 @@ func (s carrySpread) brings(each uncarriedCall, passed map[paramKey][]*node) map
 			handed[paramKey{callee, index}] = slices.Clone(fns)
 		}
 	}
-	reached, _ := s.from(seeds, handed)
-	return reached
+	beneath := s.from(seeds, handed)
+	if len(beneath.uncarried) == 0 {
+		return beneath.reached
+	}
+	inner := r.bindings(top, each, bound, seeds, beneath)
+	for _, nested := range beneath.uncarried {
+		if seen[nested.c] || r.sameCarried(top, nested, inner) {
+			continue
+		}
+		seen[nested.c] = true
+		r.uncarried(nested.n, nested.c, nested.ran, r.runsOf(nested.n, nested.c).params, nested.why)
+		maps.Copy(beneath.reached, s.brings(top, nested, handed, inner, seen))
+	}
+	return beneath.reached
 }
 
 // names is the name of each function of reached, and each rule an at-call of one names where the
@@ -651,9 +692,10 @@ func rewriteText(each carryPlace) string {
 
 // carryFaults is every fault the judges' walks kept (carryFaultsOf, laterFaults), the faults of
 // each carry helper's returns, of each entry of the census table's carry part that names nothing,
-// of each translation's later call no judge's walk is held to (laterEntryFaults) and of each code
-// pin of Translations and Results that no longer holds (pinFaults); and it writes the answers
-// record where CAPABILITY_CENSUS_CARRY_OUT names a file.
+// of each translation's later call no judge's walk is held to (laterEntryFaults), of each code pin
+// of that part that no longer holds (pinFaults) and of each entry of LaterInterfaces and
+// LaterOutside no later call's check reads (laterTableFaults); and it writes the answers record
+// where CAPABILITY_CENSUS_CARRY_OUT names a file.
 func (r *run) carryFaults() []finding {
 	faults := slices.Clone(r.carry.faults)
 	needs := map[program.SiteKind]map[SiteKey]bool{program.TranslationSite: {}, program.JoinSite: {}, program.ResultSite: {}}
@@ -732,6 +774,7 @@ func (r *run) carryFaults() []finding {
 	}
 	faults = append(faults, r.laterEntryFaults()...)
 	faults = append(faults, r.pinFaults()...)
+	faults = append(faults, r.laterTableFaults()...)
 	if path := os.Getenv(carryOutVar); path != "" {
 		lines := slices.Sorted(maps.Keys(r.carry.record))
 		text := fmt.Sprintf("%d calls the judges reach do not carry\n%s", len(lines), strings.Join(lines, "\n"))

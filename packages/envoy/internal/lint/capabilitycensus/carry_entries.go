@@ -8,27 +8,34 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// The entries of Census.Translations and Census.Results past their sites. An entry's reason holds
-// only for the code it was read against, so each pins its function's code (Translation.Code,
-// ResultCarry.Code), and a function whose code hashes otherwise fails each entry of it until the
-// entry is read again. A translation whose reason leaves the error its site drops to a later call
-// names that call's function (Translation.Later), and holds only where the call is made: in each
-// function on a judge's walk, each call that carries of the entry's function is followed by a call
-// of the later function in the statement list that holds it or one that holds that list, in a
-// statement after the call's and outside any branch of that statement, so on every path to the
-// function's return; with the same receiver and arguments, as the source writes them and naming
-// the same variables, none of which is assigned between the two calls; with no return of no error
-// and no jump past the later call between them; and with its result carried. The census reads
-// that in package api's syntax alone.
+// The entries of the census table's carry part past their sites. An entry's reason holds only for
+// the code it was read against, so each entry of Translations, Results, Joins, Contexts, Rewrites
+// and CarryHelpers pins its function's code (Translation.Code, ResultCarry.Code, CarryEntry.Code),
+// and a function whose code hashes otherwise fails each entry of it until the entry is read again.
+// A translation whose reason leaves the error its site drops to a later call names that call's
+// function (Translation.Later), and holds only where the call is made: in each function on a
+// judge's walk, each call that carries of the entry's function is followed by a call of the later
+// function in the statement list that holds it or one that holds that list, in a statement after
+// the call's and outside any branch of that statement, so on every path to the function's return;
+// with the same receiver and arguments, as the source writes them and naming the same variables,
+// none of which, nor what they reach, the function changes between the two calls (laterChanged);
+// with no return of no error and no jump past the later call between them; and with its result
+// carried. The census reads that in package api's syntax alone, and what a call between does with
+// what it is handed in the program's summary (program.ThroughOf), past which each interface whose
+// method it calls and each function outside the module it calls must be named in
+// Census.LaterInterfaces or Census.LaterOutside. The same reading proves a drop beneath a dropped
+// call the same call as one the dropping function carries (sameCarried).
 
-// laterFaults keeps, for each call that carries, of a function reached, and that runs the function
-// of a translation naming a later call, the fault of a caller that makes no call after it that
-// answers for it (laterAnswers), at the entry's function, and marks the entry promised. s is the
-// walk's spread, reached what it reaches along edges that carry, and passed what each parameter is
-// passed there.
-func (r *run) laterFaults(s carrySpread, reached map[*node]bool, passed map[paramKey][]*node) {
+// laterFaults keeps, for each call that carries of a function walked reaches, and that runs the
+// function of a translation naming a later call, the fault of a caller that makes no call after it
+// that answers for it (laterAnswers), at the entry's function, and marks the entry promised.
+// walked is the walk's spread from its origins.
+func (r *run) laterFaults(walked spread) {
 	var keys []SiteKey
 	for key, entry := range r.carry.translations {
 		if entry.Later != "" && len(r.c.named[entry.Later]) > 0 {
@@ -39,15 +46,15 @@ func (r *run) laterFaults(s carrySpread, reached map[*node]bool, passed map[para
 		return
 	}
 	slices.SortFunc(keys, compareSites)
-	for _, n := range slices.SortedFunc(maps.Keys(reached), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+	for _, n := range slices.SortedFunc(maps.Keys(walked.reached), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
 		for _, c := range n.calls {
-			targets := s.targets(n, c, r.runsOf(n, c), passed)
+			targets, carried := walked.runs[c]
+			if !carried {
+				continue
+			}
 			for _, key := range keys {
 				at := slices.IndexFunc(targets, func(callee *node) bool { return callee.name == key.Function })
 				if at < 0 {
-					continue
-				}
-				if carries, _ := r.carries(n, c); !carries {
 					continue
 				}
 				r.carry.promised[key] = true
@@ -90,9 +97,9 @@ func (r *run) laterAnswers(n *node, c *call, later string) string {
 // laterMeets is "" where each, a call of later of n's after c, answers for the error c's callee
 // drops: it is in a later statement of a statement list that holds c (first, the nodes from n's
 // body down to c), outside any branch of that statement (laterBlock); it passes the same receiver
-// and arguments, naming the same variables, none of which n writes between the two calls; no
-// return of no error and no jump past it lies between them (laterSkip); and n carries its result.
-// Otherwise it says why each does not.
+// and arguments, naming the same variables, none of which, nor what they reach, n changes between
+// the two calls (laterChanged); no return of no error and no jump past it lies between them
+// (laterSkip); and n carries its result. Otherwise it says why each does not.
 func (r *run) laterMeets(n *node, c, each *call, later string, first []ast.Node) string {
 	info := r.c.pass.TypesInfo
 	place := later + " at " + r.callPlace(n, each)
@@ -105,14 +112,8 @@ func (r *run) laterMeets(n *node, c, each *call, later string, first []ast.Node)
 	if !sameOperands(info, was, now) || c.expr.Ellipsis.IsValid() != each.expr.Ellipsis.IsValid() {
 		return fmt.Sprintf("its call of %s passes (%s), not (%s) as that call does", place, exprsText(now), exprsText(was))
 	}
-	read := map[*types.Var]bool{}
-	for _, operand := range was {
-		for _, variable := range operandVars(info, operand) {
-			read[variable] = true
-		}
-	}
-	if assigned := assignedBetween(info, n.body, read, c.expr.End(), each.expr.Pos()); assigned != nil {
-		return fmt.Sprintf("it writes %s at %s, between that call and its call of %s", types.ExprString(assigned), r.c.place(assigned.Pos()), place)
+	if changed := r.laterChanged(n, operandsVars(info, was), c.expr.End(), each.expr.Pos()); changed != "" {
+		return fmt.Sprintf("%s, between that call and its call of %s", changed, place)
 	}
 	if skip := laterSkip(info, n.body, c.expr.End(), each.expr); skip != nil {
 		return fmt.Sprintf("at %s, between that call and its call of %s, it can return no error or jump past that call", r.c.place(skip.Pos()), place)
@@ -246,83 +247,301 @@ func exprsText(expressions []ast.Expr) string {
 	return strings.Join(texts, ", ")
 }
 
-// assignedBetween is the first expression of body between from and to that an assignment, an
-// increment or a decrement, a range clause, an address or a call of a pointer method writes, whose
-// variable (rootVar) read holds; nil for none.
-func assignedBetween(info *types.Info, body *ast.BlockStmt, read map[*types.Var]bool, from, to token.Pos) ast.Expr {
-	var found ast.Expr
-	ast.Inspect(body, func(visited ast.Node) bool {
-		if found != nil || visited == nil || visited.End() <= from || visited.Pos() >= to {
+// operandsVars is each variable, other than a field, that one of operands names, once each.
+func operandsVars(info *types.Info, operands []ast.Expr) []*types.Var {
+	var named []*types.Var
+	for _, operand := range operands {
+		for _, variable := range operandVars(info, operand) {
+			if !slices.Contains(named, variable) {
+				named = append(named, variable)
+			}
+		}
+	}
+	return named
+}
+
+// throughOf is n's body as program.ReadThrough reads what its variables reach, read once.
+func (r *run) throughOf(n *node) *program.ThroughRead {
+	if held, ok := r.carry.throughs[n]; ok {
+		return held
+	}
+	held := program.ReadThrough(r.c.pass.TypesInfo, n.body)
+	r.carry.throughs[n] = held
+	return held
+}
+
+// unchangedKey is a parameter of a function and a call of its body, at which boundExpr reads
+// whether the function changes nothing the parameter reaches before the call.
+type unchangedKey struct {
+	n        *node
+	variable *types.Var
+	c        *call
+}
+
+// laterChanged is "" where nothing n does between from and to can change what vars reach;
+// otherwise it says each place that can. That is a write of one of vars, or a write through a
+// pointer, a slice, a map or a channel of what one of them reaches or of a variable that holds what
+// one reaches (program.ThroughRead.Reach); a store before to of what one of them reaches where no
+// variable of n holds it; or a call handed what one of them reaches whose callee can write through
+// it (laterHanded). A value of an interface Census.LaterInterfaces names is changed only by a
+// write of its variable.
+func (r *run) laterChanged(n *node, vars []*types.Var, from, to token.Pos) string {
+	info := r.c.pass.TypesInfo
+	read := r.throughOf(n)
+	tracked := map[*types.Var]bool{}
+	var shared []*types.Var
+	for _, variable := range vars {
+		tracked[variable] = true
+		if !r.laterUnchanging(variable.Type()) && program.SharesMemory(variable.Type()) {
+			shared = append(shared, variable)
+		}
+	}
+	reach := read.Reach(shared, r.laterReturns)
+	reaches := func(carried program.Carried) bool {
+		variable := carried.Var
+		if r.laterUnchanging(variable.Type()) {
 			return false
 		}
-		var written []ast.Expr
-		switch x := visited.(type) {
-		case *ast.AssignStmt:
-			written = x.Lhs
-		case *ast.IncDecStmt:
-			written = []ast.Expr{x.X}
-		case *ast.RangeStmt:
-			if x.Tok == token.ASSIGN {
-				written = []ast.Expr{x.Key, x.Value}
-			}
-		case *ast.UnaryExpr:
-			if x.Op == token.AND {
-				written = []ast.Expr{x.X}
-			}
-		case *ast.SelectorExpr:
-			if pointerMethod(info, x) {
-				written = []ast.Expr{x.X}
-			}
+		return (tracked[variable] || reach[variable]) && carried.Holds(r.laterReturns)
+	}
+	var whys []string
+	for _, write := range read.Writes {
+		if write.At < from || write.At >= to {
+			continue
 		}
-		for _, target := range written {
-			if found == nil && target != nil && target.Pos() >= from && target.End() <= to && read[rootVar(info, target)] {
-				found = target
-			}
-		}
-		return found == nil
-	})
-	return found
-}
-
-// rootVar is the variable a write of target writes: the variable target names, or the one whose
-// field, element or pointee it names; nil for none.
-func rootVar(info *types.Info, target ast.Expr) *types.Var {
-	for {
-		switch x := ast.Unparen(target).(type) {
-		case *ast.Ident:
-			variable, _ := info.ObjectOf(x).(*types.Var)
-			return variable
-		case *ast.SelectorExpr:
-			if variable, ok := info.Uses[x.Sel].(*types.Var); ok && !variable.IsField() {
-				return variable
-			}
-			target = x.X
-		case *ast.IndexExpr:
-			target = x.X
-		case *ast.IndexListExpr:
-			target = x.X
-		case *ast.StarExpr:
-			target = x.X
-		default:
-			return nil
+		if tracked[write.Var] || write.Shared && reach[write.Var] {
+			whys = append(whys, fmt.Sprintf("it writes %s at %s", types.ExprString(write.Target), r.c.place(write.At)))
 		}
 	}
+	for _, flow := range read.Flows {
+		at := slices.IndexFunc(flow.From, reaches)
+		if at < 0 || flow.At >= to {
+			continue
+		}
+		name := flow.From[at].Var.Name()
+		switch {
+		case flow.Kind == program.FlowStore:
+			whys = append(whys, fmt.Sprintf("it stores what %s reaches at %s, where the census cannot follow what writes it", name, r.c.place(flow.At)))
+		case flow.Kind == program.FlowHand && flow.At >= from && !r.laterUnchanging(info.TypeOf(flow.Arg)):
+			if why := r.laterHanded(flow); why != "" {
+				whys = append(whys, fmt.Sprintf("it hands what %s reaches to the call at %s, %s", name, r.c.place(flow.At), why))
+			}
+		}
+	}
+	return strings.Join(whys, "; and ")
 }
 
-// pointerMethod reports whether selector names a method with a pointer receiver of a value that is
-// no pointer, whose call takes the value's address.
-func pointerMethod(info *types.Info, selector *ast.SelectorExpr) bool {
-	selection := info.Selections[selector]
-	if selection == nil || selection.Kind() != types.MethodVal {
+// laterUnchanging reports whether t is an interface Census.LaterInterfaces names, which it marks
+// read.
+func (r *run) laterUnchanging(t types.Type) bool {
+	if t == nil || !types.IsInterface(t) {
 		return false
 	}
-	method, ok := selection.Obj().(*types.Func)
+	key := namedKey(t)
+	if _, named := r.carry.laterInterfaces[key]; !named {
+		return false
+	}
+	r.carry.laterRead[key] = true
+	return true
+}
+
+// laterHanded is "" where the callee of flow, a call handed what a variable reaches, writes nothing
+// through it as the program's summary reads it (program.ThroughOf), and where each interface and
+// each function outside the module it reaches it to is named (laterNamed); otherwise why not.
+func (r *run) laterHanded(flow program.VarFlow) string {
+	const unnamed = ", whose code the census does not read and which neither Census.LaterInterfaces nor Census.LaterOutside names"
+	fn, iface := program.ThroughCallee(r.c.pass.TypesInfo, flow.Call)
+	switch {
+	case iface != "":
+		if r.laterNamed(iface) {
+			return ""
+		}
+		return "a method of " + iface + unnamed
+	case fn == nil:
+		return "a call of a func value, of a type parameter's method or of a method of an interface no name names, whose callees the census cannot read"
+	case fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()):
+		if r.laterNamed(program.TextName(fn)) {
+			return ""
+		}
+		return program.TextName(fn) + unnamed
+	}
+	record, pkg := r.c.prog.ThroughOf(fn, flow.Param)
+	var whys []string
+	if record.Writes {
+		where := ""
+		if pkg != nil && record.At.File >= 0 {
+			site := pkg.Site(record.At)
+			where = fmt.Sprintf(" (at %s:%d)", site.Path, site.Line)
+		}
+		whys = append(whys, "whose callee "+funcName(fn)+" writes through it"+where)
+	}
+	var opens []string
+	for _, open := range record.Opens {
+		if name := pkg.Strings[open]; !r.laterNamed(name) {
+			opens = append(opens, name)
+		}
+	}
+	if len(opens) > 0 {
+		whys = append(whys, "whose callee "+funcName(fn)+" hands it on to "+strings.Join(opens, ", ")+unnamed)
+	}
+	return strings.Join(whys, ", and ")
+}
+
+// laterNamed reports whether name, an interface whose method a call between a translation's call
+// and its later call reaches, or a function outside the module it reaches, is named in
+// Census.LaterInterfaces or Census.LaterOutside, which it marks read.
+func (r *run) laterNamed(name string) bool {
+	_, unchanging := r.carry.laterInterfaces[name]
+	_, outside := r.carry.laterOutside[name]
+	if unchanging || outside {
+		r.carry.laterRead[name] = true
+	}
+	return unchanging || outside
+}
+
+// laterReturns reports whether the callee of arg's call can answer what the parameter it is
+// handed there reaches: as the program's summary reads a function of the module, and for any
+// other call, whose code the census does not read, always.
+func (r *run) laterReturns(arg program.CallArg) bool {
+	fn, _ := program.ThroughCallee(r.c.pass.TypesInfo, arg.Call)
+	if fn == nil || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) {
+		return true
+	}
+	record, pkg := r.c.prog.ThroughOf(fn, arg.Param)
+	return pkg == nil || record.Returns
+}
+
+// bindings is, for each function beneath reaches, the expression of top's function each of its
+// parameters holds: where each call beneath reaches the function through hands that parameter
+// that expression (boundArgs). each is the call beneath starts at, the seeds' caller: top itself,
+// whose arguments are those expressions, or a drop beneath top, whose arguments bound reads.
+func (r *run) bindings(top, each uncarriedCall, bound map[*node][]ast.Expr, seeds []*node, beneath spread) map[*node][]ast.Expr {
+	held := map[*node][]ast.Expr{}
+	var queue []*node
+	merge := func(n *node, args []ast.Expr) {
+		if len(args) != len(n.params) {
+			args = make([]ast.Expr, len(n.params))
+		}
+		old, set := held[n]
+		if !set {
+			held[n] = slices.Clone(args)
+			queue = append(queue, n)
+			return
+		}
+		changed := false
+		for index := range old {
+			if old[index] != nil && old[index] != args[index] {
+				old[index], changed = nil, true
+			}
+		}
+		if changed {
+			queue = append(queue, n)
+		}
+	}
+	first := r.boundArgs(top, each.n, each.c, bound)
+	for _, seed := range seeds {
+		merge(seed, first)
+	}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		for _, c := range n.calls {
+			targets, carried := beneath.runs[c]
+			if !carried {
+				continue
+			}
+			args := r.boundArgs(top, n, c, held)
+			for _, target := range targets {
+				if beneath.reached[target] {
+					merge(target, args)
+				}
+			}
+		}
+	}
+	return held
+}
+
+// boundArgs is the expression of top's function each argument of c, a call of n's, holds: top's
+// own arguments as the source writes them, and for any other call boundExpr's; none where n is
+// of another package than api.
+func (r *run) boundArgs(top uncarriedCall, n *node, c *call, bound map[*node][]ast.Expr) []ast.Expr {
+	if !n.api || c.expr == nil {
+		return nil
+	}
+	args := make([]ast.Expr, len(c.expr.Args))
+	for index, argument := range c.expr.Args {
+		if c == top.c {
+			args[index] = argument
+			continue
+		}
+		args[index] = r.boundExpr(n, c, argument, bound)
+	}
+	return args
+}
+
+// boundExpr is the expression of top's function that expression, an operand of c, a call of n's,
+// holds: the one bound holds of the parameter of n it names, where n changes nothing that
+// parameter reaches before c (laterChanged); nil for any other.
+func (r *run) boundExpr(n *node, c *call, expression ast.Expr, bound map[*node][]ast.Expr) ast.Expr {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
 	if !ok {
+		return nil
+	}
+	variable, _ := r.c.pass.TypesInfo.Uses[ident].(*types.Var)
+	index := slices.Index(n.params, variable)
+	if variable == nil || index < 0 || index >= len(bound[n]) || bound[n][index] == nil {
+		return nil
+	}
+	key := unchangedKey{n: n, variable: variable, c: c}
+	unchanged, read := r.carry.unchanged[key]
+	if !read {
+		unchanged = r.laterChanged(n, []*types.Var{variable}, n.body.Pos(), c.expr.Pos()) == ""
+		r.carry.unchanged[key] = unchanged
+	}
+	if !unchanged {
+		return nil
+	}
+	return bound[n][index]
+}
+
+// sameCarried reports whether nested, a drop beneath top, is the same call as one top's function
+// carries, as Later's rule reads two calls the same: nested is a call of package api's syntax of
+// the same function, whose receiver and arguments hold (boundExpr) expressions of top's function
+// that a call there that carries passes, as the source writes them and naming the same variables,
+// none of which, nor what they reach, top's function changes between top and that call.
+func (r *run) sameCarried(top, nested uncarriedCall, bound map[*node][]ast.Expr) bool {
+	m := top.n
+	if !m.api || top.c.expr == nil || !nested.n.api || nested.c.expr == nil || nested.c.called == nil {
 		return false
 	}
-	_, pointerReceiver := method.Signature().Recv().Type().(*types.Pointer)
-	_, pointerValue := selection.Recv().Underlying().(*types.Pointer)
-	return pointerReceiver && !pointerValue
+	info := r.c.pass.TypesInfo
+	var held []ast.Expr
+	for _, operand := range operands(info, nested.c.expr) {
+		expression := r.boundExpr(nested.n, nested.c, operand, bound)
+		if expression == nil {
+			return false
+		}
+		held = append(held, expression)
+	}
+	for _, c := range m.calls {
+		if c == top.c || c.expr == nil || c.called != nested.c.called || c.expr.Ellipsis.IsValid() != nested.c.expr.Ellipsis.IsValid() {
+			continue
+		}
+		if !sameOperands(info, held, operands(info, c.expr)) {
+			continue
+		}
+		if carries, _ := r.carries(m, c); !carries {
+			continue
+		}
+		from, to := top.c.expr.End(), c.expr.Pos()
+		if c.expr.Pos() < top.c.expr.Pos() {
+			from, to = c.expr.End(), top.c.expr.Pos()
+		}
+		if r.laterChanged(m, operandsVars(info, held), from, to) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // laterSkip is the first statement of body between from and later, outside a function literal,
@@ -419,14 +638,14 @@ func (r *run) laterEntryFaults() []finding {
 	return faults
 }
 
-// pinFaults is the fault of each entry of Translations and Results whose code pin is not the hash
-// of its function's code now (entryCode), at the function; an entry whose function the program
-// does not hold is its site's fault alone (carryFaults).
+// pinFaults is the fault of each entry of Translations, Results, Joins, Contexts, Rewrites and
+// CarryHelpers whose code pin is not the hash of its function's code now (entryCode), at the
+// function; an entry whose function the program does not hold is its other fault alone
+// (carryFaults).
 func (r *run) pinFaults() []finding {
 	code := newBuiltCode(r.c.prog)
 	var faults []finding
-	fault := func(table string, key SiteKey, pin string) {
-		named := r.c.named[key.Function]
+	fault := func(table, entry, function string, named []*node, pin string) {
 		if len(named) == 0 {
 			return
 		}
@@ -439,26 +658,43 @@ func (r *run) pinFaults() []finding {
 		if pin != "" && slices.Contains(now, pin) {
 			return
 		}
-		pinned := "pins no code of " + key.Function
+		pinned := "pins no code of " + function
 		if pin != "" {
-			pinned = "pins the code of " + key.Function + " as " + pin
+			pinned = "pins the code of " + function + " as " + pin
 		}
-		faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("the entry of Census.%s at its site %q #%d %s, and that code now hashes to %s: "+
+		faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("the entry of Census.%s %s %s, and that code now hashes to %s: "+
 			"read the entry's reason again against that code, and pin its hash there (capabilitycensus.Stops) where the reason holds for it, or take the "+
-			"entry out", table, key.Form, key.Ordinal, pinned, orNone(now))))
+			"entry out", table, entry, pinned, orNone(now))))
+	}
+	site := func(table string, key SiteKey, pin string) {
+		fault(table, fmt.Sprintf("at its site %q #%d", key.Form, key.Ordinal), key.Function, r.c.named[key.Function], pin)
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(r.carry.translations), compareSites) {
-		fault("Translations", key, r.carry.translations[key].Code)
+		site("Translations", key, r.carry.translations[key].Code)
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(r.carry.results), compareSites) {
-		fault("Results", key, r.carry.results[key].Code)
+		site("Results", key, r.carry.results[key].Code)
+	}
+	for _, key := range slices.SortedFunc(maps.Keys(r.carry.joins), compareSites) {
+		site("Joins", key, r.carry.joins[key].Code)
+	}
+	for _, key := range slices.SortedFunc(maps.Keys(r.carry.rewrites), compareSites) {
+		site("Rewrites", key, r.carry.rewrites[key].Code)
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.carry.contexts)) {
+		fault("Contexts", "of it", name, r.c.named[name], r.carry.contexts[name].Code)
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.carry.helpers)) {
+		if helper := r.helperNode(name); helper != nil {
+			fault("CarryHelpers", "of "+name, name, []*node{helper}, r.carry.helpers[name].Code)
+		}
 	}
 	return faults
 }
 
-// entryCode is the hash of n's code that an entry of Translations or Results pins: a declared
-// function's declaration printed with no comments, as declarationHash prints one, which the
-// program keeps (program.Package.Texts and Hashes); a literal's own code (literalCode).
+// entryCode is the hash of n's code that an entry of the census table's carry part pins: a
+// declared function's declaration printed with no comments, as declarationHash prints one, which
+// the program keeps (program.Package.Texts and Hashes); a literal's own code (literalCode).
 func (r *run) entryCode(code *builtCode, n *node) string {
 	if hash := r.c.literalCode(n); hash != "" {
 		return hash
@@ -467,4 +703,22 @@ func (r *run) entryCode(code *builtCode, n *node) string {
 		return fn.Code
 	}
 	return code.hashes[textName(n)]
+}
+
+// laterTableFaults is the fault of each entry of Census.LaterInterfaces and Census.LaterOutside
+// that no check of a later call read.
+func (r *run) laterTableFaults() []finding {
+	var faults []finding
+	for _, table := range []struct {
+		name    string
+		entries map[string]string
+	}{{"LaterInterfaces", r.carry.laterInterfaces}, {"LaterOutside", r.carry.laterOutside}} {
+		for _, name := range slices.Sorted(maps.Keys(table.entries)) {
+			if !r.carry.laterRead[name] {
+				faults = append(faults, finding{check: checkCarry, subject: name, message: "Census." + table.name + " names it, and no call a judge makes between a " +
+					"translation's call and its later call is handed what an operand reaches through it: take the entry out"})
+			}
+		}
+	}
+	return faults
 }
