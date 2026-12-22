@@ -7,7 +7,7 @@ import (
 
 // census maps a corpus tree's table to the census's Census, with pins, the tree's stops_held.txt.
 // It maps the stops, the sink's table, the lists of the writes walk, the named mappings and the
-// not-found reads; each field a later task reads is mapped by that task.
+// not-found reads.
 func (table corpusTable) census(pins string) Census {
 	census := Census{
 		Walk:            map[string]WalkStop{},

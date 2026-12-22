@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// keepingSource plants the forms the carry rule admits besides the plan's own list: a refusal a
+// keepingSource plants the forms the carry rule admits besides a returned refusal itself: a refusal a
 // function returns in a field of a composite literal (a layer judge's layerJudgement), which the
 // caller's census table names as a part; a check whose return follows a cleanup that names no
 // error (rows.Close()); and a context's Value, which the rule judges where the context is derived
@@ -123,7 +123,7 @@ func TestACompositeLiteralTheFunctionReturnsCarriesARefusal(t *testing.T) {
 
 // rewritingSource plants a deferred call beside a return: one that names the refusal the function
 // returns, as it stands or converted, which can change it after the return; one that names a
-// local whose method answers the result, which the plan keeps silent (`defer rows.Close()`); and
+// local whose method answers the result, which the rule keeps silent (`defer rows.Close()`); and
 // two deferred calls of one function given a named result's address, each a rewrite at its own
 // defer statement's site.
 const rewritingSource = `package planted

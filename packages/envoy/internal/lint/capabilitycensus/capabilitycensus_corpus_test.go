@@ -27,14 +27,13 @@ import (
 // "// corpus: <kind>/<form>" line names: a reporting row passes where the census reports in that
 // function's span with "capabilitycensus: <check>: <subject>", the subject being the function's
 // name as the census writes it; an admitted row passes where the census reports nothing there.
-// A row belongs to the plan task that turns it green (r3-corpus for a row the census reports
-// already). The census table of each tree is mapped to the census's Census by the adapter
+// The census table of each tree is mapped to the census's Census by the adapter
 // (capabilitycensus_corpus_adapter_test.go), so that a change of Census changes no row.
 
-// corpusRow is one row: the task that turns it green, its kind and form, the check it reports by
-// ("" for an admitted row, which stays silent), and its tree where that is not its kind's.
+// corpusRow is one row: its kind and form, the check it reports by ("" for an admitted row, which
+// stays silent), and its tree where that is not its kind's.
 type corpusRow struct {
-	task, kind, form, check, tree string
+	kind, form, check, tree string
 }
 
 func (row corpusRow) treeName() string {
@@ -43,9 +42,6 @@ func (row corpusRow) treeName() string {
 	}
 	return row.kind
 }
-
-// corpusTaskOrder is the order the plan's census tasks run in.
-var corpusTaskOrder = []string{"r3-drops", "r3-leaves", "r3-sink", "r3-layers", "r3-writes", "r3-closed"}
 
 // The checks a row reports by, as the census names its reports (the first word of each), and
 // ckAdmitted for a row that stays silent.
@@ -240,23 +236,19 @@ func (tree *corpusTree) in(place corpusPlace) []corpusDiagnostic {
 	return found
 }
 
-// TestCorpus runs each row of corpusRows over its tree, as the subtest <task>/<kind>/<form>, and
+// TestCorpus runs each row of corpusRows over its tree, as the subtest <kind>/<form>, and
 // fails where a row's outcome differs from its own, where a row names no function of its tree or
 // a function of a tree names no row, and where the census reports in a tree outside every row's
 // span.
 func TestCorpus(t *testing.T) {
 	trees := map[string]*corpusTree{}
 	named := map[string]bool{}
-	tasks := append([]string{"r3-corpus"}, corpusTaskOrder...)
 	for _, row := range corpusRows {
 		key := row.kind + "/" + row.form
 		if named[key] {
 			t.Errorf("corpusRows holds %s twice", key)
 		}
 		named[key] = true
-		if !slices.Contains(tasks, row.task) {
-			t.Errorf("the row %s names task %q, which is none of %q, so it would never run", key, row.task, tasks)
-		}
 		if trees[row.treeName()] == nil {
 			trees[row.treeName()] = &corpusTree{}
 		}
@@ -275,28 +267,21 @@ func TestCorpus(t *testing.T) {
 			t.Errorf("corpusTables holds a table for %s, which no row names as its tree", name)
 		}
 	}
-	for _, task := range tasks {
-		t.Run(task, func(t *testing.T) {
-			for _, row := range corpusRows {
-				if row.task != task {
-					continue
-				}
-				t.Run(row.kind+"/"+row.form, func(t *testing.T) {
-					tree := trees[row.treeName()]
-					tree.read(t, row.treeName())
-					place, ok := tree.places[row.kind+"/"+row.form]
-					if !ok {
-						t.Fatalf("no function of the %s tree carries the line // corpus: %s/%s", row.treeName(), row.kind, row.form)
-					}
-					found := tree.in(place)
-					for _, diagnostic := range found {
-						t.Logf("%s:%d: %s", diagnostic.file, diagnostic.line, diagnostic.message)
-					}
-					passes, want := corpusOutcome(row, place, found)
-					if !passes {
-						t.Errorf("%s, in %s (%s:%d-%d)", want, place.subject, place.file, place.first, place.last)
-					}
-				})
+	for _, row := range corpusRows {
+		t.Run(row.kind+"/"+row.form, func(t *testing.T) {
+			tree := trees[row.treeName()]
+			tree.read(t, row.treeName())
+			place, ok := tree.places[row.kind+"/"+row.form]
+			if !ok {
+				t.Fatalf("no function of the %s tree carries the line // corpus: %s/%s", row.treeName(), row.kind, row.form)
+			}
+			found := tree.in(place)
+			for _, diagnostic := range found {
+				t.Logf("%s:%d: %s", diagnostic.file, diagnostic.line, diagnostic.message)
+			}
+			passes, want := corpusOutcome(row, place, found)
+			if !passes {
+				t.Errorf("%s, in %s (%s:%d-%d)", want, place.subject, place.file, place.first, place.last)
 			}
 		})
 	}
@@ -346,19 +331,18 @@ func corpusNameByte(b byte) bool {
 	return b == '.' || b == '_' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
 }
 
-// corpusTable is a tree's census table, with every field a later task reads written now. The
-// adapter maps it to the census's Census, reading each field once its task's census reads it.
+// corpusTable is a tree's census table, which the adapter maps to the census's Census.
 type corpusTable struct {
 	// walk are the walk stops, by function; routes the route stops, by route and function.
 	walk   map[string]corpusStop
 	routes map[string]map[string]corpusStop
 	// sites are the site stops, by function, or literal (literalName), and code.
 	sites map[string]map[string]corpusCount
-	// oneRow are the one-row stops (r3-sink), by function and statement hash, each with its reason;
+	// oneRow are the one-row stops, by function and statement hash, each with its reason;
 	// built the built-statement stops, by function and the hash of the code that builds the statement.
 	oneRow map[string]map[string]string
 	built  map[string]map[string]string
-	// statusAnswerers name each function that answers a code's status (r3-sink), with its reason;
+	// statusAnswerers name each function that answers a code's status, with its reason;
 	// statusReaders each function outside the module and how it reads its status ("argument 2",
 	// "404", "412 416"); noStatus each function outside the module that writes no status; and
 	// serveHTTP each named call of an outside handler's ServeHTTP, by site.
@@ -366,7 +350,7 @@ type corpusTable struct {
 	statusReaders   map[string]string
 	noStatus        map[string]string
 	serveHTTP       map[corpusSite]string
-	// carryHelpers name each carry helper (r3-closed), translations judgeStep's admitted
+	// carryHelpers name each carry helper, translations judgeStep's admitted
 	// translations and guard its named guard, joins the named errors.Join uses, and results the
 	// named second-result and struct-result sites, each by site and with its reason.
 	carryHelpers map[string]string
@@ -374,10 +358,10 @@ type corpusTable struct {
 	guard        map[corpusSite]string
 	joins        map[corpusSite]string
 	results      map[corpusSite]string
-	// docsReads and outboundReads name the reads of docs.Service and of outbound clients (r3-writes);
+	// docsReads and outboundReads name the reads of docs.Service and of outbound clients;
 	// valueMethods the methods the writes walk does not enter where it reaches them through a value
-	// alone; depsFields each func-typed Deps field that only main stores (r3-closed), with its
-	// reason; calls each call r3-writes' walk names a read or follows.
+	// alone; depsFields each func-typed Deps field that only main stores, with its
+	// reason; calls each call the writes walk names a read or follows.
 	docsReads     map[string]string
 	outboundReads map[string]string
 	valueMethods  map[string]string
@@ -385,28 +369,28 @@ type corpusTable struct {
 	calls         map[corpusSite]corpusCall
 	// contexts name each module function on a judge's walk that returns a context.Context it
 	// derived with a cause or a value, and seams each func-typed field or variable that only a test
-	// file stores, each with its reason (r3-closed).
+	// file stores, each with its reason.
 	contexts map[string]string
 	seams    map[string]string
 	// resultOnlyFuncs name the standard-library functions whose only output is their result, which
-	// are no leave site (r3-leaves); resultOnly the standard-library packages, and the functions or a
+	// are no leave site; resultOnly the standard-library packages, and the functions or a
 	// type's value methods of one ("fmt.Sprintf", "time.Time"), that compute only their result, whose
-	// calls the writes walk passes (r3-writes); notFoundReads each function outside pgx whose
-	// pgx.ErrNoRows is a read's own not-found, as a pgx read's is (r3-sink). Each with its reason.
+	// calls the writes walk passes; notFoundReads each function outside pgx whose
+	// pgx.ErrNoRows is a read's own not-found, as a pgx read's is. Each with its reason.
 	resultOnlyFuncs map[string]string
 	resultOnly      map[string]string
 	notFoundReads   map[string]string
 	// mappings name each 4xx mapping of an error declared outside the module, and each unique
-	// violation by function, constraint and code (r3-closed); one function may map several.
+	// violation by function, constraint and code; one function may map several.
 	mappings []corpusMapping
-	// atCalls is each ruleAtCallOf site's entry (r3-closed step 1b), by the judge, the form
+	// atCalls is each ruleAtCallOf site's entry, by the judge, the form
 	// "ruleAtCallOf" and the site's ordinal: the predicate whose rule it answers, then the rules
 	// that follow it at the same point.
 	atCalls map[corpusSite][]string
-	// resolution is the caller resolution's list of writes (r3-writes), by site, table and columns.
+	// resolution is the caller resolution's list of writes, by site, table and columns.
 	resolution []corpusWrite
 	// callbacks are, by a function outside the module, the func parameter it hands a callback and
-	// the functions of the module a call of it runs (r3-closed).
+	// the functions of the module a call of it runs.
 	callbacks map[string]corpusCallback
 }
 
@@ -488,14 +472,14 @@ type corpusCount struct {
 	reason string
 }
 
-// corpusSite is a site keyed as the plan fixes it: the function, the form and the site's ordinal
-// among that function's sites of that form, counted from 1 so that a missing ordinal is no site.
+// corpusSite is a site keyed by the function, the form and the site's ordinal among that
+// function's sites of that form, counted from 1 so that a missing ordinal is no site.
 type corpusSite struct {
 	function, form string
 	ordinal        int
 }
 
-// corpusCall is a call r3-writes' walk names: a read, or followed into the implementations named.
+// corpusCall is a call the writes walk names: a read, or followed into the implementations named.
 type corpusCall struct {
 	read     bool
 	followed []string
@@ -534,421 +518,421 @@ type corpusWrite struct {
 // caught by no test: no mapped tool reaches those arms, so the change alters no answer.
 var corpusRows = []corpusRow{
 	// sinkstore: errors kept where a write reads them back, each answered at the sink.
-	{task: "r3-sink", kind: "sink", form: "stored-field-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-corpus", kind: "sink", form: "admitted-stored-field-unread", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "ow10-stored-package-var", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "slice-element-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "out-param-returned", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "any-field-asserted", check: ckRule, tree: "sinkstore"},
-	{task: "r3-corpus", kind: "sink", form: "code-field-written", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "helper-returns-field", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "captured-var-answered", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "channel-receive-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "recovered-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "pointer-error-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "stringer-asserted-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-corpus", kind: "sink", form: "admitted-followed-to-its-rule", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-corpus", kind: "sink", form: "admitted-wrap-w-mapped-sentinel", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-wrap-v-of-reached-refusal", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "range-literal-one-unfollowed", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "decode-over-bounded-body", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-retry-of-a-closed-field-func", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "retry-of-a-field-func-with-an-open-write", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "retry-of-a-parameter-field-func-with-an-open-argument", check: ckRule, tree: "sinkstore"},
-	{task: "r3-closed", kind: "sink", form: "admitted-retry-of-a-context-func-its-key-stores", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "spread-of-an-appended-slice", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "holds-returns-kept-failure", check: ckHeld, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-holds-returns-kept-failure-pinned", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "stored-field-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-stored-field-unread", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "ow10-stored-package-var", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "slice-element-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "out-param-returned", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "any-field-asserted", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "code-field-written", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "helper-returns-field", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "captured-var-answered", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "channel-receive-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "recovered-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "pointer-error-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "stringer-asserted-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-followed-to-its-rule", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-wrap-w-mapped-sentinel", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-wrap-v-of-reached-refusal", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "range-literal-one-unfollowed", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "decode-over-bounded-body", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-retry-of-a-closed-field-func", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "retry-of-a-field-func-with-an-open-write", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "retry-of-a-parameter-field-func-with-an-open-argument", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-retry-of-a-context-func-its-key-stores", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "spread-of-an-appended-slice", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "holds-returns-kept-failure", check: ckHeld, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-holds-returns-kept-failure-pinned", check: ckAdmitted, tree: "sinkstore"},
 	// sinkwrap: a ResponseWriter wrapper whose status field is also stored from a row's value.
-	{task: "r3-sink", kind: "sink", form: "wrapper-status-from-row", check: ckRule, tree: "sinkwrap"},
+	{kind: "sink", form: "wrapper-status-from-row", check: ckRule, tree: "sinkwrap"},
 	// sinkstore: the forms that carry no mapped error (an error none of the writer's mappings can
 	// match is answered 500, no refusal), and the forms beside them that can carry one.
-	{task: "r3-sink", kind: "sink", form: "errgroup-wait-answered", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "unmarshal-any-field", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "unmarshal-field-unmarshaler", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "unmarshal-pointer-method-sentinel", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "unmarshal-promoted-method", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-unmarshal-time-field", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "errorf-format-not-constant", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-errorf-constant-no-wrap", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-errorf-verb-v-of-sentinel", check: ckAdmitted, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "errorf-indexed-wrap", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "wrap-bad-index-mapped-sentinel", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "is-method-matches-sentinel", check: ckRule, tree: "sinkstore"},
-	{task: "r3-sink", kind: "sink", form: "admitted-ctx-err", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "errgroup-wait-answered", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "unmarshal-any-field", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "unmarshal-field-unmarshaler", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "unmarshal-pointer-method-sentinel", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "unmarshal-promoted-method", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-unmarshal-time-field", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "errorf-format-not-constant", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-errorf-constant-no-wrap", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-errorf-verb-v-of-sentinel", check: ckAdmitted, tree: "sinkstore"},
+	{kind: "sink", form: "errorf-indexed-wrap", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "wrap-bad-index-mapped-sentinel", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "is-method-matches-sentinel", check: ckRule, tree: "sinkstore"},
+	{kind: "sink", form: "admitted-ctx-err", check: ckAdmitted, tree: "sinkstore"},
 	// One tree each, since each is a condition of the whole module: a second writer that maps by an
 	// error's message, a writer whose fallback refuses every error, a module type that implements
 	// context.Context, a module assignment to a package variable of net/http, and a reassigned mapped
 	// sentinel.
-	{task: "r3-sink", kind: "sink", form: "writer-maps-by-message", check: ckRule, tree: "sinkmsg"},
-	{task: "r3-sink", kind: "sink", form: "writer-fallback-refuses", check: ckRule, tree: "sinkfall"},
-	{task: "r3-sink", kind: "sink", form: "ctx-err-with-module-context", check: ckRule, tree: "sinkctx"},
-	{task: "r3-sink", kind: "sink", form: "default-transport-assigned", check: ckRule, tree: "sinkglobal"},
-	{task: "r3-sink", kind: "sink", form: "admitted-default-client-nil", check: ckAdmitted, tree: "sinkglobal"},
-	{task: "r3-sink", kind: "sink", form: "sentinel-reassigned", check: ckRule, tree: "sinkreassign"},
+	{kind: "sink", form: "writer-maps-by-message", check: ckRule, tree: "sinkmsg"},
+	{kind: "sink", form: "writer-fallback-refuses", check: ckRule, tree: "sinkfall"},
+	{kind: "sink", form: "ctx-err-with-module-context", check: ckRule, tree: "sinkctx"},
+	{kind: "sink", form: "default-transport-assigned", check: ckRule, tree: "sinkglobal"},
+	{kind: "sink", form: "admitted-default-client-nil", check: ckAdmitted, tree: "sinkglobal"},
+	{kind: "sink", form: "sentinel-reassigned", check: ckRule, tree: "sinkreassign"},
 	// A served package that package api does not import implements context.Context.
-	{task: "r3-sink", kind: "sink", form: "ctx-err-served-module-context", check: ckRule, tree: "sinkserved"},
+	{kind: "sink", form: "ctx-err-served-module-context", check: ckRule, tree: "sinkserved"},
 	// judgecarry, in a tree of its own since a tree has one judgeStep: judgeStep calls the route's
 	// judge through its parameter and drops the judge's error that errors.Is matches.
-	{task: "r3-closed", kind: "judgecarry", form: "judgestep-drops-judge", check: ckRule, tree: "judgestep"},
+	{kind: "judgecarry", form: "judgestep-drops-judge", check: ckRule, tree: "judgestep"},
 	// judgecarry: a judge's carry of a predicate's refusal along its whole walk. Each route's judge
 	// carries a helper per row in an admitted form; a helper that drops its predicate's error leaves
 	// the predicate unreached, and a defer, a result's type or a carry helper's return reports at the
 	// function that holds it.
-	{task: "r3-closed", kind: "judgecarry", form: "nc9-blank", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "unbound", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "unnamed-helper", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "errorf-no-w", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "helper-one-down-drops", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "errors-is-return-nil", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "and-cond", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "closure-capture", check: ckRule},
+	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
+	{kind: "judgecarry", form: "unbound", check: ckRule},
+	{kind: "judgecarry", form: "unnamed-helper", check: ckRule},
+	{kind: "judgecarry", form: "errorf-no-w", check: ckRule},
+	{kind: "judgecarry", form: "helper-one-down-drops", check: ckRule},
+	{kind: "judgecarry", form: "errors-is-return-nil", check: ckRule},
+	{kind: "judgecarry", form: "and-cond", check: ckRule},
+	{kind: "judgecarry", form: "closure-capture", check: ckRule},
 	// judgecarry error flow: the route /api/v2/judgecarry/flows, whose judge carries a helper per
 	// row; the helper hands its predicate's error on through the row's form, and a form that does
 	// not carry leaves the predicate unreached.
-	{task: "r3-closed", kind: "judgecarry", form: "errors-join", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "errors-as-return", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "errors-is-return-other", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "assign-then-return", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "bare-return", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "method-value", check: ckUnread},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-interface-call", check: ckAdmitted},
-	{task: "r3-closed", kind: "judgecarry", form: "channel-send", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "receiver-field", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "package-variable", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "pointer-parameter", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "returned-closure", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "type-assertion", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "type-switch", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "panic", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "go-captured-variable", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "go-channel", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "waitgroup-go", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "concrete-error-through-pointer", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "log-then-drop", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "returned-code", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-return", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-if-init", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-next-statement", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-or-cond", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-wrap-w", check: ckAdmitted},
-	{task: "r3-closed", kind: "judgecarry", form: "callback-dropped", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-callback", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "param-callback-judge-differs", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "errgroup-wait-dropped", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "conflict-result-dropped", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-second-result", check: ckAdmitted},
-	{task: "r3-closed", kind: "judgecarry", form: "struct-field-refusal-dropped", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "slice-result-dropped", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "any-result-dropped", check: ckCarry},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-struct-result", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-carry-helper", check: ckAdmitted},
-	{task: "r3-closed", kind: "judgecarry", form: "carry-helper-nil-path", check: ckCarry},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-held-atcall", check: ckAdmitted},
-	{task: "r3-closed", kind: "judgecarry", form: "held-atcall-dropped", check: ckRule},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-pointer-method-rewrites-result", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-captured-closure-rewrites-result", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-oncefunc-rewrites-result", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-static-call-literal-arg", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-mutates-returned-pointee", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-mutates-aliased-returned-pointee", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-mutates-pointee-through-alias", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-clears-result", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-helper-rewrites-result", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "defer-clears-result-other-package", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "context-cause-dropped", check: ckCarry},
-	{task: "r3-closed", kind: "judgecarry", form: "context-value-error", check: ckCarry},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-context-value", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-defer-cancel", check: ckAdmitted},
-	{task: "r3-corpus", kind: "judgecarry", form: "admitted-shared-drop", check: ckAdmitted},
-	{task: "r3-closed", kind: "judgecarry", form: "shared-drop-conditional", check: ckRule},
-	{task: "r3-corpus", kind: "judgecarry", form: "shared-drop-write-applies-elsewhere", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "notice-field-answered", check: ckRule, tree: "judgecarry"},
+	{kind: "judgecarry", form: "errors-join", check: ckRule},
+	{kind: "judgecarry", form: "errors-as-return", check: ckRule},
+	{kind: "judgecarry", form: "errors-is-return-other", check: ckRule},
+	{kind: "judgecarry", form: "assign-then-return", check: ckRule},
+	{kind: "judgecarry", form: "bare-return", check: ckRule},
+	{kind: "judgecarry", form: "method-value", check: ckUnread},
+	{kind: "judgecarry", form: "admitted-interface-call", check: ckAdmitted},
+	{kind: "judgecarry", form: "channel-send", check: ckRule},
+	{kind: "judgecarry", form: "receiver-field", check: ckRule},
+	{kind: "judgecarry", form: "package-variable", check: ckRule},
+	{kind: "judgecarry", form: "pointer-parameter", check: ckRule},
+	{kind: "judgecarry", form: "returned-closure", check: ckRule},
+	{kind: "judgecarry", form: "type-assertion", check: ckRule},
+	{kind: "judgecarry", form: "type-switch", check: ckRule},
+	{kind: "judgecarry", form: "panic", check: ckRule},
+	{kind: "judgecarry", form: "go-captured-variable", check: ckRule},
+	{kind: "judgecarry", form: "go-channel", check: ckRule},
+	{kind: "judgecarry", form: "waitgroup-go", check: ckRule},
+	{kind: "judgecarry", form: "concrete-error-through-pointer", check: ckRule},
+	{kind: "judgecarry", form: "log-then-drop", check: ckRule},
+	{kind: "judgecarry", form: "returned-code", check: ckRule},
+	{kind: "judgecarry", form: "admitted-return", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-if-init", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-next-statement", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-or-cond", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-wrap-w", check: ckAdmitted},
+	{kind: "judgecarry", form: "callback-dropped", check: ckRule},
+	{kind: "judgecarry", form: "admitted-callback", check: ckAdmitted},
+	{kind: "judgecarry", form: "param-callback-judge-differs", check: ckRule},
+	{kind: "judgecarry", form: "errgroup-wait-dropped", check: ckRule},
+	{kind: "judgecarry", form: "conflict-result-dropped", check: ckRule},
+	{kind: "judgecarry", form: "admitted-second-result", check: ckAdmitted},
+	{kind: "judgecarry", form: "struct-field-refusal-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "slice-result-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "any-result-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-struct-result", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-carry-helper", check: ckAdmitted},
+	{kind: "judgecarry", form: "carry-helper-nil-path", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-held-atcall", check: ckAdmitted},
+	{kind: "judgecarry", form: "held-atcall-dropped", check: ckRule},
+	{kind: "judgecarry", form: "defer-pointer-method-rewrites-result", check: ckCarry},
+	{kind: "judgecarry", form: "defer-captured-closure-rewrites-result", check: ckCarry},
+	{kind: "judgecarry", form: "defer-oncefunc-rewrites-result", check: ckCarry},
+	{kind: "judgecarry", form: "defer-static-call-literal-arg", check: ckCarry},
+	{kind: "judgecarry", form: "defer-mutates-returned-pointee", check: ckCarry},
+	{kind: "judgecarry", form: "defer-mutates-aliased-returned-pointee", check: ckCarry},
+	{kind: "judgecarry", form: "defer-mutates-pointee-through-alias", check: ckCarry},
+	{kind: "judgecarry", form: "defer-clears-result", check: ckCarry},
+	{kind: "judgecarry", form: "defer-helper-rewrites-result", check: ckCarry},
+	{kind: "judgecarry", form: "defer-clears-result-other-package", check: ckCarry},
+	{kind: "judgecarry", form: "context-cause-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "context-value-error", check: ckCarry},
+	{kind: "judgecarry", form: "admitted-context-value", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-defer-cancel", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-shared-drop", check: ckAdmitted},
+	{kind: "judgecarry", form: "shared-drop-conditional", check: ckRule},
+	{kind: "judgecarry", form: "shared-drop-write-applies-elsewhere", check: ckRule},
+	{kind: "sink", form: "notice-field-answered", check: ckRule, tree: "judgecarry"},
 	// writes: the walk from the capability route's handler (postCapabilityCheck) and from each
 	// judge: a write off the check's read-only transaction, a statement that takes a lock or ends
 	// that transaction, a statement or a call the walk cannot read, a write that is no SQL, and a
 	// write beneath a Drops stop the pins do not hold; and the admitted shapes, which it passes.
-	{task: "r3-writes", kind: "writes", form: "nc7-judge-write", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "defer-write", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "pools-in-judge", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "sql-param-helper", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "docs-service", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "graphstore-writer", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "ledger-queue", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "outbound-call", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "beneath-drops-unpinned", check: ckHeld},
-	{task: "r3-writes", kind: "writes", form: "ow40-detached-context", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "go-statement", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "unread-sql", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "queryer-interface", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "unfollowed-beneath-stop", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "followed-impl-outside-closure", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "agent-publish", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "events-publish", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "files-put", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "resolution-columns-from-judge", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "commit-then-insert", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "notify-statement", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "lock-table", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "advisory-lock", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nextval", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nextval-quoted-name", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nextval-comment-before-paren", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nextval-after-line-comment", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nextval-in-built-statement", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "unscanned-statement", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "writing-sql-function", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "writing-sql-function-quoted", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "set-config-session", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "beneath-step-body-read", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "pgx-conn-execparams", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "json-marshal-module-writer", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "errors-is-module-writer", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "fprintf-module-writer", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "slog-handler-module-writer", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
-	{task: "r3-writes", kind: "writes", form: "value-method-called-directly", check: ckWrites},
-	{task: "r3-writes", kind: "writes", form: "admitted-value-method", check: ckAdmitted},
-	{task: "r3-writes", kind: "writes", form: "admitted-value-method-through-interface", check: ckAdmitted},
-	{task: "r3-writes", kind: "writes", form: "admitted-builtin-handed-a-func", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-detached-store", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-write-of-a-repair", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-writer-never-converted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-resolution-token", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-resolution", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-docs-read", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-outbound-read", check: ckAdmitted},
-	{task: "r3-corpus", kind: "writes", form: "admitted-call-read", check: ckAdmitted},
+	{kind: "writes", form: "nc7-judge-write", check: ckWrites},
+	{kind: "writes", form: "defer-write", check: ckWrites},
+	{kind: "writes", form: "pools-in-judge", check: ckWrites},
+	{kind: "writes", form: "sql-param-helper", check: ckWrites},
+	{kind: "writes", form: "docs-service", check: ckWrites},
+	{kind: "writes", form: "graphstore-writer", check: ckWrites},
+	{kind: "writes", form: "ledger-queue", check: ckWrites},
+	{kind: "writes", form: "outbound-call", check: ckWrites},
+	{kind: "writes", form: "beneath-drops-unpinned", check: ckHeld},
+	{kind: "writes", form: "ow40-detached-context", check: ckWrites},
+	{kind: "writes", form: "go-statement", check: ckWrites},
+	{kind: "writes", form: "unread-sql", check: ckWrites},
+	{kind: "writes", form: "queryer-interface", check: ckWrites},
+	{kind: "writes", form: "unfollowed-beneath-stop", check: ckWrites},
+	{kind: "writes", form: "followed-impl-outside-closure", check: ckWrites},
+	{kind: "writes", form: "agent-publish", check: ckWrites},
+	{kind: "writes", form: "events-publish", check: ckWrites},
+	{kind: "writes", form: "files-put", check: ckWrites},
+	{kind: "writes", form: "resolution-columns-from-judge", check: ckWrites},
+	{kind: "writes", form: "commit-then-insert", check: ckWrites},
+	{kind: "writes", form: "notify-statement", check: ckWrites},
+	{kind: "writes", form: "lock-table", check: ckWrites},
+	{kind: "writes", form: "advisory-lock", check: ckWrites},
+	{kind: "writes", form: "nextval", check: ckWrites},
+	{kind: "writes", form: "nextval-quoted-name", check: ckWrites},
+	{kind: "writes", form: "nextval-comment-before-paren", check: ckWrites},
+	{kind: "writes", form: "nextval-after-line-comment", check: ckWrites},
+	{kind: "writes", form: "nextval-in-built-statement", check: ckWrites},
+	{kind: "writes", form: "unscanned-statement", check: ckWrites},
+	{kind: "writes", form: "writing-sql-function", check: ckWrites},
+	{kind: "writes", form: "writing-sql-function-quoted", check: ckWrites},
+	{kind: "writes", form: "set-config-session", check: ckWrites},
+	{kind: "writes", form: "beneath-step-body-read", check: ckWrites},
+	{kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
+	{kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},
+	{kind: "writes", form: "pgx-conn-execparams", check: ckWrites},
+	{kind: "writes", form: "json-marshal-module-writer", check: ckWrites},
+	{kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites},
+	{kind: "writes", form: "errors-is-module-writer", check: ckWrites},
+	{kind: "writes", form: "fprintf-module-writer", check: ckWrites},
+	{kind: "writes", form: "slog-handler-module-writer", check: ckWrites},
+	{kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
+	{kind: "writes", form: "value-method-called-directly", check: ckWrites},
+	{kind: "writes", form: "admitted-value-method", check: ckAdmitted},
+	{kind: "writes", form: "admitted-value-method-through-interface", check: ckAdmitted},
+	{kind: "writes", form: "admitted-builtin-handed-a-func", check: ckAdmitted},
+	{kind: "writes", form: "admitted-detached-store", check: ckAdmitted},
+	{kind: "writes", form: "admitted-write-of-a-repair", check: ckAdmitted},
+	{kind: "writes", form: "admitted-writer-never-converted", check: ckAdmitted},
+	{kind: "writes", form: "admitted-resolution-token", check: ckAdmitted},
+	{kind: "writes", form: "admitted", check: ckAdmitted},
+	{kind: "writes", form: "admitted-resolution", check: ckAdmitted},
+	{kind: "writes", form: "admitted-docs-read", check: ckAdmitted},
+	{kind: "writes", form: "admitted-outbound-read", check: ckAdmitted},
+	{kind: "writes", form: "admitted-call-read", check: ckAdmitted},
 	// What a stop holds: beneath a Drops stop, only the writes its own path hands a helper, a Deps
 	// field's method's write, and a write of a table its code builds at run time as one it cannot
 	// read; beneath a walk stop, the refusal of a layer its function returns, and the refusal of a
 	// status a helper returns as its second result.
-	{task: "r3-writes", kind: "writes", form: "admitted-drops-param-at-call", check: ckAdmitted},
-	{task: "r3-writes", kind: "writes", form: "admitted-drops-deps-call", check: ckAdmitted},
-	{task: "r3-writes", kind: "writes", form: "admitted-drops-runtime-table", check: ckAdmitted},
-	{task: "r3-writes", kind: "writes", form: "admitted-walk-stop-wrapper", check: ckAdmitted},
-	{task: "r3-writes", kind: "writes", form: "admitted-walk-stop-status-result", check: ckAdmitted},
+	{kind: "writes", form: "admitted-drops-param-at-call", check: ckAdmitted},
+	{kind: "writes", form: "admitted-drops-deps-call", check: ckAdmitted},
+	{kind: "writes", form: "admitted-drops-runtime-table", check: ckAdmitted},
+	{kind: "writes", form: "admitted-walk-stop-wrapper", check: ckAdmitted},
+	{kind: "writes", form: "admitted-walk-stop-status-result", check: ckAdmitted},
 	// unread: a rule on a handler's own path that the census cannot read, and a call on a write's
 	// or a judge's walk that it cannot follow; each route of the tree plants one form.
-	{task: "r3-closed", kind: "unread", form: "ow30-func-from-map", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "ow31-interface-method", check: ckRule},
-	{task: "r3-corpus", kind: "unread", form: "ow32-three-helpers", check: ckRule},
-	{task: "r3-closed", kind: "unread", form: "method-value", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "generic-instantiation", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "type-param-method", check: ckUnread},
-	{task: "r3-closed", kind: "unread", form: "admitted-outside-callback-parameter-the-table-names", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "wg-go", check: ckRule},
-	{task: "r3-closed", kind: "unread", form: "goroutine-channel", check: ckRule},
-	{task: "r3-closed", kind: "unread", form: "judge-walk-unfollowed", check: ckUnread},
-	{task: "r3-closed", kind: "unread", form: "write-walk-unfollowed", check: ckUnread},
-	{task: "r3-corpus", kind: "unread", form: "admitted-param-callback", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "param-callback-unnamed", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "param-callback-variable", check: ckUnread},
-	{task: "r3-closed", kind: "unread", form: "is-method", check: ckUnread},
-	{task: "r3-closed", kind: "unread", form: "stored-default-and-map", check: ckUnread},
-	{task: "r3-corpus", kind: "unread", form: "admitted-test-seam", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "deps-func-field-unnamed", check: ckUnread},
-	{task: "r3-corpus", kind: "unread", form: "admitted-deps-func-field-named", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "interface-unlisted", check: ckUnread},
+	{kind: "unread", form: "ow30-func-from-map", check: ckAdmitted},
+	{kind: "unread", form: "ow31-interface-method", check: ckRule},
+	{kind: "unread", form: "ow32-three-helpers", check: ckRule},
+	{kind: "unread", form: "method-value", check: ckAdmitted},
+	{kind: "unread", form: "generic-instantiation", check: ckAdmitted},
+	{kind: "unread", form: "type-param-method", check: ckUnread},
+	{kind: "unread", form: "admitted-outside-callback-parameter-the-table-names", check: ckAdmitted},
+	{kind: "unread", form: "wg-go", check: ckRule},
+	{kind: "unread", form: "goroutine-channel", check: ckRule},
+	{kind: "unread", form: "judge-walk-unfollowed", check: ckUnread},
+	{kind: "unread", form: "write-walk-unfollowed", check: ckUnread},
+	{kind: "unread", form: "admitted-param-callback", check: ckAdmitted},
+	{kind: "unread", form: "param-callback-unnamed", check: ckAdmitted},
+	{kind: "unread", form: "param-callback-variable", check: ckUnread},
+	{kind: "unread", form: "is-method", check: ckUnread},
+	{kind: "unread", form: "stored-default-and-map", check: ckUnread},
+	{kind: "unread", form: "admitted-test-seam", check: ckAdmitted},
+	{kind: "unread", form: "deps-func-field-unnamed", check: ckUnread},
+	{kind: "unread", form: "admitted-deps-func-field-named", check: ckAdmitted},
+	{kind: "unread", form: "interface-unlisted", check: ckUnread},
 	// sink: each row writes a status to the ResponseWriter on a handler's path, which the route's
 	// judge does not reach; a forwarding error writer whose mapping writes a status for an error no
 	// table names; and the admitted shapes, which write no refusal.
-	{task: "r3-sink", kind: "sink", form: "ow20-writeheader-403", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "ow21-http-error", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "status-from-response", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "status-from-map", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "ow22-writejson-unread-status", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "ow23-status-from-field", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "servecontent", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "servefile", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "servefilefs", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "wrapper-changes-status", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "param-hop-one", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "param-hop-two", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "wrapper-forwards", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "redirect-4xx", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "redirect-303", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "notfound", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "handler", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "reverse-proxy", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "hijack", check: ckRule},
-	{task: "r3-sink", kind: "sink", form: "writer-outside-list", check: ckRule},
-	{task: "r3-closed", kind: "sink", form: "forwarding-writer-unnamed-mapping", check: ckMapping},
-	{task: "r3-corpus", kind: "sink", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "sink", form: "admitted-maxbytes", check: ckAdmitted},
-	{task: "r3-corpus", kind: "sink", form: "admitted-controller", check: ckAdmitted},
+	{kind: "sink", form: "ow20-writeheader-403", check: ckRule},
+	{kind: "sink", form: "ow21-http-error", check: ckRule},
+	{kind: "sink", form: "status-from-response", check: ckRule},
+	{kind: "sink", form: "status-from-map", check: ckRule},
+	{kind: "sink", form: "ow22-writejson-unread-status", check: ckRule},
+	{kind: "sink", form: "ow23-status-from-field", check: ckRule},
+	{kind: "sink", form: "servecontent", check: ckRule},
+	{kind: "sink", form: "servefile", check: ckRule},
+	{kind: "sink", form: "servefilefs", check: ckRule},
+	{kind: "sink", form: "wrapper-changes-status", check: ckRule},
+	{kind: "sink", form: "param-hop-one", check: ckRule},
+	{kind: "sink", form: "param-hop-two", check: ckRule},
+	{kind: "sink", form: "wrapper-forwards", check: ckRule},
+	{kind: "sink", form: "redirect-4xx", check: ckRule},
+	{kind: "sink", form: "redirect-303", check: ckRule},
+	{kind: "sink", form: "notfound", check: ckRule},
+	{kind: "sink", form: "handler", check: ckRule},
+	{kind: "sink", form: "reverse-proxy", check: ckRule},
+	{kind: "sink", form: "hijack", check: ckRule},
+	{kind: "sink", form: "writer-outside-list", check: ckRule},
+	{kind: "sink", form: "forwarding-writer-unnamed-mapping", check: ckMapping},
+	{kind: "sink", form: "admitted", check: ckAdmitted},
+	{kind: "sink", form: "admitted-maxbytes", check: ckAdmitted},
+	{kind: "sink", form: "admitted-controller", check: ckAdmitted},
 	// mapping: the error writers' mappings, each writer a forwarding writer of its own route; a
 	// write's own unique-violation mappings; and a package-level alias of pgx.ErrNoRows.
-	{task: "r3-corpus", kind: "mapping", form: "admitted", check: ckAdmitted},
-	{task: "r3-closed", kind: "mapping", form: "third-helper", check: ckMapping},
-	{task: "r3-closed", kind: "mapping", form: "interface-helper", check: ckMapping},
-	{task: "r3-closed", kind: "mapping", form: "branch-unreadable", check: ckMapping},
-	{task: "r3-closed", kind: "mapping", form: "out-of-module-unnamed", check: ckMapping},
-	{task: "r3-corpus", kind: "mapping", form: "admitted-out-of-module-named", check: ckAdmitted},
-	{task: "r3-closed", kind: "mapping", form: "inline-23505", check: ckMapping},
-	{task: "r3-closed", kind: "mapping", form: "unnamed-constraint", check: ckMapping},
-	{task: "r3-corpus", kind: "mapping", form: "admitted-named-constraint", check: ckAdmitted},
-	{task: "r3-closed", kind: "mapping", form: "sentinel-alias", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "errnorows-body-row", check: ckRule},
-	{task: "r3-corpus", kind: "mapping", form: "admitted-errnorows-judged-read", check: ckAdmitted},
-	{task: "r3-corpus", kind: "mapping", form: "admitted-errnorows-tested-and-dropped", check: ckAdmitted},
+	{kind: "mapping", form: "admitted", check: ckAdmitted},
+	{kind: "mapping", form: "third-helper", check: ckMapping},
+	{kind: "mapping", form: "interface-helper", check: ckMapping},
+	{kind: "mapping", form: "branch-unreadable", check: ckMapping},
+	{kind: "mapping", form: "out-of-module-unnamed", check: ckMapping},
+	{kind: "mapping", form: "admitted-out-of-module-named", check: ckAdmitted},
+	{kind: "mapping", form: "inline-23505", check: ckMapping},
+	{kind: "mapping", form: "unnamed-constraint", check: ckMapping},
+	{kind: "mapping", form: "admitted-named-constraint", check: ckAdmitted},
+	{kind: "mapping", form: "sentinel-alias", check: ckRule},
+	{kind: "mapping", form: "errnorows-body-row", check: ckRule},
+	{kind: "mapping", form: "admitted-errnorows-judged-read", check: ckAdmitted},
+	{kind: "mapping", form: "admitted-errnorows-tested-and-dropped", check: ckAdmitted},
 	// The same caller, with a destination whose own Scan can refuse: the rest of the error carries it.
-	{task: "r3-sink", kind: "mapping", form: "scan-into-module-scanner", check: ckRule},
+	{kind: "mapping", form: "scan-into-module-scanner", check: ckRule},
 	// pgx.CollectRows answers its callback's error, and a batch's QueryRow reads as a read.
-	{task: "r3-sink", kind: "mapping", form: "collect-rows-module-callback", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "admitted-collect-rows-inert-callback", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "errnorows-batch-row", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "admitted-errnorows-batch-judged-read", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "admitted-errnorows-batch-tested-and-dropped", check: ckAdmitted},
+	{kind: "mapping", form: "collect-rows-module-callback", check: ckRule},
+	{kind: "mapping", form: "admitted-collect-rows-inert-callback", check: ckAdmitted},
+	{kind: "mapping", form: "errnorows-batch-row", check: ckRule},
+	{kind: "mapping", form: "admitted-errnorows-batch-judged-read", check: ckAdmitted},
+	{kind: "mapping", form: "admitted-errnorows-batch-tested-and-dropped", check: ckAdmitted},
 	// A module Row type is reached only from the Scan of a row whose origin is that type: rowparam
 	// hands one to a Row parameter, and rowdispatch declares one that no Scan's row comes from.
-	{task: "r3-sink", kind: "mapping", form: "row-parameter-module-row", check: ckRule, tree: "rowparam"},
-	{task: "r3-sink", kind: "mapping", form: "admitted-module-row-no-origin", check: ckAdmitted, tree: "rowdispatch"},
-	{task: "r3-sink", kind: "mapping", form: "admitted-row-parameter-database-row", check: ckAdmitted, tree: "rowdispatch"},
-	{task: "r3-sink", kind: "mapping", form: "admitted-collect-rows-pgx-rows", check: ckAdmitted, tree: "rowdispatch"},
+	{kind: "mapping", form: "row-parameter-module-row", check: ckRule, tree: "rowparam"},
+	{kind: "mapping", form: "admitted-module-row-no-origin", check: ckAdmitted, tree: "rowdispatch"},
+	{kind: "mapping", form: "admitted-row-parameter-database-row", check: ckAdmitted, tree: "rowdispatch"},
+	{kind: "mapping", form: "admitted-collect-rows-pgx-rows", check: ckAdmitted, tree: "rowdispatch"},
 	// BeginTxFunc answers its callback's error.
-	{task: "r3-sink", kind: "mapping", form: "begin-tx-func-callback", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "admitted-begin-tx-func-database-error", check: ckAdmitted},
+	{kind: "mapping", form: "begin-tx-func-callback", check: ckRule},
+	{kind: "mapping", form: "admitted-begin-tx-func-database-error", check: ckAdmitted},
 	// The statement shapes that always answer one row, parsed; any other read can answer none.
-	{task: "r3-sink", kind: "mapping", form: "admitted-statement-scalar-now", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "statement-set-returning-no-from", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "admitted-statement-aggregate", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "statement-constant-where", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "statement-not-constant", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "admitted-errnorows-guarded-by-not-is", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "statement-set-returning-in-operator", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "statement-aggregate-for-update", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "errnorows-wrapped-past-equality-guard", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "errnorows-reassigned-under-not-is", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "statement-insert-on-conflict-do-nothing", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "statement-set-returning-over-aggregate", check: ckRule},
+	{kind: "mapping", form: "admitted-statement-scalar-now", check: ckAdmitted},
+	{kind: "mapping", form: "statement-set-returning-no-from", check: ckRule},
+	{kind: "mapping", form: "admitted-statement-aggregate", check: ckAdmitted},
+	{kind: "mapping", form: "statement-constant-where", check: ckRule},
+	{kind: "mapping", form: "statement-not-constant", check: ckRule},
+	{kind: "mapping", form: "admitted-errnorows-guarded-by-not-is", check: ckAdmitted},
+	{kind: "mapping", form: "statement-set-returning-in-operator", check: ckRule},
+	{kind: "mapping", form: "statement-aggregate-for-update", check: ckRule},
+	{kind: "mapping", form: "errnorows-wrapped-past-equality-guard", check: ckRule},
+	{kind: "mapping", form: "errnorows-reassigned-under-not-is", check: ckRule},
+	{kind: "mapping", form: "statement-insert-on-conflict-do-nothing", check: ckRule},
+	{kind: "mapping", form: "statement-set-returning-over-aggregate", check: ckRule},
 	// A one-row stop pins its statement's parse tree: the same pin over limit 1 holds, over limit 0 fails.
-	{task: "r3-sink", kind: "mapping", form: "admitted-one-row-stop-pinned", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "one-row-stop-edited", check: ckStop},
+	{kind: "mapping", form: "admitted-one-row-stop-pinned", check: ckAdmitted},
+	{kind: "mapping", form: "one-row-stop-edited", check: ckStop},
 	// A judge that reads a row and then the row keyed from it reaches both reads' 404s.
-	{task: "r3-sink", kind: "mapping", form: "admitted-judge-reads-row-keyed-from-its-read", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "judge-skips-row-keyed-from-its-read", check: ckRule},
+	{kind: "mapping", form: "admitted-judge-reads-row-keyed-from-its-read", check: ckAdmitted},
+	{kind: "mapping", form: "judge-skips-row-keyed-from-its-read", check: ckRule},
 	// A one-row stop is keyed at the function that runs the QueryRow, and holds the Scan of a helper
 	// it hands the row to; the same handoff of a row that can be missing reports.
-	{task: "r3-sink", kind: "mapping", form: "admitted-one-row-row-handed-to-helper", check: ckAdmitted},
-	{task: "r3-sink", kind: "mapping", form: "one-row-row-handed-no-stop", check: ckRule},
+	{kind: "mapping", form: "admitted-one-row-row-handed-to-helper", check: ckAdmitted},
+	{kind: "mapping", form: "one-row-row-handed-no-stop", check: ckRule},
 	// builtsql: statements built at run time, held by a hash of the code that builds them.
-	{task: "r3-sink", kind: "builtsql", form: "admitted-built-stop-pinned", check: ckAdmitted},
-	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-edited", check: ckStop},
-	{task: "r3-sink", kind: "builtsql", form: "built-stop-const-edited", check: ckStop},
-	{task: "r3-sink", kind: "builtsql", form: "built-stop-filter-from-request", check: ckStop},
-	{task: "r3-sink", kind: "builtsql", form: "admitted-built-stop-filter-from-callers", check: ckAdmitted},
-	{task: "r3-sink", kind: "builtsql", form: "built-stop-limit-from-request", check: ckStop},
+	{kind: "builtsql", form: "admitted-built-stop-pinned", check: ckAdmitted},
+	{kind: "builtsql", form: "built-stop-builder-edited", check: ckStop},
+	{kind: "builtsql", form: "built-stop-const-edited", check: ckStop},
+	{kind: "builtsql", form: "built-stop-filter-from-request", check: ckStop},
+	{kind: "builtsql", form: "admitted-built-stop-filter-from-callers", check: ckAdmitted},
+	{kind: "builtsql", form: "built-stop-limit-from-request", check: ckStop},
 	// A builder's parameters bind to the followed call's arguments; only the stopped function's own
 	// parameters go to its callers.
-	{task: "r3-sink", kind: "builtsql", form: "admitted-built-builder-stored-as-func-value", check: ckAdmitted},
-	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-argument-edited", check: ckStop},
-	{task: "r3-sink", kind: "builtsql", form: "admitted-built-builder-takes-stopped-parameter", check: ckAdmitted},
-	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-takes-request-parameter", check: ckStop},
-	{task: "r3-sink", kind: "mapping", form: "errnorows-tested-with-equality", check: ckRule},
-	{task: "r3-sink", kind: "mapping", form: "errnorows-tested-with-condition", check: ckRule},
+	{kind: "builtsql", form: "admitted-built-builder-stored-as-func-value", check: ckAdmitted},
+	{kind: "builtsql", form: "built-stop-builder-argument-edited", check: ckStop},
+	{kind: "builtsql", form: "admitted-built-builder-takes-stopped-parameter", check: ckAdmitted},
+	{kind: "builtsql", form: "built-stop-builder-takes-request-parameter", check: ckStop},
+	{kind: "mapping", form: "errnorows-tested-with-equality", check: ckRule},
+	{kind: "mapping", form: "errnorows-tested-with-condition", check: ckRule},
 	// layers: one ordered layer table (route_layers.go) that routeLayers wraps from and judgeStep
 	// judges from, each row a table row or a wrapper changed from the admitted shape.
-	{task: "r3-corpus", kind: "layers", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "layers", form: "wrapper-refusal", check: ckRule},
-	{task: "r3-corpus", kind: "layers", form: "judge-misses-wrap", check: ckRule},
-	{task: "r3-layers", kind: "layers", form: "judges-swapped", check: ckLayers},
-	{task: "r3-layers", kind: "layers", form: "judges-swapped-pair", check: ckLayers},
-	{task: "r3-layers", kind: "layers", form: "applies-literal", check: ckLayers},
-	{task: "r3-layers", kind: "layers", form: "next-reassigned", check: ckLayers},
-	{task: "r3-closed", kind: "unread", form: "next-other-param", check: ckUnread, tree: "layers"},
+	{kind: "layers", form: "admitted", check: ckAdmitted},
+	{kind: "layers", form: "wrapper-refusal", check: ckRule},
+	{kind: "layers", form: "judge-misses-wrap", check: ckRule},
+	{kind: "layers", form: "judges-swapped", check: ckLayers},
+	{kind: "layers", form: "judges-swapped-pair", check: ckLayers},
+	{kind: "layers", form: "applies-literal", check: ckLayers},
+	{kind: "layers", form: "next-reassigned", check: ckLayers},
+	{kind: "unread", form: "next-other-param", check: ckUnread, tree: "layers"},
 	// site and literal: site stops of functions and of literals that count two refusals of their code.
-	{task: "r3-corpus", kind: "site", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "site", form: "nc8-third-refusal", check: ckStop},
-	{task: "r3-corpus", kind: "literal", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "literal", form: "third-refusal", check: ckStop},
-	{task: "r3-corpus", kind: "literal", form: "moved-out", check: ckStop},
+	{kind: "site", form: "admitted", check: ckAdmitted},
+	{kind: "site", form: "nc8-third-refusal", check: ckStop},
+	{kind: "literal", form: "admitted", check: ckAdmitted},
+	{kind: "literal", form: "third-refusal", check: ckStop},
+	{kind: "literal", form: "moved-out", check: ckStop},
 	// route: a route stop, and a rule after an at-call that the judge names or does not.
-	{task: "r3-corpus", kind: "route", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "route", form: "admitted-atcall", check: ckAdmitted},
-	{task: "r3-closed", kind: "route", form: "atcall-unnamed", check: ckRule},
+	{kind: "route", form: "admitted", check: ckAdmitted},
+	{kind: "route", form: "admitted-atcall", check: ckAdmitted},
+	{kind: "route", form: "atcall-unnamed", check: ckRule},
 	// atcall: rules a judge names with ruleAtCallOf.
-	{task: "r3-corpus", kind: "atcall", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "atcall", form: "new-refusal-beneath", check: ckHeld},
-	{task: "r3-closed", kind: "atcall", form: "result-dropped", check: ckRule},
-	{task: "r3-closed", kind: "atcall", form: "dropped-one-up", check: ckRule},
-	{task: "r3-corpus", kind: "atcall", form: "same-code", check: ckRule},
+	{kind: "atcall", form: "admitted", check: ckAdmitted},
+	{kind: "atcall", form: "new-refusal-beneath", check: ckHeld},
+	{kind: "atcall", form: "result-dropped", check: ckRule},
+	{kind: "atcall", form: "dropped-one-up", check: ckRule},
+	{kind: "atcall", form: "same-code", check: ckRule},
 	// holds: Holds stops, each beside a change its pins do not hold.
-	{task: "r3-corpus", kind: "holds", form: "admitted", check: ckAdmitted},
-	{task: "r3-corpus", kind: "holds", form: "admitted-found", check: ckAdmitted},
-	{task: "r3-corpus", kind: "holds", form: "nc13-new-refusal", check: ckHeld},
-	{task: "r3-corpus", kind: "holds", form: "nc14-beneath", check: ckHeld},
-	{task: "r3-corpus", kind: "holds", form: "refusal-moved", check: ckHeld},
-	{task: "r3-corpus", kind: "holds", form: "unread-code", check: ckHeld},
-	{task: "r3-corpus", kind: "holds", form: "route-new-refusal", check: ckHeld},
+	{kind: "holds", form: "admitted", check: ckAdmitted},
+	{kind: "holds", form: "admitted-found", check: ckAdmitted},
+	{kind: "holds", form: "nc13-new-refusal", check: ckHeld},
+	{kind: "holds", form: "nc14-beneath", check: ckHeld},
+	{kind: "holds", form: "refusal-moved", check: ckHeld},
+	{kind: "holds", form: "unread-code", check: ckHeld},
+	{kind: "holds", form: "route-new-refusal", check: ckHeld},
 	// What another route hands a committer two routes share is no part of this route's stop on it.
-	{task: "r3-corpus", kind: "holds", form: "admitted-route-param-at-call", check: ckAdmitted},
-	{task: "r3-sink", kind: "holds", form: "status-written", check: ckHeld},
-	{task: "r3-drops", kind: "holds", form: "caller-filter-removed", check: ckHeld},
-	{task: "r3-drops", kind: "holds", form: "caller-filter-indirect", check: ckHeld},
-	{task: "r3-drops", kind: "holds", form: "caller-filter-equality", check: ckHeld},
-	{task: "r3-closed", kind: "holds", form: "beneath-unfollowed", check: ckUnread},
+	{kind: "holds", form: "admitted-route-param-at-call", check: ckAdmitted},
+	{kind: "holds", form: "status-written", check: ckHeld},
+	{kind: "holds", form: "caller-filter-removed", check: ckHeld},
+	{kind: "holds", form: "caller-filter-indirect", check: ckHeld},
+	{kind: "holds", form: "caller-filter-equality", check: ckHeld},
+	{kind: "holds", form: "beneath-unfollowed", check: ckUnread},
 	// drops: Drops stops, by the signature that carries an error out, by a caller that carries it
 	// on (the stop's own recursive call), and by a leave beneath a stop whose signature is clean.
-	{task: "r3-corpus", kind: "drops", form: "admitted", check: ckAdmitted},
-	{task: "r3-drops", kind: "drops", form: "returns-error", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "returns-code", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "returns-concrete-error", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "takes-writer", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "func-param-error", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "chan-param-error", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "struct-field-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "slice-element-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "map-key-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "pointer-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "func-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "chan-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "any-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "route-returns-error", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "other-package", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "nc19-own-return", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "nc20-callers-return", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "ow01-wrap-w", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "ow02-errors-join", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "ow03-assign-then-return", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "ow04-struct-field", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "ow05-closure", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "ow08-errgroup", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "ow06-defer-named-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "ow09-type-switch", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "type-assertion", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "nc22-errors-as-own-type", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "nc23-errors-as-other-type", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "errors-is-returns-other", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "named-result-bare-return", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "method-value", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "interface-call", check: ckDrops},
-	{task: "r3-leaves", kind: "drops", form: "leave-channel-send", check: ckHeld},
-	{task: "r3-corpus", kind: "drops", form: "admitted-interface-holding-no-error", check: ckAdmitted},
-	{task: "r3-drops", kind: "drops", form: "ow07-channel-roundtrip", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "nc21-tuple-result", check: ckDrops},
-	{task: "r3-drops", kind: "drops", form: "func-param-callback", check: ckDrops},
-	{task: "r3-corpus", kind: "drops", form: "admitted-log-then-drop-beneath", check: ckAdmitted},
-	{task: "r3-leaves", kind: "drops", form: "leave-panic", check: ckHeld},
-	{task: "r3-leaves", kind: "drops", form: "leave-go-channel", check: ckHeld},
-	{task: "r3-sink", kind: "drops", form: "error-writer-from-struct", check: ckRule},
-	{task: "r3-corpus", kind: "drops", form: "leave-writer-in-struct-4xx", check: ckHeld},
+	{kind: "drops", form: "admitted", check: ckAdmitted},
+	{kind: "drops", form: "returns-error", check: ckDrops},
+	{kind: "drops", form: "returns-code", check: ckDrops},
+	{kind: "drops", form: "returns-concrete-error", check: ckDrops},
+	{kind: "drops", form: "takes-writer", check: ckDrops},
+	{kind: "drops", form: "func-param-error", check: ckDrops},
+	{kind: "drops", form: "chan-param-error", check: ckDrops},
+	{kind: "drops", form: "struct-field-result", check: ckDrops},
+	{kind: "drops", form: "slice-element-result", check: ckDrops},
+	{kind: "drops", form: "map-key-result", check: ckDrops},
+	{kind: "drops", form: "pointer-result", check: ckDrops},
+	{kind: "drops", form: "func-result", check: ckDrops},
+	{kind: "drops", form: "chan-result", check: ckDrops},
+	{kind: "drops", form: "any-result", check: ckDrops},
+	{kind: "drops", form: "route-returns-error", check: ckDrops},
+	{kind: "drops", form: "other-package", check: ckDrops},
+	{kind: "drops", form: "nc19-own-return", check: ckDrops},
+	{kind: "drops", form: "nc20-callers-return", check: ckDrops},
+	{kind: "drops", form: "ow01-wrap-w", check: ckDrops},
+	{kind: "drops", form: "ow02-errors-join", check: ckDrops},
+	{kind: "drops", form: "ow03-assign-then-return", check: ckDrops},
+	{kind: "drops", form: "ow04-struct-field", check: ckDrops},
+	{kind: "drops", form: "ow05-closure", check: ckDrops},
+	{kind: "drops", form: "ow08-errgroup", check: ckDrops},
+	{kind: "drops", form: "ow06-defer-named-result", check: ckDrops},
+	{kind: "drops", form: "ow09-type-switch", check: ckDrops},
+	{kind: "drops", form: "type-assertion", check: ckDrops},
+	{kind: "drops", form: "nc22-errors-as-own-type", check: ckDrops},
+	{kind: "drops", form: "nc23-errors-as-other-type", check: ckDrops},
+	{kind: "drops", form: "errors-is-returns-other", check: ckDrops},
+	{kind: "drops", form: "named-result-bare-return", check: ckDrops},
+	{kind: "drops", form: "method-value", check: ckDrops},
+	{kind: "drops", form: "interface-call", check: ckDrops},
+	{kind: "drops", form: "leave-channel-send", check: ckHeld},
+	{kind: "drops", form: "admitted-interface-holding-no-error", check: ckAdmitted},
+	{kind: "drops", form: "ow07-channel-roundtrip", check: ckDrops},
+	{kind: "drops", form: "nc21-tuple-result", check: ckDrops},
+	{kind: "drops", form: "func-param-callback", check: ckDrops},
+	{kind: "drops", form: "admitted-log-then-drop-beneath", check: ckAdmitted},
+	{kind: "drops", form: "leave-panic", check: ckHeld},
+	{kind: "drops", form: "leave-go-channel", check: ckHeld},
+	{kind: "drops", form: "error-writer-from-struct", check: ckRule},
+	{kind: "drops", form: "leave-writer-in-struct-4xx", check: ckHeld},
 	// nostop: a rule with no stop, which its judge does not reach, and the decoder's route layers.
-	{task: "r3-corpus", kind: "nostop", form: "nc3a-inline", check: ckRule},
-	{task: "r3-corpus", kind: "nostop", form: "ow00-inline-errorf", check: ckRule},
-	{task: "r3-corpus", kind: "nostop", form: "nc3b-named", check: ckRule},
-	{task: "r3-corpus", kind: "nostop", form: "nc10-readv2body", check: ckRule},
-	{task: "r3-corpus", kind: "nostop", form: "nc11-readv2query", check: ckRule},
-	{task: "r3-corpus", kind: "nostop", form: "nc12-readv2upload", check: ckRule},
-	{task: "r3-corpus", kind: "nostop", form: "admitted", check: ckAdmitted},
-	{task: "r3-closed", kind: "nostop", form: "errnorows-return", check: ckRule},
-	{task: "r3-closed", kind: "nostop", form: "errnorows-wrapped", check: ckRule},
-	{task: "r3-closed", kind: "nostop", form: "errnorows-alias", check: ckRule},
-	{task: "r3-closed", kind: "nostop", form: "errnorows-in-struct", check: ckRule},
+	{kind: "nostop", form: "nc3a-inline", check: ckRule},
+	{kind: "nostop", form: "ow00-inline-errorf", check: ckRule},
+	{kind: "nostop", form: "nc3b-named", check: ckRule},
+	{kind: "nostop", form: "nc10-readv2body", check: ckRule},
+	{kind: "nostop", form: "nc11-readv2query", check: ckRule},
+	{kind: "nostop", form: "nc12-readv2upload", check: ckRule},
+	{kind: "nostop", form: "admitted", check: ckAdmitted},
+	{kind: "nostop", form: "errnorows-return", check: ckRule},
+	{kind: "nostop", form: "errnorows-wrapped", check: ckRule},
+	{kind: "nostop", form: "errnorows-alias", check: ckRule},
+	{kind: "nostop", form: "errnorows-in-struct", check: ckRule},
 }
 
 // corpusTables is each tree's census table.

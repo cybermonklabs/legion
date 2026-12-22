@@ -36,12 +36,6 @@ type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, step rul
 // of this tree has one.
 var stepBodyTargets = map[string]stepBodyTargetRead{}
 
-// declareStepBodyTargets declares read the read of route's body-named targets.
-func declareStepBodyTargets(route string, read stepBodyTargetRead) bool {
-	stepBodyTargets[route] = read
-	return true
-}
-
 // sharedPool is the server's pool.
 var sharedPool = &pgxpool.Pool{}
 
