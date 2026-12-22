@@ -749,7 +749,7 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 // again is read with nothing recorded of #43, which GitHub merged before the change's run began
 // (relinkedEarlierRunMerge). The root's architect then
 // writes done on the child: the done is set back, the child stays out of done, the root's
-// architect is told so (architectsDoneSetBack), and the set-back opens no check of #43.
+// architect is told so (setBackAndJudge), and the set-back opens no check of #43.
 //
 // The faults it catches: a read that records the child's merge of the run before; a door that lets
 // the owning architect's done stand on a next change (closesByChecks without record.OnNextChange),
