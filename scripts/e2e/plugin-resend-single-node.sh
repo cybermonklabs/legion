@@ -442,11 +442,15 @@ log_lines() { grep -hF "$1" "$evidence"/logs/daemon_*.log 2>/dev/null || true; }
 # the plan and the spec's gate on the run's word (no other party may register a plan); the gate
 # opens at once under the design gate off, and the plan's tasks start.
 create_issue() {
-  local title=$1 plan=$2
+  local title=$1 plan=$2 answer
   opened_key=$(person POST issues "$(jq -cn --arg p "$project" --arg t "$title" --arg s "# $title"$'\n\nA single-node check. The plan names the work.' \
     '{project:$p,title:$t,labels:["legion"],spec:$s,force:true}')" | jq -er .key) || fail "Dispatch made no issue"
-  opened_plan=$(person POST "issues/$opened_key/artifacts" "$(jq -cn --arg c "$plan" '{name:"plan.md",content:$c}')" | jq -er '.artifact.id') ||
-    fail "Dispatch took no plan of $opened_key"
+  # A need names its block by the issue's own plan.md (task_block's @KEY@).
+  plan=${plan//@KEY@/$opened_key}
+  printf '%s\n' "$plan" >"$evidence/captures/plan-$opened_key.md"
+  answer=$(person POST "issues/$opened_key/artifacts" "$(jq -cn --arg c "$plan" '{name:"plan.md",content:$c}')" 2>&1) || true
+  printf '%s\n' "$answer" >"$evidence/captures/plan-upload-$opened_key.json"
+  opened_plan=$(jq -er '.artifact.id' <<<"$answer") || fail "Dispatch took no plan of $opened_key: $answer"
   opened_spec=$(person GET "issues/$opened_key" | jq -er .primary_artifact_id) || fail "$opened_key has no primary document"
   person PATCH "issues/$opened_key" '{"status":"todo"}' >/dev/null
 }
@@ -458,7 +462,14 @@ register_plan_and_gate() {
     '{body:$body,target:("session:"+$s),delivery:"steer"}')" >/dev/null || fail "Dispatch did not take the message to $key's architect"
   note "issue $key: plan $opened_plan, spec $opened_spec, architect session $session"
 }
-task_block() { printf ':::plan_task{#%s steps="implementer"%s}\n%s\n:::\n\n' "$1" "${3:+ needs=\"$3\"}" "$2"; }
+# task_block ID TEXT [NEEDS...]: a plan_task block of one implementer step; each need is a block of
+# the issue's own plan.md, by reference.
+task_block() {
+  local id=$1 text=$2 need refs=''
+  shift 2
+  for need in "$@"; do refs+="${refs:+ }dispatch://@KEY@/artifact/plan-md#b-$need"; done
+  printf ':::plan_task{#%s%s steps="implementer"}\n%s\n:::\n\n' "$id" "${refs:+ needs=\"$refs\"}" "$text"
+}
 launched() { [ -n "$(claim_of "$1" "$2")" ] && [ -n "$(session_of "$(claim_of "$1" "$2")")" ]; }
 write_faults() { jq -n "$1" >"$work/faults.json.tmp" && mv "$work/faults.json.tmp" "$work/faults.json"; note "faults: $(jq -c . "$work/faults.json")"; }
 
@@ -505,7 +516,7 @@ start_standin
 #             its task unsolicited, so case B's no-unsolicited-delivery assertion fails on B0.
 begin control-b0
 daemon_start daemon_b0 "$legion_b0" b0
-plan_x="# Plan"$'\n\n'"$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')$(task_block x-join 'Join.' 'x-wrong x-noask')"
+plan_x="# Plan"$'\n\n'"$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')$(task_block x-join 'Join.' x-wrong x-noask)"
 create_issue "single-node controls" "$plan_x"
 issue_x=$opened_key
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-noask\"}],
@@ -528,7 +539,7 @@ daemon_stop
 silence_minutes=30
 export LEGION_STALL_RESUME_MS=1200000
 daemon_start daemon_b0_y "$legion_b0" b0
-plan_y="# Plan"$'\n\n'"$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')$(task_block y-old 'Reply with one line that says TASK-RECEIVED y-old, and call no tool.')$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')$(task_block y-join 'Join.' 'y-wait y-drop y-old y-noask')"
+plan_y="# Plan"$'\n\n'"$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')$(task_block y-old 'Reply with one line that says TASK-RECEIVED y-old, and call no tool.')$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')$(task_block y-join 'Join.' y-wait y-drop y-old y-noask)"
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-old\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
