@@ -159,8 +159,9 @@ type providerErrorLive struct {
 // TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the retry ladder,
 // the daemon's recovery, a refusal without HTTP status, two 400 failures, and the operator's
 // stop and fresh-session commands against the claims those steps leave.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)

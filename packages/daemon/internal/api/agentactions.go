@@ -22,6 +22,8 @@ type AgentActionResponse struct {
 	// that start comes (the 202 answer, retryStart). A caller below the claim-words entry is served
 	// the stored state instead (shapeAnswer), which is why the answer keeps it beside the word.
 	State string `json:"state"`
+	// Claim is the token of the stopped claim, present on a stop answer.
+	Claim string `json:"claim,omitempty"`
 	// stored is the state the claim is stored in, which only a caller below the claim-words entry
 	// is served.
 	stored supervise.ClaimState
@@ -137,6 +139,9 @@ func (s *server) refuseClaimInATurn(w http.ResponseWriter, r *http.Request, toke
 // as the caller named it.
 func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, did string, status int, notRestarted string) {
 	answer := agentActionAnswer(target.machine.View().Claim, notRestarted)
+	if did == stopOp.did {
+		answer.Claim = string(target.token)
+	}
 	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
 		"state", answer.State, "status", status, "phaseNotRestarted", notRestarted)
 	s.writeAnswer(w, r, AnswerAgentAction, status, answer)

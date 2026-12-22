@@ -1066,6 +1066,7 @@ prompt, or an experiment arm's instructions.
 
 Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
+When a role has more than one claim, use the token shown by `read_state`, `legion state --json` under `issues.<KEY>.claims`, or `legion claims list` to select the claim; the controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` accept it as `claim`.
 
 Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the

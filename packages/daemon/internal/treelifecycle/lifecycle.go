@@ -191,8 +191,8 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 	return lifecycle, nil
 }
 
-// BindWork binds a claim before its first durable write. Authority was established by the opener;
-// this shared path rejects absent, reserved and confirmed lifecycles before a runnable row commits.
+// BindWork rejects absent, reserved and confirmed lifecycles before a runnable row commits.
+// A caller that chooses the tree to bind must hold the project barrier before reading that choice.
 func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, error) {
 	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
 		return 0, fmt.Errorf("bind work of tree %s: %w", tree, err)
@@ -260,11 +260,9 @@ func ReserveCleanup(ctx context.Context, tx pgx.Tx, project, tree string, author
 	return lifecycle, nil
 }
 
-// CheckReservation proves the physical cleanup caller holds the current reservation epoch. It takes
-// the barrier and the tree's key before the lifecycle row, as every lifecycle operation does. The
-// authority was checked when the reservation was taken through its own entry point; the epoch
-// names it. A reservation whose cleanup has confirmed answers ErrLifecycleClosed, and so does one
-// whose tree has since opened a later epoch: Open opens one only after the cleanup confirmed.
+// CheckReservation takes the project barrier before locking the lifecycle row and checks the
+// reservation's epoch. Its authority was checked when it was taken. A confirmed reservation or
+// one whose tree has since opened a later epoch returns ErrLifecycleClosed.
 func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
 	if epoch == 0 {
 		return fmt.Errorf("check cleanup reservation of tree %s: unbound lifecycle epoch", tree)

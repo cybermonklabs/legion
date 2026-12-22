@@ -1889,7 +1889,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records what GitHub shows, save two. A read of a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
 // too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it: MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
+// nothing of it unless the record holds it open as the own pull request of a task standing at its
+// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
+// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
 // which no merge or close is later than, says it only where it is before the run began. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
@@ -3357,11 +3359,12 @@ type Refusal struct {
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
-// the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), one that moves the merge away from a running task
-// (MergeMovedFromRunningTask), or one with a task no step attests that is new or newly so
-// (plan.Unattested, plan.UnattestedSince). The message holds every reason given, in its order, so a
-// reader of the sentence alone reads every reason the list holds.
+// the rest, and the workflow for a version that removes a task with implementation work
+// (TaskWorkRemoved), removes a running task or changes more of it than its text
+// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
+// holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
+// The message holds every reason given, in its order, so a reader of the sentence alone reads
+// every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
@@ -3390,6 +3393,17 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 func MergeMovedToPassedTask(task string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
 		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
+}
+
+// TaskWorkRemoved is the reason a later version of the plan, or a run's first plan, is refused when
+// it removes task, which has implementation work (work, each piece the record holds, among them
+// what an earlier run of the issue left under the task's id and did not merge). Such work leaves a
+// plan only with the owner's recorded disposition of it, a cancellation with its reason and an
+// archival tag of its head or a transfer of the work, and this release takes none, so a removal
+// would keep nothing of what became of the work.
+func TaskWorkRemoved(task string, work []string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s has implementation work (%s), and removing implementation work needs a recorded disposition of it, "+
+		"which this release of Legion cannot take yet. Keep task %s in the plan.", task, strings.Join(work, ", "), task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

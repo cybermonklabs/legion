@@ -297,8 +297,9 @@ var fixtureStoredStates = map[string]supervise.ClaimState{
 }
 
 // withFixtureStoredStates gives each claim view of state, the composed fixture at path, the state
-// its claim is stored in (fixtureStoredStates). It fails on a claim the table names no state for,
-// and on one whose stored state is not what the fixture carries: its word and its inTurn are not
+// its claim is stored in (fixtureStoredStates), the views of the issue's claims map (Claims) by
+// their role as the architect's and the workers' are. It fails on a claim the table names no state
+// for, and on one whose stored state is not what the fixture carries: its word and its inTurn are not
 // that state's (ClaimWordOf, InTurn), or, in a fixture of the release before the claim-words
 // entry, the state itself is another.
 func withFixtureStoredStates(t *testing.T, path string, state State) {
@@ -323,6 +324,10 @@ func withFixtureStoredStates(t *testing.T, path string, state State) {
 		for role, worker := range issue.Workers {
 			worker.Claim = stored(key+" "+string(role), worker.Claim)
 			issue.Workers[role] = worker
+		}
+		for token, entry := range issue.Claims {
+			entry.Claim = stored(key+" "+string(entry.Role), entry.Claim)
+			issue.Claims[token] = entry
 		}
 		state.Issues[key] = issue
 	}
@@ -882,7 +887,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(ClaimQueued)})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(ClaimQueued), Claim: "legion-legion-legion-209-implementer"})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
 	// (dispatch://INFRA-5649 R1): the claim stays failed to start, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{

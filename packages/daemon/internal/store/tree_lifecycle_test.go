@@ -292,10 +292,8 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	}
 }
 
-// Every lifecycle operation takes the project barrier before any lifecycle row. A fact
-// transaction holds that barrier and then locks those rows (admission binding work), so a cleanup
-// step that locked a row first and then waited for the barrier would deadlock against it and
-// Postgres would abort one of the two.
+// A fact takes the project barrier before it locks a lifecycle row to bind work.
+// If cleanup took those locks in the opposite order, PostgreSQL could abort one transaction.
 func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	t.Parallel()
 	const lifecycleRow = `select 1 from tree_lifecycles where project = 'legion' and tree = $1 for update`

@@ -224,7 +224,7 @@ func (r *outbox) validateMergeQueueRemoval(ctx context.Context, row record.Outbo
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, err
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return heldMessageRead{}, outboxkit.Verdict{}, err
 	}

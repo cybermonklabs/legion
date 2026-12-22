@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -18,28 +17,23 @@ import (
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs
-// (record.ReadInputsKey), and its validator drops it. The validator (validateTaskAttestations)
-// holds the read to the task and the run it serves, waits while an input is at work, and hands
-// what its one transaction read of the run here.
+// (record.ReadInputsKey), and its validator drops it. The validator holds the
+// read to its task and run, waits while an input is at work, and hands its
+// standing to the executor. The read is of the task's last passed head. The
+// workflow core decides whether that pass carries to the pull request's head.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, validation taskBranchValidation) error {
 	issue, stored, task := validation.issue, validation.stored, validation.task
-	starts, mergedHead := validation.attestation.starts, validation.attestation.mergedHead
+	starts := validation.attestation.starts
 	inputs, _ := stored.ReadInputs(task.Task, validation.attestation.evidence)
+	if task.JoinedHead == "" {
+		return fmt.Errorf("task %s has no last-step pass whose head to read", task.Task)
+	}
+	head := task.JoinedHead
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
+	github, _, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return err
-	}
-	head := mergedHead
-	if head == "" {
-		head, err = ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-		if err != nil {
-			return err
-		}
-	}
-	if task.JoinedHead == "" || head != task.JoinedHead {
-		return fmt.Errorf("task %s branch head %s has no last-step pass (last passed head %s)", task.Task, head, task.JoinedHead)
 	}
 	covered := make(map[string]string, len(inputs)+1)
 	for id, source := range inputs {
@@ -60,15 +54,6 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		}
 	}
 	covered[record.HeadReadKey(task.Task)] = head
-	if mergedHead == "" {
-		now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-		if err != nil {
-			return err
-		}
-		if now != head {
-			return fmt.Errorf("task %s moved from %s to %s during its ancestry read", task.Task, head, now)
-		}
-	}
 	snapshot, err := json.Marshal(inputs)
 	if err != nil {
 		return err

@@ -119,7 +119,7 @@ func (r *outbox) validateMergeQueueRead(ctx context.Context, row record.OutboxRo
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
 		return nil, outboxkit.Verdict{}, errors.New("merge-queue read executor has no read of a pull request from GitHub")
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return nil, outboxkit.Verdict{}, err
 	}

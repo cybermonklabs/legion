@@ -10,12 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// forwardMergeRead asks Dispatch for a forward-merge read its validator found still owed
-// (validateForwardMergeRead, whose read-only transaction has closed before Dispatch is asked). A
-// remote failure, including an older Dispatch without the route, is an answer of not read and
-// completes the row. Only local record/fact failures retry through the ordinary outbox mechanism.
-// The delivery's event identity makes applying an answer idempotent if recording the row's finish
-// fails.
+// forwardMergeRead asks Dispatch only after validateForwardMergeRead found the
+// row current and closed its read-only transaction. An undecided Carry read
+// retries; an ordinary read records the remote failure as not read.
+// The delivery's event identity makes applying an answer idempotent on retry.
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead, _ struct{}) error {
 	answer := dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head}
 	switch {
@@ -32,6 +30,14 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 		} else {
 			answer = got
 		}
+	}
+	if _, decided := answer.Carries(); payload.Carry && !decided {
+		reason := answer.Reason
+		if reason == "" {
+			reason = "Dispatch's answer holds no base_merges_only, and its forward_merge_only is false"
+		}
+		return fmt.Errorf("read whether only merges of main lead from %s to %s on %s's pull request #%d: %s",
+			payload.From, payload.Head, row.Issue, payload.Number, reason)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("forward-merge-read:%s:%d", row.Issue, row.ID),
 		intake.ForwardMergeComputed{Issue: row.Issue, Read: payload, Answer: answer}, r.handlers...); err != nil {

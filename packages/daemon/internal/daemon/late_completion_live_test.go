@@ -191,30 +191,29 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
-	proveLateCompletionPairing(t, runtime.BackendOmp)
+	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the script's environment outside Bazel, and the proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
-	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
-	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
-	// restoring the runner's.
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
-	proveLateCompletionPairing(t, runtime.BackendClaude)
+	runOwnedOmpProof(t, func(homeRoot string) {
+		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
+	})
 }
 
 // proveLateCompletionPairing runs the proof once, or, with OLD plugins, once for each OLD turn the
 // swap to the selected server keeps (oldSubcase), each on a store, issue and evidence directory of
 // its own, and writes the row's one receipt once every run passed.
-func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
+func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
 	inputs := loadTwoTreeInputs(t)
 	if inputs == nil || inputs.Old == nil {
-		r := newLateCompletionLive(t, backend, inputs, "")
+		r := newLateCompletionLive(t, backend, inputs, "", homeRoot)
 		r.proveLateCompletions()
 		r.recordTwoTreePairing()
 		return
@@ -238,7 +237,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
 			}
 			fmt.Printf("== subcase %s\n", subcase)
-			r := newLateCompletionLive(t, backend, inputs, string(subcase))
+			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
@@ -260,7 +259,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
-func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase string) *lateCompletionLive {
+func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
@@ -363,9 +362,14 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	} else {
 		r.legion = buildProofLegion(t, root, work)
 	}
-	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	if homeRoot == "" {
+		r.home = filepath.Join(work, "omp-home")
+		installProofPlugins(t, root, work, r.home, r.profile, omp)
+	} else {
+		r.home = filepath.Join(homeRoot, r.profile)
+		packProofPlugins(t, root, work, r.home, r.profile, omp)
+	}
 	if backend == runtime.BackendClaude {
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)

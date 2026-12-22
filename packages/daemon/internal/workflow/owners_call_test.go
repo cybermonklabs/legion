@@ -284,9 +284,11 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			t.Fatalf("the refused plan changed the running generation:\n before %+v\n after  %+v", running, now)
 		}
 		// Given again at the generation the record holds, the plan meets the rules of a later
-		// version over the default steps, which the child already runs.
+		// version over the default steps, which the child already runs: it would remove default,
+		// whose branch and run are implementation work.
 		again := apply(planID("LEGION-209", 1, 1), ownersPlan(t, "LEGION-209", 1, 1, widget(t)))
-		if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged(plan.DefaultTask)}); !reflect.DeepEqual(again.Refusal, want) {
+		if want := intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved(plan.DefaultTask,
+			[]string{"the branch " + claim.IssueBranch("LEGION-209"), "a run of step 1"})}); !reflect.DeepEqual(again.Refusal, want) {
 			t.Fatalf("the plan given again at generation 1 = %+v, want %+v", again.Refusal, want)
 		}
 	})

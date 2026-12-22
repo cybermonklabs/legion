@@ -261,8 +261,8 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 	}
 }
 
-// A held row ends its own hold when it ends undelivered, here because its claim has retired
-// (heldClaim, releaseReviewHold), and the claim's machine's hold of its pending task stands.
+// A held row ends its own hold when it ends undelivered, here because its claim has failed
+// (validateHeldMessage, releaseReviewHold), and the claim's machine's hold of its pending task stands.
 //
 // The fault it guards: an end that dropped every hold of the claim, or none, left the walk dating
 // and naming the claim's wait from a delivery no longer held, or dropped the date of one still held.
@@ -272,19 +272,19 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 	sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
 	token := mustClaimToken(t, "LEGION-208", "critic")
-	retired := liveClaim(1, token, sup.deps.PluginContract)
-	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
-	// A failed claim ends a held row undelivered (deliverHeld); a claim whose session ended is still
+	failed := liveClaim(1, token, sup.deps.PluginContract)
+	failed.Token, failed.Project, failed.Tree, failed.Issue, failed.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
+	// A failed claim ends a held row undelivered; a claim whose session ended is still
 	// the role's holder and keeps its messages for its next start.
-	retired.State = supervise.StateFailed
-	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired, ""); err != nil {
+	failed.State = supervise.StateFailed
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), failed, ""); err != nil {
 		t.Fatal(err)
 	}
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: phase.Step, PullRequest: 86}
-	row := mustOutboxRow(t, retired.Issue, landed, time.Now())
+	row := mustOutboxRow(t, failed.Issue, landed, time.Now())
 	// The row and the claim's task were each held while the claim still ran.
-	running := retired
+	running := failed
 	running.State = supervise.StateIdle
 	for _, source := range []string{outboxHoldSource(row.ID), supervise.PendingTaskHold} {
 		if err := pods.waits(running, true, source); !errors.Is(err, wait.ErrWaiting) {
@@ -294,10 +294,10 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	held := heldMessage{token: token, role: "critic", what: "the held landed message", message: "go on at sha-2",
 		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
 	if _, verdict, err := runner.validateHeldMessage(t.Context(), row, held); err != nil || verdict.Drop == "" {
-		t.Fatalf("the row of a retired claim = %v with verdict %+v, want it ended undelivered", err, verdict)
+		t.Fatalf("the row of a failed claim = %v with verdict %+v, want it ended undelivered", err, verdict)
 	}
 	pods.mu.Lock()
-	holds := maps.Clone(pods.waiting[retired.Issue].holds)
+	holds := maps.Clone(pods.waiting[failed.Issue].holds)
 	pods.mu.Unlock()
 	if _, ended := holds[reviewHoldKey{token: token, source: outboxHoldSource(row.ID)}]; ended {
 		t.Errorf("the ended row's hold stands: %+v", holds)

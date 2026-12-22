@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -618,7 +619,8 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 
 // pullRequest is a pull request event of a task of is: most often at the commit its implementer's
 // held completion reports, so that it moves the task on, else at another head, open, merged or
-// closed, of the issue's own or not.
+// closed, of the issue's own or not (another number). The core derives whether it is the task's own
+// from is.PullRequest, by Repo and Number (State.OwnsPullRequest).
 func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	r := g.r
 	task := is.Tasks[r.IntN(len(is.Tasks))].ID
@@ -633,8 +635,10 @@ func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	pr.State = []string{workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen,
 		workflow.PullRequestMerged, workflow.PullRequestClosed}[r.IntN(5)]
 	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
-	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Own: r.IntN(5) != 0,
-		Tells: r.IntN(2) == 0})
+	if r.IntN(5) == 0 {
+		pr.Number++
+	}
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Tells: r.IntN(2) == 0})
 }
 
 // ref is an entry of the table, or now and then an identity it holds no entry of.
@@ -892,14 +896,23 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 
 type wfSeedPlan struct {
 	base     uint64
+	count    int
 	duration time.Duration
 	fixed    bool
+	plant    bool
 }
 
-// wfSeeds is the fixed seeds, or the ones LEANCOPY_SEED and LEANCOPY_DURATION name: the deep depth
-// sets the base from its run and runs for as long as it was given.
+// wfSeeds is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION name:
+// cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base from its
+// run's clock and a time to run for (a count, where one is given, reproduces such a run). A run
+// compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION together are
+// an error, as is a duration of zero or less: zero would read as no duration, and a negative one
+// would never end the run.
+// LEANCOMPARE_PLANT=1 compares the first seed against wfPlantedStep, so a run that plants it must
+// report that seed.
 func wfSeeds() (wfSeedPlan, error) {
-	plan := wfSeedPlan{base: wfSeedBase, fixed: true}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	plan := wfSeedPlan{base: wfSeedBase, count: wfSeedCount, fixed: !plant, plant: plant}
 	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
 		base, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
@@ -907,14 +920,48 @@ func wfSeeds() (wfSeedPlan, error) {
 		}
 		plan.base, plan.fixed = base, false
 	}
+	if v := os.Getenv("LEANCOPY_COUNT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return plan, fmt.Errorf("LEANCOPY_COUNT: %q is no count of seeds", v)
+		}
+		plan.count, plan.fixed = n, false
+	}
 	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		if os.Getenv("LEANCOPY_COUNT") != "" {
+			return plan, fmt.Errorf("LEANCOPY_COUNT and LEANCOPY_DURATION are both set: give a count of seeds or a time to run for")
+		}
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return plan, fmt.Errorf("LEANCOPY_DURATION: %w", err)
 		}
+		if d <= 0 {
+			return plan, fmt.Errorf("LEANCOPY_DURATION: %q is no time to run for", v)
+		}
 		plan.duration, plan.fixed = d, false
 	}
 	return plan, nil
+}
+
+// wfPlantedStep is daemon.StepWorkflow with one difference planted in its first answer: the first
+// issue's generation one past the step's (or an issue the step never holds, where it holds none),
+// which the copy never answers. It is the control of a run that sets LEANCOMPARE_PLANT=1: that run
+// must report the seed it planted it at, or the comparison could not see a difference.
+func wfPlantedStep() wfStepFunc {
+	planted := false
+	return func(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
+		next, effects := daemon.StepWorkflow(l, s, e)
+		if !planted {
+			planted = true
+			next.Issues = slices.Clone(next.Issues)
+			if len(next.Issues) > 0 {
+				next.Issues[0].Generation++
+			} else {
+				next.Issues = append(next.Issues, workflow.State{Issue: "planted"})
+			}
+		}
+		return next, effects
+	}
 }
 
 func wfRecordFailure(path string, seed uint64) error {
@@ -1033,11 +1080,15 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	began := time.Now()
 	for seed := plan.base; ; seed++ {
-		if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == wfSeedCount {
+		if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
 			break
 		}
+		step := wfStepFunc(daemon.StepWorkflow)
+		if plan.plant && seeds == 0 {
+			step = wfPlantedStep()
+		}
 		l, start, evs := generateWorkflow(seed)
-		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
+		d, err := wfCompare(leancopy.Workflow, step, l, start, evs, agreed)
 		seeds++
 		if err == nil && d == nil {
 			continue
@@ -1053,6 +1104,9 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	t.Logf("compared %d seeds from %d and the fixed cases: %d events agreed, in %s", seeds, plan.base, events,
 		time.Since(began))
+	// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
+	// fixed-seed test).
+	t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
 	if !plan.fixed {
 		return
 	}
@@ -1067,14 +1121,22 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 }
 
-// The deep run's target. For each seed it runs the table's comparison over sequence(seed, start)
-// from each of the table's starts, then the routed step's comparison over generateWorkflow(seed).
+// The fuzz run target's target (cores.bzl). For each seed it runs the table's comparison over
+// sequence(seed, start) from each of the table's starts, then the routed step's comparison over
+// generateWorkflow(seed); with LEANCOMPARE_PLANT=1 the first input of each process compares the
+// routed step against wfPlantedStep.
 func FuzzWorkflowStepAgreesWithLean(f *testing.F) {
 	wfRequireLean(f)
 	for i := range uint64(wfSeedCount) {
 		f.Add(wfSeedBase + i)
 	}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	var planted atomic.Bool
 	f.Fuzz(func(t *testing.T, seed uint64) {
+		step := wfStepFunc(daemon.StepWorkflow)
+		if plant && planted.CompareAndSwap(false, true) {
+			step = wfPlantedStep()
+		}
 		for _, start := range starts {
 			l, evs := sequence(seed, start)
 			if i, diff := firstDifference(t, l, start, evs, daemon.StepTable); i >= 0 {
@@ -1082,7 +1144,7 @@ func FuzzWorkflowStepAgreesWithLean(f *testing.F) {
 			}
 		}
 		l, start, evs := generateWorkflow(seed)
-		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, nil)
+		d, err := wfCompare(leancopy.Workflow, step, l, start, evs, nil)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}

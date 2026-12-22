@@ -190,8 +190,9 @@ var roleProfileRoles = []roleProfileRole{
 }
 
 // TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRoleProfileRun(t)
 	defer r.writeReport()

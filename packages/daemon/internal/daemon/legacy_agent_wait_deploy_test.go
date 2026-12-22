@@ -26,9 +26,11 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and
+// claims_architect as that release built it while it served, on the column retired that
+// 20261222043505_claims_over renames to over. Its Migrate is the deploy of this release: it applies
+// what the binary embeds at or above that stamp, and a release that ships no conversion of legacy
+// waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -62,8 +64,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
+	if _, err := st.Pool().Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		t.Fatalf("build claims_architect as the release before built it: %v", err)
 	}
 	return st
 }
@@ -169,6 +171,9 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("deploy: %v", err)
+	}
+	if err := st.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("build the claims' indexes as the daemon does once it serves after the deploy: %v", err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	if err := coreRuntime(t, pool, engine).booted(ctx, 42); err != nil {

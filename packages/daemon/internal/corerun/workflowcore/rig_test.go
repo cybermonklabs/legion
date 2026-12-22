@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -51,7 +52,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+	os.Exit(testpg.Main("legion_workflowcore_test", func() int { return testwait.Run(m) }))
 }
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default

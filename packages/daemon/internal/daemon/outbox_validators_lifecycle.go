@@ -164,12 +164,11 @@ type taskBranchValidation struct {
 }
 
 // taskAttestationRead is what an attestation read's one read-only transaction found of the run it
-// serves (validateTaskAttestations): the attestations of the issue's generation, the run's count of
-// starts, and the head of the run's pull request where GitHub merged it at the task's joined head.
+// serves (validateTaskAttestations): the attestations of the issue's generation and the run's
+// count of starts.
 type taskAttestationRead struct {
-	evidence   []record.Attestation
-	starts     int64
-	mergedHead string
+	evidence []record.Attestation
+	starts   int64
 }
 
 // validateTaskBranch drops a task branch of a generation its issue has left (validateGeneration), of
@@ -249,17 +248,7 @@ func (r *outbox) validateTaskAttestations(ctx context.Context, payload record.Ta
 		}
 		read.attestation.starts = run.Ref.Starts()
 		read.attestation.evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		pr, err := r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
-		if err != nil {
-			return err
-		}
-		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead {
-			read.attestation.mergedHead = pr.HeadSHA
-		}
-		return nil
+		return err
 	}); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}

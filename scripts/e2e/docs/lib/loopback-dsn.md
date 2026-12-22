@@ -155,6 +155,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) creates and drops each part's database through it.
   [`outbox-unreadable-two-builds.sh`](../outbox-unreadable-two-builds.md#outbox-unreadable-two-buildssh) creates its run's database through it, sets `jit` off there, and drops it after a run that passed.
+  [`dispatch-record-events/run.sh`](../dispatch-record-events.md#dispatch-record-eventsrunsh) creates its run's database through it and drops it after a run that passed.
 
 - `empty_public_schema URL`
 

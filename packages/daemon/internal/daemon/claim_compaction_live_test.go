@@ -153,8 +153,9 @@ type compactPane struct {
 // operator's and controller's compactions, the daemon's recovery, an architect that owes
 // nothing, a held summary, each refusal, and both callers' fresh sessions. Recovery of the
 // killed panes runs last because the earlier steps need those panes live.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)

@@ -360,10 +360,9 @@ func heldCatchUpsRestoreBound(write time.Duration) time.Duration {
 // The control: the restore on main's bound of bootTimeout that ignores bootCall, or on no bound
 // bootCallBegan is told of. The read still waits 2 s past bootCall after its start, or the restore
 // has no report, and the test fails there.
+//
+//nolint:paralleltest // it holds the restore's read to end within half a second before and a second and a half after its bound, and the boot's failure to within two and a half seconds of it, windows of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBound(t *testing.T) {
-	// Not parallel: it holds the restore's read to end within half a second before and a second and
-	// a half after its bound, and the boot's failure to within two and a half seconds of it, windows
-	// of real time that the load of the package's parallel tests could push it past.
 	const bound = 5 * time.Second
 	cfg, st := heldCatchUpBoot(t)
 	rt := &reconcileTakesLock{Runtime: fake.NewRuntime(), lock: newLockOnCall(t)}
@@ -396,9 +395,9 @@ func TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBou
 //
 // The control: the restore on a context the stop does not end, which waits out its bound and fails
 // the stop's 5 s guard; or on a bound bootCallBegan is not told of, which fails the report.
+//
+//nolint:paralleltest // it holds run to return within 5 s of the stop, a window of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing.T) {
-	// Not parallel: it holds run to return within 5 s of the stop, a window of real time that the
-	// load of the package's parallel tests could push it past.
 	cfg, st := heldCatchUpBoot(t)
 	rt := &reconcileTakesLock{Runtime: fake.NewRuntime(), lock: newLockOnCall(t)}
 	o := heldCatchUpOverrides(rt)
@@ -426,9 +425,9 @@ func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing
 //
 // The control: a call on a context the stop does not end fails the stop's 5 s guard; a call on a
 // bound bootCallBegan is not told of fails its report.
+//
+//nolint:paralleltest // each subtest holds run to return within 5 s of the stop, a window of real time that the load of the package's parallel tests could push it past.
 func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
-	// Not parallel: each subtest holds run to return within 5 s of the stop, a window of real time
-	// that the load of the package's parallel tests could push it past.
 	t.Run("failure", func(t *testing.T) {
 		cfg := testConfig(t)
 		taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
@@ -494,12 +493,9 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 // of its own on each call. The second call meets that budget's deadline, the boot fails, and the
 // subtest fails with run's error, a deadline that names the second call (`put claim <token>: …`
 // for a restore write); a call with no bound of its own fails its report.
+//
+//nolint:paralleltest // each subtest holds each of its calls to end inside its own bound, with seconds to spare (18 s of 28 s, 3 s of 5 s), margins of real time that the load of the package's parallel tests could take. Its subtests run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time in the holds.
 func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
-	// Not parallel: each subtest holds each of its calls to end inside its own bound, with seconds
-	// to spare (18 s of 28 s, 3 s of 5 s), margins of real time that the load of the package's
-	// parallel tests could take. Its subtests run beside each other while it holds those tests
-	// back: each boots a daemon of its own, on a database, a port and a state directory of its own,
-	// and spends most of its time in the holds.
 	t.Run("two failures", func(t *testing.T) {
 		t.Parallel()
 		hold := bootTimeout * 3 / 5
@@ -1075,14 +1071,9 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 // its call has no report, and its operation still waits at its guard (a statement or runtime call
 // on the shared budget, or a store call inside a Handle on the store's own 5 s bound); row 11's
 // ask waits on the lock through Machine.write's own two bounds, past twice bootCall.
+//
+//nolint:paralleltest // each row holds its blocked call to end within half a second before and a second and a half after its bound, and the boot's failure to within two and a half seconds of it, windows of real time that the load of the package's parallel tests could push it past. Its rows run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time waiting out its bound on the test's lock or a runtime call.
 func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
-	// Not parallel: each row holds its blocked call to end within half a second before and a second
-	// and a half after its bound, and the boot's failure to within two and a half seconds of it,
-	// windows of real time that the load of the package's parallel tests could push it past. Its
-	// rows run beside each other while it holds those tests back: each boots a daemon of its own,
-	// on a database, a port and a state directory of its own, and spends most of its time waiting
-	// out its bound on the test's lock or a runtime call.
-
 	// bound is the bootCall of a row whose call is a step's own; inside is that of a store call
 	// inside a Handle.
 	const bound, inside = 5 * time.Second, 2 * time.Second

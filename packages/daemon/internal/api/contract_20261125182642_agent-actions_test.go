@@ -48,6 +48,7 @@ func agentActionBodies() []any {
 	for _, state := range agentActionStates {
 		bodies = append(bodies, AgentActionResponse{
 			State:             state.Value,
+			Claim:             "legion-legion-legion-209-tester",
 			PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 		})
 	}

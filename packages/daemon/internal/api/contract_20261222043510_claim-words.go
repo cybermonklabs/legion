@@ -24,8 +24,9 @@ import (
 // or compaction is under way, the one fact of the stored state `running` does not say.
 //
 // The words are added to `state` of each claim view of `GET /legion/v1/state`, of its observed
-// view and of `GET /legion/v1/issues/{key}/record` (`issues.*.architect.state` and
-// `issues.*.workers.*.claim.state`), and to `state` of the agent actions' answer (`POST
+// view and of `GET /legion/v1/issues/{key}/record` (`issues.*.architect.state`,
+// `issues.*.workers.*.claim.state` and `issues.*.claims.*.claim.state`, the claim-identities
+// entry's map), and to `state` of the agent actions' answer (`POST
 // /legion/v1/agents/stop` and `/retry`); `packages/contracts/src/legion-api.ts` admits them in
 // LEGION_CLAIM_STATES. A caller below this entry reads each field with an enumeration of the stored
 // states, so it is served the stored state in place of the word: on the claim views by this
@@ -73,6 +74,7 @@ func init() {
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: issueKeyPath + "architect.state", values: claimWords},
 			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.state", values: claimWords},
+			{answer: AnswerState, keyPath: issueKeyPath + "claims.*.claim.state", values: claimWords},
 			{answer: AnswerAgentAction, keyPath: "state", values: claimWords},
 		},
 	})

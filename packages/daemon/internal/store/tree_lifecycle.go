@@ -127,10 +127,10 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
-// transaction under the project barrier held exclusive. The caller receives the epoch it must carry
-// through every later launch; runtime work happens after this transaction commits. The project
-// controller's claim (`controller: daemon`) belongs to no tree, so it binds no lifecycle and takes
-// no barrier: it is written at epoch zero.
+// transaction under the exclusive project barrier. A retry that runs nothing reads the issue's
+// current tree under that barrier, which orders workflow moves. It stays in an operator-held
+// tree only if its claim is bound to that lifetime's epoch.
+// The project controller belongs to no tree: it takes no barrier and is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
@@ -140,6 +140,22 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 		})
 	} else {
 		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if supervise.RunsNothingState(c.State) {
+				var tree string
+				err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
+				switch {
+				case err == nil && tree != c.Tree:
+					previous, _, err := treelifecycle.Read(ctx, tx, c.Project, c.Tree)
+					if err != nil {
+						return err
+					}
+					if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+						c.Tree = tree
+					}
+				case err != nil && !errors.Is(err, pgx.ErrNoRows):
+					return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
+				}
+			}
 			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
@@ -147,7 +163,6 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			c.TreeEpoch = epoch
 			return s.putClaim(ctx, tx, c)
 		})
-
 	}
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)

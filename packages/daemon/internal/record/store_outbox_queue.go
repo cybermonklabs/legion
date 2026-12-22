@@ -324,10 +324,7 @@ var (
 // plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
 // critic's start under a checker's, both of the phase step, where the later step's start takes the
 // earlier's place. Either start also takes out a pending start of a task the plan of row's
-// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
-// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
-// start takes the removed task's place in the waiting line, and the removed task's step never
-// starts.
+// generation no longer holds (plan_tasks), whose step never starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
