@@ -262,7 +262,7 @@ theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s :
         exact absurd hw' (by show WaitAttestation ≠ ""; decide)
       · exact Or.inr ⟨o, ho, h4, h5, h6⟩
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
+/-- A rejoin is calm: it holds for a verifying or waits for its join and withdraws its owed starts. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttester x ti c).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
@@ -357,8 +357,8 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
-/-- The release's rejoin of the attesters holding an agent a returned input waits for keeps the invariant: each attester
-it rejoins waits for its join, owed nothing (`rejoin_calm`). -/
+/-- The release's rejoin of attesters holding an agent a returned input waits for keeps the invariant, including when
+the rejoin is held for a verifying (`rejoin_calm`). -/
 theorem rejoinBlockingAttesters_keeps (st : Stepping) (input : String) (identity : AgentIdentity)
     (h : AgentInv st.s) : AgentInv (rejoinBlockingAttesters st input identity).s := by
   unfold rejoinBlockingAttesters
@@ -372,8 +372,8 @@ theorem rejoinBlockingAttesters_keeps (st : Stepping) (input : String) (identity
   · exact hb
   · exact calm_keeps (rejoin_calm b ti) hb
 
-/-- The settle's release of the agents returned inputs wait for keeps the invariant: it only rejoins
-attesters (`rejoinBlockingAttesters_keeps`). -/
+/-- The settle's release of the agents returned inputs wait for keeps the invariant
+(`rejoinBlockingAttesters_keeps`). -/
 theorem releaseBlockingAttesters_keeps (st : Stepping) (h : AgentInv st.s) :
     AgentInv (releaseBlockingAttesters st).s := by
   unfold releaseBlockingAttesters
@@ -403,23 +403,12 @@ theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-<<<<<<< HEAD
   show AgentInv (endOverRuns (releaseBlockingAttesters (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))))
-      none).s
+    (joinCarried (releaseHeldRetro (endOverRuns
+      (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none))))) none).s
   exact endOverRuns_keeps _ _ (releaseBlockingAttesters_keeps _ (returnLacking_keeps _ (joinCarried_keeps _
-    (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _ (settleAttestations_keeps_of hmove _ h))))))
-||||||| 78952305fa53
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
-=======
-  show AgentInv (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
-    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
->>>>>>> origin/main
+    (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
+      (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))))
 
 end StartAgentSettle
 

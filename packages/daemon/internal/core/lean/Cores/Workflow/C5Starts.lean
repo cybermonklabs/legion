@@ -813,7 +813,6 @@ theorem KeepsStarts.joinCarried {a x : Stepping} (h : KeepsStarts a x) : KeepsSt
   ok_unfold [Workflow.joinCarried]
   repeat' keeps_step
 
-<<<<<<< HEAD
 theorem KeepsStarts.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
     (h : KeepsStarts a x) : KeepsStarts a (rejoinBlockingAttesters x input identity) := by
   ok_unfold [Workflow.rejoinBlockingAttesters]
@@ -824,13 +823,10 @@ theorem KeepsStarts.releaseBlockingAttesters {a x : Stepping} (h : KeepsStarts a
   ok_unfold [Workflow.releaseBlockingAttesters]
   repeat' keeps_step
 
-||||||| 78952305fa53
-=======
 theorem KeepsStarts.releaseVerifying {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseVerifying x) := by
   ok_unfold [Workflow.releaseVerifying]
   repeat' keeps_step
 
->>>>>>> origin/main
 theorem KeepsStarts.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsStarts a x) :
     KeepsStarts a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]
@@ -1149,19 +1145,9 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-<<<<<<< HEAD
     exact keptBy_of (KeepsStarts.endOverRuns (KeepsStarts.releaseBlockingAttesters (KeepsStarts.returnLacking
-      (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-        (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))))) rfl
-||||||| 78952305fa53
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
-=======
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations
-        (KeepsStarts.releaseVerifying (KeepsStarts.refl _)))))))
-      (by rfl) (by rfl)
->>>>>>> origin/main
+      (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro (KeepsStarts.endOverRuns
+        (KeepsStarts.settleAttestations (KeepsStarts.releaseVerifying (KeepsStarts.refl _))))))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

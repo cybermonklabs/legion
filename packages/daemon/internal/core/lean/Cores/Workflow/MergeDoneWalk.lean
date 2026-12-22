@@ -886,7 +886,6 @@ theorem KeepsMain.joinCarried {a x : Stepping} (h : KeepsMain a x) : KeepsMain a
   ok_unfold [Workflow.joinCarried]
   repeat' kmn_step
 
-<<<<<<< HEAD
 theorem KeepsMain.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
     (h : KeepsMain a x) : KeepsMain a (rejoinBlockingAttesters x input identity) := by
   ok_unfold [Workflow.rejoinBlockingAttesters]
@@ -897,8 +896,6 @@ theorem KeepsMain.releaseBlockingAttesters {a x : Stepping} (h : KeepsMain a x) 
   ok_unfold [Workflow.releaseBlockingAttesters]
   repeat' kmn_step
 
-||||||| 78952305fa53
-=======
 /-- The release gives each task that waits for a verifying a wait back, and writes no other field
 (`TaskMain.released`). -/
 theorem KeepsMain.releaseVerifying {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseVerifying x) := by
@@ -927,7 +924,6 @@ theorem KeepsMain.releaseVerifying {a x : Stepping} (h : KeepsMain a x) : KeepsM
       rw [e1]
       exact ht
 
->>>>>>> origin/main
 theorem KeepsMain.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsMain a x) :
     KeepsMain a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]
