@@ -402,6 +402,7 @@ func Declared() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   MergeStateBucket,
 				History:  1,
+				TTL:      time.Hour,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
