@@ -17,7 +17,6 @@ const (
 	WorkflowCutover           Workflow = "cutover"
 	WorkflowRollback          Workflow = "rollback"
 	WorkflowSelectionRecovery Workflow = "selection-recovery"
-	WorkflowBucketsCreate     Workflow = "buckets-create"
 	WorkflowBucketsRecreate   Workflow = "buckets-recreate"
 	WorkflowBucketsRestore    Workflow = "buckets-restore"
 	WorkflowStreamsUpdate     Workflow = "streams-update"

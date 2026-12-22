@@ -53,7 +53,8 @@ package holdrecord
 // The current rules must find no counterexample, and every earlier rule set and every rule set
 // with one fix removed must find a counterexample of each class it names, which the test asserts
 // by the class's name. The frozen bundle's profiles do not model the failing buckets command, so
-// their state and counterexample counts are those the bundle gave, and a port that changed what the
+// their state and counterexample counts are those the bundle gave, less the walk of its
+// buckets-create workflow, which the hold's table no longer has, and a port that changed what the
 // model explores fails here too; the current rules and their control model it, with pinned counts.
 
 import (
@@ -619,37 +620,39 @@ type modelCount struct {
 	classes                 map[string]int
 }
 
-// frozenBound2 is the frozen model's run at bound 2 (its run-bound2.out), one row per rule set.
+// frozenBound2 is the frozen model's run at bound 2 (its run-bound2.out), one row per rule set,
+// less the walk of its buckets-create workflow, which the hold's table no longer has.
 var frozenBound2 = map[string]modelCount{
-	"v49":                              {117021, 80869, map[string]int{classAbortDone: 5139}},
-	"v49+Step1Recorded":                {140075, 67585, map[string]int{classR27E: 392}},
-	"v52":                              {89187, 43878, map[string]int{classR27CNoProve: 3520}},
-	"v53":                              {251235, 27688, map[string]int{classTwoWrites: 2112}},
-	"v53-PendingBlocksComplete":        {263970, 45099, map[string]int{classPending: 2961}},
-	"v59":                              {124894, 43017, map[string]int{classR28ASet: 28604, classR28B: 384}},
-	"v62":                              {31948, 0, nil},
-	"v62-Step1Recorded":                {20164, 7052, map[string]int{classR27CReread: 552}},
-	"v62-ProveEpochs":                  {22000, 2304, map[string]int{classR27E: 2304}},
-	"v62-AbortMoveBeforeDone":          {39760, 734, map[string]int{classAbortDone: 734}},
-	"v62-AfterCompleteStrict":          {33370, 1422, map[string]int{classR27A: 1422}},
-	"v62-SelRecFinalRepeatable":        {31678, 297, map[string]int{classR27ASel: 297}},
-	"v62-RestoreKeyInTable":            {31585, 123, map[string]int{classR27F: 123}},
-	"v62-AtomicAdmit":                  {286517, 67661, map[string]int{classTwoWrites: 67661}},
-	"v62-Serialize":                    {135471, 86280, map[string]int{classTwoRun: 60724}},
-	"v62-StopEntries":                  {30975, 1995, map[string]int{classStop: 1995}},
-	"v62-SetCommand":                   {39130, 8294, map[string]int{classR28ASet: 7590}},
-	"v62-Step1Whole":                   {113110, 7380, map[string]int{classR28H: 7380}},
-	"v62-ExpectedMap":                  {28204, 864, map[string]int{classR28B: 864}},
-	"v62-ConvertStoppable":             {31990, 90, map[string]int{classR28AConv: 90}},
-	"v62-PrepareMarksUnresolved":       {31831, 45, map[string]int{classR28APrep: 45}},
-	"v62-CompletionSurvivesRowRestore": {31534, 1035, map[string]int{classR28C: 1035}},
+	"v49":                              {116501, 80734, map[string]int{classAbortDone: 5139}},
+	"v49+Step1Recorded":                {139555, 67450, map[string]int{classR27E: 392}},
+	"v52":                              {88667, 43743, map[string]int{classR27CNoProve: 3520}},
+	"v53":                              {250715, 27553, map[string]int{classTwoWrites: 2112}},
+	"v53-PendingBlocksComplete":        {263450, 44964, map[string]int{classPending: 2961}},
+	"v59":                              {124493, 42922, map[string]int{classR28ASet: 28530, classR28B: 384}},
+	"v62":                              {31472, 0, nil},
+	"v62-Step1Recorded":                {19688, 7052, map[string]int{classR27CReread: 552}},
+	"v62-ProveEpochs":                  {21524, 2304, map[string]int{classR27E: 2304}},
+	"v62-AbortMoveBeforeDone":          {39284, 734, map[string]int{classAbortDone: 734}},
+	"v62-AfterCompleteStrict":          {32894, 1422, map[string]int{classR27A: 1422}},
+	"v62-SelRecFinalRepeatable":        {31202, 297, map[string]int{classR27ASel: 297}},
+	"v62-RestoreKeyInTable":            {31109, 123, map[string]int{classR27F: 123}},
+	"v62-AtomicAdmit":                  {285438, 67585, map[string]int{classTwoWrites: 67585}},
+	"v62-Serialize":                    {134930, 86214, map[string]int{classTwoRun: 60685}},
+	"v62-StopEntries":                  {30564, 1995, map[string]int{classStop: 1995}},
+	"v62-SetCommand":                   {38717, 8240, map[string]int{classR28ASet: 7536}},
+	"v62-Step1Whole":                   {112634, 7380, map[string]int{classR28H: 7380}},
+	"v62-ExpectedMap":                  {27728, 864, map[string]int{classR28B: 864}},
+	"v62-ConvertStoppable":             {31514, 90, map[string]int{classR28AConv: 90}},
+	"v62-PrepareMarksUnresolved":       {31355, 45, map[string]int{classR28APrep: 45}},
+	"v62-CompletionSurvivesRowRestore": {31067, 1002, map[string]int{classR28C: 1002}},
 }
 
-// The frozen v62's runs, by workflow (run-bound2.out and run-bound3.out).
+// The frozen v62's runs, by workflow (run-bound2.out and run-bound3.out), but buckets-create's
+// (476 states at bound 2 and 651 at bound 3), a workflow the hold's table no longer has.
 var (
-	frozenV62Bound2 = map[string]int{"cutover": 3622, "rollback": 1348, "selection-recovery": 1652, "buckets-create": 476,
+	frozenV62Bound2 = map[string]int{"cutover": 3622, "rollback": 1348, "selection-recovery": 1652,
 		"buckets-recreate": 476, "buckets-restore": 476, "streams-update": 476, "streams-census": 482, "hub-restore": 22940}
-	frozenV62Bound3 = map[string]int{"cutover": 4908, "rollback": 1842, "selection-recovery": 2253, "buckets-create": 651,
+	frozenV62Bound3 = map[string]int{"cutover": 4908, "rollback": 1842, "selection-recovery": 2253,
 		"buckets-recreate": 651, "buckets-restore": 651, "streams-update": 651, "streams-census": 657, "hub-restore": 127548}
 )
 
@@ -666,20 +669,20 @@ var (
 // 1,345,952 kB, and the package 27.2 s.
 // Each large walk is 0.67 to 1.46 million states, the counts below.
 var pinnedBound2 = map[string]modelCount{
-	"v63":                        {1450140, 0, nil},
-	"v63-WayOut":                 {1430444, 14517, map[string]int{classWayOut: 14517}},
-	"v63-EveryCommandStoppable":  {1404646, 7058, map[string]int{classWayOut: 7058}},
-	"v63-HubAbortAfterStop":      {666292, 151408, map[string]int{classWayOut: 151408}},
-	"v63-DiskGoneRestore":        {1256666, 67238, map[string]int{classWayOut: 67238}},
-	"v63-RestoreBack":            {853976, 41760, map[string]int{classWayOut: 41760}},
-	"v63-ReleasedPrepareAbort":   {1448875, 1056, map[string]int{classOrphan: 1056}},
-	"v63-ReleasedNoJournalAbort": {1449810, 495, map[string]int{classOrphan: 495}},
-	"v63-OwnRunOnly":             {1459879, 144, map[string]int{classEveryRun: 144}},
+	"v63":                        {1448932, 0, nil},
+	"v63-WayOut":                 {1429505, 14403, map[string]int{classWayOut: 14403}},
+	"v63-EveryCommandStoppable":  {1403438, 7058, map[string]int{classWayOut: 7058}},
+	"v63-HubAbortAfterStop":      {665084, 151408, map[string]int{classWayOut: 151408}},
+	"v63-DiskGoneRestore":        {1255458, 67238, map[string]int{classWayOut: 67238}},
+	"v63-RestoreBack":            {852768, 41760, map[string]int{classWayOut: 41760}},
+	"v63-ReleasedPrepareAbort":   {1447782, 960, map[string]int{classOrphan: 960}},
+	"v63-ReleasedNoJournalAbort": {1448632, 450, map[string]int{classOrphan: 450}},
+	"v63-OwnRunOnly":             {1458575, 132, map[string]int{classEveryRun: 132}},
 }
 
 // The current rules' runs by workflow, pinned from this model at bound 2. Bound 3 is not pinned:
 // see TestTheHoldJournalModel's bound-3 comment.
-var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701, "buckets-create": 1208,
+var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701,
 	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019}
 
 // failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
@@ -696,10 +699,12 @@ var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "se
 var failWalks = make(chan struct{}, 4)
 
 // The model of the hold's workflows, run on this package's journal and table. The frozen bundle's
-// profiles reproduce its counts: v62 finds no counterexample at two crashes and restores per run
-// (31,948 states) and at three (139,812), and every earlier rule set and every rule set with one of
-// v62's fixes removed is a control that finds a counterexample of each class it names, asserted by
-// the class's name, with the bundle's counts. The current rules add WayOut, EveryCommandStoppable,
+// profiles reproduce its counts, less the walk of its buckets-create workflow, which the hold's
+// table no longer has: v62 finds no counterexample at two crashes and restores per run (31,472
+// states, the bundle's 31,948 less buckets-create's 476) and at three (139,161, its 139,812 less
+// 651), and every earlier rule set and every rule set with one of v62's fixes removed is a control
+// that finds a counterexample of each class it names, asserted by the class's name, with the
+// bundle's counts less buckets-create's. The current rules add WayOut, EveryCommandStoppable,
 // EndIsFinal, BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort and
 // ReleasedNoJournalAbort, and are run with a command that fails for good after its intent (in
 // hub-restore the census, or a prove after a done prove, after which a done prove's disk may be
@@ -830,8 +835,8 @@ func TestTheHoldJournalModel(t *testing.T) {
 				// Without WayOut no workflow but hub-restore has a way out of a stopped command: the
 				// record keeps each stop, as the code writes it, so hold release reads the stopped
 				// command as a change in every workflow, the buckets ones included.
-				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-create", "buckets-recreate",
-					"buckets-restore", "streams-update", "streams-census"} {
+				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-recreate", "buckets-restore",
+					"streams-update", "streams-census"} {
 					if got.classIn[classWayOut][w] == 0 {
 						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
 					}
@@ -839,8 +844,9 @@ func TestTheHoldJournalModel(t *testing.T) {
 			}
 		})
 	}
-	// Bound 3 of the frozen v62 is the bundle's own count, 139,812 states, and runs always. Bound 3
-	// of the current rules runs only when HOLDRECORD_MODEL_BOUND3=1 is set, and it is not pinned.
+	// Bound 3 of the frozen v62 is the bundle's own count less buckets-create's 651, 139,161
+	// states, and runs always. Bound 3 of the current rules runs only when
+	// HOLDRECORD_MODEL_BOUND3=1 is set, and it is not pinned.
 	// Before compact states, a 64 GiB scope (systemd-run --user --scope -p MemoryMax=64G) had not
 	// finished it after 17 minutes, at 56.4 GiB RSS, and was stopped. No count of it exists. When it
 	// does run, it asserts no counterexample and logs its state count. Without the variable its
@@ -850,7 +856,7 @@ func TestTheHoldJournalModel(t *testing.T) {
 		fail       bool
 		total      int
 		byWorkflow map[string]int
-	}{{v62, false, 139812, frozenV62Bound3}}
+	}{{v62, false, 139161, frozenV62Bound3}}
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") == "1" {
 		bound3 = append(bound3, struct {
 			r          modelRules
