@@ -623,8 +623,13 @@ func (proc reviewTraceProcess) String() string {
 func parseReviewTrace(file string, data []byte) ([]reviewTraceProcess, error) {
 	bySid := map[string]*reviewTraceProcess{}
 	var order []string
-	for line := range strings.Lines(string(data)) {
-		line = strings.TrimSpace(line)
+	for raw := range strings.Lines(string(data)) {
+		// A git still running when the copy was taken can leave its last event half written; every
+		// event of an exited process ends with its newline.
+		if !strings.HasSuffix(raw, "\n") {
+			break
+		}
+		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
@@ -677,7 +682,9 @@ func parseReviewTrace(file string, data []byte) ([]reviewTraceProcess, error) {
 // of it, and voids the run.
 func (p *reviewPrepareProof) readTrace(c *reviewPrepareCase) {
 	t := p.t
-	out, stderr, code, err := p.inPod(c.pod, "tar", "-C", c.traceDir, "-cf", "-", ".")
+	// The reviewer's later processes keep writing trace files after the preparation, and tar fails
+	// on a file that grows while it reads it, so the archive is of a copy taken first.
+	out, stderr, code, err := p.inPod(c.pod, "sh", "-c", `set -e; snap=$(mktemp -d); cp -a "$1/." "$snap/"; tar -C "$snap" -cf - .; rm -rf "$snap"`, "sh", c.traceDir)
 	if err != nil || code != 0 {
 		t.Fatalf("read the trace directory %s of pod %s: exit %d %v: %s", c.traceDir, c.pod.Name, code, err, stderr)
 	}
