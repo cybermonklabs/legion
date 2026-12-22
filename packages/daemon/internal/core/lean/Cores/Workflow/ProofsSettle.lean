@@ -361,6 +361,34 @@ theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttest
     | exact Same.refl _
     | exact same_emit _ _
 
+theorem same_queueAtRun (st : Stepping) (s : State) (T : Task) :
+    Same st (queueAttestationReadAtRun st s T).1 := by
+  unfold queueAttestationReadAtRun
+  generalize latestRunAt s.runs T.id T.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact Same.refl _
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact Same.refl _
+    · exact same_emit _ _
+
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, moves no task: it puts
+its told record and adds that notice, or changes nothing where that record stands. -/
+theorem same_tellGateNotice (st : Stepping) (T : Task) (n : Notice) : Same st (tellGateNotice st T n) := by
+  unfold tellGateNotice
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact Same.refl _
+  · exact (show Same st { st with s.told := putTold st.s.told _ } from ⟨rfl, rfl, rfl, [], by simp⟩).trans
+      (same_emit _ _)
+
+theorem same_tellGateStalled (st : Stepping) (T : Task) : Same st (tellGateStalled st T) :=
+  same_tellGateNotice st T (gateStalledNotice st.s T)
+
+theorem same_tellGateWorkStalled (st : Stepping) (T : Task) : Same st (tellGateWorkStalled st T) :=
+  same_tellGateNotice st T (gateWorkStalledNotice st.s T)
+
 theorem same_tellInputHead (st : Stepping) (input source verdict head : String) :
     Same st (tellInputHead st input source verdict head) := by
   unfold tellInputHead
@@ -1073,6 +1101,13 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) hv l
 
+theorem Inv.same_step {st0 x y : Stepping} {S : List Task} {n : Nat}
+    (h : Inv st0 S n x) (hs : Same x y) : Inv st0 S (n + 1) y := by
+  have hv : aTaskVerifies x.s.tasks = true → aTaskVerifies y.s.tasks = true := by
+    intro hx
+    rwa [hs.1]
+  exact h.step (hs.whole.frame n) hv fun _ l _ hM => hM.done (hs.whole.2 n) hv l
+
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h : Inv st0 S n x)
     (hS : aTaskVerifies x.s.tasks = true → holdable (x.s.tasks.getD n default) = true →
       (x.s.tasks.getD n default).wait ≠ WaitVerifying →
@@ -1148,6 +1183,9 @@ theorem endingOf_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Ru
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
+-- The old `split` simplifies the whole goal, here the whole unfolded loop of `settlePass`, past simp's step bound.
+-- The new `split` stops at each `if`: it reduces one whose condition a hypothesis decides, and enters no branch.
+set_option backward.split false in
 /-- One pass of the settle meets `Settled`. -/
 theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Settled st (settlePass st) := by
@@ -1181,11 +1219,15 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     rename_i hB
     obtain ⟨hr, hw⟩ := guard_bools hB
     have hS := hW.2
+    let gateTask := (finishAttested st).s.tasks.getD n default
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx (fun _ _ _ _ => hS n)
+      | with_reducible exact hx.same_step (same_queueAtRun x (finishAttested st).s gateTask)
+      | with_reducible exact hx.same_step (same_tellGateStalled x gateTask)
+      | with_reducible exact hx.same_step (same_tellGateWorkStalled x gateTask)
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
 
 theorem pass_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settlePass st = st := by

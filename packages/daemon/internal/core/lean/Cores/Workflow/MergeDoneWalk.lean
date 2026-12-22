@@ -853,6 +853,20 @@ theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kmn_step
 
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
+input with the read emitted. -/
+theorem KeepsMain.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (queueAttestationReadAtRun x s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact KeepsMain.emit h
+
 theorem KeepsMain.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsMain a x) :
     KeepsMain a (readForward x t head) :=
   readForward_of (P := KeepsMain a) h (fun _ _ => KeepsMain.emit h) t head
@@ -885,6 +899,25 @@ theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : Kee
     KeepsMain a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kmn_step
+
+/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`). -/
+theorem KeepsMain.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (tellGateStalled x t) := by
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsMain.emit (KeepsMain.mk h rfl)
+
+/-- A blocked join's tell of the work its head lacks writes a told record and a notice alone
+(`tellGateWorkStalled`). -/
+theorem KeepsMain.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (tellGateWorkStalled x t) := by
+  unfold Workflow.tellGateWorkStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsMain.emit (KeepsMain.mk h rfl)
 
 theorem KeepsMain.joinCarried {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
@@ -1291,8 +1324,8 @@ theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
       rw [hid, ← h.index, Rows.taskIndex_getD_self]
       exact hT)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none verifying or done; while a task verifies it holds
-the task it would return, which writes its wait alone (`waitVerifying`). -/
+/-- The settle's last pass makes no task verifying or done: it returns or rejoins a task, holds it while a task
+verifies, or tells the architect of a stalled gate and asks any due forward read, without writing a task. -/
 theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1305,7 +1338,11 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
         · exact KeepsMain.waitVerifying hp
         · exact KeepsMain.returnMoved hp
       · split
-        · exact KeepsMain.rejoinAttester hp
+        · split
+          · split
+            · exact KeepsMain.readForward (KeepsMain.tellGateStalled hp)
+            · exact KeepsMain.tellGateStalled hp
+          · exact KeepsMain.rejoinAttester hp
         · split
           · exact KeepsMain.readForward hp
           · exact hp

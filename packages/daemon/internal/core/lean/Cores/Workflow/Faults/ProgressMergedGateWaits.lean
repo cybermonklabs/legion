@@ -152,6 +152,22 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+      if aTaskVerifies st.s.tasks then
+        st := rejoinAttester st ti false
+        continue
+      if !rejected && !unreported row && gateSnapshotSame settled t then
+        if !readStands settled t then
+          if inputsDone settled.tasks t then
+            let (next, queued) := queueAttestationReadAtRun st settled t
+            if queued then
+              st := next
+              continue
+          if t.joinBlocked then
+            st := tellGateStalled st t
+            continue
+        else if t.joinBlocked && !passMoved settled t then
+          st := tellGateWorkStalled st t
+          continue
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
@@ -594,7 +610,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- Row 4's gate refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that keeps the
 invariant and `Kept` leaves `m` with no next move. -/

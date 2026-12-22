@@ -141,9 +141,14 @@ theorem junkOut_is_not_a_settle :
   have hL : ∀ k, k < 1 →
       ¬ Rejoins completeCase.s (completeCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
+  have hW : ∀ k, k < 1 →
+      ¬ TellsUnreadStalled completeCase.s (completeCase.s.tasks.getD k default) ∧
+        ¬ TellsWorkStalled completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
+  have hV : aTaskVerifies (finishedTasks completeCase.s) = false := by decide +kernel
   have key : SettleChain completeCase junkOut → False := by
     intro hc
-    obtain ⟨-, -, -, -, -, l, hl, hf⟩ := (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).2
+    obtain ⟨-, -, -, -, -, l, hl, hf⟩ := (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))
+      (fun k hk => hW k (by rw [hlen] at hk; exact hk)) (fun _ _ _ _ => hV)).2
     have hl' : l = junkOut.effects := by simpa [completeCase] using hl.symm
     rcases hf _ (by rw [hl']; exact List.mem_singleton_self _) with h | h <;> exact absurd h (by decide)
   refine ⟨?_, fun h => ?_⟩

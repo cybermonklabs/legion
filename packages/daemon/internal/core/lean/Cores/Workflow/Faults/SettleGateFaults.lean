@@ -32,12 +32,27 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+      return .yield (rejoinAttester st ti true)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if aTaskVerifies st.s.tasks then
+      return .yield (rejoinAttester st ti false)
+    if !rejected && !unreported row && gateSnapshotSame settled t then
+      if !readStands settled t then
+        if inputsDone settled.tasks t then
+          let (next, queued) := queueAttestationReadAtRun st settled t
+          if queued then
+            return .yield next
+        if t.joinBlocked then
+          return .yield (tellGateStalled st t)
+      else if t.joinBlocked && !passMoved settled t then
+        return .yield (tellGateWorkStalled st t)
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word

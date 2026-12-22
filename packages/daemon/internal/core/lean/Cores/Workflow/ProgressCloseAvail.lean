@@ -405,6 +405,15 @@ theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Fields 
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`) writes the told records, the effect counter
+and the effects alone, or nothing where its told record stands. -/
+theorem Fields.tellGateStalled {st : Stepping} {t : Task} (h : Fields a st) : Fields a (tellGateStalled st t) := by
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact fields_emit h
+
 theorem Fields.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Fields a st) : Fields a (takeMerge st t line claim n) := by
   fields_unfold [Workflow.takeMerge]
@@ -443,7 +452,8 @@ theorem Fields.returnLacking {st : Stepping} (h : Fields a st) : Fields a (retur
 
 /-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath, Resting,
 OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by `returnInput`
-(an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by `rejoinAttester`. -/
+(an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark), by `rejoinAttester`, and by
+`tellGateStalled`, which writes a told record and a notice alone. -/
 theorem returnLacking_keeps (st : Stepping) :
     let out := returnLacking st
     out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.lingers = st.s.lingers ∧

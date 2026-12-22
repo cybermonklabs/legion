@@ -58,10 +58,11 @@ report owed (M3). `a` and `b` are finished.
   `a`'s own head at `h1`, written in place of `a`'s joined inputs with the digest of the inputs the read compared
   (`answeredTask`, `Fact.lean:213-215`). `a` needs nothing, so its read compares no input and stands (`readStands`,
   `Attest.lean:797-798`). `a` waits for `c` (M6), which waits for its join (M5).
-* Fact 5 (`acts5`): the join's answer, the start of `c`'s run, and `c`'s tester's pass of `a` at `h1`. `c` covers `a`;
-  `b` does not, and no rule moves it. `taskAttested a` is false, so `a` is never made done; `returnLacking` does not
-  return `a` (its read stands and lacks nothing, `Step.lean:961-964`), and `a` has no next move. `c`, which needs `a`,
-  waits on it. The state is a fixpoint of the close and is `FinishedAttesterUncovered`.
+* Fact 5 (`acts5`): the join's answer (`joinedTask`, as `EngineWrite.joinAnswer` writes it, the join not conflicted;
+  `c` has no gate snapshot, so the answer writes none), the start of `c`'s run, and `c`'s tester's pass of `a` at `h1`.
+  `c` covers `a`; `b` does not, and no rule moves it. `taskAttested a` is false, so `a` is never made done;
+  `returnLacking` does not return `a` (its read stands and lacks nothing, `Step.lean:961-964`), and `a` has no next
+  move. `c`, which needs `a`, waits on it. The state is a fixpoint of the close and is `FinishedAttesterUncovered`.
 
 Controls:
 * `route_off_main_stalls` restates b66's `control_not_on_main`. On b66, without fact 2, fact 3's close reran `b` (M5).
@@ -132,7 +133,7 @@ theorem witness_stuck :
   exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel)
     (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)),
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel, by decide +kernel,
     ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
       AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
@@ -153,7 +154,7 @@ theorem witness_off_main_stalls :
   exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel)
     (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)),
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)),
     hc,
     ⟨inputAgain, offMain.tasks.getD 1 default, "a", by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
@@ -364,9 +365,11 @@ theorem r4_progressing (reaches : Notice → Prop) : Progressing reaches r4 := b
 
 /-! ## Fact 5: `c`'s join answers, its run starts, its tester passes `a` at `h1` -/
 
+/-- The join's answer for `c` at `hc1`, as `EngineWrite.joinAnswer` writes it (`joinedTask`): its wait ended, its
+joined head and inputs written, the join not conflicted. -/
 def joinedC (s : State) : State :=
-  withTask s 2 { (s.tasks.getD 2 default) with
-    wait := "", joinedHead := "hc1", joinedInputs := [{ key := "a", head := "h1" }, { key := "b", head := "hb" }] }
+  withTask s 2
+    (joinedTask (s.tasks.getD 2 default) "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }] false)
 def startedC (s : State) : State := { s with openRuns := s.openRuns ++ [cRun] }
 
 def cPass : Report :=
@@ -381,7 +384,7 @@ def r5 : State := factOf step r4 (acts5 r4) 610 [] []
 
 theorem acts5_ok : FactActs step 610 [] [] r4 [] (acts5 r4) := by
   refine ⟨trivial, _, [], .joinAnswer r4 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
-    (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
+    false (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
@@ -391,11 +394,12 @@ def cPassA : Attestation :=
   { task := "a", attester := "c", position := 1, entry := 3, attempt := 3, sourceHead := "h1", readHead := "hc1",
     verdict := VerdictPass, report := "rec-c4" }
 
-/-- `a` has no next move in `r5`, whatever notices reach: it passed (not idle, no join or agent wait), its read of `h1`
-stands, and it waits for no task (`WaitsForCases` false of each: `b` is finished, `c` covers `a`, and `b`'s one input
-`a` passed). -/
+/-- `a` has no next move in `r5`, whatever notices reach: it passed (not idle, no join or agent wait, no stalled gate
+join), its read of `h1` stands, and it waits for no task (`WaitsForCases` false of each: `b` is finished, `c` covers
+`a`, and `b`'s one input `a` passed). -/
 theorem a_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r5 (r5.tasks.getD 0 default) :=
   not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- **The route reaches `FinishedAttesterUncovered`'s on-main case** (a reachability witness for the close's case split
 on `Close.FinishedAttesterUncovered`). From `r4`, which keeps `Inv` and `Kept` (and is reached from `r0` by facts 1-4),
@@ -436,7 +440,7 @@ theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
 
 theorem acts5o_ok : FactActs step 610 [] [] r4o [] (acts5 r4o) := by
   refine ⟨trivial, _, [], .joinAnswer r4o 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
-    (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
+    false (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
@@ -451,7 +455,7 @@ theorem route_off_main_stalls :
       closeFact step r5o 700 [] [] = r5o :=
   ⟨⟨by inv_dec rank, by decide +kernel, acts5o_ok, by decide +kernel, by decide +kernel, by decide +kernel,
       fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel)⟩,
+        (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     ⟨r5o.tasks.getD 0 default, r5o.tasks.getD 1 default, (r5o.tasks.getD 0 default).id, by decide +kernel,
       by decide +kernel, by decide +kernel, by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel,
       by decide +kernel, by decide +kernel⟩,

@@ -149,6 +149,9 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
     simp [hs]
+  have hg : gateReadLacksHead s t = false := by
+    unfold gateReadLacksHead
+    simp [hs]
   have hm : passMoved s t = false := by
     unfold passMoved
     simp [hs]
@@ -156,13 +159,13 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
   · unfold returnsLacking
     simp [hl, hu, hm]
   · unfold rejoinsUnread
-    simp [hu, hm]
+    simp [hu, hg, hm]
 
 /-- The copy's settle waits for a task's join. -/
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
   intro st hc j hj hr
   obtain ⟨hrl, hru⟩ := unready_not_returned hr
-  exact ((returnLacking_spec st hc).2.1 j hj).2.2 hrl hru
+  exact ((returnLacking_spec st hc).2.1 j hj).2.2.2 hrl hru
 
 /-! ## Row 5: the start names the missing inputs -/
 
