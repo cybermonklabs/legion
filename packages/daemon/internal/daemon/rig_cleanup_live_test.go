@@ -74,8 +74,9 @@ exit 98
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bash, "-c", `
 set -euo pipefail
-root=$1 work=$TEST_WORK evidence=$2 sweep=$3
+root=$1
 . "$root/scripts/e2e/lib/live-rig.sh"
+work=$TEST_WORK evidence=$2 sweep=$3
 export LEGION_E2E_RUN="$work"
 started=$SECONDS proof_label=offline check=proof live_rig_remove_wait=1
 stop_marked_processes() {
