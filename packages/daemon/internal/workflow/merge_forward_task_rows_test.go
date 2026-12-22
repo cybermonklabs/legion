@@ -160,14 +160,20 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 	}
 }
 
-func TestALegacyMergeForwardWithdrawalFindsItsTasksPullRequest(t *testing.T) {
+// A merge-forward message that names no pull request, as a row the earlier release queued, is read on
+// the issue's one merging task's row, and on none where several tasks merge: no head picks a row for
+// it. New rows name their number. Tasks a and b
+// of the child each merge by themselves, and a withdrawal of b's head that names no number reaches no
+// pull request. The fault it catches: a match of the message's head to a merging task's row, which
+// reads b's #45.
+func TestALegacyMergeForwardMessageReachesNoRowWhereSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	m := twoMergeReaderTasks(t)
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
 		_, pr, _, err := MergeForwardAt(ctx, m.engine.store, tx, child.Key,
 			record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardWithdrawn, Head: m.b.HeadSHA})
-		if err == nil && (pr == nil || pr.Number != m.b.Number) {
-			t.Fatalf("withdrawal of task b's head read %+v, want pull request #45", pr)
+		if err == nil && pr != nil {
+			t.Fatalf("a withdrawal that names no pull request read %+v, want no row where tasks a and b both merge", pr)
 		}
 		return err
 	})
