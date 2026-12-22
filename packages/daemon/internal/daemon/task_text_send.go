@@ -66,6 +66,9 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
 	}
+	if rewritten, err = withOpenRunRequest(ctx, w.pool, w.records, c, d, rewritten); err != nil {
+		return "", nil, fmt.Errorf("read the open run of %s for its held task: %w", c.Token, err)
+	}
 	if len(d.News) == 0 {
 		return rewritten, d.News, nil
 	}
@@ -111,6 +114,31 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 			return err
 		}
 		rewritten = workflow.SentTask(task, planTask, plan)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	return rewritten, nil
+}
+
+// withOpenRunRequest is task, a task a send is about to send to the claim c, naming as its request
+// the open run of c, where it names a step's request (workflow.NamesStepRequest): a run that
+// started again since the task's start, at a relaunch on another role profile (workflow's
+// startAgainAt), is another attempt with a record of its own, and every send after it names that
+// record (workflow.WithRunRequest). The run is c's open run at d's generation
+// (record.Store.RunOfClaim), of d's plan task where d names one; a task whose claim runs no such
+// run is answered as it is.
+func withOpenRunRequest(ctx context.Context, pool *store.Pool, records record.Store, c supervise.Claim, d supervise.Delivery, task string) (string, error) {
+	if !workflow.NamesStepRequest(task) {
+		return task, nil
+	}
+	rewritten := task
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := records.RunOfClaim(ctx, tx, c.Issue, d.Generation, c.Token)
+		if err != nil || !found || run.Mark != record.RunOpen || d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask {
+			return err
+		}
+		rewritten = workflow.WithRunRequest(task, run.Ref)
 		return nil
 	}); err != nil {
 		return "", err

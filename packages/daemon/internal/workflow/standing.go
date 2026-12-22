@@ -497,6 +497,42 @@ func withRequestReplaced(task, was, request string) string {
 	return strings.Replace(task, old, fmt.Sprintf(requestSentence, request), 1)
 }
 
+// namedStepRequest is the step's request task names with the sentence WithRequest writes
+// (`step/<id>`, stepRequest), and true; "" and false for a task that names none, or names a
+// delivery's (DeliveryRequest).
+func namedStepRequest(task string) (string, bool) {
+	opening, closing, _ := strings.Cut(requestSentence, "%s")
+	at := strings.Index(task, opening+"step/")
+	if at < 0 {
+		return "", false
+	}
+	rest := task[at+len(opening):]
+	end := strings.Index(rest, closing)
+	if end < 0 {
+		return "", false
+	}
+	return rest[:end], true
+}
+
+// NamesStepRequest says whether task names a step's request (namedStepRequest), the request a
+// send brings up to the claim's open run (WithRunRequest).
+func NamesStepRequest(task string) bool {
+	_, ok := namedStepRequest(task)
+	return ok
+}
+
+// WithRunRequest is task naming as its request the run ref names (runRequest) in place of the
+// step's request it names, and task as it is where it names none: the daemon's send of a task a
+// claim holds, whose run can have started again since its start (startAgainAt, at a relaunch on
+// another role profile), another attempt with a record of its own, which every send after it names.
+func WithRunRequest(task string, ref record.StepRef) string {
+	was, ok := namedStepRequest(task)
+	if !ok {
+		return task
+	}
+	return withRequestReplaced(task, was, runRequest(ref))
+}
+
 // ownersPart reads the owners part of task (ownersText): what stands before it, the owner's text
 // inside its fence, and the daemon's line after it, the task's last line, which the line end after
 // the closing fence starts: empty where the task ends with that line end, and otherwise each
