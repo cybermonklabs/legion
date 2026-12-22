@@ -80,6 +80,8 @@ func (r *handoverRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (ru
 func composedHandover(t *testing.T) {
 	base, upgrade := newComposedTakeover(t)
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	// Admission reads the receiving repository's default branch before it starts the architect.
+	receivingRepo := githubtest.GitRepository(t, "acme", "coordinator", "main")
 	upstream, err := url.Parse(base.github)
 	if err != nil {
 		t.Fatal(err)
@@ -90,9 +92,14 @@ func composedHandover(t *testing.T) {
 			_, _ = fmt.Fprint(w, "[]")
 			return
 		}
-		if !repo.Handler(w, req) {
-			otherGitHubCalls.ServeHTTP(w, req)
+		if repo.Handler(w, req) || receivingRepo.Handler(w, req) {
+			return
 		}
+		if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/"+handoverTakingRepo+"/contents/.legion/roles/") {
+			http.NotFound(w, req)
+			return
+		}
+		otherGitHubCalls.ServeHTTP(w, req)
 	}})
 	base.github = hub.URL
 	notices := newNoticeListener()
