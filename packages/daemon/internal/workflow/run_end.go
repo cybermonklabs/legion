@@ -486,7 +486,7 @@ func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string,
 // hold's work is that the core steps nothing of such an issue, and nothing of these events is lost
 // to it, since the record keeps what they carry and the next load reads it again — the runs the
 // settle would end, the agents it would hand on, the pull request rows the fact wrote. The fact
-// goes on, so a person's todo on a held root is taken and its hold stands (releaseHeldRoot). Every
+// goes on, so a person's todo on a held root is taken and its hold stands (keepSinksHoldOnTodo). Every
 // other error is answered. A start the engine handed the core is not read again from the record,
 // so giveStarts defers it with a line of its own, and the version that ends the hold starts each
 // task that then stands at a step with no run (endSinksHold).
