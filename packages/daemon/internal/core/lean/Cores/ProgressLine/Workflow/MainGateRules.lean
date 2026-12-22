@@ -297,7 +297,7 @@ theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
   obtain ⟨m1, hm1, hR⟩ := pass_moves_on_main (rerunDone st) hN' ha' hl'
   -- `EndsStep` reads the task's row, which the rerun keeps
   have hE : ∀ (T : Task) (l : List Effect), EndsStep (rerunDone st).s T l → EndsStep st.s T l := fun T l h => by
-    unfold EndsStep stepRow at h ⊢
+    unfold EndsStep SettleAttest.stepRow at h ⊢
     rw [hrows] at h
     exact h
   have hR' : ∀ j, j < st.s.tasks.length → onMain (st.s.tasks.getD j default) = true →
@@ -310,7 +310,7 @@ theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       rw [hTj]
       refine ⟨hw.1, hw.2.1, hr, hw.2.2.2.1, ?_⟩
       have := hw.2.2.2.2
-      unfold WorkStandsDoc stepRow at this ⊢
+      unfold WorkStandsDoc SettleAttest.stepRow at this ⊢
       rw [hrows]
       exact this
     -- the rejoin reads the task's row, its join and its own evidence, which the rerun keeps where the join is ready
@@ -320,7 +320,7 @@ theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       refine hk ⟨hi, ?_⟩
       rcases hr' with h1 | h1 | h1
       · left
-        unfold WorkRejected stepRow at h1 ⊢
+        unfold WorkRejected SettleAttest.stepRow at h1 ⊢
         rw [hrows] at h1
         exact h1
       · right; left

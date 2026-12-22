@@ -213,7 +213,7 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       · exact Or.inl hp
       · refine Or.inr ⟨hw.1, hw.2.1, hjr', hw.2.2.2.1, ?_⟩
         have := hw.2.2.2.2
-        unfold WorkStandsDoc stepRow at this ⊢
+        unfold WorkStandsDoc SettleAttest.stepRow at this ⊢
         rw [rerun_rows]
         exact this
     have hst'' : HoldsStaleEvidence (rerunDone st).s (st.s.tasks.getD j default) :=
