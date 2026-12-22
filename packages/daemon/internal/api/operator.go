@@ -790,7 +790,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		claims, err = s.supervisor.IssueClaims(ctx, asked.issue)
 	case asked.page:
 		var more bool
-		if claims, more, err = s.supervisor.ShownClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
+		if claims, more, err = s.supervisor.ShownClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 && asked.limit != 1 {
 			next = string(claims[len(claims)-1].Token)
 		}
 	default:
