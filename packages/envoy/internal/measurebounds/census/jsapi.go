@@ -84,11 +84,18 @@ type candidate struct {
 	helper, iface, raw bool
 }
 
-// lineCall is a call of a line helper, and the caller it names when that is a constant.
+// lineCall is a call of a line helper, and the caller it names when that is a constant. inner is
+// whether it is in a request helper's or a wrapper's own body, which holds no site.
 type lineCall struct {
 	site
 	pkg, function, helper, caller string
-	constant                      bool
+	constant, inner               bool
+}
+
+// untracedCall is a call in pkg's function whose callee, by key, is handed a subject the census
+// cannot read.
+type untracedCall struct {
+	pkg, function, key string
 }
 
 // moduleCalls is what -jsapi reads of the module's packages that the programs build.
@@ -115,15 +122,26 @@ type moduleCalls struct {
 	subjects   map[string]string
 	candidates []candidate
 	lines      []lineCall
+	// anonymous are the methods of the module's interface types that no type declaration names,
+	// such as a struct field's, by key, which reach a request through their implementations as a
+	// named interface's do.
+	anonymous map[string]*types.Func
+	// untraced are the calls, outside a request helper's or a wrapper's own body, that hand a
+	// callee a subject the census cannot read: one that can start with $JS.API. as far as its
+	// function's source shows it, and need not.
+	untraced []untracedCall
 	// kept and files count the packages the patterns name, and their non-test files.
 	kept, files int
 }
 
 // jsapi writes -jsapi's lines for the packages the module's programs build that the patterns
 // name: SITE for each site; for each site whose function makes no line helper call that names
-// it, EXCEPTED with the reason when the exceptions name it, and MISSING otherwise; and STRAY for
-// each line helper call that names no function of a site. It returns 1 when it writes a MISSING
-// or a STRAY line.
+// it, EXCEPTED with the reason when the exceptions name it, and MISSING otherwise; INNER for each
+// line helper call in a request helper's or a wrapper's own body that names that body's
+// function, which handles an answer no caller of it gets; UNTRACED for each that names its own
+// function, which has no site and hands a request a subject the census cannot read; and STRAY
+// for each other line helper call that names no function of a site. It returns 1 when it writes
+// a MISSING or a STRAY line.
 func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	kept := c.matching(o.patterns)
 	var requests, jsRequests map[string]string
@@ -139,6 +157,7 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 		helpers:    map[string]bool{},
 		interfaces: map[string]bool{},
 		subjects:   map[string]string{},
+		anonymous:  map[string]*types.Func{},
 	}
 	for _, p := range c.packages {
 		m.packages[p.ImportPath] = true
@@ -182,18 +201,33 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 			sited[function{s.pkg, s.function}] = true
 		}
 	}
-	written := map[function]bool{}
-	var stray []site
-	for _, l := range m.lines {
-		if f := (function{l.pkg, l.function}); l.constant && l.caller == l.function && sited[f] {
-			written[f] = true
-			continue
+	// A function that hands a request a subject the census cannot read may send a JetStream API
+	// request that is no site, so its line helper call that names it is no stray.
+	untraced := map[function]bool{}
+	for _, call := range m.untraced {
+		if sends(call.key) {
+			untraced[function{call.pkg, call.function}] = true
 		}
+	}
+	written := map[function]bool{}
+	var inner, unread, stray []site
+	for _, l := range m.lines {
 		caller := "nonconstant"
 		if l.constant {
 			caller = strconv.Quote(l.caller)
 		}
-		stray = append(stray, site{file: l.file, line: l.line, text: fmt.Sprintf("STRAY %s:%d %s %s %s", l.file, l.line, l.function, l.helper, caller)})
+		at := fmt.Sprintf("%s:%d %s %s %s", l.file, l.line, l.function, l.helper, caller)
+		named, f := l.constant && l.caller == l.function, function{l.pkg, l.function}
+		switch {
+		case named && l.inner:
+			inner = append(inner, site{file: l.file, line: l.line, text: "INNER " + at})
+		case named && sited[f]:
+			written[f] = true
+		case named && untraced[f]:
+			unread = append(unread, site{file: l.file, line: l.line, text: "UNTRACED " + at})
+		default:
+			stray = append(stray, site{file: l.file, line: l.line, text: "STRAY " + at})
+		}
 	}
 	var lines, excepted, missing []site
 	for _, s := range sites {
@@ -208,11 +242,11 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 		}
 		missing = append(missing, site{file: s.file, line: s.line, text: "MISSING " + at})
 	}
-	for _, group := range [][]site{lines, excepted, missing, stray} {
+	for _, group := range [][]site{lines, excepted, inner, unread, missing, stray} {
 		writeSites(stdout, group)
 	}
-	_, _ = fmt.Fprintf(stderr, "census: %d SITE, %d EXCEPTED, %d MISSING and %d STRAY lines in %d non-test files of %d packages of %s that %s build\n",
-		len(lines), len(excepted), len(missing), len(stray), m.files, m.kept, c.module, strings.Join(programs[c.module], ", "))
+	_, _ = fmt.Fprintf(stderr, "census: %d SITE, %d EXCEPTED, %d INNER, %d UNTRACED, %d MISSING and %d STRAY lines in %d non-test files of %d packages of %s that %s build\n",
+		len(lines), len(excepted), len(inner), len(unread), len(missing), len(stray), m.files, m.kept, c.module, strings.Join(programs[c.module], ", "))
 	if len(missing)+len(stray) > 0 {
 		return 1
 	}
@@ -390,6 +424,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 						if !ok || !m.reads(fn) || excepted(fn) {
 							break
 						}
+						m.noteAnonymous(fn)
 						if called[node] || isNats(fn) || helperOf(fn) != nil || isWrapperMethod(fn) || m.isInterfaceMethod(fn) {
 							m.joins[key] = append(m.joins[key], funcKey(fn))
 						}
@@ -410,13 +445,18 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 						if !helperBody && len(node.Args) > 0 {
 							caller, constant := constantString(checked.info, node.Args[0])
 							file, line := c.position(checked.fset, name.Pos())
-							m.lines = append(m.lines, lineCall{site: site{file: file, line: line}, pkg: path, function: function, helper: calleeName(callee), caller: caller, constant: constant})
+							m.lines = append(m.lines, lineCall{site: site{file: file, line: line}, pkg: path, function: function, helper: calleeName(callee), caller: caller, constant: constant, inner: own})
 						}
 					case slices.ContainsFunc(node.Args, subject):
 						raw[name] = true
+					case !own && m.untracedSubject(checked.info, assigned[decl], callee, node.Args):
+						m.untraced = append(m.untraced, untracedCall{path, function, funcKey(callee)})
 					}
 				case *ast.Ident:
 					fn, ok := checked.info.Uses[node].(*types.Func)
+					if ok {
+						m.noteAnonymous(fn)
+					}
 					if own || !ok {
 						break
 					}
@@ -445,6 +485,33 @@ func (m *moduleCalls) isInterfaceMethod(fn *types.Func) bool {
 	return recv != nil && fn.Pkg() != nil && m.packages[fn.Pkg().Path()] && types.IsInterface(recv.Type())
 }
 
+// noteAnonymous adds fn to m.anonymous when it is a method of an interface type of the module that
+// no type declaration names.
+func (m *moduleCalls) noteAnonymous(fn *types.Func) {
+	if !m.isInterfaceMethod(fn) {
+		return
+	}
+	if _, named := types.Unalias(fn.Type().(*types.Signature).Recv().Type()).(*types.Named); !named {
+		m.anonymous[funcKey(fn)] = fn
+	}
+}
+
+// untracedSubject reports whether args hand callee, as a subject (a string or a nats.Msg), a
+// value the census cannot read: one whose start, as far as its function's source shows it, can
+// still be $JS.API. and is not all of it.
+func (m *moduleCalls) untracedSubject(info *types.Info, assigned map[*types.Var][]ast.Expr, callee *types.Func, args []ast.Expr) bool {
+	sig := callee.Type().(*types.Signature)
+	for i, arg := range args {
+		if t := paramType(sig, i); t == nil || !isSubjectType(t) {
+			continue
+		}
+		if text, whole := m.leading(info, assigned, arg, nil); !whole && strings.HasPrefix(jsapiPrefix, text) {
+			return true
+		}
+	}
+	return false
+}
+
 // isLineHelper reports whether fn is one of eventline's line helpers.
 func isLineHelper(fn *types.Func) bool {
 	return fn.Pkg() != nil && fn.Pkg().Path() == eventlinePackage && fn.Type().(*types.Signature).Recv() == nil && slices.Contains(lineHelpers, fn.Name())
@@ -452,11 +519,15 @@ func isLineHelper(fn *types.Func) bool {
 
 // readSubjects adds to m.subjects each function of checked whose first result is a string that
 // is a JetStream API subject at each of its returns, until no more join, since one can answer
-// another's.
+// another's. A return of a function whose last result is an error, that answers an error other
+// than the nil literal, answers its error's path: its subject is to be "", which a caller that
+// sends only where the error is nil never sends.
 func (m *moduleCalls) readSubjects(checked *checked, assigned map[ast.Decl]map[*types.Var][]ast.Expr) {
 	type answering struct {
 		key  string
 		decl *ast.FuncDecl
+		// errs is whether the function's last result is an error.
+		errs bool
 	}
 	var funcs []answering
 	for _, file := range checked.files {
@@ -470,7 +541,8 @@ func (m *moduleCalls) readSubjects(checked *checked, assigned map[ast.Decl]map[*
 				continue
 			}
 			if results := fn.Type().(*types.Signature).Results(); results.Len() > 0 && isString(results.At(0).Type()) {
-				funcs = append(funcs, answering{funcKey(fn), decl})
+				errs := results.Len() > 1 && types.Identical(results.At(results.Len()-1).Type(), types.Universe.Lookup("error").Type())
+				funcs = append(funcs, answering{funcKey(fn), decl, errs})
 			}
 		}
 	}
@@ -487,9 +559,15 @@ func (m *moduleCalls) readSubjects(checked *checked, assigned map[ast.Decl]map[*
 				case *ast.FuncLit:
 					return false
 				case *ast.ReturnStmt:
-					if len(node.Results) == 0 {
+					switch {
+					case len(node.Results) == 0:
 						all = false
 						return false
+					case f.errs && len(node.Results) > 1 && !isNil(checked.info, node.Results[len(node.Results)-1]):
+						if text, ok := constantString(checked.info, node.Results[0]); !ok || text != "" {
+							all = false
+						}
+						return true
 					}
 					text, _ := m.leading(checked.info, assigned[f.decl], node.Results[0], nil)
 					answers = append(answers, text)
@@ -631,6 +709,45 @@ func isString(t types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
+// isNil reports whether expr is the nil literal.
+func isNil(info *types.Info, expr ast.Expr) bool {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	_, isNil := info.Uses[ident].(*types.Nil)
+	return isNil
+}
+
+// isSubjectType reports whether t is a subject's type: a string, or nats.go's Msg or a pointer to
+// one.
+func isSubjectType(t types.Type) bool {
+	if isString(t) {
+		return true
+	}
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == natsModule && named.Obj().Name() == "Msg"
+}
+
+// paramType is the type sig gives its argument at i, the element type of a variadic parameter's
+// slice for its arguments; nil past its parameters.
+func paramType(sig *types.Signature, i int) types.Type {
+	params := sig.Params()
+	switch n := params.Len(); {
+	case sig.Variadic() && i >= n-1:
+		if slice, ok := params.At(n - 1).Type().(*types.Slice); ok {
+			return slice.Elem()
+		}
+		return nil
+	case i < n:
+		return params.At(i).Type()
+	}
+	return nil
+}
+
 // commonPrefix is how every one of texts starts; "" for none.
 func commonPrefix(texts []string) string {
 	if len(texts) == 0 {
@@ -648,9 +765,11 @@ func commonPrefix(texts []string) string {
 }
 
 // assignments are the values that decl gives each variable it declares: a nil value for one it
-// cannot read, such as one of the values a call answers or a range's. A concatenation onto a
-// variable (+=) keeps how it starts, and a declaration with no value gives none; a variable
-// declared outside decl, a parameter among them, has no entry, since its value is not decl's.
+// cannot read, such as one of the values a type assertion or a map index answers or a range's.
+// The first variable a call that answers more than one value is assigned to is given the call,
+// which reads as its first value; the others, nil. A concatenation onto a variable (+=) keeps how
+// it starts, and a declaration with no value gives none; a variable declared outside decl, a
+// parameter among them, has no entry, since its value is not decl's.
 func assignments(info *types.Info, decl ast.Node) map[*types.Var][]ast.Expr {
 	assigned := map[*types.Var][]ast.Expr{}
 	assign := func(target ast.Expr, value ast.Expr) {
@@ -666,33 +785,47 @@ func assignments(info *types.Info, decl ast.Node) map[*types.Var][]ast.Expr {
 			}
 		}
 	}
+	assignAll := func(targets []ast.Expr, values []ast.Expr) {
+		if len(targets) == len(values) {
+			for i := range targets {
+				assign(targets[i], values[i])
+			}
+			return
+		}
+		var first ast.Expr
+		if len(values) == 1 {
+			if call, ok := ast.Unparen(values[0]).(*ast.CallExpr); ok {
+				first = call
+			}
+		}
+		for i, target := range targets {
+			if i == 0 {
+				assign(target, first)
+			} else {
+				assign(target, nil)
+			}
+		}
+	}
 	ast.Inspect(decl, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.AssignStmt:
-			switch {
-			case node.Tok == token.ADD_ASSIGN:
-			case len(node.Lhs) == len(node.Rhs):
-				for i := range node.Lhs {
-					assign(node.Lhs[i], node.Rhs[i])
-				}
-			default:
-				for _, target := range node.Lhs {
-					assign(target, nil)
-				}
+			if node.Tok != token.ADD_ASSIGN {
+				assignAll(node.Lhs, node.Rhs)
 			}
 		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				switch {
-				case len(node.Values) == 0:
+			if len(node.Values) == 0 {
+				for _, name := range node.Names {
 					if v, ok := info.Defs[name].(*types.Var); ok {
 						assigned[v] = []ast.Expr{}
 					}
-				case len(node.Values) == len(node.Names):
-					assign(name, node.Values[i])
-				default:
-					assign(name, nil)
 				}
+				break
 			}
+			targets := make([]ast.Expr, len(node.Names))
+			for i, name := range node.Names {
+				targets[i] = name
+			}
+			assignAll(targets, node.Values)
 		case *ast.RangeStmt:
 			if node.Tok == token.DEFINE {
 				for _, target := range []ast.Expr{node.Key, node.Value} {
@@ -709,9 +842,10 @@ func assignments(info *types.Info, decl ast.Node) map[*types.Var][]ast.Expr {
 
 // implementations joins each method an interface of the module declares to its implementations:
 // the methods of that name of each type of the module, or of nats.go, that implements the
-// interface, a pointer to it for a type that is no interface. The module's types are those of its
-// sources, which each package of it imports, and nats.go's those of its export data, which they
-// import, so a type is the same in every package.
+// interface, a pointer to it for a type that is no interface; and so each method of an interface
+// type that no declaration names (anonymous). The module's types are those of its sources, which
+// each package of it imports, and nats.go's those of its export data, which they import, so a type
+// is the same in every package.
 func (m *moduleCalls) implementations(c *census, world *world, sources map[string]*types.Package) {
 	var named []*types.Named
 	declared := func(pkg *types.Package) {
@@ -772,6 +906,19 @@ func (m *moduleCalls) implementations(c *census, world *world, sources map[strin
 					k := funcKey(method)
 					m.joins[k] = append(m.joins[k], funcKey(implementation))
 				}
+			}
+		}
+	}
+	for k, method := range m.anonymous {
+		m.interfaces[k] = true
+		iface := method.Type().(*types.Signature).Recv().Type().Underlying().(*types.Interface)
+		for _, holder := range byMethod[method.Name()] {
+			if !types.Implements(holder, iface) {
+				continue
+			}
+			object, _, _ := types.LookupFieldOrMethod(holder, false, method.Pkg(), method.Name())
+			if implementation, ok := object.(*types.Func); ok {
+				m.joins[k] = append(m.joins[k], funcKey(implementation))
 			}
 		}
 	}

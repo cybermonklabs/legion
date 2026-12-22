@@ -98,18 +98,21 @@
 //     wrapper's method or method of an interface of the module; a call the exceptions name
 //     reaches none, and neither does a value of another function, which is handed over to be
 //     called later. A method of an interface of the module reaches one when a type of the module
-//     or of nats.go implements the interface with a method that reaches one. A request is a member
-//     of the REQ set, or a function or a method of an interface of the module that reaches one; it
-//     is handed a JetStream API subject when an argument, or the Subject of a nats.Msg that its
-//     literal or nats.NewMsg builds, starts with $JS.API. as far as its function's source shows
-//     it: through constants, concatenations, fmt.Sprintf's format, the values that each
-//     assignment in the function gives a variable it declares, and the functions of the module
-//     whose every return is such a subject. A request helper's or a wrapper method's body, or an
-//     implementation of a method of an interface, makes an API request when it reaches, in the
-//     same way, a member of the JS set or a request handed a JetStream API subject, through the
-//     bodies of helpers and wrappers and the implementations of interfaces alone: any other
-//     function of the module holds the sites of the requests it makes and writes their lines, so a
-//     site of its caller would be a second line for one answer. Each site prints
+//     or of nats.go implements the interface with a method that reaches one, the interface named
+//     by a declaration or not (a struct field's). A request is a member of the REQ set, or a
+//     function or a method of an interface of the module that reaches one; it is handed a
+//     JetStream API subject when an argument, or the Subject of a nats.Msg that its literal or
+//     nats.NewMsg builds, starts with $JS.API. as far as its function's source shows it: through
+//     constants, concatenations, fmt.Sprintf's format, the values that each assignment in the
+//     function gives a variable it declares (the first value of a call that answers more than one
+//     among them), and the functions of the module whose every return is such a subject, but a
+//     return with an error other than the nil literal, which answers "". A request helper's or a
+//     wrapper method's body, or an implementation of a method of an interface, makes an API
+//     request when it reaches, in the same way, a member of the JS set or a request handed a
+//     JetStream API subject, through the bodies of helpers and wrappers and the implementations
+//     of interfaces alone: any other function of the module holds the sites of the requests it
+//     makes and writes their lines, so a site of its caller would be a second line for one answer.
+//     Each site prints
 //     `SITE <file>:<line> <function> <callee>`, <file>, <line> and <callee> as REQ lines print
 //     them and <function> as -callers prints it: Recv.Method for a method, the base type of its
 //     receiver without pointer or type parameters, the function's name for a function, init for a
@@ -120,11 +123,21 @@
 //     none prints `EXCEPTED <file>:<line> <function> <callee> <reason>` when
 //     jsapi-exceptions.txt, which the census embeds, or the file -exceptions names, holds the line
 //     `<import path> <function> <callee> <reason>` for its package, function and callee, and
-//     `MISSING <file>:<line> <function> <callee>` otherwise. A line helper call whose caller is no
-//     function of a site in its own function prints `STRAY <file>:<line> <function> <helper>
-//     <caller>`, <helper> as eventline.APIError or eventline.APIErrorCode and <caller> the
-//     constant quoted, or nonconstant for an argument that is no constant. The SITE lines come
-//     first, then the EXCEPTED, the MISSING and the STRAY lines, each sorted by file, then line.
+//     `MISSING <file>:<line> <function> <callee>` otherwise. A line helper call in a request
+//     helper's or a wrapper's own body, a function literal of it included, whose caller is a
+//     constant spelled as that body's function, prints `INNER <file>:<line> <function> <helper>
+//     <caller>`: such a body handles an answer itself, which no call of it hands its caller, and
+//     the line changes no exit code. A line helper call in another function, whose caller is a
+//     constant spelled as that function, where the function has no site and hands a request a
+//     subject the census cannot read (one whose start, as far as its source shows it, can still be
+//     $JS.API. and is not all of it, such as a parameter or a prefix its caller gives), prints
+//     `UNTRACED <file>:<line> <function> <helper> <caller>`: its request can be a JetStream API
+//     request no SITE line names, and the line changes no exit code either. Any other line helper
+//     call whose caller is no function of a site in its own function prints `STRAY <file>:<line>
+//     <function> <helper> <caller>`. In each, <helper> is eventline.APIError or
+//     eventline.APIErrorCode and <caller> the constant quoted, or nonconstant for an argument that
+//     is no constant. The SITE lines come first, then the EXCEPTED, the INNER, the UNTRACED, the
+//     MISSING and the STRAY lines, each sorted by file, then line.
 package main
 
 import (

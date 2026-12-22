@@ -1,4 +1,4 @@
-// Package bus stands in for Envoy's bus in the census's -jsapi test: two of its request helpers
+// Package bus stands in for Envoy's bus in the census's -jsapi test: three of its request helpers
 // and one of its wrappers, which census/callers.go lists by package, receiver and name.
 package bus
 
@@ -52,5 +52,31 @@ func (r refusalReads) stream() string {
 func (c *Client) ensureDurable(r refusalReads) error {
 	_, err := r.ConsumerInfo(r.stream(), "durable")
 	eventline.APIError("Client.ensureDurable", "CONSUMER.INFO", err)
+	return err
+}
+
+// Status is a request helper that handles its answer itself, in a function literal of its body,
+// and writes the line naming itself: INNER.
+func (kv KeyValue) Status() error {
+	read := func() error {
+		_, err := kv.JS.StreamInfo("KV_bucket")
+		eventline.APIError("KeyValue.Status", "STREAM.INFO", err)
+		return err
+	}
+	return read()
+}
+
+// AddConsumer reads the consumer's info before its create and handles that answer itself, so the
+// wrapper writes the read's line, naming itself: INNER.
+func (r refusalReads) AddConsumer(stream string) error {
+	_, err := r.JetStreamContext.ConsumerInfo(stream, "durable")
+	eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
+	return err
+}
+
+// DeleteConsumer's line names a function other than its own: STRAY.
+func (r refusalReads) DeleteConsumer(stream string) error {
+	_, err := r.JetStreamContext.ConsumerInfo(stream, "durable")
+	eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 	return err
 }
