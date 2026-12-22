@@ -306,6 +306,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issue_external_links",
 		"artifacts",
 		"artifact_versions",
+		"artifact_version_forms",
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
@@ -316,6 +317,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
+		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
 		"server_process_rank_lock_order",
@@ -1585,7 +1587,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	started := time.Now()
-	code := m.Run()
+	code := testwait.Run(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

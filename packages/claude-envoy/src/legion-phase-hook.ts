@@ -779,9 +779,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // decide: a turn that ends with a background task of the worker's own still running is
           // a worker waiting to be woken by it, not a stalled one. So is a turn that ends owing
           // the worker the result of a task that has ended (`BackgroundReading.unreported`): that
-          // result starts the worker's next turn, in the working copy it shares with the other
-          // roles of its issue, and the daemon adopts that copy for no other claim while the
-          // report says background work.
+          // result starts the worker's next turn, and the daemon reads no worker as silent while
+          // its report says background work.
           const before = readingOf(claim)
           const tasks = readBackgroundTasks(event.backgroundTasks)
           // An owed task this `Stop` no longer lists has ended, and starts its bound here; one it

@@ -5,9 +5,9 @@
 # questions, with no Dispatch server, no database and no model: `ask` runs over a stand-in server
 # (a small python3 server that answers POST /api/v2/going-requests and its stream as Dispatch does,
 # and writes the run's record and steps line, as captured from a real server's log, to the file
-# --server-log names); `read` runs over a stand-in for `dispatch api` (CARD_QUESTIONS_API); and
-# `load`'s SQL is read as written. Each control has a run beside it that must pass, so a harness
-# that refuses everything fails here too:
+# --server-log names); `read` runs over a stand-in for `dispatch api` (CARD_QUESTIONS_API); `load`'s
+# plan is read as written; and `load` runs over stand-ins for the binary and for psql. Each control
+# has a run beside it that must pass, so a harness that refuses everything fails here too:
 #
 #   1. a first text at 6 s fails --bar 5000 with exit 1 and the bar's FAIL line; a first text at 1 s
 #      passes it, and its line keeps the seed's hits, the frozen read the server logged it served
@@ -27,9 +27,15 @@
 #   7. read keeps each question's reads and the items they name; a read degraded once is read again
 #      and kept; one degraded on every try, a meaning control whose hit keyword search finds too, or
 #      a hit whose item answers 404, prints UNKNOWN and exits 2;
-#   8. load's SQL writes the issue with its claim and its children, each block's text cut by its
+#   8. load's plan writes the issue with its claim and its children, each block's text cut by its
 #      byte range under production's id after a non-ASCII heading, and a body holding a quote as it
-#      was;
+#      was, and gives the document's version to load-card-corpus as a version, at production's
+#      number and read time, with no statement of its own that writes artifact_versions; load gives
+#      that plan to the binary's load-card-corpus, with DATABASE_URL and PATH and none of the
+#      caller's other variables, where the database has the version accessor, and to psql as SQL
+#      with each version a whole row where it has none; a binary with no load-card-corpus beside the
+#      accessor, a load that fails, even with that refusal's words inside a line of its log, or a
+#      read of the accessor that answers neither true nor false, prints UNKNOWN and exits 2;
 #   9. score passes with every control graded as it must be, and prints UNKNOWN with exit 2 when a
 #      control that must grade `nothing` is graded `answers`.
 #
@@ -376,8 +382,8 @@ canned = {
     "/api/v1/issues/DEMO-1": {"key": "DEMO-1", "project": "DEMO", "title": "The pager handover", "status": "in_progress",
                               "assignee": "ada@example.test", "rank": "0|b", "created_by": {"kind": "user", "id": "ada@example.test"},
                               "claim": {"actor": {"kind": "session", "id": "s-1"}, "at": "2026-12-19T10:00:00Z"},
-                              "children": [{"key": "DEMO-2", "title": "Write it down", "status": "done"},
-                                           {"key": "DEMO-3", "title": "Hand it over", "status": "triage"}],
+                              "children": [{"key": "DEMO-2", "title": "Write it down", "status": "done", "blockers": []},
+                                           {"key": "DEMO-3", "title": "Hand it over", "status": "triage", "blockers": []}],
                               "primary_artifact_id": "a1", "parent": None},
     "/api/v1/artifacts/a1": {"id": "a1", "issue_key": "DEMO-1", "project": "DEMO", "slug": "spec", "name": "spec.md",
                              "kind": "doc", "primary": True, "ref_key": "DEMO-1/spec"},
@@ -426,18 +432,24 @@ judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN.*could not be read' "$WORK/read-
   "a hit whose item answers 404 makes read print UNKNOWN and exit 2" \
   "exit $status: $(tail -n 3 "$WORK/read-missing/stdout")"
 
-# 8. load's SQL, as written for the corpus read above.
+# 8. load's plan, as written for the corpus read above: its statements, and its one version.
 status=0
-python3 "$SCRIPT_DIR/card_questions.py" load-sql --corpus "$WORK/read" >"$WORK/corpus.sql" 2>"$WORK/load-sql.err" || status=$?
+python3 "$SCRIPT_DIR/card_questions.py" load-plan --corpus "$WORK/read" >"$WORK/load-plan.jsonl" 2>"$WORK/load-plan.err" || status=$?
+jq -r 'select(.sql) | .sql' "$WORK/load-plan.jsonl" >"$WORK/corpus.sql" 2>>"$WORK/load-plan.err" || status=1
 checks=0
 grep -q "insert into issues .*'DEMO-1', 'DEMO', 1, 'The pager handover', 'in_progress'.*'{\"kind\": \"session\", \"id\": \"s-1\"}'::jsonb, '2026-12-19T10:00:00Z'" "$WORK/corpus.sql" || checks=1
 grep -q "update issues set parent_key = 'DEMO-1' where key = 'DEMO-3';" "$WORK/corpus.sql" || checks=1
 grep -q "insert into document_block_texts .*'a1', 'b-head', 2, '# Spec — v2')" "$WORK/corpus.sql" || checks=1
 grep -q "insert into document_block_texts .*'a1', 'b-body', 2, 'The night watch hands the pager over.')" "$WORK/corpus.sql" || checks=1
 grep -q "'It''s handed over at 06:00.'" "$WORK/corpus.sql" || checks=1
+! grep -qi 'into artifact_versions' "$WORK/corpus.sql" || checks=1
+version="$(jq -c 'select(.version) | .version' "$WORK/load-plan.jsonl" 2>/dev/null || true)"
+read_at="$(jq -r 'select(.kind == "document" and .id == "a1") | .read_at' "$WORK/read/items.jsonl" 2>/dev/null || true)"
+[ -n "$read_at" ] && [ "$version" = "$(jq -cn --arg at "$read_at" \
+  '{artifact_id: "a1", number: 2, markdown: "# Spec — v2\n\nThe night watch hands the pager over.", created_at: $at}')" ] || checks=1
 judge "$([ "$status" = 0 ] && [ "$checks" = 0 ] && echo 0 || echo 1)" \
-  "load's SQL writes the issue's claim and children, each block's text cut by its byte range under production's id, and a quoted body as it was" \
-  "exit $status, checks $checks: $(cat "$WORK/load-sql.err")"
+  "load's plan writes the issue's claim and children, each block's text cut by its byte range under production's id, a quoted body as it was, and the document's version as a version at production's number and read time" \
+  "exit $status, checks $checks, version $version: $(cat "$WORK/load-plan.err")"
 
 # 8b. verify, over a stand-in server answering the corpus's reads as a loaded server does, and the
 # stored blocks as the database holds them: production's block texts pass; a block whose stored
@@ -499,6 +511,131 @@ for case in blocks blocks-wrong; do
     "verify with $case: exit $want, each stored block held to production's text" \
     "exit $status: $(tail -n 3 "$WORK/verify-$case.out")"
 done
+
+# 8c. load over a stand-in for envoy-dispatch (--binary) and one for psql. The binary serves the
+# corpus's reads on the socket the harness holds for it, as a loaded server answers them; its
+# load-card-corpus is given DATABASE_URL and PATH alone, so it takes its case from the URL's
+# database name, keeps the plan and its environment, and answers as that case's binary does. psql
+# answers whether the database has the version accessor as FAKE_ACCESSOR says, keeps the SQL file
+# it is given and answers the stored blocks.
+cat >"$WORK/serving.py" <<'PY'
+"""The stand-in binary's server: /healthz and each read of the corpus at sys.argv[1] as a loaded
+server answers it, on the socket held-port.py holds for it (DISPATCH_LISTEN_FD)."""
+import http.server, json, os, socket, sys
+
+items = [json.loads(line) for line in open(os.path.join(sys.argv[1], "items.jsonl"))]
+answers = {"/healthz": {"status": "ok"}}
+for item in items:
+    if item["kind"] == "issue":
+        answers["/api/v1/issues/" + item["id"]] = item["read"]
+    elif item["kind"] == "document":
+        answers["/api/v1/artifacts/%s/versions/%d" % (item["id"], item["text"]["version"])] = item["text"]
+    elif item["kind"] in ("comment", "message"):
+        answers["/api/v1/%ss/%s" % (item["kind"], item["id"])] = item["read"]
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        body = json.dumps(answers.get(self.path, {"error": {"code": "NOT_FOUND"}})).encode()
+        self.send_response(200 if self.path in answers else 404)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server, bind_and_activate=False)
+server.socket.close()
+server.socket = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))
+server.serve_forever()
+PY
+cat >"$WORK/fake-envoy-dispatch" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = load-card-corpus ]; then
+  case="${DATABASE_URL##*/}"
+  env >"@WORK@/load-$case/out/load-env"
+  case "$case" in
+    nocommand)
+      echo 'envoy-dispatch: unknown subcommand "load-card-corpus"; the subcommands are census, and envoy-dispatch with no argument serves' >&2
+      exit 2
+      ;;
+    quoted)
+      echo 'load-card-corpus: step 1, a statement: ERROR: syntax error at or near "envoy-dispatch: unknown subcommand "load-card-corpus"; the subcommands are"; nothing of the plan is written' >&2
+      exit 1
+      ;;
+  esac
+  cp "$2" "@WORK@/load-$case/out/loaded-plan.jsonl"
+  exit 0
+fi
+exec python3 @WORK@/serving.py @WORK@/read
+SH
+sed -i "s#@WORK@#$WORK#g" "$WORK/fake-envoy-dispatch"
+mkdir -p "$WORK/fakebin"
+cat >"$WORK/fakebin/psql" <<'SH'
+#!/usr/bin/env bash
+sql="" file=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c) sql="$2"; shift 2 ;;
+    -f) file="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$file" ]; then
+  cp "$file" "$FAKE_OUT/psql-file.sql"
+  exit 0
+fi
+case "$sql" in
+  *to_regprocedure*) printf '%s\n' "$FAKE_ACCESSOR" ;;
+  *document_block_texts*) cat "$FAKE_BLOCKS" ;;
+  *) echo "the stand-in psql was asked: $sql" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$WORK/fake-envoy-dispatch" "$WORK/fakebin/psql"
+# load_case <name> <accessor answer> [setting...]: loads a copy of the corpus read above, on a
+# database named for the case; prints the exit status.
+load_case() {
+  local name="$1" accessor="$2" status=0
+  shift 2
+  mkdir -p "$WORK/load-$name/out"
+  cp -r "$WORK/read" "$WORK/load-$name/corpus"
+  env PATH="$WORK/fakebin:$PATH" DATABASE_URL="postgres://card-questions.invalid/$name" FAKE_ACCESSOR="$accessor" \
+    FAKE_OUT="$WORK/load-$name/out" FAKE_BLOCKS="$WORK/blocks.json" "$@" \
+    bash "$HARNESS" load --corpus "$WORK/load-$name/corpus" --binary "$WORK/fake-envoy-dispatch" \
+    >"$WORK/load-$name/stdout" 2>&1 || status=$?
+  echo "$status"
+}
+python3 "$SCRIPT_DIR/card_questions.py" load-plan --corpus "$WORK/read" >"$WORK/plan-expected.jsonl"
+status="$(load_case accessor true CARD_PROBE=1)"
+judge "$([ "$status" = 0 ] && cmp -s "$WORK/load-accessor/out/loaded-plan.jsonl" "$WORK/plan-expected.jsonl" &&
+  [ ! -e "$WORK/load-accessor/out/psql-file.sql" ] && echo 0 || echo 1)" \
+  "load on a database with the version accessor gives the plan to load-card-corpus, and no SQL to psql" \
+  "exit $status: $(tail -n 3 "$WORK/load-accessor/stdout")"
+judge "$(grep -qx 'DATABASE_URL=postgres://card-questions.invalid/accessor' "$WORK/load-accessor/out/load-env" &&
+  ! grep -q '^CARD_PROBE=' "$WORK/load-accessor/out/load-env" && echo 0 || echo 1)" \
+  "load-card-corpus is given DATABASE_URL and none of the caller's own variables" \
+  "env: $(tr '\n' ' ' <"$WORK/load-accessor/out/load-env" 2>/dev/null | cut -c1-300)"
+status="$(load_case none false)"
+sql="$WORK/load-none/out/psql-file.sql"
+judge "$([ "$status" = 0 ] && [ ! -e "$WORK/load-none/out/loaded-plan.jsonl" ] && [ -s "$sql" ] &&
+  grep -qF "insert into artifact_versions (artifact_id, number, markdown, created_at) values ('a1', 2, '# Spec — v2" "$sql" &&
+  [ "$(head -n 1 "$sql")" = "begin;" ] && [ "$(tail -n 1 "$sql")" = "commit;" ] && echo 0 || echo 1)" \
+  "load on a database with no version accessor gives psql the plan as one transaction, each version a whole row, and runs no load-card-corpus" \
+  "exit $status: $(tail -n 3 "$WORK/load-none/stdout")"
+status="$(load_case nocommand true)"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN: .*no load-card-corpus' "$WORK/load-nocommand/stdout" && echo 0 || echo 1)" \
+  "load on a database with the version accessor and a binary with no load-card-corpus prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/load-nocommand/stdout")"
+status="$(load_case quoted true)"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN: the corpus could not be loaded' "$WORK/load-quoted/stdout" && echo 0 || echo 1)" \
+  "a load that fails with the unknown-subcommand words inside a line of its log prints UNKNOWN for a failed load, not for a missing load-card-corpus" \
+  "exit $status: $(tail -n 3 "$WORK/load-quoted/stdout")"
+status="$(load_case odd maybe)"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN: .*neither true nor false' "$WORK/load-odd/stdout" && echo 0 || echo 1)" \
+  "load whose read of the version accessor answers neither true nor false prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/load-odd/stdout")"
 
 # 9. Grading.
 graded="$WORK/graded"

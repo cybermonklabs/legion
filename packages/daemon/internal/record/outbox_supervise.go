@@ -66,10 +66,11 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
-	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
-	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
-	// the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy the task's text names
+	// and the role makes or brings up in its own turn (`legion working-copy --branch`), or of the
+	// retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery names it
+	// as the branch it works on (supervise.Delivery.BranchOf).
+	// Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
@@ -362,14 +363,15 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before the
-	// task reaches its role: the machine asks the role's shim to start the working copy at the
-	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
-	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
-	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
-	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
-	// run before merged nothing in the issue's own repository among them.
+	// StartAt is where a phase worker's start of a next change starts the working copy: the task's
+	// text tells the role to start its working copy at the branch the merge moved before it changes
+	// a file, with `legion working-copy --branch <branch> --base <base> --merged-head <head>`
+	// (workspace.StartAtBranch), which moves nothing in a working copy already there. Every start of
+	// a phase worker on a next change whose start merge names a merge (Issue.NextChangeStart), on
+	// the issue's own branch, carries it (workflow's started), and a start that replaces a start
+	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries
+	// none, a start of a next change whose run before merged nothing in the issue's own repository
+	// among them.
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
@@ -475,7 +477,7 @@ func signOffStart(value SuperviseRequest) bool {
 // issue's branch, legion/<KEY>, Base, the branch the merge the change's branch starts from merged
 // into, both fetched before the working copy moves to the bookmark, and MergedHead, the final head
 // of that merge, which the start subtracts so that pull request's commits are not read as work the
-// workspace alone holds (runtime.StartAt). A change whose run merged nothing in the issue's own
+// working copy alone holds (workspace.StartAtBranch). A change whose run merged nothing in the issue's own
 // repository has no such merge and carries no StartAt. MergedHead is optional in the record: a start
 // written while the issue's start merge named no head carries none (workflow's nextChangeStartAt
 // copies Issue.NextChangeStart.Head), and the start's caller then takes the head the start merge
