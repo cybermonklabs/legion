@@ -331,7 +331,7 @@ func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
 // 2026-12-17 23:31Z, point 2): t stands at its merge and the first of its stale places is its review
 // step's.
 func reviewRerun(t Task) bool {
-	return standing(t) == Merging && len(t.Reruns) > 0 && t.Reruns[0] == rolePlace(t, Reviewer)
+	return rerunWaits(t, rolePlace(t, Reviewer))
 }
 
 // Verification holds both an ordinary review round and a review rerun at the merge.

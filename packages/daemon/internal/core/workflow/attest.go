@@ -402,7 +402,7 @@ func attestedInputs(s State, t Task, place int64) []string {
 		return nil
 	}
 	if implements(t) {
-		if place < lastImplementation(t) {
+		if place < lastImplementation(t) && !rerunWaits(t, place) {
 			return nil
 		}
 		return []string{t.ID}
@@ -1123,7 +1123,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 		if !revocable(input) || place == 0 {
 			continue
 		}
-		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: reviewBody}
+		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: a.SourceHead, ReviewHead: row.Decision.Head, ReviewBody: reviewBody}
 		st.returnInput(ii, place, why, carried, "")
 	}
 	return true
@@ -1239,6 +1239,7 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 		return
 	}
 	input := st.s.Tasks[ii]
+	st.endReturnedRerun(input, why)
 	st.supersedeReruns(input)
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
@@ -1256,6 +1257,38 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 			}
 			break
 		}
+	}
+}
+
+// A return invalidates the outstanding read, not the step's earlier pass or its session.
+func (st *stepping) endReturnedRerun(t Task, why FailedInput) {
+	if len(t.Reruns) == 0 {
+		return
+	}
+	place := t.Reruns[0]
+	step, ok := stepAt(t, place)
+	if !ok {
+		return
+	}
+	run, ok := entryRun(st.s.Runs, t.ID, place, step.Role)
+	if !ok {
+		return
+	}
+	if a, found := evidenceOf(st.s.Evidence, t.ID, t.ID, place); found && a.Entry == run.Entry {
+		return // This rerun reported; its ordinary end is already owed.
+	}
+	for _, open := range st.s.OpenRuns {
+		if open.Generation != st.s.Generation || open.Task != t.ID || open.Place != place ||
+			open.Role != run.Role || open.Claim != run.Claim || open.Entry != run.Entry {
+			continue
+		}
+		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: t.ID, Place: place, Role: run.Role,
+			Claim: run.Claim, Entry: run.Entry, Result: ResultStopped, Generation: open.Generation}})
+		if run.Given {
+			st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: run.Claim, Role: run.Role, Task: t.ID,
+				Why: fmt.Sprintf("Legion ended this run because task %s returned after a failure at %s. Do not report this run.", t.ID, why.Head)}})
+		}
+		return
 	}
 }
 

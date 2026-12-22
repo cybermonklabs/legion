@@ -23,7 +23,7 @@ func TestStaleTesterRunsWithoutReturningPassedTask(t *testing.T) {
 					{Task: "a", Place: 2, Role: Tester, Claim: "tester", Entry: 1, Given: true},
 					{Task: "a", Place: 3, Role: Implementer, Claim: "last", Entry: 1, Given: true},
 				},
-				Evidence: []Attestation{{Task: "a", Attester: "a", Position: 2, Entry: 1, SourceHead: seen, ReadHead: seen, Verdict: VerdictPass}},
+				Rows: []Row{{Task: "a", Place: 2, Role: Tester, Claim: "tester", Completed: 1, Commit: seen, Verdict: VerdictPass}},
 			}
 			got, effects := Step(state, NewSettle(2))
 			if a := got.Tasks[0]; a.State != TaskPassed || a.At != 3 || a.Pass != 0 {

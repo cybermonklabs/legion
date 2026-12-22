@@ -97,20 +97,26 @@ func (st *stepping) owePassedReruns() {
 		if t.State != TaskPassed || !rerunStanding(t) || onMain(t) || len(t.Reruns) != 0 || t.JoinedHead == "" {
 			continue
 		}
-		var stale []int64
-		for _, a := range st.s.Evidence {
-			if a.Attester != t.ID || a.Verdict != VerdictPass || !isStepPlace(t, a.Position) {
-				continue
-			}
-			if a.ReadHead == t.JoinedHead || t.JoinedHead == t.PullHead && carriedTo(t, a.ReadHead) {
-				continue
-			}
-			stale = append(stale, a.Position)
-		}
-		if len(stale) > 0 {
+		if stale := stalePassPlaces(st.s, t, t.JoinedHead); len(stale) != 0 {
 			st.rerunAgain(ti, "its later step passed at a new head", stale, false)
 		}
 	}
+}
+
+func stalePassPlaces(s State, t Task, head string) []int64 {
+	var stale []int64
+	for p := int64(1); p <= t.At; p++ {
+		step, ok := stepAt(t, p)
+		if !ok || !step.Attests {
+			continue
+		}
+		pass := rowAt(s.Rows, t.ID, p, step.Role)
+		if pass.Verdict == VerdictPass && pass.Completed != 0 && pass.Commit != "" &&
+			pass.Commit != head && !(head == t.PullHead && carriedTo(t, pass.Commit)) {
+			stale = append(stale, p)
+		}
+	}
+	return stale
 }
 
 // A changed check invalidates the step that decided it, not the owner's acceptance of the code.
@@ -628,14 +634,8 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if t.State == TaskPassed && s.Attests && p.NewWork && rerunStanding(t) && !onMain(t) && !s.Lingers && !s.OutOfWorkflow &&
 		p.PullRequest.Task == t.ID && p.PullRequest.State == PullRequestOpen && s.OwnsPullRequest(p.PullRequest) &&
 		s.PullRequest.Head != "" && s.PullRequest.Head != p.PullRequest.Head {
-		st := &stepping{s: s, at: at}
-		var stale []int64
-		for _, a := range s.Evidence {
-			if a.Attester == t.ID && a.Verdict == VerdictPass && a.ReadHead != p.PullRequest.Head {
-				stale = append(stale, a.Position)
-			}
-		}
-		if len(stale) != 0 {
+		if stale := stalePassPlaces(s, t, p.PullRequest.Head); len(stale) != 0 {
+			st := &stepping{s: s, at: at}
 			st.changeOn(ti, p)
 			t = st.s.Tasks[ti]
 			t.PullHead = p.PullRequest.Head

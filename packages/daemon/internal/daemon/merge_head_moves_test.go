@@ -57,7 +57,7 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 			r.keepSessionFile(r.key, ownerSession)
 
 			r.giveTasksPlan(tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
-				steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer acceptance:owner"}})
+				steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester reviewer acceptance:owner"}})
 			r.openGate(phase.Implementing)
 			stepAt := func(task string, at phase.Phase) (*stepClaimant, taskStep) {
 				t.Helper()
@@ -65,6 +65,8 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 			}
 			a, input := stepAt("a", phase.Implementing)
 			r.implement(a, input)
+			inputReviewer, inputReview := stepAt("a", phase.Reviewing)
+			r.review(inputReviewer, inputReview)
 			b, implementation := stepAt("b", phase.Implementing)
 			r.implement(b, implementation)
 			tester, tests := stepAt("b", phase.Testing)
