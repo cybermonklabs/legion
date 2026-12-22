@@ -1751,7 +1751,11 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 						return fmt.Errorf("read lock_timeout before the progress read: %w", err)
 					}
 
-					if filled := served.embeddingProjectKeysFilled(caller.readCtx, tx); filled != read.want {
+					filled, err := served.embeddingProjectKeysFilled(caller.readCtx, tx)
+					if err != nil {
+						return fmt.Errorf("embeddingProjectKeysFilled: %w", err)
+					}
+					if filled != read.want {
 						return fmt.Errorf("embeddingProjectKeysFilled = %v, want %v", filled, read.want)
 					}
 
@@ -1764,7 +1768,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 							after, before)
 					}
 					var snapshot string
-					err := tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot)
+					err = tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot)
 					var refused *pgconn.PgError
 					switch {
 					case errors.As(err, &refused) && refused.Code == "25001":
@@ -1828,44 +1832,44 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
 			}
 			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: row.versions}, bound)
-			if err != nil {
-				t.Fatalf("begin the search's transaction: %v", err)
-			}
-			defer func() { _ = read.Rollback(present) }()
-			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
-
-			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			if !slices.Equal(tx.refused, row.refused) {
-				t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
-					tx.refused, row.refused)
-			}
-			if filled || err == nil {
-				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
-					filled, err, row.ended)
-			}
-			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
-				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
-					err)
-			}
-			if !row.locked {
-				return
-			}
-			joined, ok := err.(interface{ Unwrap() []error })
-			if !ok {
-				t.Fatalf("embeddingProjectKeysFilled answered %v, want the end's error joined with the read's", err)
-			}
-			var codes []string
-			for _, each := range joined.Unwrap() {
-				var failure *pgconn.PgError
-				if errors.As(each, &failure) {
-					codes = append(codes, failure.Code)
+			err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: row.versions}, bound, func(ctx context.Context, read pgx.Tx, _ time.Time) error {
+				tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
+				filled, err := served.embeddingProjectKeysFilled(ctx, tx)
+				if !slices.Equal(tx.refused, row.refused) {
+					t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
+						tx.refused, row.refused)
 				}
-			}
-			slices.Sort(codes)
-			if !slices.Equal(codes, []string{"55P03", "57014"}) {
-				t.Errorf("embeddingProjectKeysFilled answered SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", codes)
+				if filled || err == nil {
+					return fmt.Errorf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
+						filled, err, row.ended)
+				}
+				if !errors.Is(searchFailed(ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
+					t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
+						err)
+				}
+				if !row.locked {
+					return nil
+				}
+				joined, ok := err.(interface{ Unwrap() []error })
+				if !ok {
+					return fmt.Errorf("embeddingProjectKeysFilled answered %v, want the end's error joined with the read's", err)
+				}
+				var codes []string
+				for _, each := range joined.Unwrap() {
+					var failure *pgconn.PgError
+					if errors.As(each, &failure) {
+						codes = append(codes, failure.Code)
+					}
+				}
+				slices.Sort(codes)
+				if !slices.Equal(codes, []string{"55P03", "57014"}) {
+					t.Errorf("embeddingProjectKeysFilled answered SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", codes)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

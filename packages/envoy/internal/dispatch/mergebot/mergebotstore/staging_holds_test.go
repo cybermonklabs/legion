@@ -282,7 +282,7 @@ var holdSites = []holdSite{
 		return s.RecordStackMerge(ctx, id, "request-1")
 	}, `stack_request = 'request-1'`),
 	mergeRowSite("refuse a merge", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
-		return s.RefuseMerge(ctx, id, "GitHub refused the merge")
+		return s.RefuseMerge(ctx, id, mergebot.RefusedByGitHub, "GitHub refused the merge")
 	}, `refused_reason = 'GitHub refused the merge'`),
 	mergeRowSite("confirm a merge", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
 		return s.ConfirmMerge(ctx, id, []string{"squash-1"}, false)

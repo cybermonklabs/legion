@@ -13,12 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The keyword half's fallback for a query whose conditions nothing meets (readBM25): a query that
@@ -55,21 +52,21 @@ type fallbackWorld struct {
 	handler                   http.Handler
 	database                  *store.Store
 	served                    *server
-	recorder                  *storetest.StatementRecorder
+	recorder                  *backendStatements
 	issue                     string
 	held, near, decoy, galley string
 }
 
 func newFallbackWorld(t *testing.T, options testServerOptions) *fallbackWorld {
 	t.Helper()
-	recorder := &storetest.StatementRecorder{}
+	recorder := &backendStatements{}
 	options.tracer = recorder
 	return newFallbackWorldTraced(t, options, recorder)
 }
 
 // newFallbackWorldTraced is the fallback world on a server whose pool options.tracer traces, which
 // passes each statement on to recorder.
-func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *storetest.StatementRecorder) *fallbackWorld {
+func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *backendStatements) *fallbackWorld {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "FALL", "Harbour pilot roster", "")
@@ -82,33 +79,26 @@ func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *s
 	}
 }
 
-// firstReadAhead is a statement recorder whose clock reads by ahead of the real clock once the
-// first bm25 read it sees is sent, so the search that makes the read has spent a known part of its
-// bound, by the clock it measures the bound with (searchParameters.clock, the server's), before its
-// second read. The clock keeps the real clock's waits, so nothing in the search waits on it, and no
-// wall-clock time passes for the move.
-type firstReadAhead struct {
-	*storetest.StatementRecorder
-	by    time.Duration
-	moved atomic.Bool
-	ahead atomic.Int64
+// firstReadHeld is a statement recorder that holds the first bm25 read it sees for by before it
+// sends it, so the search that makes the read has spent a known part of its bound before its
+// second read: the search measures what is left of its bound on the real clock (beginSearchScan's
+// deadline).
+type firstReadHeld struct {
+	*backendStatements
+	by   time.Duration
+	held atomic.Bool
 }
 
-// clock is the server's clock for the move: the real clock, read by ahead once the first read has
-// been sent.
-func (d *firstReadAhead) clock() clock.Clock {
-	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
-}
-
-func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
-		d.ahead.Add(int64(d.by))
+func (d *firstReadHeld) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && d.held.CompareAndSwap(false, true) {
+		time.Sleep(d.by)
 	}
-	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+	return d.backendStatements.TraceQueryStart(ctx, conn, data)
 }
 
 // fallbackSearch is one search of the fallback world as alice: its answer, its record, how many
-// bm25 reads it made, and the statements it ran between its first read and its second.
+// bm25 reads it made, and the statements its transaction ran between its first read and its
+// second.
 type fallbackSearch struct {
 	answer  displaymodel.SearchResponse
 	record  storedSearchRecord
@@ -117,18 +107,23 @@ type fallbackSearch struct {
 }
 
 // search serves GET /api/v1/search with query as alice, and reads its record once the server has
-// stored it.
+// stored it. The recorder traces the whole pool, so only the statements of the first read's
+// backend count as the search's between its reads: the server's background work runs bounded
+// transactions of its own beside it.
 func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 	t.Helper()
-	mark := len(w.recorder.Statements())
+	mark := len(w.recorder.statements())
 	response := serveSearch(w.handler, searchAs("/api/v1/search?"+query.Encode(), "alice", ""))
 	id := searchIDOf(t, "the search of "+query.Get("q"), response)
 	var search fallbackSearch
-	for _, statement := range searchStatementsSince(w.recorder, mark) {
-		if strings.Contains(statement, searchBM25ReadMark) {
+	var backend uint32
+	for _, statement := range w.recorder.statements()[mark:] {
+		switch {
+		case strings.Contains(statement.sql, searchBM25ReadMark):
 			search.reads++
-		} else if search.reads == 1 {
-			search.between = append(search.between, statement)
+			backend = statement.pid
+		case search.reads == 1 && statement.pid == backend:
+			search.between = append(search.between, statement.sql)
 		}
 	}
 	w.served.detached.Wait()
@@ -149,8 +144,7 @@ func requireSecondReadWithinTheBound(t *testing.T, search fallbackSearch, bound 
 }
 
 // secondReadTimeout is the statement timeout, in milliseconds, that search set between its two bm25
-// reads; it fails t unless search set it once there. The recorder traces the whole pool, so the
-// server's background work can run a statement between the two as well; only the settings are read.
+// reads; it fails t unless search set it once there.
 func secondReadTimeout(t *testing.T, search fallbackSearch) int64 {
 	t.Helper()
 	const setting = "set local statement_timeout = "
@@ -325,25 +319,27 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 
 // The second read takes half of what the first read left of the search's one bound, not half of the
 // bound: a first read that is slow leaves the second read less, and the count and the page keep the
-// other half of what is left. The server's clock here moves a quarter of the bound ahead as the
-// first read is sent (firstReadAhead), so the second read's timeout is at most half of the three
-// quarters left, and at least that less a few seconds of other work.
+// other half of what is left. The first read here is held a quarter of the bound before it is sent
+// (firstReadHeld), so the second read's timeout is at most half of the three quarters left, and at
+// least that less a few seconds of other work. The exact pass is given the search's whole bound
+// (exactReadBound), so the quarter is a quarter of the bound the read's deadline ends.
 func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	t.Parallel()
-	recorder := &storetest.StatementRecorder{}
-	ahead := &firstReadAhead{StatementRecorder: recorder}
-	w := newFallbackWorldTraced(t, testServerOptions{tracer: ahead, clock: ahead.clock()}, recorder)
+	recorder := &backendStatements{}
+	held := &firstReadHeld{backendStatements: recorder}
+	w := newFallbackWorldTraced(t, testServerOptions{tracer: held}, recorder)
 	bound := w.served.statementBound()
-	ahead.by = bound / 4
+	w.served.searchExactRead = bound
+	held.by = bound / 4
 	search := w.search(t, keywords(fallbackParagraph(fallbackAbsentPhrase)))
 	if search.reads != 2 || !search.answer.Query.Broadened {
 		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
 	}
-	most := (bound - ahead.by).Milliseconds() / 2
+	most := (bound - held.by).Milliseconds() / 2
 	least := most - (3*time.Second).Milliseconds()/2
 	if timeout := secondReadTimeout(t, search); timeout < least || timeout > most {
-		t.Fatalf("the second read's timeout is %d ms, want half of what the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
-			timeout, bound, ahead.by, least, most)
+		t.Fatalf("the second read's timeout is %d ms, want half of what the first read left of the %s bound, with the first read held %s: between %d and %d ms",
+			timeout, bound, held.by, least, most)
 	}
 }
 
@@ -378,56 +374,51 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(logged.String())
-			tx, err := w.served.beginKeywordRead(ctx, parameters, time.Minute)
-			if err != nil {
-				t.Fatalf("begin the search's transaction: %v", err)
-			}
-			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := readBM25(ctx, tx, parameters, row.bound)
-			if err != nil {
-				t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)
-			}
-			if read.broadened != row.broadened || (len(read.ids) > 0) != row.broadened {
-				t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", read.ids, read.broadened, row.broadened)
-			}
-			var warnings []string
-			for line := range strings.Lines(logged.String()[before:]) {
-				if strings.Contains(line, "dispatch search: broadened read ended at its bound") {
-					warnings = append(warnings, line)
+			err := w.served.beginKeywordRead(ctx, parameters, time.Minute, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+				read, err := readBM25(ctx, tx, parameters, time.Now().Add(row.bound))
+				if err != nil {
+					t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)
 				}
-			}
-			if !row.warned && len(warnings) != 0 {
-				t.Fatalf("the read wrote %q, want no warning: its second read finished", warnings)
-			}
-			if row.warned && (len(warnings) != 1 || !strings.Contains(warnings[0], "level=WARN") ||
-				!strings.Contains(warnings[0], "search_id="+recordID) || !strings.Contains(warnings[0], "timeout_ms=1 ") ||
-				strings.Contains(warnings[0], "lighthouse") || strings.Contains(warnings[0], "quillfeather")) {
-				t.Fatalf("the read wrote %q, want one warning naming the record %s and the 1 ms timeout, and no word of the query", warnings, recordID)
-			}
-			// The statements after the read run under a bound of their own here: the tiny bound
-			// left them none.
-			if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
-				t.Fatalf("lift the statement timeout: %v", err)
-			}
-			var snapshot string
-			if err := tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot); err != nil {
-				t.Fatalf("export the transaction's snapshot after the read: %v; want it exported, as in a transaction with no subtransaction open", err)
-			}
-			read.deadline = time.Now().Add(time.Minute)
-			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-				t.Fatalf("run the capped count after the read: %v", err)
-			}
-			rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+				if read.broadened != row.broadened || (len(read.ids) > 0) != row.broadened {
+					t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", read.ids, read.broadened, row.broadened)
+				}
+				var warnings []string
+				for line := range strings.Lines(logged.String()[before:]) {
+					if strings.Contains(line, "dispatch search: broadened read ended at its bound") {
+						warnings = append(warnings, line)
+					}
+				}
+				if !row.warned && len(warnings) != 0 {
+					t.Fatalf("the read wrote %q, want no warning: its second read finished", warnings)
+				}
+				if row.warned && (len(warnings) != 1 || !strings.Contains(warnings[0], "level=WARN") ||
+					!strings.Contains(warnings[0], "search_id="+recordID) || !strings.Contains(warnings[0], "timeout_ms=1 ") ||
+					strings.Contains(warnings[0], "lighthouse") || strings.Contains(warnings[0], "quillfeather")) {
+					t.Fatalf("the read wrote %q, want one warning naming the record %s and the 1 ms timeout, and no word of the query", warnings, recordID)
+				}
+				var snapshot string
+				if err := tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot); err != nil {
+					t.Fatalf("export the transaction's snapshot after the read: %v; want it exported, as in a transaction with no subtransaction open", err)
+				}
+				if read, err = countBM25(ctx, tx, parameters, read, read.exact && !read.complete); err != nil {
+					t.Fatalf("run the capped count after the read: %v", err)
+				}
+				rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+				if err != nil {
+					t.Fatalf("run the page statement after the read: %v", err)
+				}
+				defer rows.Close()
+				body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+				if err != nil {
+					t.Fatalf("read the page: %v", err)
+				}
+				if (len(body.Results) > 0) != row.broadened || (body.Total > 0) != row.broadened {
+					t.Fatalf("the page is %v, total %d; want hits only where the read broadened", searchRowsOf(body), body.Total)
+				}
+				return nil
+			})
 			if err != nil {
-				t.Fatalf("run the page statement after the read: %v", err)
-			}
-			defer rows.Close()
-			body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
-			if err != nil {
-				t.Fatalf("read the page: %v", err)
-			}
-			if (len(body.Results) > 0) != row.broadened || (body.Total > 0) != row.broadened {
-				t.Fatalf("the page is %v, total %d; want hits only where the read broadened", searchRowsOf(body), body.Total)
+				t.Fatalf("the search's transaction: %v", err)
 			}
 		})
 	}
