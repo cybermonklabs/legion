@@ -833,7 +833,7 @@ function porcelainWrites(argv: string[]): boolean {
   const [first = "", second] = subcommandOf(argv);
   return list.includes(first) || (second !== undefined && list.includes(`${first} ${second}`));
 }
-/** Whether the call writes to GitHub, as a `writes` route reads it (the header says how). */
+/** GraphQL queries are reads even when the client sends them as POST requests. */
 const writes = apiRequest
   ? !["GET", "HEAD", "OPTIONS", "TRACE"].includes(apiRequest.method) &&
     (!graphql || mutation !== undefined)

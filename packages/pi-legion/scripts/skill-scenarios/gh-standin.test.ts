@@ -1233,10 +1233,11 @@ test("controller-p0's world answers its identity, refuses a write with GitHub's 
   expect(
     ask(run, "api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login")
   ).toMatchObject({ code: 0, stdout: "legion-reviewer[bot]\n" });
-  expect(ask(run, "auth", "status")).toMatchObject({
-    code: 0,
-    stdout: expect.stringContaining("Logged in to github.com account x-access-token"),
-  });
+  const auth = ask(run, "auth", "status");
+  expect(auth.code).toBe(0);
+  expect(auth.stdout).toContain("Logged in to github.com account x-access-token");
+  expect(auth.stdout).toContain(`  - Token: ghs_${"*".repeat(386)}\n`);
+  expect(ask(run, "auth", "status", "--show-token")).toMatchObject({ code: 97, stdout: "" });
   expect(ask(run, "api", "user")).toMatchObject({
     code: 1,
     stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
