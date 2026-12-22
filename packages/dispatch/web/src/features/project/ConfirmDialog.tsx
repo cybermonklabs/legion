@@ -17,9 +17,9 @@ import {
 import { useDialog } from "../shell/useDialog";
 
 /**
- * The page's own "are you sure", for a table action that closes an issue or that first moves an
- * epic into work, and for a document's delete: the same small modal `EpicNameDialog` uses, so it
- * traps focus, closes on Escape and gives focus back to the control the reader came from. Never
+ * The page's own "are you sure", for a table action that closes an issue or that first reopens a
+ * done epic, and for a document's delete: the same small modal `EpicNameDialog` uses, so it traps
+ * focus, closes on Escape and gives focus back to the control the reader came from. Never
  * `window.confirm`, which a browser may suppress and which cannot name what is about to happen in
  * the page's own words. A caller whose action is out while the dialog stays open names it
  * (`busyLabel`), which holds the confirm button, and shows what Dispatch refused in it
