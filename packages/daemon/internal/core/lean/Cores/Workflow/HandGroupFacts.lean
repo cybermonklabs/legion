@@ -294,7 +294,7 @@ def readyHead (q : Stepping) (t : Task) (step : LineStep) : Bool → Stepping
 /-- What `enterReady` does once the tasks owed at its place are withdrawn, at a step that is not the merge: the run of
 the place, the reviewer's linked decisions dropped, the owed start with its open, the running agent and the notice. -/
 def readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) (fa : Bool) (fd : FailedInput) : Stepping :=
+    (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) : Stepping :=
   let entry := max (highestEntry X.s.runs step.role) (roleEntry X.s.entries step.role) + 1
   let X1 := { X with s.runs := putRun X.s.runs { (default : Run) with
     task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true,
@@ -302,15 +302,16 @@ def readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb :
   let X2 := if step.role == Reviewer then { X1 with s.linked := withoutLinkedDecisions X1.s.linked } else X1
   tellEnded (rememberRunningAgent (owe X2 EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
-    report := c, reason, failed := fd, fromAgentWait := fa, groupReports := X.carry }) t step claim) ended
+    report := c, reason, failed := fd, fromAgentWait := fa, groupReports := X.carry, fresh }) t step claim) ended
 
 /-- `enterReady` at a step that is not the merge, for an entry from a move or from a hand-off alike. -/
 theorem enterReady_split (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (hm : step.phase ≠ Merging) :
-    enterReady q t step claim mb c reason ended fa fd =
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) :
+    enterReady q t step claim mb c reason ended fa fd fresh =
       readyRest (mootOwed (readyHead q t step fa)
         (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
-        t step claim mb c reason ended fa fd := by
+        t step claim mb c reason ended fa fd fresh := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   cases fa
   · unfold enterReady readyRest
@@ -374,24 +375,24 @@ theorem readyHead_false_waiters (q : Stepping) (t : Task) (step : LineStep) :
     simp [hwp.1] at hf
 
 theorem readyRest_waiters (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) :
-    (readyRest X t step claim mb c reason ended fa fd).s.agentWaiters = X.s.agentWaiters := by
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    (readyRest X t step claim mb c reason ended fa fd fresh).s.agentWaiters = X.s.agentWaiters := by
   unfold readyRest
   dsimp only
   rw [tell_waiters, remember_waiters]
   split <;> rfl
 
 theorem readyRest_agents (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) :
-    (readyRest X t step claim mb c reason ended fa fd).s.runningAgents = startedAt X.s t step claim := by
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    (readyRest X t step claim mb c reason ended fa fd fresh).s.runningAgents = startedAt X.s t step claim := by
   unfold readyRest
   dsimp only
   rw [tell_agents, remember_agents]
   split <;> exact startedAt_congr t step claim rfl rfl
 
 theorem readyRest_owed (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) :
-    ∃ n ∈ (readyRest X t step claim mb c reason ended fa fd).s.owed,
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    ∃ n ∈ (readyRest X t step claim mb c reason ended fa fd fresh).s.owed,
       n.task = t.id ∧ n.place = t.«at» ∧ n.role = step.role := by
   unfold readyRest
   dsimp only
@@ -618,8 +619,8 @@ theorem adds_readyHead (q : Stepping) (t : Task) (step : LineStep) (fa : Bool) {
     exact Adds.of_sub rfl rfl (fun _ hw => hw) (fun _ ho => ho) rfl rfl
 
 theorem adds_readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) :
-    Adds X (readyRest X t step claim mb c reason ended fa fd) t.id (· = t.«at») := by
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    Adds X (readyRest X t step claim mb c reason ended fa fd fresh) t.id (· = t.«at») := by
   unfold readyRest
   dsimp only
   refine adds_trans' ?_ (adds_tellEnded _ _)
@@ -632,8 +633,8 @@ theorem adds_readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : Stri
       fun _ hr hn => mem_putRun_of hr fun h => hn ⟨h.1, h.2⟩⟩
 
 theorem adds_memberBusy (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) :
-    Adds q (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd) t.id (· = p) := by
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    Adds q (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh) t.id (· = p) := by
   unfold Rows.EnterExact.memberBusyBlock
   dsimp only
   refine adds_trans' ?_ (adds_tellEnded _ _)
@@ -653,36 +654,37 @@ private theorem adds_acceptingWithdrawals (q : Stepping) (t : Task) (p : Int64) 
 run of another place, and writes no task. No premise on the ids: where the queue's `put` meets a held start equal to
 the member's new one in Since, task and episode it replaces that start, which drops a wait and adds none. -/
 theorem enterMember_adds (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (hp : isStepPlace t p = true) :
-    Adds q (enterMember q t p mb c reason told fa fd) t.id (· = p) := by
+    (told : Notice) (fa : Bool) (fd : FailedInput) (hp : isStepPlace t p = true) (fresh : Bool := false) :
+    Adds q (enterMember q t p mb c reason told fa fd fresh) t.id (· = p) := by
   have hm := (isStepPlace_eq_true hp).2.2
-  rw [Rows.EnterExact.enterMember_cases]
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh]
   split
   · dsimp only
     split
     · exact adds_trans' (adds_acceptingWithdrawals q t p) (adds_tellEnded _ _)
-    · refine adds_trans' ?_ (adds_emit _ _)
+    · rw [clearSignOff_s]
+      refine adds_trans' ?_ (adds_emit _ _)
       refine adds_trans' (adds_acceptingWithdrawals q t p) ?_
       refine adds_trans' ?_ (adds_tellEnded _ _)
       exact ⟨rfl, rfl, fun _ hw => Or.inl hw, fun _ ho => Or.inl ho, rfl,
         fun _ hr hn => mem_putRun_of hr fun h => hn ⟨h.1, h.2⟩⟩
   · split
-    · exact adds_memberBusy _ _ _ _ _ _ _ _
-    · rw [enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
-      refine adds_trans' ?_ (adds_readyRest _ _ _ _ _ _ _ _ _ _)
+    · exact adds_memberBusy _ _ _ _ _ _ _ _ fresh
+    · rw [enterReady_split _ _ _ _ _ _ _ _ _ _ hm fresh]
+      refine adds_trans' ?_ (adds_readyRest _ _ _ _ _ _ _ _ _ _ fresh)
       refine adds_trans' ?_ (adds_mootOwed _ _ _)
       exact adds_readyHead _ _ _ _
 
 /-- The members' entries add only at the members' places. -/
-theorem enterMembers_adds (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
-    ∀ (ps : List Int64) (q : Stepping) (told : Notice), (∀ p ∈ ps, isStepPlace t p = true) →
-      Adds q (enterMembers q t mb c reason ps told) t.id (· ∈ ps)
-  | [], q, _, _ => Adds.refl q t.id _
-  | p :: ps, q, told, hs => by
+theorem enterMembers_adds (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ps : List Int64) (q : Stepping) (told : Notice) (hs : ∀ p ∈ ps, isStepPlace t p = true)
+    (fresh : Bool := false) : Adds q (enterMembers q t mb c reason ps told fresh) t.id (· ∈ ps) := by
+  induction ps generalizing q told with
+  | nil => exact Adds.refl q t.id _
+  | cons p ps ih =>
     simp only [enterMembers]
-    exact ((enterMember_adds q t p mb c reason told false default (hs p List.mem_cons_self)).trans
-      (enterMembers_adds t mb c reason ps _ default fun r hr => hs r (List.mem_cons_of_mem _ hr))).mono
-      fun r hr => by
+    exact ((enterMember_adds q t p mb c reason told false default (hs p List.mem_cons_self) fresh).trans
+      (ih _ default fun r hr => hs r (List.mem_cons_of_mem _ hr))).mono fun r hr => by
         rcases hr with rfl | hr
         · exact List.mem_cons_self
         · exact List.mem_cons_of_mem _ hr
@@ -698,14 +700,14 @@ theorem handMembers_adds (ti : Nat) (start : Owe) :
     · exact (handMembers_adds ti start ps st fun r hr => hs r (List.mem_cons_of_mem _ hr)).mono
         fun r hr => List.mem_cons_of_mem _ hr
     · have hsp := hs p List.mem_cons_self
-      have ht := Rows.enterMember_tasks st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed hsp
+      have ht := Rows.enterMember_tasks_fresh st (st.s.tasks.getD ti default) p start.movedBack start.report
+        start.reason default true start.failed start.fresh hsp
       have h2 := handMembers_adds ti start ps (enterMember st (st.s.tasks.getD ti default) p start.movedBack
-        start.report start.reason default true start.failed) fun r hr => by
+        start.report start.reason default true start.failed start.fresh) fun r hr => by
           rw [ht]; exact hs r (List.mem_cons_of_mem _ hr)
       rw [ht] at h2
       exact ((enterMember_adds st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed hsp).trans h2).mono fun r hr => by
+        default true start.failed hsp start.fresh).trans h2).mono fun r hr => by
           rcases hr with rfl | hr
           · exact List.mem_cons_self
           · exact List.mem_cons_of_mem _ hr
@@ -714,9 +716,9 @@ theorem handMembers_adds (ti : Nat) (start : Owe) :
 
 /-- A busy member's entry keeps its input's held starts or adds one whose episode is an id it mints. -/
 theorem busy_waits (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) :
-    ∀ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.agentWaiters, w ∈ q.s.agentWaiters ∨
-      ∃ k, 1 ≤ k ∧ k ≤ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).effects.length - q.effects.length ∧
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    ∀ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).s.agentWaiters, w ∈ q.s.agentWaiters ∨
+      ∃ k, 1 ≤ k ∧ k ≤ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).effects.length - q.effects.length ∧
         w.episode = q.s.lastEffect + Int64.ofNat k := by
   unfold Rows.EnterExact.memberBusyBlock
   dsimp only
@@ -732,9 +734,9 @@ theorem busy_waits (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handof
     at hmX hXw ⊢
   obtain ⟨m1, e1, l1, -, -⟩ := hmX
   obtain ⟨ms, aa, op, w, he, -, -, hw, -, -, hwe, -⟩ := waitMember_parts X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at»
   obtain ⟨tail, ht1, -⟩ := Rows.EnterExact.tellEnded_shape (waitMember X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at») told
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at») told
   intro y hy
   rw [tell_waiters, hw] at hy
   rcases (Rows.EnterExact.mem_put _ _ _).2 y hy with h | h
@@ -755,11 +757,11 @@ theorem readyHead_waiters_sub (q : Stepping) (t : Task) (step : LineStep) (fa : 
 /-- A member's entry at a step that is not the merge keeps its input's held starts or adds one whose episode is an id
 it mints. -/
 theorem enterMember_waits (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) :
-    ∀ w ∈ (enterMember q t p mb c reason told fa fd).s.agentWaiters, w ∈ q.s.agentWaiters ∨
-      ∃ k, 1 ≤ k ∧ k ≤ (enterMember q t p mb c reason told fa fd).effects.length - q.effects.length ∧
+    (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) (fresh : Bool := false) :
+    ∀ w ∈ (enterMember q t p mb c reason told fa fd fresh).s.agentWaiters, w ∈ q.s.agentWaiters ∨
+      ∃ k, 1 ≤ k ∧ k ≤ (enterMember q t p mb c reason told fa fd fresh).effects.length - q.effects.length ∧
         w.episode = q.s.lastEffect + Int64.ofNat k := by
-  rw [Rows.EnterExact.enterMember_cases]
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh]
   split
   · dsimp only
     have hwq : (acceptingWithdrawals q t p).s.agentWaiters =
@@ -769,15 +771,16 @@ theorem enterMember_waits (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c :
     split <;> intro w hw
     · rw [tell_waiters, hwq] at hw
       exact Or.inl (List.mem_filter.1 hw).1
-    · simp only [emit, tell_waiters] at hw
+    · rw [clearSignOff_s] at hw
+      simp only [emit, tell_waiters] at hw
       change w ∈ (acceptingWithdrawals q t p).s.agentWaiters at hw
       rw [hwq] at hw
       exact Or.inl (List.mem_filter.1 hw).1
   · split
-    · exact busy_waits q t p mb c reason told fd
-    · rw [enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
+    · exact busy_waits q t p mb c reason told fd fresh
+    · rw [enterReady_split _ _ _ _ _ _ _ _ _ _ hm fresh]
       intro w hw
-      rw [readyRest_waiters, (mootOwed_fields _ _ _).1] at hw
+      rw [readyRest_waiters (fresh := fresh), (mootOwed_fields _ _ _).1] at hw
       exact Or.inl (readyHead_waiters_sub _ _ _ _ w hw)
 
 /-! ## What the entries mint -/
@@ -794,8 +797,8 @@ theorem mints_readyHead (q : Stepping) (t : Task) (step : LineStep) (fa : Bool) 
     exact Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
 
 theorem mints_readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) :
-    Rows.EnterExact.Mints X (readyRest X t step claim mb c reason ended fa fd) := by
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    Rows.EnterExact.Mints X (readyRest X t step claim mb c reason ended fa fd fresh) := by
   unfold readyRest
   dsimp only
   split
@@ -807,9 +810,9 @@ theorem mints_readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : Str
 /-- A member's entry, from a move or a hand-off, at a step that is not the merge, mints its ids only through `emit`,
 one after another from the last id (`Mints`). -/
 theorem mints_enterMember' (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) :
-    Rows.EnterExact.Mints q (enterMember q t p mb c reason told fa fd) := by
-  rw [Rows.EnterExact.enterMember_cases]
+    (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) (fresh : Bool := false) :
+    Rows.EnterExact.Mints q (enterMember q t p mb c reason told fa fd fresh) := by
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh]
   split
   · dsimp only
     let B := acceptingWithdrawals q t p
@@ -820,15 +823,19 @@ theorem mints_enterMember' (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     · exact Rows.EnterExact.mints_tellEnded _ told
     · let run : Run := { (default : Run) with
           task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf q.s (memberView t p) p }
-      let base : Stepping := { B with s.runs := putRun B.s.runs run }
-      have hbase : Rows.EnterExact.Mints B base := Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
+      let Q := clearSignOff B (memberView t p)
+      let base : Stepping := { Q with s.runs := putRun Q.s.runs run }
+      have hbase : Rows.EnterExact.Mints B base := by
+        dsimp only [base, Q]
+        rw [clearSignOff_s]
+        exact Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
       exact Rows.EnterExact.mints_trans (Rows.EnterExact.mints_trans hbase (Rows.EnterExact.mints_tellEnded base told))
         (Rows.EnterExact.mints_emit (tellEnded base told) _)
   · split
-    · exact Rows.EnterExact.mints_memberBusyBlock _ _ _ _ _ _ _ _
-    · rw [enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
+    · exact Rows.EnterExact.mints_memberBusyBlock _ _ _ _ _ _ _ _ fresh
+    · rw [enterReady_split _ _ _ _ _ _ _ _ _ _ hm fresh]
       exact Rows.EnterExact.mints_trans (mints_readyHead _ _ _ _)
-        (Rows.EnterExact.mints_trans (Rows.EnterExact.mints_mootOwed _ _ _) (mints_readyRest _ _ _ _ _ _ _ _ _ _))
+        (Rows.EnterExact.mints_trans (Rows.EnterExact.mints_mootOwed _ _ _) (mints_readyRest _ _ _ _ _ _ _ _ _ _ fresh))
 
 /-- A hand-off of a group's start mints its ids only through `emit` (`Mints`). -/
 theorem mints_handMembers (ti : Nat) (start : Owe) :
@@ -840,9 +847,9 @@ theorem mints_handMembers (ti : Nat) (start : Owe) :
     split
     · exact mints_handMembers ti start ps st fun r hr => hs r (List.mem_cons_of_mem _ hr)
     · have hsp := hs p List.mem_cons_self
-      have ht := Rows.enterMember_tasks st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed hsp
-      exact Rows.EnterExact.mints_trans (mints_enterMember' _ _ _ _ _ _ _ _ _ (isStepPlace_eq_true hsp).2.2)
+      have ht := Rows.enterMember_tasks_fresh st (st.s.tasks.getD ti default) p start.movedBack start.report
+        start.reason default true start.failed start.fresh hsp
+      exact Rows.EnterExact.mints_trans (mints_enterMember' _ _ _ _ _ _ _ _ _ (isStepPlace_eq_true hsp).2.2 start.fresh)
         (mints_handMembers ti start ps _ fun r hr => by rw [ht]; exact hs r (List.mem_cons_of_mem _ hr))
 
 /-! ## `Only`: an entry changes only the members' own places -/
@@ -1110,8 +1117,8 @@ theorem only_readyHead (q : Stepping) (t : Task) (step : LineStep) (fa : Bool)
     exact Only.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem only_readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) :
-    Only X (readyRest X t step claim mb c reason ended fa fd) t.id (· = t.«at») := by
+    (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    Only X (readyRest X t step claim mb c reason ended fa fd fresh) t.id (· = t.«at») := by
   unfold readyRest
   dsimp only
   refine only_trans' ?_ (only_tellEnded _ _)
@@ -1122,11 +1129,11 @@ theorem only_readyRest (X : Stepping) (t : Task) (step : LineStep) (claim : Stri
   · exact Only.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem only_memberBusy (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) (hI : Rows.IdsBelowOf q t.id) (h0 : 0 ≤ q.s.lastEffect.toInt)
+    (told : Notice) (fd : FailedInput) (hI : Rows.IdsBelowOf q t.id) (h0 : 0 ≤ q.s.lastEffect.toInt) {fresh : Bool}
     (hb : q.s.lastEffect.toInt +
-      (((Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).effects.length - q.effects.length : Nat) : Int) ≤
+      (((Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).effects.length - q.effects.length : Nat) : Int) ≤
         2 ^ 63 - 1) :
-    Only q (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd) t.id (· = p) := by
+    Only q (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh) t.id (· = p) := by
   unfold Rows.EnterExact.memberBusyBlock at hb ⊢
   dsimp only at hb ⊢
   have hX : Only q (mootOwed (Rows.EnterExact.rowsIf q (memberView t p) (stepAt t p).1)
@@ -1147,15 +1154,15 @@ theorem only_memberBusy (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : H
       (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded = X
     at hX hmX hXw hb ⊢
   have hmW := Rows.EnterExact.mints_waitMember X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at»
   have hmO := Rows.EnterExact.mints_tellEnded (waitMember X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at») told
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at») told
   obtain ⟨hbX, h0X, hbXO⟩ := room_split hmX (Rows.EnterExact.mints_trans hmW hmO) h0 hb
   obtain ⟨hbW, -, -⟩ := room_split hmW hmO h0X hbXO
   have hIX : Rows.IdsBelowOf X t.id :=
     idsBelowOf_step hI hmX (fun w hw => Or.inl (by rw [← hXw]; exact hw)) h0 hbX
   exact only_trans' (only_trans' hX (only_waitMember X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at» hIX h0X hbW)) (only_tellEnded _ _)
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at» hIX h0X hbW)) (only_tellEnded _ _)
 
 private theorem only_acceptingWithdrawals (q : Stepping) (t : Task) (p : Int64) :
     Only q (acceptingWithdrawals q t p) t.id (· = p) := by
@@ -1170,27 +1177,29 @@ for the ids the entry mints). -/
 theorem enterMember_only (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fa : Bool) (fd : FailedInput) (hp : isStepPlace t p = true)
     (hg : fa = true ∨ grouped (memberView t p) = true) (hI : Rows.IdsBelowOf q t.id)
-    (h0 : 0 ≤ q.s.lastEffect.toInt)
+    (h0 : 0 ≤ q.s.lastEffect.toInt) {fresh : Bool}
     (hb : q.s.lastEffect.toInt +
-      (((enterMember q t p mb c reason told fa fd).effects.length - q.effects.length : Nat) : Int) ≤ 2 ^ 63 - 1) :
-    Only q (enterMember q t p mb c reason told fa fd) t.id (· = p) := by
+      (((enterMember q t p mb c reason told fa fd fresh).effects.length - q.effects.length : Nat) : Int) ≤
+        2 ^ 63 - 1) :
+    Only q (enterMember q t p mb c reason told fa fd fresh) t.id (· = p) := by
   have hm := (isStepPlace_eq_true hp).2.2
-  rw [Rows.EnterExact.enterMember_cases] at hb ⊢
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh] at hb ⊢
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · rw [if_pos ha]
     dsimp only
     split
     · exact only_trans' (only_acceptingWithdrawals q t p) (only_tellEnded _ _)
-    · refine only_trans' ?_ (only_emit _ _)
+    · rw [clearSignOff_s]
+      refine only_trans' ?_ (only_emit _ _)
       refine only_trans' (only_acceptingWithdrawals q t p) ?_
       refine only_trans' ?_ (only_tellEnded _ _)
       exact Only.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl
   · rw [if_neg ha] at hb ⊢
     by_cases hbz : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true
     · rw [if_pos hbz] at hb ⊢
-      exact only_memberBusy q t p mb c reason told fd hI h0 hb
-    · rw [if_neg hbz, enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
-      refine only_trans' ?_ (only_readyRest _ _ _ _ _ _ _ _ _ _)
+      exact only_memberBusy q t p mb c reason told fd hI h0 (fresh := fresh) hb
+    · rw [if_neg hbz, enterReady_split _ _ _ _ _ _ _ _ _ _ hm fresh]
+      refine only_trans' ?_ (only_readyRest _ _ _ _ _ _ _ _ _ _ fresh)
       refine only_trans' ?_ (only_mootOwed _ _ _ ?_)
       · exact only_readyHead q (memberView t p) (stepAt t p).1 fa hg
       · intro o ho
@@ -1199,27 +1208,30 @@ theorem enterMember_only (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : 
 
 /-- Item 3: the members' entries of a move change held starts, owed tasks and running agents only at the members'
 places, each member at a step place whose view stands in a group, the ids fresh. -/
-theorem enterMembers_only (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
-    ∀ (ps : List Int64) (q : Stepping) (told : Notice), (∀ p ∈ ps, isStepPlace t p = true) →
-      (∀ p ∈ ps, grouped (memberView t p) = true) → Rows.IdsBelowOf q t.id → 0 ≤ q.s.lastEffect.toInt →
-      q.s.lastEffect.toInt + (((enterMembers q t mb c reason ps told).effects.length - q.effects.length : Nat) : Int) ≤
-        2 ^ 63 - 1 →
-      Only q (enterMembers q t mb c reason ps told) t.id (· ∈ ps)
-  | [], q, _, _, _, _, _, _ => Only.refl q t.id _
-  | p :: ps, q, told, hs, hg, hI, h0, hb => by
+theorem enterMembers_only (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ps : List Int64) (q : Stepping) (told : Notice) (hs : ∀ p ∈ ps, isStepPlace t p = true)
+    (hg : ∀ p ∈ ps, grouped (memberView t p) = true) (hI : Rows.IdsBelowOf q t.id)
+    (h0 : 0 ≤ q.s.lastEffect.toInt) {fresh : Bool}
+    (hb : q.s.lastEffect.toInt +
+      (((enterMembers q t mb c reason ps told fresh).effects.length - q.effects.length : Nat) : Int) ≤
+        2 ^ 63 - 1) :
+    Only q (enterMembers q t mb c reason ps told fresh) t.id (· ∈ ps) := by
+  induction ps generalizing q told with
+  | nil => exact Only.refl q t.id _
+  | cons p ps ih =>
     simp only [enterMembers] at hb ⊢
     have hsp := hs p List.mem_cons_self
     have hs' : ∀ r ∈ ps, isStepPlace t r = true := fun r hr => hs r (List.mem_cons_of_mem _ hr)
-    have hX := Rows.EnterExact.mints_enterMember q t p mb c reason told (isStepPlace_eq_true hsp).2.2
+    have hm := (isStepPlace_eq_true hsp).2.2
+    have hX := mints_enterMember' q t p mb c reason told false default hm fresh
     have hY := Rows.EnterExact.mints_enterMembers t mb c reason ps
-      (enterMember q t p mb c reason told false default) default
-      (fun r hr => (isStepPlace_eq_true (hs' r hr)).2.2)
+      (enterMember q t p mb c reason told false default fresh) default
+      (fun r hr => (isStepPlace_eq_true (hs' r hr)).2.2) (fresh := fresh)
     obtain ⟨hbX, h0X, hbY⟩ := room_split hX hY h0 hb
     have h1 := enterMember_only q t p mb c reason told false default hsp (Or.inr (hg p List.mem_cons_self)) hI h0
-      hbX
-    have h2 := enterMembers_only t mb c reason ps _ default hs' (fun r hr => hg r (List.mem_cons_of_mem _ hr))
-      (idsBelowOf_step hI hX (enterMember_waits q t p mb c reason told false default (isStepPlace_eq_true hsp).2.2)
-        h0 hbX) h0X hbY
+      (fresh := fresh) hbX
+    have h2 := ih _ default hs' (fun r hr => hg r (List.mem_cons_of_mem _ hr))
+      (idsBelowOf_step hI hX (enterMember_waits q t p mb c reason told false default hm fresh) h0 hbX) h0X hbY
     exact (h1.trans h2).mono fun r hr => by
       rcases hr with rfl | hr
       · exact List.mem_cons_self
@@ -1266,7 +1278,7 @@ theorem enterGroup_split (t : Task) (mb : Bool) (c : Handoff) (reason : String) 
   exact ⟨rfl,
     enterMember_only q t t.«at» mb c reason told false default hs (Or.inr (hmem _ hhead).2) hI h0 hbX,
     enterMembers_only t mb c reason (groupAfter t t.«at») _ default (fun r hr => (hmem r (htail r hr)).1)
-      (fun r hr => (hmem r (htail r hr)).2) hIX h0X hbY,
+      (fun r hr => (hmem r (htail r hr)).2) hIX h0X (fresh := false) hbY,
     at_not_mem_groupAfter t⟩
 
 /-- One member a hand-off enters: the task it reads stays, and the room and fresh ids pass to the rest of the loop. -/
@@ -1274,7 +1286,7 @@ theorem hand_step (ti : Nat) (start : Owe) (p : Int64) (ps : List Int64) (st : S
     (hs : ∀ q ∈ p :: ps, isStepPlace (st.s.tasks.getD ti default) q = true)
     (hI : Rows.IdsBelowOf st (st.s.tasks.getD ti default).id) (h0 : 0 ≤ st.s.lastEffect.toInt) (X : Stepping)
     (hX : X = enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason default true
-      start.failed)
+      start.failed start.fresh)
     (hb : st.s.lastEffect.toInt + (((handMembers ti start ps X).effects.length - st.effects.length : Nat) : Int) ≤
       2 ^ 63 - 1) :
     X.s.tasks = st.s.tasks ∧ (∀ q ∈ ps, isStepPlace (X.s.tasks.getD ti default) q = true) ∧
@@ -1284,18 +1296,18 @@ theorem hand_step (ti : Nat) (start : Owe) (p : Int64) (ps : List Int64) (st : S
       st.s.lastEffect.toInt + ((X.effects.length - st.effects.length : Nat) : Int) ≤ 2 ^ 63 - 1 := by
   subst hX
   have hsp := hs p List.mem_cons_self
-  have ht := Rows.enterMember_tasks st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-    default true start.failed hsp
+  have ht := Rows.enterMember_tasks_fresh st (st.s.tasks.getD ti default) p start.movedBack start.report
+    start.reason default true start.failed start.fresh hsp
   have hs' : ∀ q ∈ ps, isStepPlace ((enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report
-      start.reason default true start.failed).s.tasks.getD ti default) q = true := fun q hq => by
+      start.reason default true start.failed start.fresh).s.tasks.getD ti default) q = true := fun q hq => by
     rw [ht]; exact hs q (List.mem_cons_of_mem _ hq)
   have hX := mints_enterMember' st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason default
-    true start.failed (isStepPlace_eq_true hsp).2.2
+    true start.failed (isStepPlace_eq_true hsp).2.2 start.fresh
   have hY := mints_handMembers ti start ps _ hs'
   obtain ⟨hbX, h0X, hbY⟩ := room_split hX hY h0 hb
   have hIX : Rows.IdsBelowOf (enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report
-      start.reason default true start.failed) (st.s.tasks.getD ti default).id :=
-    idsBelowOf_step hI hX (enterMember_waits _ _ _ _ _ _ _ _ _ (isStepPlace_eq_true hsp).2.2) h0 hbX
+      start.reason default true start.failed start.fresh) (st.s.tasks.getD ti default).id :=
+    idsBelowOf_step hI hX (enterMember_waits _ _ _ _ _ _ _ _ _ (isStepPlace_eq_true hsp).2.2 start.fresh) h0 hbX
   exact ⟨ht, hs', by rw [ht]; exact hIX, h0X, hbY, hbX⟩
 
 /-- Item 5(a): a hand-off of a group's start changes held starts, owed tasks and running agents only at the places of
@@ -1316,7 +1328,7 @@ theorem handMembers_only (ti : Nat) (start : Owe) :
     · rw [if_neg hms] at hb ⊢
       obtain ⟨ht, hs', hIX, h0X, hbY, hbX⟩ := hand_step ti start p ps st hs hI h0 _ rfl hb
       have h1 := enterMember_only st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed (hs p List.mem_cons_self) (Or.inl rfl) hI h0 hbX
+        default true start.failed (hs p List.mem_cons_self) (Or.inl rfl) hI h0 (fresh := start.fresh) hbX
       have h2 := handMembers_only ti start ps _ hs' hIX h0X hbY
       rw [ht] at h2
       exact (h1.trans h2).mono fun r hr => by
@@ -1339,16 +1351,16 @@ theorem startBusy_of_memberBusy (s : State) (view : Task) (step : LineStep) (cla
     exact (Bool.or_eq_false_iff.1 h).1
 
 theorem busy_has_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) :
-    ∃ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.agentWaiters,
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    ∃ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).s.agentWaiters,
       w.task = t.id ∧ w.place = p := by
   obtain ⟨_, _, _, _, w, _, -, -, -, -, -, -, hw, -, -, -, hwt, hwp, -⟩ :=
-    Rows.EnterExact.memberBusyBlock_shape q t p mb c reason told fd
+    Rows.EnterExact.memberBusyBlock_shape q t p mb c reason told fd fresh
   exact ⟨w, by rw [hw]; exact (Rows.EnterExact.mem_put _ _ _).1, hwt, hwp⟩
 
 theorem busy_owed (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) :
-    ∀ o ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.owed,
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    ∀ o ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).s.owed,
       ¬ (o.task = t.id ∧ o.place = p ∧ o.role = (stepAt t p).1.role) := by
   unfold Rows.EnterExact.memberBusyBlock
   dsimp only
@@ -1359,8 +1371,8 @@ theorem busy_owed (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
   simp [h1, h2] at this
 
 theorem busy_agents (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) :
-    (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.runningAgents =
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).s.runningAgents =
       (forgetMember q t.id p).s.runningAgents := by
   unfold Rows.EnterExact.memberBusyBlock
   dsimp only
@@ -1375,23 +1387,23 @@ agent; (b) a busy member holds its start in the agent queue at `p`, owes nothing
 old agent reservation; (c) a free member is owed its start at `p` and its role, holds no start at `p` where the entry is a
 move's, and puts its running agent (`memberAgents`). -/
 theorem enterMember_at (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) :
+    (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) (fresh : Bool := false) :
     ((stepAt t p).1.phase = Accepting ∧
-        (enterMember q t p mb c reason told fa fd).s.runningAgents = q.s.runningAgents) ∨
+        (enterMember q t p mb c reason told fa fd fresh).s.runningAgents = q.s.runningAgents) ∨
       ((stepAt t p).1.phase ≠ Accepting ∧
         memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true ∧
-        (∃ w ∈ (enterMember q t p mb c reason told fa fd).s.agentWaiters, w.task = t.id ∧ w.place = p) ∧
-        (∀ o ∈ (enterMember q t p mb c reason told fa fd).s.owed,
+        (∃ w ∈ (enterMember q t p mb c reason told fa fd fresh).s.agentWaiters, w.task = t.id ∧ w.place = p) ∧
+        (∀ o ∈ (enterMember q t p mb c reason told fa fd fresh).s.owed,
           ¬ (o.task = t.id ∧ o.place = p ∧ o.role = (stepAt t p).1.role)) ∧
-        (enterMember q t p mb c reason told fa fd).s.runningAgents = (forgetMember q t.id p).s.runningAgents) ∨
+        (enterMember q t p mb c reason told fa fd fresh).s.runningAgents = (forgetMember q t.id p).s.runningAgents) ∨
       ((stepAt t p).1.phase ≠ Accepting ∧
         memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = false ∧
-        (∃ o ∈ (enterMember q t p mb c reason told fa fd).s.owed,
+        (∃ o ∈ (enterMember q t p mb c reason told fa fd fresh).s.owed,
           o.task = t.id ∧ o.place = p ∧ o.role = (stepAt t p).1.role) ∧
-        (fa = false → ∀ w ∈ (enterMember q t p mb c reason told fa fd).s.agentWaiters,
+        (fa = false → ∀ w ∈ (enterMember q t p mb c reason told fa fd fresh).s.agentWaiters,
           ¬ (w.task = t.id ∧ w.place = p)) ∧
-        (enterMember q t p mb c reason told fa fd).s.runningAgents = memberAgents q.s t p) := by
-  rw [Rows.EnterExact.enterMember_cases]
+        (enterMember q t p mb c reason told fa fd fresh).s.runningAgents = memberAgents q.s t p) := by
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · rw [if_pos ha]
     dsimp only
@@ -1400,20 +1412,20 @@ theorem enterMember_at (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Ha
       rw [(mootOwed_fields _ _ _).2.1, Rows.EnterExact.mootAgentMember_spec]
     split
     · exact Or.inl ⟨beq_iff_eq.1 ha, (tell_agents _ _).trans hB⟩
-    · exact Or.inl ⟨beq_iff_eq.1 ha, by simpa only [emit, tell_agents] using hB⟩
+    · exact Or.inl ⟨beq_iff_eq.1 ha, by simpa only [emit, tell_agents, clearSignOff_runningAgents] using hB⟩
   · have ha' : (stepAt t p).1.phase ≠ Accepting := fun h => ha (beq_iff_eq.2 h)
     rw [if_neg ha]
     by_cases hb : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true
     · rw [if_pos hb]
-      exact Or.inr (Or.inl ⟨ha', hb, busy_has_wait _ _ _ _ _ _ _ _, busy_owed _ _ _ _ _ _ _ _,
-        busy_agents _ _ _ _ _ _ _ _⟩)
-    · rw [if_neg hb, enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
-      refine Or.inr (Or.inr ⟨ha', Bool.eq_false_iff.2 hb, readyRest_owed _ _ _ _ _ _ _ _ _ _, ?_, ?_⟩)
+      exact Or.inr (Or.inl ⟨ha', hb, busy_has_wait _ _ _ _ _ _ _ _ fresh, busy_owed _ _ _ _ _ _ _ _ fresh,
+        busy_agents _ _ _ _ _ _ _ _ fresh⟩)
+    · rw [if_neg hb, enterReady_split _ _ _ _ _ _ _ _ _ _ hm fresh]
+      refine Or.inr (Or.inr ⟨ha', Bool.eq_false_iff.2 hb, readyRest_owed _ _ _ _ _ _ _ _ _ _ fresh, ?_, ?_⟩)
       · intro hfa w hw
         subst hfa
-        rw [readyRest_waiters, (mootOwed_fields _ _ _).1] at hw
+        rw [readyRest_waiters (fresh := fresh), (mootOwed_fields _ _ _).1] at hw
         exact readyHead_false_waiters q (memberView t p) (stepAt t p).1 w hw
-      · rw [readyRest_agents, mootOwed_startedAt, readyHead_startedAt, memberAgents_eq]
+      · rw [readyRest_agents (fresh := fresh), mootOwed_startedAt, readyHead_startedAt, memberAgents_eq]
 
 /-! ## Item 4(b): the held start of a busy member is valid -/
 
@@ -1427,7 +1439,7 @@ def memberAwaitEffect (q : Stepping) (t : Task) (place : Int64) (step : LineStep
     owe := { (default : Owe) with
       claim := start.claim, role := step.role, task := t.id, place, phase := step.phase,
       movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
-      groupReports := start.groupReports }
+      groupReports := start.groupReports, fresh := start.fresh }
     agentWait := { generation := q.s.generation, since, agent := (agentOfStep step start.claim).planned,
                    claimAgent := (agentOfStep step start.claim).claim } }
 
@@ -1475,11 +1487,12 @@ theorem enterMember_busy_valid (q : Stepping) (t : Task) (p : Int64) (mb : Bool)
     (hgrp : grouped t = true) (hmem : p ∈ groupOf t) (hsp : isStepPlace t p = true)
     (hnotTaken : tookReport t p = false)
     (ha : (stepAt t p).1.phase ≠ Accepting)
-    (hbusy : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true) :
-    ∃ w ∈ (enterMember q t p mb c reason told fa fd).s.agentWaiters, w.task = t.id ∧ w.place = p ∧
-      invalidAgentWait (enterMember q t p mb c reason told fa fd).s w = "" := by
+    (hbusy : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true)
+    (fresh : Bool := false) :
+    ∃ w ∈ (enterMember q t p mb c reason told fa fd fresh).s.agentWaiters, w.task = t.id ∧ w.place = p ∧
+      invalidAgentWait (enterMember q t p mb c reason told fa fd fresh).s w = "" := by
   have ha' : ¬ ((stepAt t p).1.phase == Accepting) = true := fun h => ha (beq_iff_eq.1 h)
-  rw [Rows.EnterExact.enterMember_cases, if_neg ha', if_pos hbusy]
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh, if_neg ha', if_pos hbusy]
   unfold Rows.EnterExact.memberBusyBlock
   dsimp only
   obtain ⟨hXg, hXt, hXo⟩ := busyX_fields q (memberView t p) (stepAt t p).1
@@ -1488,13 +1501,13 @@ theorem enterMember_busy_valid (q : Stepping) (t : Task) (p : Int64) (mb : Bool)
       (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded = X
     at hXg hXt hXo ⊢
   refine ⟨waiterOfAwait (memberAwaitEffect (mootAgentMember X t.id p Core.EntrySuperseded) t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»), ?_, rfl, rfl, ?_⟩
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at»), ?_, rfl, rfl, ?_⟩
   · rw [tell_waiters, waitMember_queue_eq]
     exact (Rows.EnterExact.mem_put _ _ _).1
   · obtain ⟨hWg, hWt, hWo⟩ := waitMember_fields X t p (stepAt t p).1
-      (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»
+      (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at»
     obtain ⟨hTg, hTt, hTo⟩ := tell_fields (waitMember X t p (stepAt t p).1
-      (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at») told
+      (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at») told
     rw [invalidAgentWait_congr (hTg.trans (hWg.trans hXg)) (hTt.trans (hWt.trans hXt)) (hTo.trans (hWo.trans hXo))]
     have hYg : (mootAgentMember X t.id p Core.EntrySuperseded).s.generation = q.s.generation := by
       rw [Rows.EnterExact.mootAgentMember_spec] <;> exact hXg
@@ -1534,20 +1547,20 @@ theorem memberStarted_of_owed {s : State} {t : Task} {p : Int64} {o : Owed} (ho 
 
 theorem readyRest_started (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fa : Bool) (fd : FailedInput) {u : Task} {r : Int64}
-    (hu : t.id = u.id) (hr : t.«at» = r) :
-    Workflow.memberStarted (readyRest X t step claim mb c reason ended fa fd).s u r = true := by
-  obtain ⟨n, hn, hnt, hnp, -⟩ := readyRest_owed X t step claim mb c reason ended fa fd
+    (hu : t.id = u.id) (hr : t.«at» = r) (fresh : Bool := false) :
+    Workflow.memberStarted (readyRest X t step claim mb c reason ended fa fd fresh).s u r = true := by
+  obtain ⟨n, hn, hnt, hnp, -⟩ := readyRest_owed X t step claim mb c reason ended fa fd fresh
   exact memberStarted_of_owed hn (hnt.trans hu) (hnp.trans hr)
 
 /-- A busy member's new held start has the current generation and a nonzero episode when the ids do not wrap. -/
 theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (told : Notice)
-    (fd : FailedInput) (h0 : 0 ≤ q.s.lastEffect.toInt)
+    (fd : FailedInput) (h0 : 0 ≤ q.s.lastEffect.toInt) {fresh : Bool}
     (hb : q.s.lastEffect.toInt +
-      (((Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).effects.length - q.effects.length : Nat) : Int) ≤
+      (((Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).effects.length - q.effects.length : Nat) : Int) ≤
         2 ^ 63 - 1) :
-    ∃ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.agentWaiters,
+    ∃ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).s.agentWaiters,
       w.task = t.id ∧ w.place = p ∧ w.episode ≠ 0 ∧
-        w.generation = (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.generation := by
+        w.generation = (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd fresh).s.generation := by
   unfold Rows.EnterExact.memberBusyBlock at hb ⊢
   dsimp only at hb ⊢
   have hmX : Rows.EnterExact.Mints q (mootOwed (Rows.EnterExact.rowsIf q (memberView t p) (stepAt t p).1)
@@ -1557,17 +1570,17 @@ theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
       (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded = X
     at hmX hb ⊢
   have hmW := Rows.EnterExact.mints_waitMember X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at»
   have hmO := Rows.EnterExact.mints_tellEnded (waitMember X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at») told
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at») told
   obtain ⟨-, h0X, hbXO⟩ := room_split hmX (Rows.EnterExact.mints_trans hmW hmO) h0 hb
   obtain ⟨hbW, -, -⟩ := room_split hmW hmO h0X hbXO
   obtain ⟨ms, aa, op, w, he, -, -, hw, hwt, hwp, hwe, -⟩ := waitMember_parts X t p (stepAt t p).1
-    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry) X.«at»
+    (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh) X.«at»
   refine ⟨w, ?_, hwt, hwp, ?_, ?_⟩
   · rw [tell_waiters, hw]
     exact (Rows.EnterExact.mem_put _ _ _).1
-  · have hn : (waitMember X t p (stepAt t p).1 (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry)
+  · have hn : (waitMember X t p (stepAt t p).1 (Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh)
         X.«at»).effects.length - X.effects.length = ms.length + 2 := by
       rw [he]
       simp only [List.length_append, List.length_singleton]
@@ -1578,15 +1591,15 @@ theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
     have h1 := Rows.EnterExact.toInt_add_ofNat X.s.lastEffect (ms.length + 1) h0X (by omega)
     rw [hz, Int64.toInt_zero] at h1
     omega
-  · let start := Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry
+  · let start := Rows.EnterExact.memberWaitOwe q t p mb c reason fd X.carry fresh
     let prior := mootAgentMember X t.id p Core.EntrySuperseded
-    let fresh := waiterOfAwait (memberAwaitEffect prior t p (stepAt t p).1 start X.«at»)
-    have hfresh : fresh ∈ (waitMember X t p (stepAt t p).1 start X.«at»).s.agentWaiters := by
+    let newWait := waiterOfAwait (memberAwaitEffect prior t p (stepAt t p).1 start X.«at»)
+    have hfresh : newWait ∈ (waitMember X t p (stepAt t p).1 start X.«at»).s.agentWaiters := by
       rw [waitMember_queue_eq]
       exact (Rows.EnterExact.mem_put _ _ _).1
     rw [hw] at hfresh
-    have hEq : fresh = w := by
-      rcases (Rows.EnterExact.mem_put _ _ _).2 fresh hfresh with hf | hf
+    have hEq : newWait = w := by
+      rcases (Rows.EnterExact.mem_put _ _ _).2 newWait hfresh with hf | hf
       · have hn := (List.mem_filter.1 hf).2
         change (!(t.id == t.id && p == p)) = true at hn
         simp at hn
@@ -1601,24 +1614,24 @@ theorem busy_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
 (`memberStarted`): owed its start, or holding it in the agent queue with an episode, the ids not wrapping. -/
 theorem enterMember_started (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging)
-    (ha : (stepAt t p).1.phase ≠ Accepting) (h0 : 0 ≤ q.s.lastEffect.toInt)
+    (ha : (stepAt t p).1.phase ≠ Accepting) (h0 : 0 ≤ q.s.lastEffect.toInt) {fresh : Bool}
     (hb : q.s.lastEffect.toInt +
-      (((enterMember q t p mb c reason told fa fd).effects.length - q.effects.length : Nat) : Int) ≤ 2 ^ 63 - 1) :
-    Workflow.memberStarted (enterMember q t p mb c reason told fa fd).s t p = true := by
+      (((enterMember q t p mb c reason told fa fd fresh).effects.length - q.effects.length : Nat) : Int) ≤
+        2 ^ 63 - 1) :
+    Workflow.memberStarted (enterMember q t p mb c reason told fa fd fresh).s t p = true := by
   have ha' : ¬ ((stepAt t p).1.phase == Accepting) = true := fun h => ha (beq_iff_eq.1 h)
-  rw [Rows.EnterExact.enterMember_cases, if_neg ha'] at hb ⊢
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh, if_neg ha'] at hb ⊢
   by_cases hbz : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true
   · rw [if_pos hbz] at hb ⊢
-    obtain ⟨w, hw, hwt, hwp, hwe, hwg⟩ := busy_wait q t p mb c reason told fd h0 hb
+    obtain ⟨w, hw, hwt, hwp, hwe, hwg⟩ := busy_wait q t p mb c reason told fd h0 (fresh := fresh) hb
     exact memberStarted_of_wait hw hwt hwp hwe hwg
-  · rw [if_neg hbz, enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
-    exact readyRest_started _ _ _ _ _ _ _ _ _ _ rfl rfl
+  · rw [if_neg hbz, enterReady_split _ _ _ _ _ _ _ _ _ _ hm fresh]
+    exact readyRest_started _ _ _ _ _ _ _ _ _ _ rfl rfl fresh
 
-/-- Acceptance withdraws old starts at this place, then puts its run and notifies the owner unless that run is already
-present on a repeated hand-off. -/
+/-- A new acceptance run cannot inherit a prior visit's sign-off. A replay that already has its run leaves it alone. -/
 theorem enterMember_accepting (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (ha : (stepAt t p).1.phase = Accepting) :
-    enterMember q t p mb c reason told fa fd =
+    (told : Notice) (fa : Bool) (fd : FailedInput) (ha : (stepAt t p).1.phase = Accepting) (fresh : Bool := false) :
+    enterMember q t p mb c reason told fa fd fresh =
       let run : Run := { (default : Run) with
         task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf q.s (memberView t p) p }
       let st := mootOwed (mootAgentMember q t.id p Core.EntrySuperseded)
@@ -1627,11 +1640,15 @@ theorem enterMember_accepting (q : Stepping) (t : Task) (p : Int64) (mb : Bool) 
         to := q.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role,
         phase := (stepAt t p).1.phase, why := reason }
       if fa && decide (run ∈ st.s.runs) then tellEnded st told
-      else (emit (tellEnded { st with s.runs := putRun st.s.runs run } told)
-        { (default : Effect) with kind := EffectNotice, notice := notice }).2 := by
-  rw [Rows.EnterExact.enterMember_cases, if_pos (beq_iff_eq.2 ha)]
+      else
+        let entered := clearSignOff st (memberView t p)
+        (emit (tellEnded { entered with s.runs := putRun entered.s.runs run } told)
+          { (default : Effect) with kind := EffectNotice, notice := notice }).2 := by
+  rw [Rows.EnterExact.enterMember_cases q t p mb c reason told fa fd fresh, if_pos (beq_iff_eq.2 ha)]
   dsimp only
-  have ho : (acceptingWithdrawals q t p).s.owner = q.s.owner := by
+  have ho : (clearSignOff (acceptingWithdrawals q t p) (memberView t p)).s.owner = q.s.owner := by
+    rw [clearSignOff_s]
+    change (acceptingWithdrawals q t p).s.owner = q.s.owner
     unfold acceptingWithdrawals
     obtain ⟨_, _, _, he, _⟩ := Rows.EnterExact.mootOwed_eq
       (mootAgentMember q t.id p Core.EntrySuperseded) (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
@@ -1640,13 +1657,20 @@ theorem enterMember_accepting (q : Stepping) (t : Task) (p : Int64) (mb : Bool) 
   · rfl
   · rw [ho]
 
-private theorem memberStarted_acceptanceTail (st : Stepping) (run : Run) (notice told : Notice)
+private theorem memberStarted_acceptanceTail (st : Stepping) (view : Task) (run : Run) (notice told : Notice)
     (fa : Bool) (u : Task) (r : Int64) :
     Workflow.memberStarted (if fa && decide (run ∈ st.s.runs) then tellEnded st told
-      else (emit (tellEnded { st with s.runs := putRun st.s.runs run } told)
-        { (default : Effect) with kind := EffectNotice, notice := notice }).2).s u r =
+      else
+        let entered := clearSignOff st view
+        (emit (tellEnded { entered with s.runs := putRun entered.s.runs run } told)
+          { (default : Effect) with kind := EffectNotice, notice := notice }).2).s u r =
       Workflow.memberStarted st.s u r := by
-  split <;> unfold tellEnded <;> split <;> rfl
+  split
+  · unfold tellEnded
+    split <;> rfl
+  · rw [clearSignOff_s]
+    unfold tellEnded
+    split <;> rfl
 
 private theorem memberStarted_filtered (q : Stepping) (t : Task) (p : Int64) (u : Task) (r : Int64) :
     Workflow.memberStarted { q.s with
@@ -1707,22 +1731,23 @@ private theorem memberStarted_filtered (q : Stepping) (t : Task) (p : Int64) (u 
 /-- Acceptance withdraws the wait and owe at its key. A taken report or a current open run still marks that key
 started, and every other task and place keeps its prior startedness. -/
 theorem memberStarted_accepting (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (ha : (stepAt t p).1.phase = Accepting) (u : Task) (r : Int64) :
-    Workflow.memberStarted (enterMember q t p mb c reason told fa fd).s u r =
+    (told : Notice) (fa : Bool) (fd : FailedInput) (ha : (stepAt t p).1.phase = Accepting) (u : Task) (r : Int64)
+    (fresh : Bool := false) :
+    Workflow.memberStarted (enterMember q t p mb c reason told fa fd fresh).s u r =
       if u.id == t.id && r == p then
         tookReport u r || q.s.openRuns.any (fun run =>
           run.task == u.id && run.place == r && run.generation == q.s.generation)
       else Workflow.memberStarted q.s u r := by
   let B := acceptingWithdrawals q t p
-  have hEntry : Workflow.memberStarted (enterMember q t p mb c reason told fa fd).s u r =
+  have hEntry : Workflow.memberStarted (enterMember q t p mb c reason told fa fd fresh).s u r =
       Workflow.memberStarted B.s u r := by
-    rw [enterMember_accepting q t p mb c reason told fa fd ha]
+    rw [enterMember_accepting q t p mb c reason told fa fd ha fresh]
     let run : Run := { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf q.s (memberView t p) p }
     let notice : Notice := { (default : Notice) with
       to := q.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role,
       phase := (stepAt t p).1.phase, why := reason }
-    exact memberStarted_acceptanceTail B run notice told fa u r
+    exact memberStarted_acceptanceTail B (memberView t p) run notice told fa u r
   have hOwed : B.s.owed = q.s.owed.filter (fun o => !(o.task == t.id && o.place == p)) := by
     change (acceptingWithdrawals q t p).s.owed = _
     unfold acceptingWithdrawals
@@ -1764,7 +1789,7 @@ theorem handMembers_keeps (ti : Nat) (start : Owe) :
     · rw [if_neg hms] at hb ⊢
       obtain ⟨ht, hs', hIX, h0X, hbY, hbX⟩ := hand_step ti start p ps st hs hI h0 _ rfl hb
       have h1 := enterMember_only st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed (hs p List.mem_cons_self) (Or.inl rfl) hI h0 hbX
+        default true start.failed (hs p List.mem_cons_self) (Or.inl rfl) hI h0 (fresh := start.fresh) hbX
       have hrp : r ≠ p := fun h => hms (h ▸ hr)
       have hrX := (h1.memberStarted (t := st.s.tasks.getD ti default) rfl hrp).trans hr
       have h2 := handMembers_keeps ti start ps _ hs' hIX h0X hbY r (by rw [ht]; exact hrX)
@@ -1798,7 +1823,7 @@ theorem handMembers_started (ti : Nat) (start : Owe) :
       · rw [hrp]
         have hX := enterMember_started st (st.s.tasks.getD ti default) p start.movedBack start.report
           start.reason default true start.failed (isStepPlace_eq_true (hs p List.mem_cons_self)).2.2
-          (by rw [← hrp]; exact ha) h0 hbX
+          (by rw [← hrp]; exact ha) h0 (fresh := start.fresh) hbX
         have h2 := handMembers_keeps ti start ps _ hs' hIX h0X hbY p (by rw [ht]; exact hX)
         rw [ht] at h2
         exact h2
