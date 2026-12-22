@@ -152,12 +152,14 @@ func TestLinkedDraftDoesNotReadMergeStateForATechnicalReview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := reviewing(ReviewDecision{}, pull(nil))
-			s.Rows[3] = reviewedRow("", "")
+			s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
 			s.Tasks[0].At = tc.place
 			link := pull(func(pr *PullRequest) {
 				pr.Number, pr.Draft, pr.ConflictingHead = 8, tc.draft, pr.Head
 				pr.MergeState, pr.Mergeability = "dirty", MergeabilityConflicting
 			})
+			link.Decision = s.Rows[3].Decision
+			s.Runs[3].LinkedPulls = []PullRead{{Repo: link.Repo, Number: link.Number, Head: link.Head}}
 			s.Linked = []PullRequest{link}
 			s.PullRequestBefore = PullRequestSnapshot{Head: tc.priorHead, State: PullRequestOpen}
 			_, effects := Step(s, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: link, Cause: tc.cause}))

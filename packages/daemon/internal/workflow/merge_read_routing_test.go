@@ -51,8 +51,11 @@ func TestSameHeadSynchronizeReadsWhenAnApprovedPullRequestBecomesReady(t *testin
 	if pr.Linked || !pr.Draft || pr.MergeState != record.MergeStateDraft {
 		t.Fatalf("seeded pull request = %+v, want own draft with a draft merge-state answer", pr)
 	}
+	pr.Approval = &record.Approval{Yes: true, Head: pr.HeadSHA}
+	seedPR(t, pool, pr)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim,
-		Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}})
+		CompletedAt: reviewTestedAt, HandoffCommit: pr.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1, Verdict: "pass",
+		Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA, Entry: 1}})
 
 	var reads []PullRequestKey
 	engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
@@ -187,14 +190,12 @@ func TestReviewerCompletionReadsOnlyThePullRequestWhoseRoundWaits(t *testing.T) 
 		t.Run(string(tc.state), func(t *testing.T) {
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, tc.state)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-				Decision: &record.ReviewDecision{State: "approved", Head: headOne}})
 			var reads []PullRequestKey
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
-			mustTake(t, "the reviewer's completion", complete(t, pool, engine, "complete",
-				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-					Commit: headOne, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}))
+			report := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
+			report.HandoffRecord = "review-1"
+			mustTake(t, "the reviewer's completion", complete(t, pool, engine, "complete", report))
 			if !slices.Equal(reads, tc.want) {
 				t.Errorf("completion for a %s head read %v, want %v", tc.state, reads, tc.want)
 			}

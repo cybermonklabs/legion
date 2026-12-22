@@ -91,12 +91,13 @@ func TestTechnicalReadExpiryTellsAnUndecidedHeadOnce(t *testing.T) {
 	}
 
 	// An approval while checks run leaves the round open for a different finding on the same head.
-	approved, _ := Step(answered, NewPullRequest(at+2, PullRequestEvent{Task: "a", Cause: CauseReview, PullRequest: answer,
-		Review: Review{Repo: answer.Repo, Number: answer.Number, ID: 1, Head: answer.Head,
-			State: DecisionApproved, CanWrite: true, Submitted: at + 2}}))
+	report := reviewerCompletion(VerdictPass)
+	report.Key, report.Record = "approval-after-expiry", "rec-approval-after-expiry"
+	approved, _ := Step(answered, NewReport(at+2, report))
 	if got := approved.Rows[3].Decision.State; got != DecisionApproved {
 		t.Fatalf("the control's review did not approve the head: decision = %q", got)
 	}
+	answer.Approval = approved.PullRequest.Approval
 	answer.HeadChecks, answer.Checks, answer.ReviewRequests = HeadChecksConcluded, headChecksLine, 1
 	answer.StateReadAt, answer.EvidenceReadAt = at+3, at+3
 	held, effects := Step(approved, NewPullRequest(at+3, PullRequestEvent{Task: "a", Cause: CauseMergeState, PullRequest: answer}))

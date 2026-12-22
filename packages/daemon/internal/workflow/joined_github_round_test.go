@@ -51,9 +51,12 @@ func TestGitHubMergeStateDoesNotReportAJoinedReviewStep(t *testing.T) {
 			if _, err := pool.Exec(t.Context(), `update plan_tasks set branch=$2 where issue=$1 and task='a'`, key, pr.Branch); err != nil {
 				t.Fatal(err)
 			}
+			pr.Approval = &record.Approval{Yes: true, Head: pr.HeadSHA}
+			seedPR(t, pool, pr)
 			seedPhase(t, pool, record.PhaseRow{Issue: key, StepTask: "a", StepPlace: tc.reviewer,
-				Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: pr.HeadSHA, HandoffRecord: "review", HandoffVersion: 1,
-				Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}})
+				Role: claim.RoleReviewer, Claim: reviewClaim, CompletedAt: reviewTestedAt,
+				HandoffCommit: pr.HeadSHA, HandoffRecord: "review", HandoffVersion: 1, Verdict: "pass",
+				Decision: &record.ReviewDecision{State: "approved", Head: pr.HeadSHA, Entry: 1}})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			issue, tasks := issueOf(t, pool, engine, key), tasksOf(t, pool, engine, key)
 			before, ok := tasks["a"]

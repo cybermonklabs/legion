@@ -314,10 +314,11 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		reviewed := workflowcore.ReportOf(key, completion(key))
 		got := r.apply(key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
-		if len(effects) != 2 || effects[0].Kind != workflow.EffectRoleMessage || effects[0].Message.To != reviewed.Claim ||
+		if len(effects) != 3 || effects[0].Kind != workflow.EffectRoleMessage || effects[0].Message.To != reviewed.Claim ||
 			effects[1].Kind != workflow.EffectNotice || effects[1].Notice.Kind != workflow.NoticeReviewStuck ||
-			effects[1].Notice.Topic != "" || effects[1].Notice.Summary == "" || !strings.Contains(effects[1].Notice.Why, "pull request sjawhar/legion#42") {
-			t.Fatalf("the approving completion emitted %+v, want a direct reviewer message and one owner notice naming the blocked pull request", got.Effects)
+			effects[1].Notice.Topic != "" || effects[1].Notice.Summary == "" || !strings.Contains(effects[1].Notice.Why, "pull request sjawhar/legion#42") ||
+			effects[2].Kind != workflow.EffectReadMergeState || effects[2].Read != (workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
+			t.Fatalf("the approving completion emitted %+v, want a direct reviewer message, one owner notice, and a read of the blocked pull request", got.Effects)
 		}
 		if live := liveOf(r, workflow.ObligationRound); live != 0 {
 			t.Fatalf("the round waiting on GitHub opened %d timed obligations, want none", live)

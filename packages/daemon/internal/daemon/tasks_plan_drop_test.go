@@ -21,7 +21,7 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	p := tasksPlan{
 		order: []string{"a", "b", "c", "d"},
 		needs: map[string][]string{"c": {"a"}, "d": {"a", "b", "c"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer reviewer", "c": "implementer", "d": "tester"},
+		steps: map[string]string{"a": "implementer tester", "b": "implementer reviewer", "c": "implementer tester", "d": "implementer tester"},
 	}
 	artifact := r.document("plan.md", r.planText(p))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
