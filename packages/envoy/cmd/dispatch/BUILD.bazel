@@ -404,6 +404,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
     # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+    "//packages/envoy/internal/dispatch/checkapply:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
     "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
@@ -588,18 +589,34 @@ go_test(
     ],
 )
 
-# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive-if-local:
-# no other test runs beside its memory measurements. It takes dispatch_test's declared binaries (its
-# env) and the Postgres its services start, in the sandbox.
+# The full-margin test's paired GOGC=5 edit measurements dominate the memory suite's CPU
+# time. Give that test its own CI target; tagged discovery still runs all other memory tests.
+# Both targets use the same Dispatch and Postgres fixtures and run alone when executed locally.
+_FULL_MARGIN_MEMORY_TEST = anchored(["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"])
+
 # keep
 go_tagged_test(
     name = "dispatch_memory_test",
     of = "dispatch_test",
+    args = [
+        "-test.skip",
+        _FULL_MARGIN_MEMORY_TEST,
+    ],
     deadline = 3600,
     tag = "memory",
     tags = [
         "cpu:16",
         "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_full_margin_memory_test",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        _FULL_MARGIN_MEMORY_TEST,
     ],
 )
 
