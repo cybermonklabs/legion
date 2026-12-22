@@ -162,6 +162,7 @@ type comparisonReader struct {
 	issueHeads     map[string][]delivery.AttributedHead
 	docs           map[string]checkapply.Doc
 	applying       map[applyKey][]string
+	gateHeads      *gateOpenHeads
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer

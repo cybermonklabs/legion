@@ -86,9 +86,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	if caller != "" {
-		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
-	}
+	found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}

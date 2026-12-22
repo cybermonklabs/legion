@@ -593,21 +593,36 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	}
 }
 
-// lateRenewal is a hold's pool whose first renewal reaches the database only once the test lets it
-// go, after the hold has given it up: the renewal loop is answered with its context's end as soon as
-// that context ends, and the statement is sent afterwards on a context of its own, as one the hold
-// had sent before its cancel and the database ran later. landed carries that send's error. All
-// other statements reach the database at once.
-type lateRenewal struct {
+// lateStatement is a hold's pool whose first statement sql reaches the database only once the test
+// lets it go (letGo), after the hold has given it up: the hold is answered with its context's end
+// as soon as that context ends, and the statement is sent afterwards on a context of its own, as one
+// the hold had sent before its cancel and the database ran later. reached closes as the statement
+// arrives, and landed carries the late send's error. All other statements reach the database at
+// once.
+type lateStatement struct {
 	duty.Holds
-	reached, release chan struct{}
-	landed           chan error
-	once             sync.Once
+	sql     string
+	reached chan struct{}
+	release chan struct{}
+	landed  chan error
+	once    sync.Once
+	// letGo lets the held statement reach the database; a second call does nothing.
+	letGo func()
 }
 
-func (l *lateRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+// newLateStatement is a lateStatement on holds that holds back sql. It lets the statement go at
+// the test's cleanup too, so a row that fails before it calls letGo leaves no goroutine waiting.
+func newLateStatement(t *testing.T, holds duty.Holds, sql string) *lateStatement {
+	t.Helper()
+	l := &lateStatement{Holds: holds, sql: sql, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	l.letGo = sync.OnceFunc(func() { close(l.release) })
+	t.Cleanup(l.letGo)
+	return l
+}
+
+func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	held := false
-	if sql == duty.RenewHold {
+	if sql == l.sql {
 		l.once.Do(func() { held = true })
 	}
 	if !held {
@@ -634,13 +649,10 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	fake := clocktest.New(tickDue)
-	db := &lateRenewal{Holds: database.Pool, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	db := newLateStatement(t, database.Pool, duty.RenewHold)
 	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: "deliver.pending start=7", Clock: fake}
 	ctx := context.Background()
 	hold := mustTakeHold(t, db, uuid.New(), opts)
-	// A row that fails before the release lets the held renewal go at cleanup, so its goroutine ends.
-	release := sync.OnceFunc(func() { close(db.release) })
-	t.Cleanup(release)
 
 	fake.AwaitArmedAt(t, "the first renewal", tickDue.Add(opts.Renew))
 	fake.Set(tickDue.Add(opts.Renew))
@@ -648,7 +660,7 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	if err := hold.Lapse(ctx); err != nil {
 		t.Fatalf("lapse: %v", err)
 	}
-	release()
+	db.letGo()
 	if err := testwait.Receive(t, "the renewal the hold gave up to reach the database", db.landed); err != nil {
 		t.Fatalf("the late renewal: %v", err)
 	}
