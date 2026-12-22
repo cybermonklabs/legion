@@ -258,6 +258,7 @@ go_test(
         "priority_members_fields_migrations_test.go",
         "priority_members_lock_twins_test.go",
         "priority_members_migrations_test.go",
+        "project_controller_status_binding_migration_test.go",
         "project_rank_order_migration_test.go",
         "projects_default_assignee_not_null_migration_test.go",
         "pull_request_heads_attribution_complete_migration_test.go",
