@@ -221,8 +221,8 @@ function fakePostgres(bin: string): void {
     join(bin, "psql"),
     `#!/bin/bash
 case "$1" in
-  *:5433/*) declare -A shown=(${pgStatShown});;
-  *) declare -A shown=(${serviceShown});;
+  *:5433/*) pg_port=5433; declare -A shown=(${pgStatShown});;
+  *) pg_port=5432; declare -A shown=(${serviceShown});;
 esac
 for pair in \${FAKE_PG_SHOW-}; do shown[\${pair%%=*}]=\${pair#*=}; done
 while [ $# -gt 0 ]; do
@@ -230,6 +230,18 @@ while [ $# -gt 0 ]; do
     case "$2" in
       "show "*) printf '%s\\n' "\${shown[\${2#show }]-}";;
       *rolsuper*) printf '%s|en_US.utf8|en_US.utf8|c\\n' "\${PG_SUPER:-t}";;
+      "select 1")
+        if [ -z "\${PGPASSWORD:-}" ] || [ "$PGPASSWORD" = ${JSON.stringify(ciPostgresPassword)} ]; then
+          echo 1
+        elif [ "$pg_port" = "\${FAKE_PG_AUTH_PORT:-}" ]; then
+          case "$FAKE_PG_AUTH" in
+            accepted) echo 1;;
+            unreachable) echo "psql: error: connection refused" >&2; exit 2;;
+          esac
+        else
+          echo 'psql: error: connection failed: FATAL:  password authentication failed for user "postgres"' >&2
+          exit 2
+        fi;;
     esac
     shift
   fi
@@ -2404,6 +2416,8 @@ test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
   const repo = checkout(dir, {
     "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+    "packages/daemon/internal/answer/BUILD.bazel":
+      'go_test(\n    name = "answer_test",\n    services = ["postgres_bun"],\n)\n',
   });
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -2430,6 +2444,8 @@ test("dry-run carries steps, environment and race into its Job", () => {
       "HEAD",
       "--step",
       "packages/daemon:./internal/admit:TestFirst,TestSecond",
+      "--step",
+      "packages/daemon:./internal/answer:TestBun",
       "--timeout",
       "1h30m",
       "--env",
@@ -2530,6 +2546,12 @@ test("dry-run carries steps, environment and race into its Job", () => {
       packages: ["./internal/admit"],
       tests: ["TestSecond"],
       database: "pg_stat",
+    },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/answer"],
+      tests: ["TestBun"],
+      database: "postgres_bun",
     },
   ]);
   expect(config.postgres_settings).toEqual(postgresSettings);
@@ -3300,7 +3322,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
 });
 
-test("the runner exports CI's database URLs, and a pg_stat step reads the pg_stat server", () => {
+test("the runner routes pg_stat and Bun steps without changing the default login", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -3337,6 +3359,12 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
           dir: "packages/daemon",
           packages: ["./internal/intake"],
           tests: ["TestFake"],
+          database: "postgres_bun",
+        },
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/intake"],
+          tests: ["TestFake"],
           database: "pg_stat",
         },
       ],
@@ -3356,8 +3384,10 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   expect(result.exitCode).toBe(0);
   const pgStatDatabase = ciDatabase.replace(":5432/", ":5433/");
   const exported = `${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
+  const bunDatabase = ciDatabase.replace("postgres://postgres:", "postgres://postgres_bun:");
+  const bunExported = `${bunDatabase}\n${bunDatabase}\n${bunDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
   expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
-    `${exported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`
+    `${exported}from=\n${bunExported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`
   );
 });
 
@@ -3647,6 +3677,16 @@ test("a server off CI's settings, a role that is no superuser, or no settings li
       "connections",
       { FAKE_PG_SHOW: "max_connections=1015" },
       `max_connections=1015, not ${maxConnections}`,
+    ],
+    [
+      "wrong-password-accepted",
+      { FAKE_PG_AUTH_PORT: "5433", FAKE_PG_AUTH: "accepted" },
+      "localhost:5433/postgres?sslmode=disable accepted a wrong password",
+    ],
+    [
+      "wrong-password-unreachable",
+      { FAKE_PG_AUTH_PORT: "5432", FAKE_PG_AUTH: "unreachable" },
+      "localhost:5432/postgres?sslmode=disable did not report password authentication failure",
     ],
   ] as const) {
     const out = join(dir, `out-${name}`);

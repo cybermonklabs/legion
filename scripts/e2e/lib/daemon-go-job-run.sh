@@ -72,18 +72,20 @@ daemon_go_nats_server() {
 # print the value the list gives, and the role must be a superuser. It reads the database's locale
 # too, which comes from the image, and sets server, the caller's variable, to what it read, for
 # run.json. A list that names nothing is refused: a read-back of no setting would pass any server.
-# It prints one line of what it read, or an error naming each value that differs and returns 1.
+# It also requires an authentication error for a wrong password on the same TCP endpoint.
 daemon_go_postgres() {
   local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
+  local endpoint=${dsn##*@} login=${dsn#postgres://} refusal
+  login=${login%%:*}
   local -a settings=() shows=() values=()
   mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
   [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
   for setting in "${settings[@]}"; do shows+=(-c "show ${setting%%=*}"); done
-  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $dsn did not answer them" >&2; return 1; }
+  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $endpoint did not answer them" >&2; return 1; }
   mapfile -t values <<<"$shown"
   identity=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 \
     -c 'select rolsuper, datcollate, datctype, datlocprovider from pg_roles, pg_database where rolname = current_user and datname = current_database()') ||
-    { echo "invalid PostgreSQL settings: the server at $dsn did not say who it serves" >&2; return 1; }
+    { echo "invalid PostgreSQL settings: the server at $endpoint did not say who it serves" >&2; return 1; }
   IFS='|' read -r rolsuper datcollate datctype datlocprovider <<<"$identity"
   [ "$rolsuper" = t ] || problems+=" rolsuper=$rolsuper, not t;"
   server=$(jq -cn --arg rolsuper "$rolsuper" --arg datcollate "$datcollate" --arg datctype "$datctype" --arg datlocprovider "$datlocprovider" \
@@ -93,8 +95,20 @@ daemon_go_postgres() {
     [ "${values[$i]-}" = "${setting#*=}" ] || problems+=" ${setting%%=*}=${values[$i]-}, not ${setting#*=};"
     server=$(jq -c --arg name "${setting%%=*}" --arg value "${values[$i]-}" '.settings[$name] = $value' <<<"$server")
   done
-  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $dsn:${problems%;}" >&2; return 1; }
-  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "${dsn##*@}" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
+  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $endpoint:${problems%;}" >&2; return 1; }
+  # Strip the URL password so libpq must use the wrong password from the environment.
+  if refusal=$(LC_ALL=C PGPASSWORD=wrong-preflight-password PGCONNECT_TIMEOUT=5 \
+      psql "postgres://$login@$endpoint" -XAtqw -v ON_ERROR_STOP=1 -c 'select 1' 2>&1); then
+    echo "invalid PostgreSQL settings: $endpoint accepted a wrong password" >&2
+    return 1
+  fi
+  local auth_failure="FATAL:[[:blank:]]+password authentication failed for user \"$login\""
+  if [[ ! $refusal =~ $auth_failure ]]; then
+    echo "invalid PostgreSQL settings: $endpoint did not report password authentication failure" >&2
+    return 1
+  fi
+  printf 'PostgreSQL at %s: wrong password refused\n' "$endpoint"
+  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "$endpoint" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
 }
 
 daemon_go_module_downloads() {
@@ -118,6 +132,7 @@ daemon_go_main() {
   # container (daemon-go-job.yaml's postgres and postgres-pg-stat containers).
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
   local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
+  local bun_dsn="postgres://postgres_bun:ci@${dsn##*@}"
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
@@ -139,6 +154,15 @@ daemon_go_main() {
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
   daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3
   postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
+  # Bun's SQL client (including Oh My Pi's session store) requires the verifier strength
+  # of //bazel/postgres:server_bun. Create a login just for those steps, not a third server.
+  if jq -e 'any(.steps[]; .database == "postgres_bun")' "$config" >/dev/null; then
+    if ! psql "$dsn" -Xqw -v ON_ERROR_STOP=1 \
+      -c "SET password_encryption = 'scram-sha-256'; SET scram_iterations = 4096; CREATE ROLE postgres_bun WITH LOGIN SUPERUSER PASSWORD 'ci'"; then
+      echo "could not create the PostgreSQL login for Bun's SQL client" >&2
+      return 3
+    fi
+  fi
   if ! command -v cc >/dev/null; then
     if [ "$(jq -r '.race' "$config")" = true ]; then echo 'no cc for --race' >&2; else echo 'no cc for cgo' >&2; fi
     return 3
@@ -183,6 +207,7 @@ daemon_go_main() {
     case $(jq -r '.database // "postgres"' <<<"$step") in
       postgres) ;;
       pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
+      postgres_bun) database=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
       *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
     esac
     # A test can print a framing byte itself; the shared process identity remains trusted.

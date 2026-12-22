@@ -43,6 +43,7 @@
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
 #      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
+#      whose `env:` does not set `POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256`,
 #      whose job has no step running that script with the service's container id
 #      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
 #      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
@@ -970,7 +971,8 @@ print(
     f"{GITHUB_CAP:,}-byte cap, parse as YAML, repeat no mapping key after upper-casing, write no "
     f"mapping key as an alias, call at most {CALL_LIMIT} unique reusable workflows, set "
     f"JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start "
-    f"every Postgres service on {SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
+    f"every Postgres service with TCP password authentication and on {SETTINGS}'s command line "
+    f"with a step that reads it back, grant each workflow they call "
     f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )

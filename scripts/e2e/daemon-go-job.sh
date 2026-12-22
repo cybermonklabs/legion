@@ -97,23 +97,31 @@ for step in "${steps[@]}"; do
   # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
   # second, since one test binary reads one server. A package is read by its directory, with or
   # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
+  # A postgres_bun target keeps the primary server but needs a login Bun's SQL client accepts.
   for name in "${package_list[@]}"; do
     [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
   done
-  pg_stat_tests=$(for name in "${package_list[@]}"; do
+  package_builds=$(for name in "${package_list[@]}"; do
     build=$dir/${name#./}
     build=${build%/}
     [ "$name" != . ] || build=$dir
     git -C "$root" show "$ref:$build/BUILD.bazel" 2>/dev/null || true
-  done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
+  done)
+  pg_stat_tests=$(daemon_go_pg_stat_tests <<<"$package_builds") || refuse "cannot tell which server CI runs $step on"
   pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
+  bun_postgres=false
+  if grep -Eq '^[[:blank:]]*services[[:blank:]]*=[[:blank:]]*\[[^]]*"postgres_bun"' <<<"$package_builds"; then
+    bun_postgres=true
+  fi
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --argjson bun_postgres "$bun_postgres" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
     ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
     ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
-    $list[0] + [if ($service | length) > 0 then $step + {tests:$service} else empty end,
+    $list[0] + [if ($service | length) > 0 then
+      $step + {tests:$service} + (if $bun_postgres then {database:"postgres_bun"} else {} end)
+      else empty end,
       if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]')
 done
 # The Job's steps, which a split step (above) makes more than the --step flags.
