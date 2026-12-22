@@ -58,7 +58,7 @@ _DISPATCH_CLI = [
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = False, tools = [], data = [], env = {}):
+def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = False, tools = [], data = [], env = {}, driver = _DRIVER):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     A proof whose driver runs a program of the checkout under bun (cli) runs from the tree of its
@@ -77,17 +77,18 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
       tools: tools beyond jj, and beyond bun, bun_checkout and source_tree for cli.
       data: files the script reads beyond lib/live-daemon-proof.sh's, and the CLI's for cli.
       env: variables beyond those that hand the run its inputs.
+      driver: the Go test executable, optionally linked with the release contract order.
     """
     name = script[:-len(".sh")].replace("-", "_") + "_test"
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
-        "LEGION_E2E_DRIVER": _runfile(_DRIVER),
+        "LEGION_E2E_DRIVER": _runfile(driver),
         "LEGION_E2E_LOOPBACKHOST": _runfile(_LOOPBACKHOST),
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
     declared = [
-        _DRIVER,
+        driver,
         _LOOPBACKHOST,
         _NATS_SERVER,
         # The checkout's go.work, which the driver stats to find its root.
@@ -233,6 +234,23 @@ def live_proofs():
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
         )
+    daemon_proof_test(
+        script = "owner-steps-client.sh",
+        size = "large",
+        deadline = _DEADLINES["large"],
+        envoy = _CLI_ENVOY,
+        cli = True,
+        driver = "//packages/daemon/internal/daemon:owner_client_binary",
+        data = [
+            "e2e/owner-steps-client.ts",
+            "//packages/claude-envoy:owner_client",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-legion:owner_client",
+            "//packages/pi-shared:srcs",
+            "@owner_client_archive//file",
+        ],
+        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile("@owner_client_archive//file")},
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

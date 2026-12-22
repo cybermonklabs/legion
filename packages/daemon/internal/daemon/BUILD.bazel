@@ -1,3 +1,4 @@
+load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -389,6 +390,23 @@ go_test_part(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+# A driver executable like rig_binary, not a standalone invocation of the test suite.
+# Only the older client proof needs to link the release order.
+# keep
+go_test_part(
+    name = "owner_client_binary",
+    of = "daemon_test",
+    args = [],
+    data = [],
+    deadline = 0,
+    env = {},
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//scripts:__pkg__"],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.

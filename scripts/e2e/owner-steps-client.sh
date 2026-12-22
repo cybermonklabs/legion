@@ -7,11 +7,7 @@
 # each call the `legion` tool makes through createLegionDaemonClient
 # (packages/pi-shared/src/daemon-client.ts) under bun, one run of scripts/e2e/owner-steps-client.ts
 # per call:
-#   - older-client-tree: the driver builds the plugin of the release before itself: the newest
-#     commit of main's first-parent line whose daemon API contract, as scripts/daemon-contract.sh
-#     prints it for that commit, is below this checkout's, walked on refs/remotes/origin/main as
-#     this script fetched it (below), taken with `git archive` into the run's own directory and
-#     given its own `bun install --frozen-lockfile --ignore-scripts`;
+#   - older-client-tree: the pinned client must declare an older daemon API contract.
 #   - control-client-plan-version-absent, client-register-plan: planRegister with the architect's
 #     grant (mintClaimGrant) answers 200 with the plan; the same call naming a version Dispatch does
 #     not hold fails the same check;
@@ -59,55 +55,23 @@
 #       told on the tester's role topic, the host's reminder reports that news on its wait, the
 #       daemon answers the wait ended, and the issue takes its slot back before the wake time.
 #
-# Run it from a checkout on a Linux host with what scripts/e2e/owner-steps.sh needs (go, git, jj,
-# bun after `bun install`, awk, python3, a loopback LEGION_TEST_PG_DSN), and tar, as
-#   LEGION_TEST_PG_DSN=… bash scripts/e2e/owner-steps-client.sh
+# Run `bazel test //scripts:owner_steps_client_test` or invoke this script.
 # OWNER_STEPS_CLIENT_EVIDENCE_DIR keeps the run's evidence as OWNER_STEPS_EVIDENCE_DIR does for
 # owner-steps.sh. The run around the driver is lib/live-daemon-proof.sh's.
-#
-# The driver's daemon is the one daemon of an e2e driver built with the merge order
-# (scripts/daemon-contract-order.sh --stamp HEAD, which build_daemon_driver writes into the
-# binary), since it alone meets a plugin of another commit, and an unstamped build numbers its
-# entries by id rather than in the order main gives them. The order is main's with this
-# checkout's own entries after it: the order main takes if this checkout merges next. The script
-# reads the history of HEAD and of main, which a shallow clone, as CI's checkout is, lacks, so
-# this script first fetches both without blobs, main into refs/remotes/origin/main, where the
-# driver's walk for the release before reads it too. A clone that holds HEAD's history fetches
-# main alone, since HEAD may be a commit origin has never seen. The order names the entries
-# committed at HEAD, and the daemon refuses an order that does not name exactly the entries it
-# was built with, so an entry file this checkout has not committed fails the run.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-command -v bun >/dev/null || {
-  echo "FAIL prerequisites: bun is not on PATH; the plugin's client runs under it" >&2
-  exit 1
-}
-[ -d "$root/node_modules" ] || {
-  echo "FAIL prerequisites: $root/node_modules is missing; run \`bun install\` at the checkout's root first" >&2
-  exit 1
-}
-for tool in git tar; do
-  command -v "$tool" >/dev/null || {
-    echo "FAIL prerequisites: $tool is not on PATH; the driver builds the plugin of the release before with it" >&2
-    exit 1
-  }
-done
-export LEGION_E2E_REPO_ROOT="$root"
-fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
-if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-  fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
-else
-  fetch+=(origin refs/heads/main:refs/remotes/origin/main)
+if [ -z "${TEST_SRCDIR:-}" ]; then
+  cd "$root"
+  exec bazel test //scripts:owner_steps_client_test
 fi
-"${fetch[@]}" || {
-  echo "FAIL prerequisites: ${fetch[*]} failed; the driver's merge order and its release before read the history of HEAD and of main" >&2
-  exit 1
-}
-stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp HEAD) || {
-  echo "FAIL prerequisites: scripts/daemon-contract-order.sh --stamp HEAD failed, so the driver has no merge order to carry" >&2
-  exit 1
-}
+export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-live_daemon_proof 'owner steps client' owner-steps-client TestOwnerStepsClientLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}" '' '' "$stamp"
+previous=$(mktemp -d "${TEST_TMPDIR:?}/previous.XXXXXXXX")
+tar -xzf "$(runfile "${LEGION_E2E_PREVIOUS_CLIENT:?}")" -C "$previous" --strip-components=1 \
+  --wildcards '*/packages/pi-shared/*' '*/packages/pi-legion/package.json' \
+  '*/packages/envoy-client/*' '*/packages/contracts/*' '*/scripts/daemon-contract.sh'
+bash "$LEGION_BUN_CHECKOUT_TOOL" publish "$LEGION_BUN_CHECKOUT_INSTALL" "$previous"
+export LEGION_E2E_PREVIOUS_CLIENT=$previous
+live_daemon_proof 'owner steps client' owner-steps-client TestOwnerStepsClientLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}"

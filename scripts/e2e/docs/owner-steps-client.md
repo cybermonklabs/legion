@@ -6,19 +6,15 @@
   `register_plan` with the architect's grant is taken, and `register_plan` and `stop_task` with an implementer's are refused `403 ARCHITECT_REQUIRED`;
   a tester's `handoff_complete` with `return_to 1` returns task `a` to its step 1, and `return_to 2` is refused `409 RETURN_REFUSED`;
   `stop_task` holds the issue `task-stopped`, and the stopped task's report is refused `409 HANDOFF_NOT_CURRENT_PHASE`, as a report of the phase `held`;
-  the plugin of the release before, which the run builds from main itself, reads this daemon's state within the turn its pane was in at the upgrade, its report after the stop is refused, and its own registration is refused `409`;
+  the pinned older plugin reads state during the turn its pane was in at upgrade, its report after the stop is refused, and its own registration is refused `409`;
   each host's own `legion` tool, Oh My Pi's and Claude Code's, finishes an implementer's step with one `handoff_complete` carrying its report, which the daemon writes as the Dispatch handoff record under the implementer's session and the tester's task carries, and the tester's `declare_wait` on the pull request's checks gives the issue's admission slot back until the fake GitHub settles them and the host's own phase reminder reports that news.
   No GitHub, no cluster
 
 ```sh
-LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/owner-steps-client.sh     # → "owner steps client e2e: PASS in <n>s", exit 0
+bazel test //scripts:owner_steps_client_test
 ```
 
-The live proof that the plugin's own daemon client makes the calls of an owner's plan as the daemon takes them, and that the plugin of the release before reads this daemon's answers, run before the change merges.
-It needs what [`owner-steps.sh`](./owner-steps.md#owner-stepssh) needs, and `tar`: before the checks of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) the script refuses a host with no `bun`, no `node_modules`, no `git` or no `tar`, and exports `LEGION_E2E_REPO_ROOT`.
-The script starts no database, and the broker is the run's own.
-One run measured on a loaded host (load 619 to 703) took 864 s: 72 s building the driver, 311 s building the plugin of the release before, and about seven minutes between the daemon's stop and the driver's pass, in the driver's cleanup.
+Bazel provides PostgreSQL, NATS, Dispatch and the two client trees. The test runs with no Git checkout or download.
 The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the rig of [`owner-steps.sh`](./owner-steps.md#owner-stepssh) (`ownerStepsRig`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
 Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun: it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
 Its call `tool` runs a host's own `legion` tool with the call's arguments: for `omp`, `createLegionTool` (`packages/pi-legion/src/tools.ts`), whose `declare_wait` tells pi-shared's `createPhaseReminder` as `packages/pi-legion/extensions/legion.ts` wires it; for `claude`, `answerLegionTool` (`packages/claude-envoy/src/legion-tool.ts`), whose `declare_wait` tells the phase hook endpoint (`createPhaseHookEndpoint`, `packages/claude-envoy/src/legion-phase-hook.ts`).
@@ -35,23 +31,13 @@ The implementer's and tester's reports name the commit read from `@-` as their `
 The release before's direct `handoffComplete` call sends that commit with the record its worker wrote to Dispatch, by id and version, where its contract is below the one-call completion (`api.DaemonAPIOneCallCompletion`), and with the report from that entry on.
 The phase runtime's branch-head lookup is the real `findPushedBranchHead`.
 
-The plugin of the release before is built by the driver itself, in the first check: the newest commit of main's first-parent line whose daemon API contract, the number `scripts/daemon-contract.sh <rev>` prints for that commit, is below this checkout's.
-In a run of a pull request that changes the contract, that is the main it merges into; in a run of one that keeps main's contract, and on main, it is the commit before the last change of the contract.
-The walk reads `refs/remotes/origin/main` as the script fetched it, with main's whole history (below), and fetches nothing itself.
-Which commit that is follows main's contract and this checkout's, so the driver holds that release only to what its own contract says: the number `scripts/daemon-contract.sh` prints for that tree, never one the driver names for it.
-The commit is taken with `git archive` into a directory of the run's own and given `bun install --frozen-lockfile --ignore-scripts` there, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh) takes its base tree, and the directory goes when the run ends.
+`@owner_client_archive` pins the last main commit before contract 381. The test extracts the prior client and its schemas into a private directory and publishes the declared Bun install there. The pin and this build used the same lockfile and package manifests. Check those inputs before moving the pin.
 
-The driver's daemon carries a merge order, the one daemon of an e2e driver that does, since it alone meets a plugin of another commit, and an unstamped build numbers its entries by id.
-Before the checks of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), the script fetches without blobs the history of `HEAD` and of main, main into `refs/remotes/origin/main`
-— a shallow clone, as CI's checkout is, holds neither, and one that holds `HEAD`'s history fetches main alone —
-and takes the order with `scripts/daemon-contract-order.sh --stamp HEAD`: main's order with this checkout's own entries after it, the order main takes if this checkout merges next.
-It hands the order to the run, whose `driver` check builds with it (`build_daemon_driver OUT STAMP`).
-A fetch or an order that fails is `FAIL prerequisites: …` and exit 1.
-The order names the entries committed at `HEAD`, and the daemon refuses an order that does not name exactly the entries it was built with, so an entry file the checkout has not committed fails the run.
+`owner_order.txt` in `packages/daemon/internal/daemon` records the contract IDs in first-parent order. Refresh it with `bash scripts/daemon-contract-order.sh HEAD` on main when moving the pin. The repository rule retains the IDs in this checkout and appends new ones in ID order. Only this driver links that order; an unstamped driver fails the check.
 
 | check | driven by | read back as | its control, which must fail the check |
 | :--- | :--- | :--- | :--- |
-| `older-client-tree` | the walk of main and the build above | the commit, its date and subject, its contract and its tree | — |
+| `older-client-tree` | the pinned client archive | the client's own contract is below the daemon's | — |
 | `control-client-plan-version-absent`, `client-register-plan` | `planRegister` with the architect's grant, version 1 of the first issue's `plan.md` | `200` with version 1 and one task `a` naming `implementer` and `tester` | the same call naming version 2, which Dispatch does not hold: `409 VERSION_NOT_IN_DISPATCH` |
 | `client-phase-worker-refused` | `planRegister` and `taskStop` with the implementer's grant | each `403 ARCHITECT_REQUIRED` | the architect's `200` above |
 | `client-return-to` | the tester's phase op `handoff_complete {verdict fail, return_to 1, report}` | taken; the issue stands in implementing and task `a`'s step 1 started a second time | `control-client-return-to-refused`: `return_to 2`, the tester's own place, is refused `409 RETURN_REFUSED` and the second issue stays in testing; its pass after that is taken |

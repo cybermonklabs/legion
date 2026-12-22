@@ -931,3 +931,17 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+# //scripts:owner_steps_client_test runs the client just before contract 381.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "owner_client_archive",
+    downloaded_file_path = "owner-client.tar.gz",
+    sha256 = "0fe1988397be425b7d1ab9b5a12206b5272a63e705d4cd1ec65a1570cb44f0a3",
+    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/a63831c8d5a716654290a3963b80e70f90ebc87c"],
+)
+
+owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
+
+owner_order(name = "owner_order")
