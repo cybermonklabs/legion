@@ -92,7 +92,7 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 
 // A merged root's close waits in verifying for the rest of its tree, holding no slot, since
 // verifying is past the root's own review (record.KeepsSlot). No child is disturbed, and the
-// close comes at the read after the last of them leaves — here the architect parking each — and
+// close comes at the read after the last of them leaves — here the architect moving each to icebox — and
 // once the production check of the root's generation recorded its pass, which this test seeds as
 // the check Legion opens in verifying. That close lingers the tree. Nothing is left mid-run by
 // then, so the linger's end hands no child over. A pull request opened from the root's branch
@@ -130,10 +130,11 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 		}
 	})
 
-	// Every member leaves the root waiting, the unstarted one among them.
+	// Every member leaves the root waiting, the unstarted one among them: icebox takes it out of the
+	// workflow (a Dispatch backlog would keep it there, stopped).
 	park := func(seq int, key string) {
 		t.Helper()
-		apply(t, pool, admission, "park-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "backlog", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
+		apply(t, pool, admission, "icebox-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "icebox", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
 	}
 	for seq, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted} {
 		park(seq, key)
