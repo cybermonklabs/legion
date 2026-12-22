@@ -113,6 +113,11 @@ func (l line) after(p phase.Phase) int64 {
 	return 0
 }
 
+// mergingAt says whether place, a place of l's task, is a merge.
+func (l line) mergingAt(place int64) bool {
+	return place >= 1 && place <= int64(len(l.phases)) && l.phases[place-1] == phase.Merging
+}
+
 // taskPlace is the record's place of the core's place p on l.
 func (l line) taskPlace(p int64) record.TaskPlace {
 	switch {

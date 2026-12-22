@@ -776,10 +776,11 @@ func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.
 // that no notice named yet (record.PullRequestLink.ToldAt, dispatch://INFRA-5910 decision 10), in
 // one `pr-holds-close` that names each such pull request as owner/name#number, why it holds the
 // close and the way out of the hold (heldLink.why), and marks each link it named told, so no later
-// pass names it again: the close of a merge in hand (closeMerged), at the merge, at a child's
-// leave and at each boot, and the judge of the close in verifying (judgeCloseNoting) call it while
-// the close waits, and the architect hears each link once. A new generation clears the marks
-// (record.Store.ClearGeneration). Holds whose links were all named tell nothing.
+// pass names it again: the architect's explicit take of a merge in hand (takeMerge), the workflow
+// core's tell_close_holds (TellCloseHolds), at a child's leave and at each boot, and the judge of
+// the close in verifying (judgeCloseNoting) call it while the close waits, and the architect hears
+// each link once. A new generation clears the marks (record.Store.ClearGeneration). Holds whose
+// links were all named tell nothing.
 func (e *Engine) tellHolds(ctx context.Context, tx pgx.Tx, issue record.Issue, holds []heldLink) error {
 	var untold []heldLink
 	for _, held := range holds {

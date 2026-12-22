@@ -276,7 +276,7 @@ func TestLingerHandsOver(t *testing.T) {
 			}
 		}
 		// What the hand-over was for: the pull request it carried still merges, and that merge
-		// stands the issue in verifying for its checks (closeMerged).
+		// stands the issue in verifying for its checks (takeCarried).
 		apply("the-handed-members-merge", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
 		if at := issueAt(t, pool, handsOverMergeReady); at != phase.Verifying {
 			t.Fatalf("%s stands at %s after the merge of the pull request it carried, want verifying", handsOverMergeReady, at)

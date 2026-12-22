@@ -85,7 +85,8 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 // place keeps a run of its role and claim with no entry, not given), so the load gives that run as
 // the record holds it: the run the seed opened at accepting, place 5 of today's line, under the
 // architect's claim. Without it the core reads the task at its acceptance as having no run in the
-// current generation (latestRunAt): it asks no read of the task's head there, and the settle's last
+// current generation (the load's read of the latest run of the place each task stands at,
+// record.Store.Runs): it asks no read of the task's head there, and the settle's last
 // pass returns the task as one that cannot be read (unreadable) at the owner's sign-off.
 func TestTheOwnersAcceptanceLoadsItsRunWithNoEntry(t *testing.T) {
 	t.Parallel()

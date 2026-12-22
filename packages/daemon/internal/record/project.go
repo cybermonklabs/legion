@@ -1480,7 +1480,7 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // it already holds. Without a binding, those past-review starts remain claimable the moment they
 // are written (workflow.StartOrOwe), and an issue sent back from one of those phases waits among
 // the issues whose work came back. The merge that moves its issue out of merging, into verifying
-// (workflow's closeMerged), ends the binding; its close waits there for its checks and for the
+// (workflow's takeCarried), ends the binding; its close waits there for its checks and for the
 // issues beneath it, and it waits there on no slot.
 //
 // Where the issue stands is StandsAt's reading and not the record's field alone, so an issue a

@@ -455,8 +455,8 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 // entry into verifying: the architect withdraws a defect in merging, which stores the withdrawal
 // and queues nothing because a row already waits, the pull request merges before that row runs,
 // and the entry builds the wait afresh (waitOf). The entry keeps it, so the one version the row
-// writes names the withdrawn defect and its reason, and so does a lingering tree's merge, which
-// writes the wait on a path of its own (closeMerged).
+// writes names the withdrawn defect and its reason, and so does a lingering tree's merge, whose take
+// writes the wait too (writeTake in a lingering tree).
 func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

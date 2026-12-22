@@ -51,7 +51,7 @@ func (st *stepping) giveAuxiliary(o Owe) {
 	o.Entry = max(highestEntry(st.s.Runs, o.Role), roleEntry(st.s.Entries, o.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: o.Task, Place: o.Place, Role: o.Role, Claim: o.Claim, Entry: o.Entry,
 		Given: true, Phase: o.Phase, AuxiliaryRead: o.AuxiliaryRead})
-	st.owe(EffectOweTask, o)
+	st.owe(Effect{Kind: EffectOweTask, Owe: o})
 }
 
 // The ordinary running-agent snapshot excludes mergers, which reserve their agent by standing.

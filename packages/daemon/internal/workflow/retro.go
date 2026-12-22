@@ -139,10 +139,10 @@ const (
 // entry of a retro running at the close (0 for every other kind), and when the retro's step row
 // started, for a retro already running or queued (the bound counts from it). besideMerge marks the
 // plan of a retro the move into merging opens beside the merge rather than a close's
-// (giveRetroBesideMerge), whose task says so (retroBesideMergeTask). linkHolds marks a retro beside
-// the merge whose move into merging found its merge made while a link of the issue's set holds its
-// close, or while this process's boot has not yet taken the running issues' links (AwaitBoot), so
-// the move started the merger (startMove). retroRun is the latest run of the retro's step, read
+// (giveRetroBesideMerge), whose task says so (retroBesideMergeTask). taken marks a retro beside the
+// merge whose move into merging carries the workflow core's take of a merge GitHub already made
+// (startMove's take, handMergeEntry), so no merger starts beside it (retroMergedTask). retroRun is
+// the latest run of the retro's step, read
 // once by retroAtClose, where it is of the plan's run: the run whose pull request a queued
 // retro's task names (taskPullRequest), the zero ref for none.
 type retroClosePlan struct {
@@ -155,7 +155,7 @@ type retroClosePlan struct {
 	retroStart  time.Time
 	retroRun    record.StepRef
 	besideMerge bool
-	linkHolds   bool
+	taken       bool
 }
 
 // handsTask is whether the close hands the retro's agent the task of the retro plan names: a retro
@@ -387,12 +387,11 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // beside the merge (retroBesideMergeTask), or of a pull request already merged into another
 // issue's branch, with its own pull request in the standing (readPull). The scope's walk stands at
 // the retro without changing the stored task or rewriting the issue's phase. The task says what the move
-// into merging does with a merge already made (mergeClosesAtMove): a pull request that merged
-// before that move, into no other issue's branch, leaves no merger to start, and the move takes
-// the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
-// goes on (retroMergedTask), unless a link of the issue's set holds that close, or this process's
-// boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
-// merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
+// into merging does with a merge already made: where the workflow core takes it at that move
+// (plan.taken), no merger starts, and the take, early or the issue's last, is the core's, so the task
+// says only that (retroMergedTask); where the core takes nothing (a link
+// of the issue's set, or this process's boot, holds its last take), the move starts the merger
+// (retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
 // root, or a person or its architect for a child, writes done, or, after a merge into a join
 // branch, whose change is on no base, until a later merge of the task's branch
@@ -439,9 +438,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return err
 		}
 		text = retroAfterCloseTask(stood, at, topic)
-	case plan.linkHolds:
-		text = retroBesideMergeTask(stood, at)
-	case mergeClosesAtMove(pr, phase.Merging):
+	case plan.taken:
 		text = retroMergedTask(stood, at)
 	case record.MergedIntoIssueBranch(pr):
 		topic, err := rootArchitectTopic(issue)
@@ -467,9 +464,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
 // after the merger's start, or the release of a parent held before its merge and its retro
-// (StartHeldRetro). linkHolds is that the move found its merge made while a link of the issue's
-// set holds its close, or before this process's boot has taken the links of the running issues
-// (AwaitBoot), and so started the merger (startMove). It runs as the retro after a close
+// (StartHeldRetro). taken is that the move carries the workflow core's take of a merge GitHub
+// already made, so no merger starts beside the retro (startMove). It runs as the retro after a close
 // runs (openRetroOn), on the run's record (record.RunRetro), with the issue still in the workflow,
 // and moves no work back and holds neither the merge nor the close: the close keeps an open
 // retro's agent and its session (retroAtClose, keptRetroAgents, beginLinger), and its report ends
@@ -479,7 +475,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // step row and its bound. A retro that already opened on the run — ended by its report, its bound
 // or the merger's return, or still open — gets nothing: the next pass of the last step starts the
 // merger alone and opens no second retro.
-func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, linkHolds bool) error {
+func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, taken bool) error {
 	issue := s.issue
 	key := retroKeyOf(s)
 	run, err := e.store.RetroOfTask(ctx, tx, key)
@@ -495,7 +491,7 @@ func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	plan := retroClosePlan{kind: retroCloseOwed, run: issue.Generation, task: key.Task, role: role, agent: agent, besideMerge: true, linkHolds: linkHolds}
+	plan := retroClosePlan{kind: retroCloseOwed, run: issue.Generation, task: key.Task, role: role, agent: agent, besideMerge: true, taken: taken}
 	// The retro's scope is s's, the task that merges, which the move put at its merge, read as the
 	// issue stood in its retro (retroStood), whose place on the line of the retro beside the merge is
 	// the task's retro place (Walk.PlaceOf), as retroScope reads it at a close.
@@ -623,13 +619,14 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 }
 
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
-// pull request already merged, into no other issue's branch, before the move into merging
-// (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
-// not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
-// the retro moves the issue nowhere and holds no close.
+// task's pull request already merged, into no other issue's branch, before the move into merging,
+// and the workflow core takes that merge at the move (giveRetroBesideMerge's taken): no merger
+// starts, and the retro moves the issue nowhere and holds no close. The retro is given before the
+// take, which may be early, leaving the issue with its other tasks, or the issue's last, which
+// enters verifying, so the task says nothing of where the issue goes.
 func retroMergedTask(stood record.Issue, at Standing) string {
-	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
-		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+	return retroTask(stood, at, openMergedFindingsClause, " The pull request of this retro's task merged before its merge started, so no merger runs. "+
+		"The retro moves the issue nowhere and holds no close.")
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)

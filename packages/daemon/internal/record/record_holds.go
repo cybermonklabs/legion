@@ -236,7 +236,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     verifying stands over (PlanTask.VerifyingOver), once a version gave the plan another task
 //     that merges. Line adds the retro and the merge only to the line of the task that merges
 //     (plan.Line), so this case reads that task alone. Verifying is the wait of that task's merge
-//     for its close (workflow's enterVerifying and derivedStanding). Its readers read that task's
+//     for its close (workflow's writeTake and derivedStanding). Its readers read that task's
 //     standing: the merger's completion owed in verifying (the workflow core's leftItsPhase, api's
 //     handoffPosition) and a pull request opened from its branch after the merge (workflow's
 //     pullRequestOpened).

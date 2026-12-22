@@ -2408,7 +2408,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
-	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
+	// stood; an orphan that ran before plans has none, and the carry writes only its one task's
+	// taken-merge witness (record.TakenMergeSource), since work on main never goes back. It is carried
 	// before the issue is written at its new generation, because that write reads where the issue
 	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
 	// put the carried run at admitted beside the start its open children hold. The write takes the

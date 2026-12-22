@@ -38,8 +38,7 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 // transitionSnapshot is the snapshot a transition of a task standing at at (TaskScope.at) looks
 // its walk's row up with, pr that task's pull-request row: the one builder transition and
 // signOffAccepts share, so the judgement of whether a sign-off accepts reads the row the
-// transition takes. transition adds to it whether the close waits (Snapshot.CloseWaits) for a
-// merge alone, which no sign-off's row reads.
+// transition takes.
 func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
@@ -68,16 +67,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// another task's step at the same phase.
 	ended := w.endingRole(at)
 	snapshot := transitionSnapshot(at, pr)
-	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
-	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
-	if trigger == TriggerPullRequestMerged {
-		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
-		if err != nil {
-			return err
-		}
-		snapshot.CloseWaits = !view.wait.Done()
-	}
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work
@@ -257,12 +246,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
 	}
-	// A merge whose close waits stands the issue in verifying, where no role works and nothing
-	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
-	// task, done at its merge, the row's own place (Row.ToPlace).
-	if row.To == phase.Verifying {
-		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
-	}
 	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
 	if err != nil {
 		return err
@@ -335,15 +318,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
-	// one task of an issue to done, and of the last task of a plan of several, whose others are
-	// each done. A task that does not merge is done at its last step while another task waits or
-	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
-	// is the first: the task that merges is the last task of its plan to be done. A merge already
-	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
-	// of its move.
+	// last unfinished task of its plan to done at its last step. A task that does not merge is done
+	// at its last step while another task waits or runs, and the issue goes on: each task whose
+	// needs that move made done starts, on the plan the move's write read (startReady). No merge
+	// moves an issue here: a move into merging onto a merge already made ends with the workflow
+	// core's take (startMove), whose writer stands the issue in verifying at its last merge
+	// (takeCarried), and only the judge of its close moves it on to done (judgeClose).
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
+		return e.leave(ctx, tx, written, "done", "Legion (at its last step)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
@@ -375,12 +357,21 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // its children over another task's held start writes no status: the issue stays in
 // awaiting_children. For a plan of one task that phase is to, or held where a hold is given. A
 // move to verifying puts the issue there over its done tasks (derivedStanding), with verifying's
-// status.
+// status, where its move writes the issue's own state verifying (moveTask).
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
+	return e.arriveKeeping(ctx, tx, s, trigger, to, place, hold, handoff, pr, reason, false)
+}
+
+// arriveKeeping is arrive, where keepOwn says the move keeps the issue's own state as the issue holds
+// it (moveTaskKeeping): the move of the workflow core's take (writeTake), which ends its task alone,
+// done at its merge, and puts the issue where its tasks and the own state the take wrote or kept put
+// it.
+func (e *Engine) arriveKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
+	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string, keepOwn bool) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
-	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
-	// verifying for its close.
+	// A task whose merge was taken is done at its merge (writeTake), and a task that closes on
+	// its checks or ends at its last step is done there (to done).
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
@@ -393,7 +384,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
-	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
+	if err := e.moveTaskKeeping(ctx, tx, s, to, place, state, keepOwn); err != nil {
 		return "", record.Issue{}, err
 	}
 	if hold != nil {
@@ -508,14 +499,13 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 }
 
 // noticeFor is what a transition of issue on trigger out of from into to tells the architect: that
-// from finished, with its worker's handoff. Three moves tell it nothing (a notice of no kind, which
+// from finished, with its worker's handoff. Two moves tell it nothing (a notice of no kind, which
 // notice drops). The first is its own sign-off, whose only recipient would be the architect that
-// just acted. The second is the merge that closes the issue, whose close tells the architect above
-// a child child-closed itself (leave) and closes the child's own architect with its other claims,
-// and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
-// the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
-// the architect above the child with a child-status (ChildStartedNotice), and the child's own
-// architect, which the move starts (gateOpened), learns of the child from its catch-up.
+// just acted. The second is a child's gate opening, the move out of admitted that starts the
+// child's first phase (StartFirstPhase). That start tells the architect above the child with a
+// child-status (ChildStartedNotice), and the child's own architect, which the move starts
+// (gateOpened), learns of the child from its catch-up. A merge makes no transition: the workflow
+// core's take writes its move (takeCarried), and the entry into verifying tells close-waits.
 //
 // The gate's opening is the one move out of admitted (Table). On a tree's own root it tells the
 // root's own architect, and its notice names no role: a phase-finished names the worker whose phase
@@ -539,7 +529,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
-	case TriggerSignOff, TriggerPullRequestMerged:
+	case TriggerSignOff:
 		return record.Notice{}
 	}
 	return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}

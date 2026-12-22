@@ -369,8 +369,9 @@ type Store interface {
 	// has a merge (MergePullRequest's rule), as the run of that task's place names it at the issue's
 	// generation, open or ended (PullRequestRowOfLatestRun), and MergePullRequestRow's where that
 	// place has no run there or the issue has no plan rows: the merge a reader of that task's work
-	// judges (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's
-	// MergedInMerging). PutPullRequest refuses its record, naming the read.
+	// judges (workflow's PhaseFinished, MergingAt, the take's readers stoppedMergeVerifies,
+	// recheckMerges and sweepMerged; FillIdleClaimsAt's MergedInMerging). PutPullRequest refuses
+	// its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read
@@ -1224,8 +1225,9 @@ type Store interface {
 	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
-	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
-	// with cleared runtime state. It writes nothing where from has no plan rows.
+	// the generation retains every branch name it gave, and each task keeps its taken-merge witness
+	// (TakenMergeSource), the one task of a run with no plan rows too. Without carried, tasks wait at
+	// no act with cleared runtime state. Nothing else is written where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
 	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a
@@ -1238,6 +1240,10 @@ type Store interface {
 	// KeepStartedBase writes the base task's pull request started on (PlanTask.StartedBase) where
 	// it keeps none; a task the plan does not hold is refused, naming it.
 	KeepStartedBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
+	// MarkWasOnMain marks task as one whose work was on main by a fact the workflow core has since
+	// dropped (PlanTask.WasOnMain), which stays while the row does; a task the plan does not hold is
+	// refused, naming it.
+	MarkWasOnMain(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

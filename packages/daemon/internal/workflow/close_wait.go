@@ -178,7 +178,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // second failed read in a row shows its own Unread. A recovered wait is built from view like any
 // other, each of those terms with its since from the kept terms (readTermsOf). Every other item is
 // built from view and stands from now unless old held it in the same state. Entered is old's: only
-// an entry into verifying sets it (enterVerifying, endChange). VerificationArtifactID is old's
+// an entry into verifying sets it (verifyingEntered, endChange). VerificationArtifactID is old's
 // while the newest read has no answer: only a failed read sets it (keepVerification), and a read
 // that answers names the document itself, so a recovered wait is the one before the failures.
 // Closed is set by the close alone, so it is said in one version.
@@ -533,52 +533,128 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 	return now.Add(wait)
 }
 
-// enterVerifying is the move of s's task, the task that merges, on trigger, its merge, at place,
-// the merge row's own place (Row.ToPlace): the move itself (arrive, the task done at its merge). Where
-// the move leaves another task of the plan unfinished, the merge is one of several and not the
-// issue's last (D2): the issue goes on where its other tasks put it, with their status, and each
-// task whose needs that merge made done starts (startReady), as at a task's last step. Where every
-// task is done, the issue's close waits (D1): it stands in verifying over this task with the status
-// testing, and the move writes the stored wait with the moment of the entry, since when the issue
-// waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
-// (storeEnteredWait), the row that writes close-wait.md, the first read of the checks, and one
-// close-waits notice to the owning architect. It starts nobody and suspends nothing: no role works
-// the wait, the claims and the pod stand, and the idle release frees the pod.
-//
-// The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
-// the merger's completion that merge owes, on its task (record.PlanTask.MergerOwedEntry), and the
-// issue's mark of any such debt (Issue.MergerCompletionOwed), which a next change waits for
-// (changeDue) and which lets the merger report a defect in verifying until it lands
-// (mayReportDefect). The move out of merging also ends the slot binding of the approval
+// writeTake writes the workflow core's take of pr, the merge of s's task, the task that merges, as
+// the core's final chose it (takeCarried), by one path in a tree that runs and in a lingering tree
+// (lingers), where no transition runs. The move out of merging ends the slot binding of the approval
 // (endSlotBinding): verifying holds no slot (record.MainRule), and a binding left live there would
 // mark a start in retro, an implementer's phase while the issue waits, for a slot no pass gives.
-func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest) error {
+// The issue-final take (final) then ends the change it merged (changeMerged), whose reasons it marks
+// merged. Every take records the merger's completion that merge owes, on its task
+// (mergedEntry: record.PlanTask.MergerOwedEntry, and the issue's mark of any such debt,
+// Issue.MergerCompletionOwed, which a next change waits for, changeDue, and which lets the merger
+// report a defect in verifying until it lands, mayReportDefect). The issue-final take then stands the
+// issue's own state verifying over its task (standVerifyingOver), the core's choice, read from no
+// plan. The move itself follows (arriveKeeping, on the merge, the task done at its merge,
+// record.PlaceMerge, named as the move into verifying at the merge): it keeps the issue's own state
+// as it stands, so it writes the issue where its tasks and that state put it, with that phase's
+// status, and marks its movement.
+//
+// An early take (final false) is one of several merges and not the issue's last (D2): the issue
+// goes on where its other tasks put it, with their status, and its close is not read. In a tree that
+// runs each task whose needs that merge made done starts (startReady), as at a task's last step; in
+// a lingering tree no task starts. The issue-final take stands the issue in verifying (D1) over this
+// task with the status testing, and only then is its close read (verifyingEntered, the tail the
+// issue-final move with no take writes too): its stored wait, entered at the moment of the take,
+// since when the issue waits (GitHub's merged_at of the merge), its merge forward cleared, the row
+// that writes close-wait.md, the first read of the checks, and one close-waits notice to the owning
+// architect. A lingering tree's member tells nobody child-closed, since it has not closed. It starts
+// nobody and suspends nothing: no role works the wait, the claims and the pod stand, and the idle
+// release frees the pod. The judge of the close (judgeClose) follows it, in takeCarried.
+func (e *Engine) writeTake(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, lingers, final bool) error {
 	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 		return err
 	}
 	now := e.now()
-	ended, err := e.mergedEntry(ctx, tx, &s, pr, now)
-	if err != nil {
-		return err
-	}
-	_, written, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, pr, "")
-	if err != nil {
-		return err
-	}
-	if written.OwnState != record.IssueVerifying {
-		stored, err := e.store.Plan(ctx, tx, written.Key, written.Generation)
-		if err != nil {
+	var ended *record.WaitChangeEnd
+	if final {
+		var err error
+		if s.issue, ended, err = e.changeMerged(ctx, tx, s.issue, pr, mergedAtOr(s.issue, now)); err != nil {
 			return err
 		}
-		e.logOnCommit(ctx, "workflow: a task merged before the issue's last merge; the issue goes on with its other tasks", "issue", written.Key,
-			"tree", written.Tree, "task", s.walk.Task, "stands", written.Phase)
-		return e.startReady(ctx, tx, written, stored, trigger, fmt.Sprintf("task %s merged", s.walk.Task))
 	}
-	issue, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
+	if err := e.mergedEntry(ctx, tx, &s); err != nil {
+		return err
+	}
+	if final {
+		if err := e.standVerifyingOver(ctx, tx, &s, s.walk.Task); err != nil {
+			return err
+		}
+	}
+	_, written, err := e.arriveKeeping(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, record.TaskPlace{Kind: record.PlaceMerge}, nil, record.PhaseRow{}, pr, "", true)
+	if err != nil {
+		return err
+	}
+	if final {
+		return e.verifyingEntered(ctx, tx, &s, ended, now, pr, func(issue record.Issue) error {
+			if lingers {
+				e.logOnCommit(ctx, "workflow: a lingering tree's member waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree,
+					"pullRequest", pr.Number, "status", issue.Status)
+			}
+			return nil
+		})
+	}
+	if lingers {
+		e.logOnCommit(ctx, "workflow: a lingering tree's member took a merge before its last; the member goes on with its other tasks", "issue", written.Key,
+			"tree", written.Tree, "task", s.walk.Task, "pullRequest", pr.Number)
+		return nil
+	}
+	stored, err := e.store.Plan(ctx, tx, written.Key, written.Generation)
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a task merged before the issue's last merge; the issue goes on with its other tasks", "issue", written.Key,
+		"tree", written.Tree, "task", s.walk.Task, "stands", written.Phase)
+	return e.startReady(ctx, tx, written, stored, TriggerPullRequestMerged, fmt.Sprintf("task %s merged", s.walk.Task))
+}
+
+// mergedAtOr is the moment issue's merge snapshot names (GitHub's merged_at), and now where it names
+// none: the moment the issue-final move ends the change at (changeMerged).
+func mergedAtOr(issue record.Issue, now time.Time) time.Time {
+	if issue.Merge.MergedAt.IsZero() {
+		return now
+	}
+	return issue.Merge.MergedAt
+}
+
+// standVerifyingOver stands s's issue's own state verifying over task, the explicit owner state of
+// the issue-final move, with a take (writeTake) or with none (EnterVerifyingAtNoTake), chosen by the
+// workflow core and read from no plan: the record names task as the one the verifying stands over
+// (record.Store.MarkVerifyingOver), which the core reads as verifying while the issue's close waits,
+// and s's issue is set verifying for the write of the issue that follows. A run with no plan rows has
+// no task row to name.
+func (e *Engine) standVerifyingOver(ctx context.Context, tx pgx.Tx, s *TaskScope, task string) error {
+	if s.walk.Stored {
+		if err := e.store.MarkVerifyingOver(ctx, tx, s.issue.Key, s.issue.Generation, task); err != nil {
+			return err
+		}
+		s.walk.VerifyingOver = s.walk.Task == task
+	}
+	s.issue.OwnState = record.IssueVerifying
+	return nil
+}
+
+// verifyingEntered is the one tail of the issue-final move, written once the issue stands in
+// verifying (standVerifyingOver, then the write of the issue): the core's final take in either tree
+// (writeTake) and its issue-final move with no take (EnterVerifyingAtNoTake). A write that left the
+// issue anywhere but verifying fails the fact rather than writing an outcome the core did not choose.
+// Then the issue's stored wait (storeEnteredWait, ended as the move ended its change), its merge
+// forward cleared (clearMergeForward), what the caller writes then (then: its journal, and the mark
+// of its movement where no move marked it), and the row that writes close-wait.md, the first read of
+// the checks and one close-waits notice (waitEntered, on pr, the merge the entry happens at, nil for
+// none).
+func (e *Engine) verifyingEntered(ctx context.Context, tx pgx.Tx, s *TaskScope, ended *record.WaitChangeEnd, now time.Time, pr *record.PullRequest,
+	then func(record.Issue) error) error {
+	if s.issue.Phase != phase.Verifying {
+		return fmt.Errorf("enter %s into verifying over task %s: its tasks put it at %s", s.issue.Key, s.walk.Task, s.issue.Phase)
+	}
+	issue, view, err := e.storeEnteredWait(ctx, tx, s, ended, now)
 	if err != nil {
 		return err
 	}
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	if err := then(issue); err != nil {
 		return err
 	}
 	return e.waitEntered(ctx, tx, issue, view, pr)
@@ -589,8 +665,8 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 // read with the issue already standing in verifying, so one held at admitted under it while it
 // stood accepted in merging counts), stores that wait on the issue (enterWait, ended as the merge
 // ended its change) and writes the issue with it (putScope), answering the issue as written and
-// the wait read. Both entries into verifying from a merge store it so, after the move's write:
-// the table's (enterVerifying) and a lingering tree's (closeMerged).
+// the wait read. The issue-final move stores it so, after its write of the issue, through its one
+// tail (verifyingEntered): the core's final take, in either tree, and its move with no take.
 func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, ended *record.WaitChangeEnd, now time.Time) (record.Issue, closeView, error) {
 	view, err := e.closeWaitFrom(ctx, tx, s.issue, now)
 	if err != nil {
@@ -605,9 +681,9 @@ func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, 
 
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
 // view (waitOf, over the wait the issue stored), entered at now and ended as the merge ended its
-// change (ended, mergedEntry), and, where the issue names no time since which its close waits, the
-// time of its merge snapshot (GitHub's merged_at). Both entries into verifying from a merge write
-// it, the table's (enterVerifying) and a lingering tree's (closeMerged), through storeEnteredWait.
+// change (ended, changeMerged), and, where the issue names no time since which its close waits, the
+// time of its merge snapshot (GitHub's merged_at). The issue-final move writes it, through
+// storeEnteredWait.
 func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
 	old, err := storedWaitOf(*issue)
 	if err != nil {
@@ -2007,7 +2083,8 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // stays held instead. Any other writer's done on such a child is only set back, and its notice says
 // that the child stays held and that only the done of the architect that owns it stands it in
 // verifying, since nothing reads the checks of a held child and it has no close-wait.md. The done
-// on a child held from merging, whose merge moves it (closeMerged), is only set back.
+// on a child held from merging, whose merge the workflow core takes (Engine.TakeMerge), is only
+// set back.
 //
 // The set-back is the daemon's status re-asserted over the done (record.ReassertStatusWrite), at
 // the status the child holds once its move is judged: the move's own where the move was made, and
@@ -2069,15 +2146,19 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 
 // stoppedMergeVerifies stands issue, a child held with its task stopped whose current generation's
 // work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
-// merge is the merged pull request of the task of its plan that merges, the one that task's run
-// names (record.Store.MergeRunPullRequestRow), as the boot's sweep reads it (sweepMerged), and
-// closeMerged's take makes the move (takeMerge) with that task's walk set at its line's merge,
-// wherever its stop left it. So the task is done at its merge, and the child waits in verifying
-// with its stored wait written and a read of its checks queued, as after a merge in merging, a
-// lingering tree's member included. Every other task of its plan must be done, left, or stand as
-// merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
-// its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
-// observes the done Dispatch shows, so it is the done's set-back (architectsDoneSetBack).
+// done names no task, so the merge is the merged pull request of the issue's one task that merges,
+// the one that task's run names (record.Store.MergeRunPullRequestRow with no task, which reads none
+// where several tasks of the plan merge, so such a child stays held), as the boot's sweep reads it
+// (sweepMerged), and takeMerge's explicit take makes the move with that task's walk set at its
+// line's merge, wherever its stop left it, through the writer of the issue-final take (takeCarried),
+// and keeps the mark of the merge that task took (record.TakenMergeSource). So the task is done
+// at its merge, and the child waits in verifying with its stored wait written and a read of its
+// checks queued, as after a merge in merging, a lingering tree's member included, and the judge
+// (judgeClose) closes it there at once only where its close waits for nothing. Every other task of
+// its plan must be done, left, or stand as merged (inputDone) already, since the child stands where
+// its tasks put it. A child that awaits its merge never comes here: the workflow core takes its merge
+// (Engine.TakeMerge). The move's status write, testing, observes the done Dispatch shows, so it is
+// the done's set-back (architectsDoneSetBack).
 //
 // A child on a next change (record.OnNextChange) moves the same way once the change merged a pull
 // request of its own, and the take ends the change at it, marking merged the reasons it carries
@@ -2086,12 +2167,12 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // merge the change follows can come back after it (followedMerge): that row, like none, is no merge
 // of the change, so the child stays held.
 //
-// It answers the child's record as the move left it once the child stands in verifying, and
-// otherwise why it stays held: its next change has merged no pull request of its own, the record
-// holds no merged pull request of that task, another task of its plan is neither done nor stands as
-// merged (inputDone), this process's boot has still to take the links of the running issues
-// (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
-// each). All but the last write nothing.
+// It answers the child's record as the move left it once the child stands in verifying, or done
+// where the judge closed it there, and otherwise why it stays held: its next change has merged no
+// pull request of its own, the record holds no merged pull request of that task, another task of
+// its plan is neither done nor stands as merged (inputDone), this process's boot has still to take
+// the links of the running issues (awaitsBoot), or a pull request of its set holds its close
+// (takeMerge tells the architect of each). All but the last write nothing.
 func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 	if err != nil {
@@ -2139,7 +2220,7 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	// The copy shows the status Dispatch shows, the done its architect wrote, where the record keeps
 	// its own (keepStatus), so the status write of the move observes that done and lands over it.
 	s.walk.Place, s.issue.Status = merge, issue.DispatchStatus
-	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
+	holds, err := e.takeMerge(ctx, tx, s, pr)
 	if err != nil {
 		return nil, "", err
 	}
@@ -2150,7 +2231,7 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return nil, "", err
 	}
-	if moved == nil || moved.Phase != phase.Verifying {
+	if moved == nil || moved.Phase != phase.Verifying && moved.Phase != phase.Done {
 		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,

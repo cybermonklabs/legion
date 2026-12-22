@@ -19,7 +19,7 @@ func Step(s State, e Event) (State, []Effect) {
 		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, core.Delivered)
 		return st.s, st.effects
 	case EventPullRequest:
-		return pullRequestEvent(s, e.At, e.PullRequest)
+		return pullRequestStep(s, e.At, e.PullRequest)
 	case EventAgentAvailable:
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
 	case EventAwaitAgent:
@@ -141,7 +141,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 					owe.Resent = true
 					st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
 				} else {
-					st.owe(EffectOweEntry, owe)
+					st.owe(Effect{Kind: EffectOweEntry, Owe: owe})
 				}
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
@@ -466,32 +466,45 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		}
 	}
 	st.mootOwed(func(o Owed) bool { return !o.Auxiliary && o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
-		st.takeMerge(t, step, claim, ended)
-		return
-	}
-	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
-		st.tellEnded(ended)
-		return
+	// S5: a merge enters on the pull request its task's departing run selected (selectedPull), which
+	// the take and the told hold name; the merger's start reads its own selection on the record.
+	var merge MergeEntryPull
+	if step.Phase == Merging {
+		merge = selectedPull(t)
+		if takesMergeAtMove(st.s, t) {
+			st.takeMerge(t, step, StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim}, merge.Key, ended)
+			return
+		}
+		if merge.State == PullRequestMerged && merge.MergedIntoIssueBase {
+			st.tellEnded(ended)
+			return
+		}
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
-	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
+	st.owe(Effect{Kind: EffectOweTask, Owe: Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh}})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
-	if step.Phase == Merging && onMainByOwnPullRequest(t) {
-		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+	// A take CloseHeld holds tells the owner what holds it, and the task keeps the merge as its
+	// witness without taking it, so no move back returns it while the hold stands (R7, R12).
+	if step.Phase == Merging && merge.mergedToMain() {
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: merge.Key})
+		if ti, found := taskIndex(st.s.Tasks, t.ID); found {
+			st.keepWitness(ti, merge.Key)
+		}
 	}
 }
 
 // EffectTellCloseHolds has the runner tell the owner what holds the close of a merge already made
-// as the issue's own, at the move into merging that owes the merger for it (the engine's
-// closeMerged at startMove): each link of the issue's set that holds the close and no notice named
-// yet (tellHolds), or nothing while this process's boot has not taken the links.
+// as the issue's own, where a link or the boot holds its issue-final take (CloseHeld,
+// takesMergeAtMove): at the move into merging that owes the merger for it, or at the merge place
+// where its task stands (standAtMerge). The runner tells each link of the issue's set that holds
+// the close and no notice named yet (the engine's tellHolds), or nothing while this process's boot
+// has not taken the links.
 const EffectTellCloseHolds EffectKind = "tell_close_holds"
 
 // EffectAwaitAgent names the start a step's busy agent holds in place of owing it: Owe as owe_task's,
@@ -501,12 +514,12 @@ const EffectAwaitAgent EffectKind = "await_agent"
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
 // starts (the engine's waitForAgent): a claim of it works the step of another task, running there
 // with no wait (agentHeld), or another task already waits for it. A merge reserves its merger's
-// agent, so a second merge waits for the first to release it (D4); a merge GitHub already made, or
-// one into another issue's branch, starts no merger and so neither waits nor reserves
-// (startsNoMerger). A task with no plan rows and a step its owner works reserve no agent
-// (stepAgentsAt). It reads the one step at the task's place: no plan the daemon registers runs two
-// steps together (plan.Refusals refuses every join), and the pull request that turns joins back on
-// gives this read the join's steps first.
+// agent, so a second merge waits for the first to release it (D4); a merge whose selected pull
+// request GitHub already merged, to main or into another issue's branch, starts no merger
+// (startsNoMerger) and so neither waits nor reserves. A task with no plan rows and a step its owner
+// works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no plan the
+// daemon registers runs two steps together (plan.Refusals refuses every join), and the pull request
+// that turns joins back on gives this read the join's steps first.
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
 	if t.ID == "" || claim == "" || step.Owner || step.Phase == Merging && startsNoMerger(s, t) {
 		return false
@@ -548,7 +561,8 @@ func agentHeld(s State, except string, step LineStep, identity agentIdentity) bo
 
 // mergerHeld says whether a task other than except stands at its merge with its merger at work, on
 // identity's agent: running or held there, waiting for nothing, and a merge that starts a merger
-// (startsNoMerger). The task's move out of its merge, its take included, releases the agent.
+// (startsNoMerger, on the pull request its merge run selected). The task's move out of its merge,
+// its take included, releases the agent.
 func mergerHeld(s State, except string, identity agentIdentity) bool {
 	for _, u := range s.Tasks {
 		step, ok := stepAt(u, u.At)
@@ -563,11 +577,15 @@ func mergerHeld(s State, except string, identity agentIdentity) bool {
 	return false
 }
 
-// startsNoMerger says whether t's merge starts no merger: GitHub already merged t's own pull
-// request, which its move into the merge takes (takesMergeAtMove), or merged it into another
-// issue's branch, where t stands with no worker (enterReady).
+// startsNoMerger says whether t's merge starts no merger, on the pull request t's run selected
+// (selectedPull), the one enterReady decides on, never its branch-ranked row where the two differ:
+// GitHub already merged it to main, which t's move into the merge takes (takesMergeAtMove), or
+// into another issue's branch, where t stands with no worker (enterReady). A merge to main whose
+// issue-final take a link or the boot holds starts the merger, which waits for its agent as any
+// merger does.
 func startsNoMerger(s State, t Task) bool {
-	return takesMergeAtMove(s, t) || t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase
+	merge := selectedPull(t)
+	return takesMergeAtMove(s, t) || merge.State == PullRequestMerged && merge.MergedIntoIssueBase
 }
 
 // agentBusy is the busy read of a move's own entry, under the agents the line gives the step: enter
@@ -582,25 +600,33 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
-// takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
-// mergeClosesAtMove): t's own pull request merged to main (onMainByOwnPullRequest), so the merge
-// taken is t's own, never that of the pull request the loader gives the state for the event's task,
-// and no link of the issue's set holds its close (CloseHeld), where the engine starts the merger and
-// the issue waits in merging. A merge into another issue's branch starts no merger and takes nothing
-// (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
+// takesMergeAtMove says whether t's merge takes a merge already made, a take the core alone decides
+// and the engine carries (Engine.TakeMerge): the pull request t's run selected (selectedPull: its
+// departing run's at the move into merging, its merge run's where it stands at its merge, else its
+// branch-ranked row) is named and merged to main, so the merge taken is t's own, never that of the
+// pull request the loader gives the state for the event's task. A link or the boot that holds the
+// issue's close (CloseHeld) holds only the take that would enter verifying (lastToFinish), where the
+// core owes the merger and the issue waits in merging; an earlier take ends only its task
+// (s5-plan.md:58-60,66). It reads neither onMain nor TakenMerge (S5, INFRA-3570). A merge into
+// another issue's branch starts no merger and takes nothing (startsNoMerger): the task stands at its
+// merge, as enter leaves it.
 func takesMergeAtMove(s State, t Task) bool {
-	return onMainByOwnPullRequest(t) && !s.CloseHeld
+	return selectedPull(t).mergedToMain() && (!s.CloseHeld || !lastToFinish(s.Tasks, t.ID))
 }
 
-// takeMerge takes, at t's move into its merge, or at the hand-off of the start of the merger of t
-// already at its merge (awaitAgent), the merge GitHub already made of t's own pull request: no
-// merger is owed, the merger's completion is owed for t's merge alone and only where a run of the
-// merger given its task stands there (the engine's mergedEntry), and the runner takes the merge
-// after the owner is told of the step the move ended. t's running agent is forgotten: no merger
-// starts, and the record reads the occupant of a task at its merge from no step. t stands done at
-// its merge, and the issue goes on with its other tasks; the take that leaves no other task
-// unfinished (lastToFinish) stands t in verifying, the issue's final phase.
-func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
+// takeMerge takes, as t's own, the merge GitHub already made of merge, the pull request t's run
+// selected, at the merge step t moves into or stands at, or at the hand-off of the start of the
+// merger of t already at its merge (awaitAgent), rec naming that step: no merger is owed, the
+// merger's completion is owed for t's merge alone and only where a run of the merger given its task
+// stands there (the engine's mergedEntry), t keeps merge as taken (TakenMerge) unless it holds a
+// witness already (an early merge of its own pull request to main or a hold that ended on main
+// left one, keepWitness; the record keeps one per task, the carrier's record.KeepTakenMerge), and the
+// runner takes the merge after the owner is told of the step
+// the move ended. t's running agent is forgotten: no merger starts, and the record reads the
+// occupant of a task at its merge from no step. t stands done at its merge, and the issue goes on
+// with its other tasks; the take that leaves no other task unfinished (lastToFinish) stands t in
+// verifying, the issue's final phase.
+func (st *stepping) takeMerge(t Task, step LineStep, rec StepRecord, merge PullRequestKey, ended Notice) {
 	st.forgetRunningAgent(t.ID)
 	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
 	if len(st.s.MergerOwed) == 0 {
@@ -611,18 +637,20 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t.State = TaskDone
+	if !takenOwnMerge(t) {
+		t.TakenMerge = merge
+	}
 	if lastToFinish(st.s.Tasks, t.ID) {
 		t.State = TaskVerifying
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
-	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
-		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+	st.emit(Effect{Kind: EffectTakeMerge, Step: rec, Merge: merge})
 }
 
 // lastToFinish says whether every task of tasks but task has its steps passed (stepsPassed: passed,
 // verifying or done), so the take of task's merge is the issue's last and the issue enters verifying
-// (D2), as the engine's derivation of the issue over its tasks reads it (ownStateAfter): a task that
+// (D2), which the engine's take writes as the core chose it, reading no plan (writeTake): a task that
 // merges by itself stands at its merge until its own take, and it, or any task still working,
 // waiting or held, keeps the issue running.
 func lastToFinish(tasks []Task, task string) bool {
@@ -637,10 +665,11 @@ func (st *stepping) tellEnded(ended Notice) {
 	}
 }
 
-// owe owes o's task, opens its obligation, whose episode is the owe effect's id, and keeps it in Owed
-// until its delivery, its step's report or its withdrawal settles it.
-func (st *stepping) owe(kind EffectKind, o Owe) {
-	id := st.emit(Effect{Kind: kind, Owe: o})
+// owe owes e's task (e.Owe), opens its obligation, whose episode is the owe effect's id, and keeps it
+// in Owed until its delivery, its step's report or its withdrawal settles it.
+func (st *stepping) owe(e Effect) {
+	o := e.Owe
+	id := st.emit(e)
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
 	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role,

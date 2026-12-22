@@ -917,9 +917,14 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
-// SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
+// SentTask). Each other running task the version leaves as it was goes on as it stood too. Then,
 // once the work started, each refused start whose role has a listed model in the new version
-// can start on its original obligation (CoreEvents.HandBack).
+// can start on its original obligation (CoreEvents.HandBack). Last, the workflow core rechecks the
+// issue's merges on the plan the version left (recheckMerges, S5 INFRA-3570): a version that
+// cancels the last unfinished task, every other selected task done with its merge taken, leaves no
+// task to take the issue's last merge, so the core's issue-final decision enters the issue into
+// verifying there, or holds it where a link or the boot holds the close, and the engine judges
+// neither.
 // A version over an issue out of the workflow short of done (record.InWorkflow: its status moved to
 // backlog or its label removed) is taken and starts nothing, no stop ended and no ready task, until
 // the issue is back in work, as the owner's stop rule says: the start of the run that takes it back
@@ -997,7 +1002,14 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
 		return err
 	}
-	return e.coreEvents.HandBack(ctx, tx, issue.Key)
+	if err := e.coreEvents.HandBack(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	if now, err = e.store.Issue(ctx, tx, issue.Key); err != nil || now == nil {
+		return err
+	}
+	_, err = e.recheckMerges(ctx, tx, *now, nil, fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
+	return err
 }
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in

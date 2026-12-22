@@ -25,7 +25,7 @@ import (
 // merge through the engine's move also where the step emits, before the take, a carrier that runs
 // the apply's queued starts: here the ancestry read the core asks of a passed task (finishAttested,
 // at the head of the merge's gate), whose carrier is not early and so runs the queued starts first
-// (Core.Carry). Save leaves the move into the merge to the take (save.go's deferMove); the take
+// (Core.Carry). Save leaves the move into the merge to the take (save.go's deferTake); the take
 // finds that move still left to it, so no merger starts, the merge step's record is written whole
 // once, and the task stands at its merge.
 //
@@ -39,7 +39,9 @@ func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testin
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	s := r.load(workflow.Event{})
 	merger := s.Tasks[0].Line[6].Claim
-	r.carry("take-behind-a-read", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].State = 7, workflow.TaskVerifying },
+	r.carry("take-behind-a-read", func(s *workflow.State) {
+		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].TakenMerge = 7, workflow.TaskVerifying, workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}
+	},
 		workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 1, Position: 5, Entry: 1}},
 		workflow.Effect{Kind: workflow.EffectTakeMerge, Step: workflow.StepRecord{Task: "default", Place: 7, Role: "merger", Claim: merger},
 			Merge: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})
@@ -124,7 +126,7 @@ func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 // A task held for its children at its merge, on the line of the retro beside the merge, whose own
 // pull request merged to main, is released by the settle once nothing holds it, and the release
 // takes that merge: no merger starts and the task stands at its merge, verifying or done. Save
-// leaves the release, a move into verifying, to the take (deferRelease), which claims it.
+// leaves the release, which stands the task verifying at its merge, to the take (deferTake), which claims it.
 //
 // The fault it catches is the queued starts making that release before the take's carrier claims
 // it: the settle ends an over run first (endOverRuns), whose carrier runs the queued starts
@@ -177,14 +179,18 @@ func TestAHeldTasksReleaseTakesItsMergeBehindTheEndOfAnOverRun(t *testing.T) {
 // The release of the task held at its merge takes the merge also behind a carrier that is not early:
 // here an ancestry read (read_inputs) the step emits ahead of the take, whose carrier runs the
 // queued starts first (Core.Carry). The release Save left to the take is still there for it, so no
-// merger starts and the task stands at its merge. Without deferRelease's state the queued starts
-// make the release first and the take fails, as behind the end of an over run.
+// merger starts and the task stands at its merge. The step stands the task in verifying at its
+// merge and raises its TakenMerge, as the core's take does: Save reads the take from that state
+// (tookMerge). Without deferTake the queued starts make the
+// release first and the take fails, as behind the end of an over run.
 func TestAHeldTasksReleaseTakesItsMergeBehindARead(t *testing.T) {
 	t.Parallel()
 	r := heldAtItsMerge(t, false)
 	line := r.load(workflow.Event{}).Tasks[0].Line
 	merge := int64(len(line))
-	r.carry("release-behind-a-read", func(s *workflow.State) { s.Tasks[0].State = workflow.TaskVerifying },
+	r.carry("release-behind-a-read", func(s *workflow.State) {
+		s.Tasks[0].State, s.Tasks[0].TakenMerge = workflow.TaskVerifying, workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}
+	},
 		workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 1, Position: 4, Entry: 1}},
 		workflow.Effect{Kind: workflow.EffectTakeMerge, Step: workflow.StepRecord{Task: "default", Place: merge, Role: "merger", Claim: line[merge-1].Claim},
 			Merge: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})

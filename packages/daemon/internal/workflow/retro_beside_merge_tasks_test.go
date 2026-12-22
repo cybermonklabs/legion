@@ -100,8 +100,8 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // reads the pull request of the task that merges, b's #45, and not the pull request on the issue's
 // own branch, task a's #42, which merged: the parent moves into merging with b at its merge, the
 // merger's start names #45 and b's plan task, and the retro beside it names #45 too. The merge a
-// move into merging finds made (record.MergedInMerging, mergeClosesAtMove) is b's, which is open,
-// so the merger starts and nothing closes.
+// move into merging finds made (record.MergedInMerging, the workflow core's take) is b's, which is
+// open, so the merger starts and nothing closes.
 //
 // The fault it catches is the release reading the pull request on the issue's own branch, which on
 // a plan of several tasks is another task's (its control: a's merged #42 starts no merger, and the
@@ -219,7 +219,7 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return r.engine.giveRetroBesideMerge(ctx, tx, s, pr, false)
+			return r.engine.giveRetroBesideMerge(ctx, tx, s, pr, record.IssueMerged(pr))
 		})
 	}
 	mark := lastOutboxID(t, r.pool)

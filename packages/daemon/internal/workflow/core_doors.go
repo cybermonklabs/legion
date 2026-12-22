@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -220,6 +221,16 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
 	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 ) (bool, error) {
+	return e.enterStep(ctx, tx, issue, id, place, to, handoff, movedBack, reason, owed, obligationGeneration, agentWaitSince, moveStart{core: true})
+}
+
+// enterStep is EnterStep with via, what of the move the workflow core chose (moveStart.core, take
+// and takeRow): its move, and the take of a merge already made it carries with a move into merging
+// (TakeMerge).
+func (e *Engine) enterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
+	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+	via moveStart,
+) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return false, err
@@ -249,15 +260,128 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if s.walk.Place != place {
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
-	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
+	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused && via.take == nil {
 		return false, e.refuseLostStart(ctx, tx, issue, id, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: withCarried(reason, runs.carried[issue.Key+"/"+id]),
-			StepWaitFrom: from, StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
+			StepWaitFrom: from, StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince},
+		core: via.core, take: via.take, takeRow: via.takeRow}
 	return true, e.startMove(ctx, tx, s, pr, move)
+}
+
+// TakeMerge writes the workflow core's take of a merge GitHub already made (its take_merge, S5
+// INFRA-3570), as take names it, on the row the record holds of the pull request the take names
+// (take.Merge, merged to main; a row merged nowhere, or into another issue's branch, fails the
+// fact): a take at the move into the merge place enters it with the whole merge step written and no
+// merger (enterStep, startMove); a take at the release of a task held before its retro is that
+// release (releaseHeld); a take where the task already stands at its merge writes the take there,
+// the run of the merge step ending passed with the move (takeCarried), and, where the engine's own
+// entry handed the core that merge (handMergeEntry), first the whole merge step and the retro beside
+// it, as the move would have written them (recordHandedEntry). Each ends in takeCarried, the task
+// done and, where take.Final, the issue verifying; it chooses neither.
+func (e *Engine) TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, take record.MergeTake) error {
+	row, err := e.mergeRow(ctx, tx, take.Merge)
+	if err != nil {
+		return err
+	}
+	if !record.IssueMerged(row) {
+		return fmt.Errorf("take the merge of %s for task %s of %s: the record holds no merge of it to main", prName(take.Merge.Repo, take.Merge.Number),
+			take.Task, issue.Key)
+	}
+	via := moveStart{core: true, take: &take, takeRow: row}
+	switch take.Mode {
+	case record.MergeTakeEntry:
+		_, err := e.enterStep(ctx, tx, issue, take.Task, take.Place, phase.Merging, record.PhaseRow{}, false, "", record.ObligationRef{}, 0, time.Time{}, via)
+		return err
+	case record.MergeTakeRelease:
+		s, err := e.scopeOf(ctx, tx, issue, take.Task)
+		if err != nil {
+			return err
+		}
+		return e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{}, via)
+	}
+	s, err := e.scopeOf(ctx, tx, issue, take.Task)
+	if err != nil {
+		return err
+	}
+	if !s.awaitsMerge() {
+		return fmt.Errorf("take the merge of %s for task %s of %s: the task stands at %s, not at its merge", prName(row.Repo, row.Number), take.Task,
+			issue.Key, s.at())
+	}
+	if handedEntryOf(ctx, issue.Key, s.walk.Task) {
+		if err := e.recordHandedEntry(ctx, tx, s, row); err != nil {
+			return err
+		}
+	}
+	return e.takeCarried(ctx, tx, s, row, appliedMergeOf(ctx, issue.Key), take.Final)
+}
+
+// mergeRow is the row the record holds of merge, the pull request a decision of the workflow core
+// names (its take, or its hold of the issue-final take): under merge's repository, then under the
+// configured rename's other name (ghrepo.Under), the order every read keyed by a repository takes;
+// nil where the record holds it under neither.
+func (e *Engine) mergeRow(ctx context.Context, tx pgx.Tx, merge record.RunPullRequest) (*record.PullRequest, error) {
+	return ghrepo.Under(e.cfg.RepositoryRenames, merge.Repo, func(name string) (*record.PullRequest, error) {
+		return e.store.PullRequestRowByNumber(ctx, tx, name, merge.Number)
+	})
+}
+
+// EnterVerifyingAtNoTake writes the workflow core's issue-final move with no take (its
+// enter_verifying, S5 INFRA-3570): no task of issue stands at its merge, every task of its plan is
+// finished, a task took its merge on its generation, and no link or boot holds its close, so the
+// issue enters verifying over task, the task the core named, done with its merge taken, as the
+// entry of the issue-final take does but taking nothing: no merge step, no merger entry or
+// completion owed, no production check and no taken merge of its own. The issue's merge snapshot is
+// the newest merge of its run (newestMergeOfRun, the merge whose fact asked breaking a tie:
+// appliedMergeOf), the change it ends is ended there (changeMerged), the slot binding of its
+// approval ends, and the issue stands verifying over task (standVerifyingOver), written where its
+// tasks put it with the status testing (putScope). The tail is the one the core's final take
+// writes too (verifyingEntered): a write that leaves the issue anywhere but verifying fails the fact
+// rather than writing an outcome the core did not choose; then its wait stored, its merge forward
+// cleared, its movement marked, and the row that writes close-wait.md, the first read of the checks
+// and one close-waits notice queued. It chooses nothing.
+func (e *Engine) EnterVerifyingAtNoTake(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	if !s.walk.Stored || s.walk.State != record.TaskDone {
+		return fmt.Errorf("enter %s into verifying over task %s with no take: the task stands %s, not done", issue.Key, task, s.walk.State)
+	}
+	now := e.now()
+	merge, err := e.newestMergeOfRun(ctx, tx, s.issue, appliedMergeOf(ctx, issue.Key))
+	if err != nil {
+		return err
+	}
+	if merge != nil {
+		if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
+			return err
+		}
+	}
+	var ended *record.WaitChangeEnd
+	if s.issue, ended, err = e.changeMerged(ctx, tx, s.issue, merge, mergedAtOr(s.issue, now)); err != nil {
+		return err
+	}
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return err
+	}
+	if err := e.standVerifyingOver(ctx, tx, &s, task); err != nil {
+		return err
+	}
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
+		return err
+	}
+	return e.verifyingEntered(ctx, tx, &s, ended, now, nil, func(written record.Issue) error {
+		if err := e.store.MarkIssueMoved(ctx, tx, written.Key, now); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue none of whose tasks stands at its merge enters verifying with no take", "issue", written.Key,
+			"tree", written.Tree, "over", task, "pullRequest", prName(written.Merge.Repo, written.Merge.Number))
+		return nil
+	})
 }
 
 // coreTrigger is the trigger of the engine's table a move the core chose names in the engine's

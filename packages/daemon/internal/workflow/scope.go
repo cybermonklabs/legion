@@ -1120,7 +1120,7 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // (record.Issue.Awaiting) stands in awaiting_person over admitted; an issue whose own state is done
 // (record.IssueDone) stands in done over admitted, as a generation parked at done with no task run
 // does; an issue whose merged work's close waits (record.IssueVerifying) stands in verifying over
-// the done of its tasks, the task that merges done at its merge (enterVerifying), and over the
+// the done of its tasks, the task that merges done at its merge (writeTake), and over the
 // admitted of a run with no plan rows; and a parent whose wait on its open Dispatch children
 // (record.Issue.ChildrenWait, which the admission pass reads against Dispatch's open children)
 // holds the start of one of its tasks, its owner (record.Issue.WaitHolds, waitingOwner), stands
