@@ -943,7 +943,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			continue
 		}
 		requested[sha] = e.T
-		if kinds[sha].holdsNoCI() {
+		if kinds[sha].background() {
 			invalid = append(invalid, fmt.Sprintf("background cohort head %s (%s) became a listener %s request target at %s", sha, kinds[sha], e.Kind, e.T.Format(time.RFC3339Nano)))
 		}
 	}

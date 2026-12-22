@@ -45,6 +45,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,9 +90,10 @@ const (
 	crKindStamped crHeadKind = "background-stamped"
 	crKindUnread  crHeadKind = "background-unread"
 	// crKindEmpty and crKindFailing are the background cohorts, seeded unread rows or pull
-	// requests a pull_request webhook alone pushes: GitHub holds no check run, suite or status of
-	// them, and a failing head's three CI listings answer 502 inside the injected-failure window.
-	// Only Dispatch's reconcile reads them; the listener holds no record of them and asks nothing.
+	// requests a pull_request webhook alone pushes: GitHub holds no check run or suite of them and
+	// one pending commit status, and a failing head's three CI listings answer 502 inside the
+	// injected-failure window. Only Dispatch's reconcile reads them; the listener holds no record
+	// of them and asks nothing.
 	crKindEmpty   crHeadKind = "background-empty"
 	crKindFailing crHeadKind = "background-failing"
 	// crKindSettled arrives with every run finished and a webhook for each.
@@ -108,9 +110,9 @@ const (
 // finishes it later, sending no webhook.
 func (k crHeadKind) withheld() bool { return k == crKindWithheld || k == crKindPrepared }
 
-// holdsNoCI reports whether the kind is a background cohort's: GitHub holds no check run, suite or
-// status of it, whatever the inputs' shape.
-func (k crHeadKind) holdsNoCI() bool { return k == crKindEmpty || k == crKindFailing }
+// background reports whether the kind is a background cohort's: GitHub holds no check run or suite
+// of it and one pending commit status, whatever the inputs' shape.
+func (k crHeadKind) background() bool { return k == crKindEmpty || k == crKindFailing }
 
 type crCheckRun struct {
 	ID          uint64
@@ -134,6 +136,7 @@ type crSuite struct {
 type crStatus struct {
 	ID        uint64
 	Context   string
+	State     string
 	CreatedAt time.Time
 }
 
@@ -150,10 +153,10 @@ type crHead struct {
 
 // crNewHead is the head number at sha of kind, in shape, as GitHub holds it at at: every run and
 // suite finished successfully, but for a withheld kind's last run, in progress, with its suite, and
-// nothing at all for a background cohort's kind. Run ids are number*10000+i and suite ids
-// number*100+j, so no two heads share one (crMaxRuns, crMaxSuites).
+// only one pending commit status for a background cohort's kind. Run ids are number*10000+i and
+// suite ids number*100+j, so no two heads share one (crMaxRuns, crMaxSuites).
 func crNewHead(kind crHeadKind, number int, sha string, shape crShape, at time.Time) *crHead {
-	if kind.holdsNoCI() {
+	if kind.background() {
 		shape = crShape{}
 	}
 	at = at.UTC().Truncate(time.Second)
@@ -172,7 +175,13 @@ func crNewHead(kind crHeadKind, number int, sha string, shape crShape, at time.T
 		})
 	}
 	for k := range shape.Statuses {
-		h.Statuses = append(h.Statuses, crStatus{ID: uint64(number)*100 + uint64(k) + 1, Context: fmt.Sprintf("status-%02d", k+1), CreatedAt: at})
+		h.Statuses = append(h.Statuses, crStatus{ID: uint64(number)*100 + uint64(k) + 1, Context: fmt.Sprintf("status-%02d", k+1), State: "success", CreatedAt: at})
+	}
+	// The reconcile stamps a head whose read answers nothing at all and does not read it again for
+	// days (cireconcile's stampAnswered). A pending status keeps a cohort head on the reconcile's
+	// wait, where the cohorts give it held and waiting heads, and adds nothing to the head's record.
+	if kind.background() {
+		h.Statuses = append(h.Statuses, crStatus{ID: uint64(number)*100 + 1, Context: "status-pending", State: "pending", CreatedAt: at})
 	}
 	if kind.withheld() {
 		last := &h.Runs[len(h.Runs)-1]
@@ -274,7 +283,7 @@ func (h *crHead) suiteObject(s crSuite) map[string]any {
 
 func (h *crHead) statusObject(s crStatus) map[string]any {
 	return map[string]any{
-		"id": s.ID, "context": s.Context, "state": "success", "description": "fixture status",
+		"id": s.ID, "context": s.Context, "state": s.State, "description": "fixture status",
 		"target_url": crHTMLBase + "/statuses/" + s.Context,
 		"created_at": crTime(s.CreatedAt), "updated_at": crTime(s.CreatedAt),
 	}
@@ -316,11 +325,12 @@ type crDelivery struct {
 // deliveries is every webhook GitHub sends for the head as it now stands: a check_run for each
 // run, completed or created, then a check_suite for each completed suite (GitHub sends none for a
 // suite that has not completed, and the listener records none: contracts.GithubCIObservations).
-// A background cohort's head has no CI, so its only webhook is its pull request's opened event: the
-// listener publishes it and records nothing, and Dispatch writes the head's unread row from it
-// (delivery's recordPullRequestHead), which only the reconcile then reads.
+// A background cohort's head has no check run or suite, so its only webhook is its pull request's
+// opened event: the listener publishes it and records nothing, and Dispatch writes the head's
+// unread row from it (delivery's recordPullRequestHead), which only the reconcile then reads. No
+// status event is sent for its pending status: the listener records no commit status.
 func (h *crHead) deliveries() ([]crDelivery, error) {
-	if h.Kind.holdsNoCI() {
+	if h.Kind.background() {
 		body, err := json.Marshal(map[string]any{
 			"action": "opened", "number": h.Number, "pull_request": h.pullObject(), "repository": crRepositoryObject(),
 			"sender":       map[string]any{"login": "fixture-user", "type": "User"},
@@ -874,8 +884,10 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 	if route == crRouteCheckSuites {
 		total = len(h.Suites)
 	}
+	pending := false
 	if route == crRouteStatus {
 		total = len(h.Statuses)
+		pending = total == 0 || slices.ContainsFunc(h.Statuses, func(s crStatus) bool { return s.State == "pending" })
 	}
 	from, to := crPageBounds(total, page, perPage)
 	pageObjects := make([]any, 0, to-from)
@@ -902,7 +914,7 @@ func (f *crFake) listing(r *http.Request, now time.Time, sha, route string) crAn
 		body = map[string]any{"total_count": total, "check_suites": pageObjects}
 	default:
 		state := "success"
-		if total == 0 {
+		if pending {
 			state = "pending"
 		}
 		body = map[string]any{"state": state, "sha": sha, "total_count": total, "statuses": pageObjects, "repository": crRepositoryObject()}

@@ -56,8 +56,8 @@ const (
 	crDefaultEmptyPushedPerHour    = 12
 	crDefaultFailingPushedPerHour  = 12
 	crDefaultInjectedFailureWindow = 90 * time.Minute
-	crEmptySource                  = "not measured: chosen background cohort, the same in both arms and never a listener request target: GitHub holds no check run, suite or status of these heads (seeded unread rows, or pull requests a real signed pull_request webhook alone pushes from T0), so the unchanged reconcile's own reads leave them waiting and then held"
-	crFailingSource                = "not measured: chosen background cohort, the same in both arms and never a listener request target: GitHub holds no check run, suite or status of these heads, and their three CI listings answer 502 inside -injected-failure-window (seeded unread rows, or pull requests a real signed pull_request webhook alone pushes from T0), so the unchanged reconcile's reads fail and wait their retry"
+	crEmptySource                  = "not measured: chosen background cohort, the same in both arms and never a listener request target: GitHub holds no check run or suite of these heads and one pending commit status (seeded unread rows, or pull requests a real signed pull_request webhook alone pushes from T0), so the unchanged reconcile's own reads leave them waiting and then held"
+	crFailingSource                = "not measured: chosen background cohort, the same in both arms and never a listener request target: GitHub holds no check run or suite of these heads and one pending commit status, and their three CI listings answer 502 inside -injected-failure-window (seeded unread rows, or pull requests a real signed pull_request webhook alone pushes from T0), so the unchanged reconcile's reads fail and wait their retry"
 	crFailureWindowSource          = "not measured: chosen span from measured T0 in which the background-failing heads' CI listings answer 502; it outlasts the 10 minutes after the hour-one kill"
 )
 
@@ -118,9 +118,9 @@ func (in *crInputs) register(fs *flag.FlagSet) {
 	fs.IntVar(&in.CommitStatuses, "commit-statuses-per-head", crDefaultCommitStatuses, "commit statuses GitHub holds for each head")
 	fs.DurationVar(&in.WithheldCompleteAfter, "withheld-complete-after", crDefaultWithheldCompleteAfter, "how long after a withheld head's last webhook GitHub finishes its run, sending no webhook (under 10m)")
 	fs.IntVar(&in.PreparedHeads, "prepared-heads", crDefaultPreparedHeads, "stamped seeded rows whose unfinished-run webhooks reach the listener alone before T0, evenly from T0-9m to T0-1m")
-	fs.IntVar(&in.EmptySeededHeads, "empty-seeded-heads", crDefaultEmptySeededHeads, "unread seeded rows GitHub holds no check run, suite or status of")
-	fs.IntVar(&in.FailingSeededHeads, "failing-seeded-heads", crDefaultFailingSeededHeads, "unread seeded rows GitHub holds no CI of, whose CI listings answer 502 inside -injected-failure-window")
-	fs.Float64Var(&in.EmptyPushedPerHour, "empty-pushed-heads-per-hour", crDefaultEmptyPushedPerHour, "pull requests an hour a pull_request webhook alone pushes from T0, GitHub holding no check run, suite or status of them")
+	fs.IntVar(&in.EmptySeededHeads, "empty-seeded-heads", crDefaultEmptySeededHeads, "unread seeded rows GitHub holds no check run or suite of and one pending commit status")
+	fs.IntVar(&in.FailingSeededHeads, "failing-seeded-heads", crDefaultFailingSeededHeads, "unread seeded rows GitHub holds no check run or suite of and one pending commit status, whose CI listings answer 502 inside -injected-failure-window")
+	fs.Float64Var(&in.EmptyPushedPerHour, "empty-pushed-heads-per-hour", crDefaultEmptyPushedPerHour, "pull requests an hour a pull_request webhook alone pushes from T0, GitHub holding no check run or suite of them and one pending commit status")
 	fs.Float64Var(&in.FailingPushedPerHour, "failing-pushed-heads-per-hour", crDefaultFailingPushedPerHour, "pull requests an hour a pull_request webhook alone pushes from T0, whose CI listings answer 502 inside -injected-failure-window")
 	fs.DurationVar(&in.InjectedFailureWindow, "injected-failure-window", crDefaultInjectedFailureWindow, "how long from measured T0 the background-failing heads' CI listings answer 502 (75m to 2h)")
 }

@@ -202,7 +202,7 @@ The default fixture is:
 | `-check-runs-per-head`, `-check-suites-per-head`, `-commit-statuses-per-head` | `1`, `1`, `0` | Fixture choice: three one-page REST reads per head, matching production's `requests=3` shape; the statuses route is read even when empty |
 | `-withheld-complete-after` | `1m` | Fixture choice: after its last webhook, GitHub completes that head's run without sending the completion webhook |
 | `-prepared-heads` | `9` | Fixture choice, not measured: the first stamped seeded rows, one a minute, whose real unfinished-run webhooks reach the listener alone from T0−9m to T0−1m |
-| `-empty-seeded-heads`, `-failing-seeded-heads` | `32`, `32` | Background cohort choice, not measured: the first unread seeded rows; GitHub holds no check run, suite or status of either, and the failing heads' three CI listings answer 502 inside the injected-failure window |
+| `-empty-seeded-heads`, `-failing-seeded-heads` | `32`, `32` | Background cohort choice, not measured: the first unread seeded rows; GitHub holds no check run or suite of either and one pending commit status, which keeps the reconcile reading them, and the failing heads' three CI listings answer 502 inside the injected-failure window |
 | `-empty-pushed-heads-per-hour`, `-failing-pushed-heads-per-hour` | `12`, `12` | Background cohort choice, not measured: new pull requests from T0, each pushed by one real signed `pull_request` webhook and no CI webhook, of the same two kinds |
 | `-injected-failure-window` | `90m` | Background cohort choice, not measured: how long from measured T0 the failing heads' CI listings answer 502; at least 75 minutes, past the ten minutes after the hour-one kill |
 

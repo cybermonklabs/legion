@@ -295,8 +295,8 @@ func crAnsweredEvidence(mode string) *crEvidence {
 	}
 	// settle is head n's verify request at at, answered 2 seconds later and settled.
 	settle := func(n int, at time.Time) { e.answer(n, e.request(n, at), at.Add(2*time.Second)) }
-	// The background cohorts, seeded: GitHub holds no CI of either, and the failing head's first
-	// read meets the planned 502.
+	// The background cohorts, seeded: GitHub holds no check run or suite of either, and the failing
+	// head's first read meets the planned 502.
 	const empty, failing, prepared = 3, 5, 701
 	for _, n := range []int{empty, failing} {
 		kind := crKindEmpty
