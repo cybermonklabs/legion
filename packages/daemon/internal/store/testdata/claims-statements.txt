@@ -17,7 +17,8 @@
 # reindex index concurrently of an index of claims; no read with a plan, so no
 # plan row holds it, and its own tests prove it). The plan rows of internal/store and
 # internal/record hold each of their lines except those of the kinds migration and index-build to
-# its index and bound.
+# its index and bound. The internal/platform/pg line is the migrator's send of a migration's SQL.
+internal/platform/pg Pool.applyMigration 1 migration
 internal/record Postgres.AgentWaiters 1 token
 internal/record Postgres.AncestorsOf 1 token
 internal/record Postgres.ArchitectIssueOfSession 1 session
@@ -116,7 +117,6 @@ internal/store Store.StoredClaimMayRunIn 1 token
 internal/store Store.TakeDeliveryWake 1 token
 internal/store Store.TreeLiveClaims 1 tree-live
 internal/store Store.UnownedPods 1 issue-probe
-internal/store Store.apply 1 migration
 internal/store Store.issueRelease 1 issue
 internal/store Store.issueRelease 2 issue
 internal/store UnappliedLaunchesTx 1 launch-replay

@@ -2418,6 +2418,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
+		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
+			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
+		}
 		written.Phase, written.Hold = phase.Admitted, nil
 	}
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {

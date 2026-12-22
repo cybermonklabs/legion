@@ -2712,6 +2712,11 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	}
 	consumer := "legion-go-" + cfg.Project + "-dispatch"
 	testwait.Eventually(t, "intake pulling from the durable Dispatch consumer", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the daemon exited before its intake pulled from %s: %v", consumer, err)
+		default:
+		}
 		durable, err := stream.Consumer(context.Background(), consumer)
 		if err != nil {
 			return false

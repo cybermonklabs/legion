@@ -9,6 +9,7 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
   buildDispatchReference,
@@ -53,7 +54,7 @@ import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
  * (`PictureAnchor.linked`). A link whose address no text link would draw has no anchor, and the
  * picture is serialized as an unlinked one.
  */
-function pictureSerializer(schema: Schema): DOMSerializer {
+function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
   const image = base.nodes.image;
   if (image === undefined) {
@@ -67,7 +68,12 @@ function pictureSerializer(schema: Schema): DOMSerializer {
         if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
-          return image(node);
+          const spec = image(node);
+          // Setting an image's source can fetch even before its node reaches the page.
+          if (held && Array.isArray(spec) && spec[0] === "img") {
+            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
+          }
+          return spec;
         }
         const { named, route } = picture;
         const placeholder = {
@@ -154,6 +160,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     displaySchema,
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
+    heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
     serializer: timeSerializer(pictureSerializer(displaySchema)),
     draw(tree) {
       try {
