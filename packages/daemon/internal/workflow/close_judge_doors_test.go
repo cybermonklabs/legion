@@ -310,7 +310,7 @@ var closeDoorSites = map[string]string{
 	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
 	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
-	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
+	`transition: leave("done")`:                                 "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
 	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 

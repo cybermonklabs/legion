@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // A replacement pull request at a task's merge, through the engine's events door and a real merge
@@ -90,7 +90,7 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 			}
 			core := r.adapter()
 			events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-			if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(r.t.Context(), r.facts, "the opened's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				return events.PullRequest(ctx, tx, issueKey, "pull_request:opened:sjawhar/legion#44:"+c.head44, "default",
 					record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 44, Task: "default", Branch: claim.IssueBranch(issueKey),
 						HeadSHA: c.head44, State: record.PullRequestOpen}, true, "", false, "a push", r.clock.Now())
@@ -134,7 +134,7 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 			// At the same head the reviewer's rerun stands first, and a person's approval of #44 decides
 			// its round: #44's approval reads yes at its head.
 			r.clock.Advance(time.Minute)
-			if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(r.t.Context(), r.facts, "the review's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				return events.Review(ctx, tx, issueKey, "pull_request_review:sjawhar/legion#44:501", "default",
 					record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 44, Task: "default", Branch: claim.IssueBranch(issueKey),
 						HeadSHA: c.head44, State: record.PullRequestOpen},

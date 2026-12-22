@@ -16,7 +16,7 @@ import (
 
 // msNotOwn is what the architect's notice of a merge says of a pull request that is no task's own
 // (mergedNotOwn).
-const msNotOwn = "it is no task's own pull request"
+const msNotOwn = "it is not a task's own pull request"
 
 // The merge of a task stands on the pull request it is bound to (plan_tasks.merge_pull) through
 // its take, whatever a run of the merge names (the reviews of PR #11469 at be92baa2, finding 1).
