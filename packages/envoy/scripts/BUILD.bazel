@@ -369,9 +369,10 @@ harness_test(
 # Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
 # -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
 # the module cache (go mod download fetches what it lacks) and patches with
-# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it.
+# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its interleaved and -split-bus
+# cases run forced-order.sh on that module with a stand-in go, its two replace cases on modules of
+# their own, and its other cases on packages/envoy's hooktest packages, which the host go builds in
+# the module of the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -614,7 +615,8 @@ exports_files(
 # (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
 # (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
-# longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
+# longest of them, took 175 to 197 s in four-CPU build Jobs as one process (-split-bus runs it
+# as three: forced-order.sh says why). The 10-minute package deadline fits
 # the target's 900-second bound when compilation and listing take at most five minutes; on an empty
 # Go cache
 # the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
@@ -659,6 +661,7 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-split-bus",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./consumernames/",
