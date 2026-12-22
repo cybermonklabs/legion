@@ -50,6 +50,7 @@ func taskRetroRow(t *testing.T, h *harness, key string, run uint64, task string)
 func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	implementer, run := seedRetroBesideMergeClaim(t, h)
+	seedRetroStepRun(t, h, implementer.issue, run, "a", implementer.token)
 	implementer.worksTaskRetro(t, run, "a")
 	return implementer, run
 }
@@ -70,7 +71,6 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	run := seedTaskRetro(t, h, key, "a", implementer.token, 0)
-	seedRetroStepRun(t, h, key, run, "a", implementer.token)
 	if retro := taskRetroRow(t, h, key, run, "a"); !retro.Open() {
 		t.Fatalf("the record of %s run %d task a = %+v, want its retro beside the merge open", key, run, retro)
 	}
@@ -121,7 +121,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		{name: "held from merging as an earlier release held a failed merger: the rating, the commit and a report, refused",
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
-		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
+		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: strings.Repeat("e", 40)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, engine, facts := newEntryHarness(t)
@@ -195,13 +195,13 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},
-				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
-						Generation: run, StartedAt: &retroStepStartedAt}
-				}})
+			place := record.StepPlace{Task: "a", Kind: record.PlaceRetro}
+			retroRun, found, err := records.LatestRun(ctx, tx, key, place)
 			if err != nil {
 				return err
+			}
+			if !found || retroRun.Mark != record.RunOpen {
+				return fmt.Errorf("the fixture has no open retro step run")
 			}
 			if _, _, err := records.EndRun(ctx, tx, retroRun.Ref, ""); err != nil {
 				return err

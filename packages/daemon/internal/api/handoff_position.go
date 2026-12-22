@@ -341,14 +341,9 @@ func selectCompletion(position completionPosition, c *supervise.Claim) (phase.Ph
 	return of, position.retroKey
 }
 
-// completionStanding is the position of a completion by the claim completing of issue, read
-// through tx: issue's phases rows, the plan of its generation, the run completing runs, or last
-// ran, at that generation (record.Store.RunOfClaim), and that run's role, the task of the plan
-// that run is of (completingTask), where that task stands and the phase of that run
-// (record.Run.Phase). Its caller reads issue through the same tx. The completion route
-// (handoffPosition) and the claimed record (describeCompletion) each read them once, in their
-// own snapshot, and select alike for the same stored state. It reads no tree root, entry run,
-// pull request or check, and leaves the task's base to the completion route (handoffPosition).
+// completionStanding reads the issue and the task the claim's current or last
+// phase run belongs to. The completion route and the claimed record use the
+// same read so they agree on the phase. This read does not select a pull request.
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token) (completionPosition, error) {
 	key := issue.Key
 	rows, err := s.records.Phases(ctx, tx, key)
@@ -359,9 +354,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 	if err != nil {
 		return completionPosition{}, err
 	}
-	// The run the completing claim runs, or last ran, at the issue's generation: the task a
-	// completion of a plan is of (completingTask) and the phase it completes.
-	run, ran, err := s.records.RunOfClaim(ctx, tx, key, issue.Generation, completing)
+	run, ran, err := s.records.PhaseRunOfClaim(ctx, tx, key, issue.Generation, completing)
 	if err != nil {
 		return completionPosition{}, err
 	}
