@@ -1688,7 +1688,7 @@ export function publishAgentStreamHistory(
 function publishAgentStream(
   sessionID: string,
   body: Record<string, unknown>,
-  query: { as?: "drop" | "history" | "replay" | "responder"; before?: string },
+  query: { as?: "drop" | "history" | "interrupt" | "replay" | "responder"; before?: string },
   options: ApiOptions
 ) {
   return post(

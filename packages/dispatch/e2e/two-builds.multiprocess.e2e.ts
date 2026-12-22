@@ -734,13 +734,14 @@ const rumForwardPath = "/api/v2/rum/forward";
 /** The RUM SDK's own chunk in a build's assets (`rumSDK` in web/vite.config.ts names it). */
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 
-/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands both servers
- *  the fixture RUM settings only while B runs this tree's server (`rumInputs`,
- *  e2e/harness-listeners.ts). A's page is this tree's build, which always loads the SDK; B's is a
- *  release's, which loads it only once that release holds the SDK's chunk. */
+/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands the fixture
+ *  RUM settings to each server that is this tree's (`rumOf`, e2e/harness-listeners.ts): A always,
+ *  B only while it runs this tree's server. A's page is this tree's build, which always loads the
+ *  SDK; B's is a release's, which loads it only once that release holds the SDK's chunk. */
 function startsRum(target: DispatchProcess): boolean {
+  if (target === "a") return true;
   if (binaryB !== undefined) return false;
-  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+  return [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
 }
 
 async function expectInboxRum(
@@ -822,7 +823,7 @@ function measuredLoad<T>(
       dist,
       origin: baseUrl,
       pageProcess,
-      runtimeRum: binaryB === undefined,
+      runtimeRum: pageProcess === "a" || binaryB === undefined,
       side,
     },
     test.info(),
