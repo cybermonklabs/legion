@@ -859,6 +859,12 @@ prepush_strace_source(
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
 
+firefox = use_extension("//bazel:chromium.bzl", "firefox")
+use_repo(firefox, "playwright_firefox_linux_amd64")
+
+webkit = use_extension("//bazel:chromium.bzl", "webkit")
+use_repo(webkit, "playwright_webkit_linux_amd64")
+
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
 # of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
 # its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
