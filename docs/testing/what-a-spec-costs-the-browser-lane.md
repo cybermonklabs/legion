@@ -11,7 +11,16 @@ A row is one test in one project.
 Its time is the duration of every attempt it ran, summed, since a retry is time its leg spent.
 An attempt Playwright skipped counts no time, and a file whose every row was skipped is not listed.
 `e2e/tools/shard-weights.ts` reads a row's time the same way.
-`e2e/tools/lane-cost.ts` counts it the same way and prints a run's row-seconds by target, spec, project and stack, from the run's merged report or its target outputs.
+`e2e/tools/lane-cost.ts` prints row-seconds by target, spec, project and stack.
+With target outputs (`--records` or `--requests`), it joins each output to its Bazel Build Event Protocol (BEP) `TestResult`.
+Cached results and targets without a `TestResult` count no fresh rows or time and are reported as `UNKNOWN`.
+A merged Playwright report alone is diagnostic: it cannot tell fresh rows from stored rows, so `--budget` and `--real-budget` require the target outputs.
+
+With `--requests`, the meter starts at the first `Before Hooks` step and ends at the recorded completion of the first page navigation, even inside that hook.
+For the load boundary, the `Navigate` or `Reload` step must record `params.waitUntil: "load"` at its start and complete without error in the same attempt.
+This is the completion of a command that waited for load, not an independent browser event timestamp.
+Playwright blobs that omit the wait condition cannot prove the command waited for load; a missing hook, navigation, or load completion is also `UNKNOWN`.
+Worker request logs supply the Node requests logged before that boundary. An absent or unreadable log does not mean zero requests.
 A test runs once in each project that takes it:
 `chromium` and `chromium-layout` by their files, and `iphone`, `webkit` and `firefox` by a tag in its title (packages/dispatch/e2e/README.md, "Projects").
 So a spec that four projects run can cost up to four times its tests.
