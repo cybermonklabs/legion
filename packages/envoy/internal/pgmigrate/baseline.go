@@ -270,7 +270,8 @@ func (p Plan) Len() int {
 
 // PlanRun decides what a run of migrations, a whole set in version order, does over a version table
 // that records the versions recorded holds, for the versions selected admits: v <= target for a
-// run through target, every version for the whole set, or exactly the versions a caller lists.
+// run through target, every version for the whole set, exactly the versions a caller lists, or
+// every version but those a serving start defers (dispatch's Store.MigrateForServing).
 //
 // Where recorded is empty and a baseline is one selected admits with every file it covers and each
 // older baseline, the run starts from the newest such baseline: it runs its statements and records

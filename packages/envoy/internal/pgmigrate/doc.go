@@ -51,8 +51,9 @@
 // not cover each file an older one covers with the same pinned record. All are directive lines, so
 // the statement rule (below) holds them byte for byte once the baseline lands.
 //
-// [PlanRun] decides a run over the versions it selects: those through a target, or exactly the
-// versions a caller lists. Where the version table records no version, the newest baseline the run
+// [PlanRun] decides a run over the versions it selects: those through a target, exactly the
+// versions a caller lists, or every version but those a serving start defers (dispatch's
+// Store.MigrateForServing). Where the version table records no version, the newest baseline the run
 // selects with every version it records runs: its statements, the record of each file it covers,
 // each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
 // then each selected file it does not cover in version order. Every other table never runs a
@@ -286,6 +287,11 @@
 // locks on the table, as ShareLock waits on virtual transaction IDs. These waits do not bound whole
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
+//
+// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
+// optional CREATE without lock_timeout and reports its holders while it waits.
+// It is for a build that does not gate serving: keeping it alive avoids starting over with
+// a different set of older snapshots.
 //
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. The runner orders

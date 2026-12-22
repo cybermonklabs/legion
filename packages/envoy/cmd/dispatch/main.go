@@ -53,6 +53,8 @@ func runDispatch(startup *startupState) {
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
+	closePrivateProjects := startup.startPrivateProjects()
+	defer closePrivateProjects()
 	startup.startGitHubLoops()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {

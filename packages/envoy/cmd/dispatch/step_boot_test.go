@@ -427,6 +427,24 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 }
 
+// A step-on server starts no deferred index build, not even one with nothing left to build:
+// `migrate` built the optional indexes before its readiness gate opened, and the build runs the
+// migration runner, whose lock the next release's migrate step takes. The shutdown waits for a
+// started build, so its line is in the output once the process has exited.
+func TestAStepOnServerStartsNoDeferredIndexBuild(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+	if out := p.Output.String(); strings.Contains(out, deferredIndexBuildLine) {
+		t.Fatalf("the step-on server started the deferred index build (%q):\n%s", deferredIndexBuildLine, out)
+	}
+}
+
 func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)

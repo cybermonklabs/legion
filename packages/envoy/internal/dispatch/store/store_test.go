@@ -294,14 +294,15 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
-	// The first boot of an empty database, which starts from the baseline where the set holds one,
+	// The first migrate of an empty database, which starts from the baseline where the set holds one,
 	// records every version the set holds, the baseline's and those of the files it covers among
-	// them, and nothing the next boot refuses.
+	// them, and nothing the next run refuses.
+	assertRecordsEveryVersion(t, store)
 	read, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of the unapplied migrations: %v", err)
 	}
-	unapplied, err := UnappliedMigrations(ctx, read)
+	unapplied, err := UnappliedRequiredMigrations(ctx, read)
 	_ = read.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read the unapplied migrations: %v", err)
