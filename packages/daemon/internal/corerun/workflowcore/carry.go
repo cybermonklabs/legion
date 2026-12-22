@@ -985,8 +985,8 @@ type starts struct {
 	moves           map[string]deferred
 	ready           []passed
 	report          *applied
-	phaseRows       []record.PhaseRow
 	accepted        map[string]record.PhaseRow
+	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }
