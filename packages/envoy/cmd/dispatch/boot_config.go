@@ -112,12 +112,6 @@ type bootConfig struct {
 	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
 	CancelApp      *auth.AppConfig
 	IdentityHeader string
-	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
-	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
-	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
-	// oidc.IAPKeySetURL, which no setting changes: a test points it at a key set it serves.
-	IAPAudience  string
-	IAPKeySetURL string
 	// SignInIssuer, SignInClientID and SignInClientSecret, with exactly one of SignInGroup and
 	// SignInDomain, configure Google sign-in (DISPATCH_SIGNIN_*): through a Cognito sign-in pool
 	// for a group, or with Google directly for a Workspace domain; empty means no sign-in.

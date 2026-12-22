@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,6 +37,8 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 		"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": "1",
 		"DISPATCH_INSECURE_COOKIE":           "1",
 	}
+	staleAudience := maps.Clone(domainSignIn)
+	staleAudience["DISPATCH_IAP_AUDIENCE"] = "/projects/123456789012/global/backendServices/9876543210"
 	for _, row := range []struct {
 		name string
 		env  map[string]string
@@ -52,6 +55,11 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 			},
 			refusal:    []string{"DISPATCH_IDENTITY=iap is not supported", "Identity-Aware Proxy", "cannot see Google refuse a person's sign-in", "INFRA-7005"},
 			notRefusal: []string{"is no longer read and must be unset"},
+		},
+		{
+			name:    "the stale audience with cookie sign-in",
+			env:     staleAudience,
+			refusal: []string{"DISPATCH_IAP_AUDIENCE", "is no longer read and must be unset"},
 		},
 		{name: "the cookie domain sign-in", env: domainSignIn},
 	} {

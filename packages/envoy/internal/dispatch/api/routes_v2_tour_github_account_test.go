@@ -21,7 +21,7 @@ var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subjec
 func tourVerifiedPerson() tourCaller { return tourPerson(tourPrincipalLogin) }
 
 // onePrincipalIdentity is a test server's request identity: header, the package's header identity
-// (headerIdentity), and, through the interface production's cookie and IAP identities answer
+// (headerIdentity), and, through the interface production's cookie identity answers
 // (identity.PrincipalIdentity), principal as the verified principal of login, as a browser login
 // signed in at holds, and none for any other person. Where header's database exists only once the
 // server is built, as the route tour's does, the server's builder sets header then (newRouteTour).

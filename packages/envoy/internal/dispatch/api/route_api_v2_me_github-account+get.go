@@ -12,8 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightOwn,
 		Read:  readNoHistory,
 		Description: "The GitHub account linked to the caller's verified browser principal: the immutable account " +
-			"(the sign-in issuer and its subject) that the browser's verified sign-in, or Identity-Aware Proxy's " +
-			"verified assertion, names, never an email, a header or a token's owner. state is connected, " +
+			"(the sign-in issuer and its subject) that the browser's verified sign-in names, never an email, " +
+			"a header or a token's owner. state is connected, " +
 			"reconnect_required or unlinked; github_user_id is the linked account's numeric GitHub id as a decimal " +
 			"string and github_login its login, both null while unlinked; connection_generation is the link's " +
 			"generation, which an unlink, a relink and a revocation advance, \"0\" where the principal never linked " +

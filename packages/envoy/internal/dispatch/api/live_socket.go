@@ -40,10 +40,7 @@ import (
 // It closes with:
 //   - 4001 (max age, contracts.LiveSocketMaxAgeClose) once it reaches its age, drawn as it opens
 //     (liveSocketAge), or when the rotate test hook asks, so no socket holds one of the browser's
-//     connections indefinitely: the page reopens at once and resumes every subscription. It closes
-//     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
-//     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
-//     judged again;
+//     connections indefinitely: the page reopens at once and resumes every subscription;
 //   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
 //     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
 //     offers Reload, which a socket refused before the upgrade could not tell it;
@@ -82,9 +79,6 @@ const (
 	liveSocketReadBuffer = 4096
 	// liveSocketMaxAgeReason is the reason a close for the socket's age carries.
 	liveSocketMaxAgeReason = "max age"
-	// liveSocketCredentialExpiredReason is the reason a 4001 close carries when the credential the
-	// socket's upgrade carried has expired rather than the socket's own age (errCredentialExpired).
-	liveSocketCredentialExpiredReason = "credential expired"
 	// liveSocketBuildRetiredReason is the reason a 4002 close carries (retiredBuild).
 	liveSocketBuildRetiredReason = "build retired"
 )
@@ -416,11 +410,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			socket.close(gws.CloseServiceRestart, "")
 			return
 		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), errCredentialExpired) {
-				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
-			} else {
-				socket.close(gws.ClosePolicyViolation, "")
-			}
+			socket.close(gws.ClosePolicyViolation, "")
 			return
 		case <-ticker.C():
 			ticker.Took()

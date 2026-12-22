@@ -627,8 +627,7 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 }
 
 // browserViewer is r carrying what the person r's browser credential signs in sees at a browser,
-// and that viewer: the sign-in cookie, or the upgrade's IAP assertion, and nothing else r carries,
-// which is the one credential the document socket admits (signInStillResolves). The document check
+// and that viewer. It reads the sign-in cookie alone (signInStillReadsRoom). The document check
 // behind it reads the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer
 // once. A sign-in it cannot read, or that names nobody, is a signInFailure, which the document
 // socket refuses as its service refuses a sign-in that does not resolve (refuseDocumentSocket).

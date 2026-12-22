@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "domain_rule.go",
         "group_rule.go",
-        "iap.go",
         "identity.go",
         "membership.go",
         "membership_pass.go",
@@ -33,9 +32,7 @@ go_test(
     srcs = [
         "bootlog_test.go",
         "group_rule_fold_test.go",
-        "iap_test.go",
         "identity_test.go",
-        "marked_log_helpers_test.go",
         "membership_database_test.go",
         "membership_pass_test.go",
         "membership_test.go",

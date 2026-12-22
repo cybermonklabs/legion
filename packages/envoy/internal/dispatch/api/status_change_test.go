@@ -777,44 +777,17 @@ func cookieServer(t *testing.T, on bool) statusChangeServer {
 	return server
 }
 
-// iapServer is a server behind an identity-aware proxy, whose person no Dispatch cookie names:
-// the proxy's signed assertion alone. Its verifier judges an assertion's times on a fake nobody
-// moves (judged), so no wall clock decides when one expires: each request carries an assertion
-// minted for it on that fake that lives nine minutes, and no row here asks when one expires.
-func iapServer(t *testing.T, on bool) statusChangeServer {
-	t.Helper()
-	database := storetest.Open(t)
-	judged := clocktest.New(time.Now())
-	iap := newIAPSocketKeys(t, database, judged)
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, parentStatusRule: on, identity: iap.identity})
-	server := statusChangeServer{
-		name: "the IAP server", project: ruleProject, database: database,
-		beside: func(t *testing.T, method, path string, body map[string]any, authorization string) *httptest.ResponseRecorder {
-			request := brokerRequest(t, method, path, body, authorization, "")
-			for name, values := range iap.assertion(t, judged.Now().Add(9*time.Minute)) {
-				request.Header[name] = values
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			return response
-		},
-	}
-	server.createProject(t)
-	server.callers = []statusChangeCaller{server.personCaller("an identity-aware proxy's signed assertion with no cookie")}
-	return server
-}
-
 // TestATokenClosesChildrenWithTheirParent: include_children with done closes the open issues
 // under the issue with it from every caller that may write the issue: a sign-in cookie, a trusted
-// identity header, an identity-aware proxy's signed assertion with no Dispatch cookie, and
-// the bearer credentials that may write: the shared token, personal tokens, and broker tokens acting
-// as a session or scoped to a person. Each close records its caller; a pod token instead leaves
+// identity header, and the bearer credentials that may write: the shared token, personal tokens,
+// and broker tokens acting as a session or scoped to a person. Each close records its caller;
+// a pod token instead leaves
 // both issues unchanged. Both hold with the setting off too.
 func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{true, false} {
 		t.Run(fmt.Sprintf("with the rule on %t", on), func(t *testing.T) {
-			for _, server := range []statusChangeServer{tokenCallersServer(t, on), cookieServer(t, on), iapServer(t, on)} {
+			for _, server := range []statusChangeServer{tokenCallersServer(t, on), cookieServer(t, on)} {
 				for c, caller := range server.callers {
 					t.Run(caller.name, func(t *testing.T) {
 						parent := server.seed(t, fmt.Sprintf("Parent %d of %s", c+1, server.name), "in_progress", "")

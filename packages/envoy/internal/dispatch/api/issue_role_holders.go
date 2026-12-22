@@ -261,7 +261,7 @@ func legionRoleTokenOf(key, role string) string {
 // the body: the one the deployment configured, such as the shared token, which a daemon with no
 // broker token writes with, and also a pod's service-account token, which names a service and no
 // person. A credential that acts for a person writes no issue's records as its daemon, whatever
-// session it names: a person's sign-in or IAP, whose actor is the person; a broker token that holds
+// session it names: a person's sign-in, whose actor is the person; a broker token that holds
 // model.ScopePerson, even one that proves the daemon's session; and a personal token, whose actor
 // names its owner (bearerSessionActor) whatever scopes its row holds. A broker token's owner is no
 // such mark: the entry of a token scoped to one project names a person, the daemon's own entry

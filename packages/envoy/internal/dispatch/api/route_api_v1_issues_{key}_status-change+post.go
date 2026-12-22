@@ -30,7 +30,7 @@ var _ = declareRoute(routeDecl{
 		"repeat can resume it. A refused step stops the call. No later step runs. Router refusals do not " +
 		"carry changed. An invalid X-Forwarded-For chain from a trusted proxy returns 400 " +
 		"FORWARDED_FOR_INVALID. Development sign-in can return 421 HOST_MISMATCH. An unsafe request with a " +
-		"session cookie or IAP assertion and no Authorization returns 403 if it comes from another origin or " +
+		"session cookie and no Authorization returns 403 if it comes from another origin or " +
 		"a former address. The options and dry run still apply when " +
 		"DISPATCH_PARENT_STATUS_RULE is off. A conflicting entry’s status is the value the planned writes " +
 		"would leave. relation is parent or child. The error text names the visible conflicting issues and " +

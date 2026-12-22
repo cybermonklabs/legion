@@ -1428,27 +1428,12 @@ func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	}
 }
 
-// credentialExpiredStandIn stands for api.errCredentialExpired (internal/dispatch/api/server.go),
-// the cause the API's whileCallerResolves cancels a document socket's request context with once
-// the credential the socket was admitted with expires. Package api imports this package, so a test
-// here cannot take the real cause without an import cycle; this type has the real one's shape
-// instead: an error whose CloseCode is the admission-revoked code and reason.
-type credentialExpiredStandIn struct{}
-
-func (credentialExpiredStandIn) Error() string {
-	return "the credential this socket was opened with has expired"
-}
-
-func (credentialExpiredStandIn) CloseCode() (int, string) {
-	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
-}
-
 // An update that reaches the room once its socket's request context has ended is refused
 // (refuseClosedSocket), and the refusal is a *websocket.PeerClose with the code and reason of the
 // cause's CloseCode, which is found through a wrapper too. ygo closes a peer it refuses with that
 // PeerClose's code, and with 4205 for a refusal that is no PeerClose, so this pins that a page
-// refused on a revoke, a schema switch or an expired credential reads its cause's own code, the
-// one that cause's close frame carries and the page reconnects on, and never 4205. A cause with no
+// refused on a revoke or schema switch reads its cause's own code, the one that cause's close
+// frame carries and the page reconnects on, and never 4205. A cause with no
 // CloseCode, the plain cancel whileCallerResolves makes once a credential stops resolving, is the
 // refusal itself, and an update on a live socket is not refused.
 func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *testing.T) {
@@ -1470,8 +1455,8 @@ func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *tes
 			want:  &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: contracts.DocumentSchemaCloseReason},
 		},
 		{
-			name:  "api.errCredentialExpired wrapped once",
-			cause: fmt.Errorf("close the document socket: %w", credentialExpiredStandIn{}),
+			name:  "errSchemaRevoked wrapped once",
+			cause: fmt.Errorf("close the document socket: %w", errSchemaRevoked),
 			want:  revoked,
 		},
 		{name: "a cancel with no cause"},

@@ -26,16 +26,14 @@ import (
 )
 
 // The class of every Verify failure. A caller logs the class and answers 401;
-// no error carries the token. ErrNotYetValid is IAPVerifier's alone: an
-// assertion issued further ahead of this process's clock than the skew allows.
+// no error carries the token.
 var (
-	ErrMalformed   = errors.New("oidc: malformed token")
-	ErrIssuer      = errors.New("oidc: token from another issuer")
-	ErrAudience    = errors.New("oidc: token for another audience")
-	ErrExpired     = errors.New("oidc: token expired")
-	ErrNotYetValid = errors.New("oidc: token issued in the future")
-	ErrCancelled   = errors.New("oidc: verification context ended")
-	ErrSignature   = errors.New("oidc: token signature not verified")
+	ErrMalformed = errors.New("oidc: malformed token")
+	ErrIssuer    = errors.New("oidc: token from another issuer")
+	ErrAudience  = errors.New("oidc: token for another audience")
+	ErrExpired   = errors.New("oidc: token expired")
+	ErrCancelled = errors.New("oidc: verification context ended")
+	ErrSignature = errors.New("oidc: token signature not verified")
 )
 
 // Reason names the class of a Verify failure in one word, for the log line and
@@ -64,8 +62,6 @@ func Reason(err error) string {
 		return "audience"
 	case errors.Is(err, ErrExpired):
 		return "expired"
-	case errors.Is(err, ErrNotYetValid):
-		return "not-yet-valid"
 	case errors.Is(err, ErrCancelled):
 		return "cancelled"
 	case errors.Is(err, ErrIssuerUnavailable):
@@ -119,11 +115,6 @@ type Verifier struct {
 	// (verifierOf).
 	byAudience []audienceVerifier
 	issuer     string
-	// skipExpiry is set when byAudience's verifiers skip the exp check
-	// (gooidc.Config.SkipExpiryCheck), as IAPVerifier's does, which checks the verified exp
-	// itself. classify then reports no failure as ErrExpired: an exp it reads is from a payload
-	// whose signature, issuer or audience failed, and says nothing about a token's age.
-	skipExpiry bool
 	// clock is the present a token's exp is judged against, by go-oidc's check
 	// (gooidc.Config.Now) and by classify: nil is the real clock, which is every process's, and
 	// a test sets a fake (NewWithKeysOn).
@@ -381,10 +372,6 @@ func (v *Verifier) verifierOf(compact string) *gooidc.IDTokenVerifier {
 // cancelled says "no verdict is trustworthy", where the alternative spends
 // "signature" — the word an operator reads as a forgery attempt — on callers
 // that merely hung up.
-//
-// A verifier that skips the exp check (skipExpiry) has no ErrExpired here at all: go-oidc returns
-// it no TokenExpiredError, and the exp case below is passed over, so a token whose signature
-// failed is a signature failure (or ErrIssuerUnavailable) whatever its payload's exp says.
 func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("%w: %v", ErrCancelled, ctxErr)
@@ -408,7 +395,7 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 			listed[i] = each.audience
 		}
 		return fmt.Errorf("%w: %q, want one of %q", ErrAudience, []string(claims.Audience), listed)
-	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
+	case claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
 		return fmt.Errorf("%w at %s", ErrExpired, time.Unix(int64(claims.Expiry), 0).UTC().Format(time.RFC3339))
 	case errors.Is(keySetErr, ErrIssuerUnavailable):
 		return keySetErr

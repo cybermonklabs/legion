@@ -7,9 +7,8 @@
 // (`subscribeAgent`) ride the same socket with handlers of their own. Nothing here reads on a
 // timer: a lost socket reconnects and resumes every subscription, a delivery view from the last
 // change it applied with the revisions it holds and the event feed from the last event it applied,
-// and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
-// or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
-// page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
+// and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age
+// (close 4001); the page reopens at once. The socket's address names
 // the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
 // a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
 

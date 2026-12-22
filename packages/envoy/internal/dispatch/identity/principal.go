@@ -8,10 +8,8 @@ import (
 )
 
 // PrincipalIdentity is an Identity that also names the verified browser principal of a request
-// (auth.Principal): the immutable account a verified sign-in or a verified Identity-Aware Proxy
-// assertion named, which a linked GitHub account belongs to. CookieIdentity and IAPIdentity are
-// the two; HeaderIdentity and NoBrowserIdentity name none, so a header's person and every
-// request on a server nobody signs in to have no principal.
+// (auth.Principal): the immutable account a verified sign-in named, which a linked GitHub account
+// belongs to. HeaderIdentity and NoBrowserIdentity name none.
 type PrincipalIdentity interface {
 	Identity
 	// Principal is the verified principal that r's own browser credential names for email, the
@@ -25,7 +23,7 @@ type PrincipalIdentity interface {
 	Principal(r *http.Request, email string) (principal auth.Principal, found bool, err error)
 }
 
-// VerifiedPrincipal is the principal the claims of a verified token or assertion name: its
+// VerifiedPrincipal is the principal the claims of a verified sign-in token name: its
 // issuer, in the spelling a subject is recorded and compared under (oidc.CanonicalIssuer), and its
 // subject. ok is false where either is empty, which names no account.
 func VerifiedPrincipal(claims oidc.Claims) (auth.Principal, bool) {
@@ -57,26 +55,4 @@ func (i CookieIdentity) Principal(r *http.Request, email string) (auth.Principal
 	return principal, found, nil
 }
 
-// Principal answers the principal of the request's assertion, the one VerifiedPrincipal reads from
-// the claims the verification answers, where Rule names email by them: the assertion is verified
-// again as Login verifies it (verify), since nothing keeps its claims, and no person is recorded,
-// which is Login's alone. So only a current assertion IAP's key set verifies for this
-// deployment's audience names one. An assertion whose subject is empty, and one whose person is
-// not email, name none. Every refusal is the verification's, the expired assertion's
-// ErrCredentialExpired included, so a signed-out request has no principal.
-func (i IAPIdentity) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
-	person, claims, err := i.verify(r)
-	if err != nil {
-		return auth.Principal{}, false, err
-	}
-	if person != email {
-		return auth.Principal{}, false, nil
-	}
-	principal, ok := VerifiedPrincipal(claims)
-	return principal, ok, nil
-}
-
-var (
-	_ PrincipalIdentity = CookieIdentity{}
-	_ PrincipalIdentity = IAPIdentity{}
-)
+var _ PrincipalIdentity = CookieIdentity{}

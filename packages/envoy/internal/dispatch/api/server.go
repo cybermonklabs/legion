@@ -1644,9 +1644,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillReadsRoom, the browser credential alone
-// (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by, with that person's read of the document's project. A check that resolved anything
+// admitted it, and the document socket's is signInStillReadsRoom: the sign-in and the person's
+// read of the document's project. A check that resolved anything
 // the request carries would let a credential that admitted nothing keep the socket open once the
 // one that did had ended. The check runs beside the handler, which holds pooled connections of its
 // own while it admits the socket, so it marks a context of its own for the pool
@@ -1654,34 +1653,13 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // which names the caller the socket was admitted as (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
-// From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
-// document socket carries no room update, only the remaining payload of a frame already admitted
-// and, when the cause sends one, the close. No message its page completes reaches the room,
-// whenever it began: the document service reads this request's context itself, as well as the
-// socket's own, each time it decides a frame either way (docs/socket_end.go).
-//
-// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
-// fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
-// The verifier also allows oidc.IAPClockSkew past its expiry. A heartbeat returns
-// identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
-// IAP's key set verifies it and its person is still admitted. The first heartbeat check that
-// observes this error cancels the context with errCredentialExpired to rotate the socket.
-//
-// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
-// liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
-// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
-// (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
-// carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
-// the reopened socket, and the rotation does not treat its person as no longer admitted.
-// An IAP user's sockets each reopen about every ten minutes.
-//
-// Any other refusal at a heartbeat closes the live socket with 1008 and the document socket with
-// no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
-// no longer verify (a key IAP withdrew) or whose person is no longer admitted.
+// After cancellation a document socket carries no room update, only the remaining payload of a
+// frame already admitted. No message its page completes reaches the room: the document service
+// reads the request's context itself as well as the socket's own (docs/socket_end.go).
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, closeConnection := context.WithCancelCause(r.Context())
-		defer closeConnection(nil)
+		ctx, closeConnection := context.WithCancel(r.Context())
+		defer closeConnection()
 		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
 		go func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
@@ -1701,11 +1679,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					err := stillResolves(check)
 					s.heartbeatChecks.Add(1)
 					if err != nil {
-						if errors.Is(err, identity.ErrCredentialExpired) {
-							closeConnection(errCredentialExpired)
-						} else {
-							closeConnection(nil)
-						}
+						closeConnection()
 						return
 					}
 				}
@@ -1715,29 +1689,8 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 	}
 }
 
-// errCredentialExpired is the cause whileCallerResolves cancels a socket's context with once the
-// credential its upgrade carried has expired (identity.ErrCredentialExpired). ygo reads CloseCode
-// off the cause and sends the document socket's peer that close frame, and the live socket reads
-// the cause itself (liveSocket.write).
-var errCredentialExpired error = credentialExpired{}
-
-// credentialExpired is that cause's type: an error whose CloseCode ygo sends.
-type credentialExpired struct{}
-
-func (credentialExpired) Error() string {
-	return "the credential this socket was opened with has expired; the page opens it again with a fresh one"
-}
-
-// CloseCode is the close frame ygo sends the document socket's peer: the document socket's code
-// for a socket whose admission no longer stands, on which the provider reconnects and the
-// reconnect is admitted again (contracts.DocumentAdmissionRevokedCloseCode).
-func (credentialExpired) CloseCode() (int, string) {
-	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
-}
-
 // signInStillReadsRoom answers whether the browser credential a document socket was admitted with
-// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
-// and whether the person it names still reads the project of the room's document (roomReadBy), the
+// still resolves and whether the person it names still reads the project of the room's document (roomReadBy), the
 // rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this on that socket's
 // every heartbeat. The document service admits a socket by that credential and nothing else
 // (docs.Service.requestActor, Identity.Login), and this asks the API's Identity the same question;

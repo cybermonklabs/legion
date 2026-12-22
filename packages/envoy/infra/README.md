@@ -1747,10 +1747,11 @@ reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
 `DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
 container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
 other `DISPATCH_SIGNIN_*` variable; the Secret
-holds no client secret. Its `envoyImage` must be built from a cybermonklabs/legion `main` commit
-whose `envoy-dispatch` takes `DISPATCH_IDENTITY=iap`: an older one refuses that identity mode at
-boot, so the app's pods never start. With `iapAudience` unset none of the three variables
-renders, and Dispatch keeps its default identity.
+holds no client secret. Use `iapAudience` only with an `envoyImage` whose `envoy-dispatch`
+supports `DISPATCH_IDENTITY=iap`. Dispatch builds that refuse this mode cannot start with these
+settings. To use those builds, remove the Identity-Aware Proxy entrance and `iapAudience`,
+and configure Dispatch's own Google sign-in. With `iapAudience` unset none of the three
+variables renders, and Dispatch keeps its default identity.
 
 IAP guards only the requests that come through the load balancer. The pods of `allowedNamespaces`,
 and the addresses of `loadBalancerSourceRanges`, reach the app's Service on 8766 directly, without
