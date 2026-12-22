@@ -223,7 +223,8 @@ type window struct {
 	// each place once; nil where no layer of the run is ready.
 	runSources [][]int
 	// readyUnread is whether each pull request may be ready but its readiness names a fact not
-	// read: no fact read settles it not ready (settledNotReady), and it holds a queue place or the
+	// read: no fact read settles it not ready, neither a required check that has not passed at its
+	// head (settledNotReady) nor its approval (approvalRefused), and it holds a queue place or the
 	// approval evidence of its repository's mode, either of them perhaps not read
 	// (approvalEvidence).
 	readyUnread []bool
@@ -265,7 +266,8 @@ func newWindow(s Snapshot) *window {
 		if settled {
 			w.priority[i] = rankExcluded
 		}
-		w.readyUnread[i] = w.readiness[i].Unread != "" && !settled && (p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p))
+		w.readyUnread[i] = w.readiness[i].Unread != "" && !settled && !approvalRefused(p, s.ApprovalCheck, w.checkMode) &&
+			(p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p))
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i].judged = []int{i}
@@ -822,12 +824,14 @@ func (w *window) needed() []conflicts.Question {
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
 // makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
-// its stack (lowerLayer, WaitsForLayer).
+// its stack (lowerLayer, WaitsForLayer). lowerUnread marks a subject Not judged only on the
+// readiness of a layer below it (readyUnread), which a head it shares may hold but never frees.
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
 	unread        facts
 	subjectUnread bool
+	lowerUnread   bool
 	wait          CapWait
 	lowerLayer    int
 }
@@ -888,8 +892,8 @@ func (w *window) unreadFact(q int) (string, string) {
 // with the repository's unread-since text first so the title remains stable. A repository not
 // read yet is Not judged within the bound; a queued subject stays queued either way. A layer below
 // the subject in its run that may be ready, its readiness not read (readyUnread), leaves the ranks
-// the run is judged at (runRanks) not read, so the subject, as with its own readiness not read, is
-// Not judged at best, on that layer's fact.
+// the run is judged at (runRanks) not read, so a subject nothing else holds, leaves unread or finds
+// in conflict with the base is Not judged on that layer's fact, never Free.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
@@ -920,11 +924,6 @@ func (w *window) judge(i int, a Answers) judgement {
 		unread.add(reason, "")
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause)
-	for _, layer := range w.chain[i][:len(w.chain[i])-1] {
-		if w.readyUnread[layer] {
-			unread.add(w.readiness[layer].Unread, w.readiness[layer].Cause)
-		}
-	}
 	subjectUnread := len(unread.names) > 0
 	asked := w.questions(i)
 	var holders []Holder
@@ -984,6 +983,15 @@ func (w *window) judge(i int, a Answers) judgement {
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
+	}
+	var lower facts
+	for _, layer := range w.chain[i][:len(w.chain[i])-1] {
+		if w.readyUnread[layer] {
+			lower.add(w.readiness[layer].Unread, w.readiness[layer].Cause)
+		}
+	}
+	if len(lower.names) > 0 {
+		return judgement{kind: NotJudged, unread: lower, lowerUnread: true}
 	}
 	return judgement{kind: Free}
 }
@@ -1091,6 +1099,7 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
 				judged[k] = judgement{kind: NotJudged, unread: unread}
+			case own[k].lowerUnread:
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:

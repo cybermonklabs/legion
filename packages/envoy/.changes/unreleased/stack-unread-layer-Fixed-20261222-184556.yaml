@@ -1,11 +1,18 @@
 kind: Fixed
 body: |-
   The merge window no longer frees a layer of a stack while a layer below it may be ready but
-  its readiness was not read. A stack is judged at the ranks of its ready layers, so an unread
-  layer leaves those ranks unread: each layer above it that is not in the queue is now held, or
-  Not judged on that layer's unread fact, where it could be judged free at its own rank before.
-  A layer that a read fact keeps from being ready (a required check that failed at its head, or
-  no approval) changes no verdict, and nothing changes where every layer's readiness was read.
+  its readiness was not read. A stack is judged at the ranks of its ready layers, so such a layer
+  leaves those ranks unread: a layer above it that is not in the queue, that nothing holds and
+  whose change does not conflict with the base, is now Not judged on the lower layer's unread
+  fact, where it could be judged free at its own rank before, and a head it shares with a pull
+  request that passes no longer frees it. A layer that a read fact keeps from being ready (a
+  required check or an approval check that has not passed at its head, a request for changes
+  that stands, or no approval) changes no verdict, and nothing changes where every layer's
+  readiness was read.
+
+  Readiness now takes a pull request's draft flag only where its state was read at its head. A
+  read of the state that fails leaves the flag of the last read in place, so such a pull request
+  is now unread, and may hold others as one, where it was taken as a draft that holds nothing.
 time: 2026-12-22T18:45:56Z
 custom:
     Issue: stack-unread-layer

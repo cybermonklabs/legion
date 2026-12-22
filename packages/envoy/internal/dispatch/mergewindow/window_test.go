@@ -546,18 +546,18 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	// change adds a conflict to #3's head. Only #1 of the run may be ready. Read ready, #1 judges the
 	// run at its place, below #3's, so #3 holds #2 and #6; read not ready, each layer keeps its own
 	// place, and #2's is above #3's.
-	stackOnOne := func(layer, state func(*mergewindow.PullRequest)) mergewindow.Snapshot {
-		notReady := func(p *mergewindow.PullRequest) { p.PassedChecks = nil }
+	notReady := func(p *mergewindow.PullRequest) { p.PassedChecks = nil }
+	stackOnOne := func(layer, state, four func(*mergewindow.PullRequest), more ...mergewindow.PullRequest) mergewindow.Snapshot {
 		branch := func(ref string) func(*mergewindow.PullRequest) {
 			return func(p *mergewindow.PullRequest) { p.HeadRef = ref }
 		}
-		return window(
+		return window(append([]mergewindow.PullRequest{
 			pull(1, issueAt("ACME", 30), layer, state, branch("one")),
 			pull(2, issueAt("ACME", 10), layerOf(5, "one"), notReady, branch("two")),
 			pull(3, issueAt("ACME", 20)),
-			pull(4, issueAt("ACME", 40), notReady, branch("release")),
+			pull(4, issueAt("ACME", 40), four, branch("release")),
 			pull(6, issueAt("ACME", 50), layerOf(5, "two"), notReady),
-		)
+		}, more...)...)
 	}
 	trunksOfOne := []struct {
 		name  string
@@ -566,8 +566,18 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		{"#1 on its own trunk release", func(p *mergewindow.PullRequest) { p.BaseRef = "release" }},
 		{"#1 a layer of the stack", layerOf(5, "release")},
 	}
+	inStack := trunksOfOne[1].layer
+	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	requireNotJudgedOn := func(t *testing.T, v []mergewindow.HeadVerdict, n int, fact, cause string) {
+		t.Helper()
+		requireKind(t, v, n, mergewindow.NotJudged, "Not judged: "+fact)
+		if _, pv := verdictOf(t, v, n); !slices.Equal(pv.Unread, []string{fact}) || pv.Causes[fact] != cause {
+			t.Fatalf("#%d is not judged on %q, causes %v; want only %q, cause %q", n, pv.Unread, pv.Causes, fact, cause)
+		}
+	}
 	// A lower layer that may be ready, its readiness not read, leaves the ranks the run is judged at
-	// not read, so each layer above it is Not judged on that fact, never Free.
+	// not read, so each layer above it is Not judged on that fact, never Free: also where another
+	// layer of the run is ready, and at a head it shares with a ready pull request nothing holds.
 	t.Run("a lower layer whose readiness was not read", func(t *testing.T) {
 		const cause = "GitHub answered no pull request for page 2 of its reviews"
 		for _, trunk := range trunksOfOne {
@@ -575,27 +585,64 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 				name, fact, cause string
 				state             func(*mergewindow.PullRequest)
 			}{
-				{"its code owners", "the code owners of #1", "", func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }},
+				{"its code owners", "the code owners of #1", "", codeOwnersUnread},
 				{"its reviews", "the reviews of #1", cause, func(p *mergewindow.PullRequest) {
 					p.Unread, p.UnreadCauses = []string{mergewindow.UnreadReviews}, map[string]string{mergewindow.UnreadReviews: cause}
 				}},
+				// A read of the state that fails leaves the draft flag of the last one in place.
+				{"its state, beside a draft flag an earlier read left", "the state of #1 at h1", "", func(p *mergewindow.PullRequest) {
+					p.Draft, p.Unread = true, []string{mergewindow.UnreadState}
+				}},
 			} {
 				t.Run(trunk.name+", "+row.name, func(t *testing.T) {
-					s := stackOnOne(trunk.layer, row.state)
+					s := stackOnOne(trunk.layer, row.state, notReady)
 					v := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads
 					for _, n := range []int{2, 6} {
-						requireKind(t, v, n, mergewindow.NotJudged, "Not judged: "+row.fact)
-						if _, pv := verdictOf(t, v, n); !slices.Equal(pv.Unread, []string{row.fact}) || pv.Causes[row.fact] != row.cause {
-							t.Fatalf("#%d is not judged on %q, causes %v; want only %q, cause %q", n, pv.Unread, pv.Causes, row.fact, row.cause)
-						}
+						requireNotJudgedOn(t, v, n, row.fact, row.cause)
 					}
 				})
 			}
 		}
+		t.Run("another layer of the run ready", func(t *testing.T) {
+			s := stackOnOne(inStack, codeOwnersUnread, func(*mergewindow.PullRequest) {})
+			v := mergewindow.Evaluate(s, answer(s)).Heads
+			for _, n := range []int{2, 6} {
+				requireNotJudgedOn(t, v, n, "the code owners of #1", "")
+			}
+		})
+		t.Run("a head shared with a ready pull request nothing holds", func(t *testing.T) {
+			s := stackOnOne(inStack, codeOwnersUnread, notReady, pull(7, issueAt("ACME", 15), atHead(headOf(2))))
+			v := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads
+			requireNotJudgedOn(t, v, 2, "the code owners of #1", "")
+			requireKind(t, v, 7, mergewindow.Free, "Not judged: the code owners of #1")
+		})
+	})
+	// A hold and a conflict with the base are no pass, so they stand.
+	t.Run("a lower layer whose readiness was not read beside a hold or a base conflict", func(t *testing.T) {
+		t.Run("a head shared with a held pull request", func(t *testing.T) {
+			s := stackOnOne(inStack, codeOwnersUnread, notReady, pull(7, issueAt("ACME", 25), atHead(headOf(2))))
+			v := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads
+			requireKind(t, v, 2, mergewindow.Held, "Held by #3", 3)
+			requireKind(t, v, 7, mergewindow.Held, "Held by #3", 3)
+		})
+		t.Run("a change that conflicts with the base", func(t *testing.T) {
+			s := stackOnOne(inStack, codeOwnersUnread, notReady)
+			a := answer(s)
+			for key, given := range a {
+				if key.Head == headOf(1) && key.Protected == headOf(3) {
+					given.Verdict = conflicts.VerdictChangeConflictsBase
+					a[key] = given
+				}
+			}
+			v := mergewindow.Evaluate(s, a).Heads
+			for _, n := range []int{2, 6} {
+				requireKind(t, v, n, mergewindow.ConflictsWithBase, "")
+			}
+		})
 	})
 	// What was read of #1 decides the run as before: #1 read ready or not, or its readiness not read
-	// but settled by a read fact, a required check that failed at its head (settledNotReady) or no
-	// approval to be ready on.
+	// where a read fact keeps it from being ready, a required check that failed at its head
+	// (settledNotReady), its approval (approvalRefused) or no approval evidence at all.
 	t.Run("a lower layer whose readiness was read", func(t *testing.T) {
 		for _, trunk := range trunksOfOne {
 			for _, row := range []struct {
@@ -605,15 +652,19 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			}{
 				{"ready", func(*mergewindow.PullRequest) {}, true},
 				{"its changes requested", changesRequested, false},
+				{"a draft", func(p *mergewindow.PullRequest) { p.Draft = true }, false},
 				{"its reviews not read beside a failed required check", func(p *mergewindow.PullRequest) {
 					p.Unread, p.PassedChecks = []string{mergewindow.UnreadReviews}, nil
 				}, false},
-				{"its state not read, with no approval", func(p *mergewindow.PullRequest) {
-					p.Unread, p.Approvals = []string{mergewindow.UnreadState}, nil
+				{"its state not read beside a request for changes", func(p *mergewindow.PullRequest) {
+					p.Unread, p.ChangesRequested = []string{mergewindow.UnreadState}, []string{"bob"}
+				}, false},
+				{"its state and its review rules not read, with no approval", func(p *mergewindow.PullRequest) {
+					p.Unread, p.Approvals = []string{mergewindow.UnreadState, mergewindow.UnreadReviewRules}, nil
 				}, false},
 			} {
 				t.Run(trunk.name+", "+row.name, func(t *testing.T) {
-					s := stackOnOne(trunk.layer, row.state)
+					s := stackOnOne(trunk.layer, row.state, notReady)
 					v := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads
 					for _, n := range []int{2, 6} {
 						if row.held {
@@ -625,6 +676,23 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 				})
 			}
 		}
+		t.Run("in check mode, its state not read beside a failed approval check", func(t *testing.T) {
+			s := stackOnOne(inStack, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadState} }, notReady)
+			s.RequiredChecks = append(s.RequiredChecks, "dispatch-approval")
+			s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+			for k := range s.PullRequests {
+				p := &s.PullRequests[k]
+				conclusion := "success"
+				if p.Number == 1 {
+					conclusion = "failure"
+				}
+				p.Approvals, p.ApprovalCheck = nil, &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: conclusion}
+			}
+			v := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads
+			for _, n := range []int{2, 6} {
+				requireKind(t, v, n, mergewindow.Free, freeTitle(n))
+			}
+		})
 	})
 	// The ready top layer lands the unapproved lower layer at its rank, above the conflicting Q.
 	t.Run("through the intake", func(t *testing.T) {

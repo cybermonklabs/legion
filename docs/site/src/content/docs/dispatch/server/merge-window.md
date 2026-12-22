@@ -396,8 +396,9 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
-A lower layer that may be ready but whose readiness was not read leaves those ranks unread, so a layer above it that is not in the queue is never free: it is held, or it is not judged and names that layer's unread fact.
-A layer that a read fact keeps from being ready, such as a required check that failed at its head or no approval, changes nothing.
+A lower layer that may be ready but whose readiness was not read leaves those ranks unread, so it frees no layer above it that is not in the queue: where nothing holds that layer and its change does not conflict with the base, it is not judged and names the lower layer's unread fact, and a head it shares with a pull request that passes does not free it either.
+A layer that a read fact keeps from being ready changes nothing: a required check that has not passed at its head, a request for changes that stands, an approval check that has not passed at its head, or no approval at all.
+Readiness takes a draft flag only where the pull request's state was read at its head: a read of the state that fails leaves the flag of the last read in place, so the pull request's state is not read, and it may be ready.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
 The window recomputes this on each pass.

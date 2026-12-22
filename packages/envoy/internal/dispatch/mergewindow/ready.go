@@ -26,9 +26,10 @@ func queuedAndRead(pr PullRequest) bool {
 // repository's mode (ApprovalCheck.CheckMode). A queued pull request is ready on the "queued"
 // basis whatever else is known, its checks and its approval included, in both modes, since queued
 // work lands, but only while its queue place was read: a queue place that was not read is never
-// that basis. Otherwise a draft is not ready, and a state fact that was not read at the head
-// answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
-// base (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
+// that basis. Otherwise a state fact that was not read at the head answers Unread rather than a
+// verdict, the draft flag included, which the read of the state sets, and a draft whose state was
+// read is not ready. A pull request GitHub answered CONFLICTING at its head and base
+// (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
 //
 // In review mode a reviews fact that was not read then answers Unread. Each standing approval
 // counts, at the commit it approved and at every later head, whatever commits follow it, as GitHub
@@ -68,7 +69,7 @@ func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]i
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
-	if !pr.Draft {
+	if !pr.Draft || pr.stateUnread() {
 		readiness = ApprovalReadinessWithChecks(pr, rules, checks, apps, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
@@ -79,6 +80,11 @@ func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]i
 
 func (pr PullRequest) unreadAs(fact, text string) Readiness {
 	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
+}
+
+// stateUnread is whether pr's state, its draft flag among it, was not read at Head.
+func (pr PullRequest) stateUnread() bool {
+	return pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState)
 }
 
 // ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
@@ -92,7 +98,7 @@ func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int6
 // ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
 func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
-	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
+	if pr.stateUnread() {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
 	}
 	if pr.Mergeable == MergeableConflicting {
@@ -355,4 +361,25 @@ func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[stri
 	}
 	_, failed := FirstUnsuccessfulCheck(pr, checks, apps)
 	return failed
+}
+
+// approvalRefused is whether pr stays not ready whatever its state, read or not, says, by its
+// approval: its queue place was read and holds no entry, so no queued basis can make it ready, its
+// base's review rules were read and turn on no rule Ready does not enforce (unenforcedRule), and the
+// approval of its repository's mode, checkMode, was read and refuses it, in review mode as
+// reviewApproval does (a request for changes that stands, too few standing approvals, or a set of
+// owners no approval meets) and in check mode as checkApproval does (no run of approval at Head, or
+// one that has not passed). Ready answers a state not read before the approval, so its readiness
+// names the state though the approval settles it.
+func approvalRefused(pr PullRequest, approval ApprovalCheck, checkMode bool) bool {
+	if pr.Queued || QueuePlaceUnread(pr) || slices.Contains(pr.Unread, UnreadReviewRules) || unenforcedRule(pr, checkMode).Unread != "" {
+		return false
+	}
+	var approved Readiness
+	if checkMode {
+		approved = checkApproval(pr, approval, pr.Head[:min(7, len(pr.Head))])
+	} else {
+		approved = reviewApproval(pr)
+	}
+	return !approved.Ready && approved.Unread == ""
 }
