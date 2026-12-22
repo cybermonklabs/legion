@@ -47,3 +47,17 @@ func TestAuxiliaryReadCodecKeepsAbsenceAndEmptyInputsDistinct(t *testing.T) {
 		}
 	})
 }
+
+func TestTaskCodecCarriesNamedAttestationTargets(t *testing.T) {
+	t.Parallel()
+	for _, ids := range [][]string{nil, {}, {"b", "c"}} {
+		original := workflow.Task{ID: "t", EndedUnmerged: true, AttestationTargets: ids}
+		var w leancodec.Writer
+		PutTask(&w, original)
+		r := leancodec.NewReader(w.Bytes())
+		got := GetTask(r)
+		if err := r.Done(); err != nil || !reflect.DeepEqual(got, original) {
+			t.Fatalf("task added after EndedUnmerged: %+v, want %+v: %v", got, original, err)
+		}
+	}
+}
