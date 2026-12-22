@@ -227,23 +227,17 @@ func InboxListedAsks(project, viewer string) string {
 		  and ` + InboxAskVisible(viewer)
 }
 
-// InboxAskVisible checks the project of the ask's joined issue and artifact.
+// InboxAskVisible checks the ask's joined project or conversation file.
 func InboxAskVisible(viewer string) string {
-	return askProjectVisible(AskOwnerProject, "ar.session_id", viewer)
+	return access.ConversationFilePostClause(AskOwnerProject, "ar.session_id", viewer)
 }
 
 // InboxAskVisibleByLookup applies the same rule without joining the artifact when counting.
 func InboxAskVisibleByLookup(viewer string) string {
-	return askProjectVisible(
+	return access.ConversationFilePostClause(
 		"coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))",
 		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
 	)
-}
-
-// A stored conversation-file ask keeps its visibility without a session ownership record.
-func askProjectVisible(project, session, viewer string) string {
-	return `(case when ` + project + ` is null then ` + session + ` is not null
-		else ` + access.ProjectClause(project, viewer) + ` end)`
 }
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
