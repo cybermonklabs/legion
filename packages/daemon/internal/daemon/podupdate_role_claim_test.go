@@ -578,13 +578,13 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 				return
 			}
 			made := podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)
-			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made)
+			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made, false)
 			if tc.declined {
 				declined, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
 				if err != nil {
 					t.Fatalf("read the decline of the pod: %v", err)
 				}
-				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined))
+				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined), false)
 			}
 			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
 				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
