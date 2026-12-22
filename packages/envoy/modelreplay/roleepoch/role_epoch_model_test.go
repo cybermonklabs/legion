@@ -20,7 +20,6 @@ import (
 const (
 	manifestPath = "tests/models/manifest.json"
 	modelID      = "role-epoch"
-	pinsPath     = ".github/ci-tools.yaml"
 )
 
 // modelSeeds are the fixed seeds of TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt; each
@@ -67,7 +66,7 @@ var wantFaults = map[string]string{
 // (t.Chdir), since modelreplay.Quint takes its repository root from the working directory, and
 // a test that changes it cannot run beside another test.
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
-	root := repositoryRoot(t)
+	root, pins := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
 
@@ -79,7 +78,7 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 
 	for _, fault := range entry.Faults {
 		t.Run(fault.Name, func(t *testing.T) {
-			copied := copyModel(t, root, entry)
+			copied := copyModel(t, root, pins, entry)
 			apply := exec.CommandContext(t.Context(), "git", "apply", "-p1", filepath.FromSlash(fault.Patch))
 			apply.Dir = copied
 			if out, err := apply.CombinedOutput(); err != nil {
@@ -598,26 +597,31 @@ func readModelEntry(t *testing.T, root string) modelEntry {
 	return modelEntry{}
 }
 
-// repositoryRoot is the repository root (modelreplay.RepoRoot), which must hold the manifest beside
-// the Quint pins.
-func repositoryRoot(t *testing.T) string {
+// repositoryRoot is the repository root and the path in it of the Quint pins file it holds
+// (modelreplay.RepoRoot): under Bazel the excerpt of the Quint rows, else the whole tool manifest.
+// The root must hold the model manifest too.
+func repositoryRoot(t *testing.T) (root, pins string) {
 	t.Helper()
-	root, err := modelreplay.RepoRoot()
+	root, found, err := modelreplay.RepoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, manifestPath)); err != nil {
 		t.Fatal(err)
 	}
-	return root
+	pins, err = filepath.Rel(root, found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, pins
 }
 
-// copyModel makes a root under t.TempDir() holding the Quint pins and a copy of the model's
-// directory, which is all modelreplay.Quint and the model's run read.
-func copyModel(t *testing.T, root string, entry modelEntry) string {
+// copyModel makes a root under t.TempDir() holding the Quint pins file, at its path in root, and a
+// copy of the model's directory, which is all modelreplay.Quint and the model's run read.
+func copyModel(t *testing.T, root, pins string, entry modelEntry) string {
 	t.Helper()
 	copied := t.TempDir()
-	for _, path := range []string{pinsPath, entry.Dir} {
+	for _, path := range []string{pins, entry.Dir} {
 		from := filepath.Join(root, filepath.FromSlash(path))
 		err := filepath.WalkDir(from, func(name string, d fs.DirEntry, err error) error {
 			if err != nil {

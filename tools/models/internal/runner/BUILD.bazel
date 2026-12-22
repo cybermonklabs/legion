@@ -84,6 +84,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":runner"],
     deps = [
+        "//packages/envoy/testwait",
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
