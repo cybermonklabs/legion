@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -224,7 +225,7 @@ func (r *closeWaitRig) release() {
 		By: supervise.SuspendedByReleased}); err != nil {
 		r.t.Fatalf("release the root architect's claim: %v", err)
 	}
-	r.architect.Wait()
+	testwait.Returns(r.t, "the architect's machine's decisions in flight to end", r.architect.Wait)
 	held := r.architect.Claim()
 	if !held.Released() {
 		r.t.Fatalf("the root architect after the release = %s by %q, want it released", held.State, held.SuspendedBy)
