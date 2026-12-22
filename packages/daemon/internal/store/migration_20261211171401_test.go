@@ -42,6 +42,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, carriedTaskAttestationsVersion)
 	applyVersion(t, st, startFreshVersion)
 	applyVersion(t, st, taskMergerDebtsVersion)
+	applyVersion(t, st, auxiliaryAttestationRunsVersion)
 	applyVersion(t, st, planNeedsRecordedVersion)
 	applyVersion(t, st, taskStartedBaseVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,

@@ -107,6 +107,9 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			}
 			if d.Entry > 0 {
 				stands = entryHolds(d.Entry, run.Entry.Entry)
+				if run.AuxiliaryRead != nil {
+					stands = run.Mark == record.RunOpen && d.Entry == run.Entry.Entry
+				}
 			}
 			if markedMerge {
 				stands = stands && signOffEntryHolds(run, c.SignOffMarkEntry)

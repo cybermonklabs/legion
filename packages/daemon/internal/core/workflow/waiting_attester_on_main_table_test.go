@@ -23,7 +23,7 @@ func wrWaiting(pull, verdict, joinedA string) State {
 	s.Tasks = []Task{
 		{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, Pass: 1, PassedHead: "a2", JoinedHead: "a2",
 			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, PullState: PullRequestOpen, PullHead: "a2"},
-		{ID: "m", Line: []LineStep{msTestStep}, At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"},
+		{ID: "m", Line: []LineStep{msTestStep}, At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, AttestationTargets: []string{"a"},
 			JoinedHead: "m1", JoinedInputs: []Input{{Key: "a", Head: joinedA}}, JoinAttempt: 1, PullState: pull, PullHead: "m1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},
 		{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true}}

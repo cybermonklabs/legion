@@ -12,12 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
+// AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return plan.StepAttests(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
+	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
@@ -71,6 +72,10 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
+	return p.plannedAttestedInputs(task, position)
+}
+
+func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -89,6 +94,13 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		inputs = append(inputs, id)
 	}
 	return inputs
+}
+
+// CurrentAttestationPass reports whether a still applies to its input at passedHead.
+func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
+	return core.CurrentAttestationPass(a.Verdict, a.SourceHead, passedHead, a.Task, func() []string {
+		return p.plannedAttestedInputs(a.Attester, a.Position)
+	})
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
@@ -115,9 +127,10 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs. A need carried from an ended
-// change whose work did not merge (CarriedUnmerged) is no input at all: a task that needs it joins
-// only what merged, the base where nothing did, as the workflow core's joinInputs reads it.
+// non-implementing needs, each once it stands passed for task (PassedFor). Empty heads are not
+// usable join inputs. A need carried from an ended change whose work did not merge
+// (CarriedUnmerged) is no input at all: a task that needs it joins only what merged, the base where
+// nothing did, as the workflow core's joinInputs reads it.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -129,7 +142,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		if ok && need.CarriedUnmerged() {
 			continue
 		}
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
+		if !ok || !p.PassedFor(task, need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
@@ -138,6 +151,36 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		}
 	}
 	return inputs, true
+}
+
+// PassedFor says whether the work of need stands passed for task, which reads it: its steps passed
+// (StepsPassed). Of a need that merges by itself (TaskMerges), a task that attests it (AttestedInputs)
+// reads it once its last step passed, also while it waits at its merge's gate (AtMergeGate), since
+// that gate waits for the attestation; any other task reads it only once it merged (MergedByItself),
+// and then starts from the default branch, which holds that merge (JoinOf). So a task that needs a
+// task that merges by itself starts after that merge, unless it attests that task, and else after
+// the pass of the need's last step. A need carried from an ended change whose work did not merge
+// (CarriedUnmerged) stands as that change left it, passed.
+func (p *StoredPlan) PassedFor(task string, need PlanTask) bool {
+	if need.CarriedUnmerged() || !p.TaskMerges(need) || p.MergedByItself(need) {
+		return need.State.StepsPassed()
+	}
+	return p.attests(task, need.Task) && (need.State.StepsPassed() || p.AtMergeGate(need))
+}
+
+// AtMergeGate says whether t, a task of p that merges by itself, waits at its merge's gate: its last
+// step passed and it waits there for the attestations its merge needs (StepWaitAttestation), as the
+// workflow core's WaitsAtMergeGate reads it.
+func (p *StoredPlan) AtMergeGate(t PlanTask) bool {
+	return t.State == TaskRunning && t.StepWait == StepWaitAttestation && t.Place.Kind == PlaceStep &&
+		t.Place.Position == len(p.Steps[t.Task]) && p.TaskMerges(t)
+}
+
+// attests says whether a step of task attests the task input (AttestedInputs).
+func (p *StoredPlan) attests(task, input string) bool {
+	return slices.ContainsFunc(p.Steps[task], func(step PlanStep) bool {
+		return slices.Contains(p.AttestedInputs(task, step.Position), input)
+	})
 }
 
 // CarriedUnmerged says whether t, a need, was carried from an ended change whose work did not merge
@@ -177,7 +220,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
+		if input.PassedHead == "" || id != task && !p.PassedFor(task, input) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead
@@ -306,18 +349,18 @@ type Attestation struct {
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs. Only an
-// attester that does not read task counts: task's own step, and a task that needs task directly or
-// through another task, read task's head itself, so task's head can never hold theirs.
+// the heads at which its inputs were attested, not merely their implementation SHAs.
+// Only steps that attest the input in the current plan and do not read task count. A task's
+// own steps and steps of tasks that need it read its head, so it cannot hold their heads.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
 	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
+		if !slices.Contains(inputs, a.Task) || p.reads(a.Attester, task) {
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || input.PassedHead != a.SourceHead {
+		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead

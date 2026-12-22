@@ -94,8 +94,15 @@ def attestedByX : Attestation :=
     task := "a", attester := "x", position := 1, entry := 1, sourceHead := "head-a", readHead := "r1",
     verdict := VerdictPass }
 
+/-- `x` is a tester of `a` named by the plan. It does not read `c`. -/
+def xTask : Task :=
+  { (default : Task) with
+    id := "x", line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "test-x", attests := true }],
+    «at» := 1, state := TaskDone, needs := ["a"] }
+
 /-- The read of `head-c` that found `a@head-a`, and `a`'s attestation by `x` added since. -/
-def attestationAdded : State := { withC holding PullRequestOpen with evidence := [attestedByX] }
+def attestationAdded : State :=
+  { withC holding PullRequestOpen with tasks := [aTask, cTask holding PullRequestOpen, xTask], evidence := [attestedByX] }
 
 def attestationAddedOut : State × List Effect := step attestationAdded (NewSettle 100)
 
