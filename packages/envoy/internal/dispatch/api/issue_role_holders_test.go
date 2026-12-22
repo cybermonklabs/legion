@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -61,17 +62,15 @@ func readRoleHolders(t *testing.T, handler http.Handler, issueKey string) issueR
 	return decodeBody[issueRoleHolders](t, response)
 }
 
-// requireHeldRole fails unless heldRole answers want for session on issueKey: the role the stored
-// set gives the session, which is the role a result stores (resultRoleOf) wherever the project
-// records no proven sessions or the credential proves the session.
+// requireHeldRole checks the role Dispatch gives a caller who proves its session.
 func requireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
-	got, err := heldRole(context.Background(), database.Pool, issueKey, session)
+	got, err := readIssueActorRole(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
 	if err != nil {
 		t.Fatalf("read the role %s holds on %s: %v", session, issueKey, err)
 	}
-	if got != want {
-		t.Fatalf("session %q holds %q on %s, want %q", session, got, issueKey, want)
+	if got.role != want {
+		t.Fatalf("session %q holds %q on %s, want %q", session, got.role, issueKey, want)
 	}
 }
 
@@ -425,7 +424,7 @@ func requireStoredRoleHolderTimes(t *testing.T, stored []storedRoleHolder, want 
 // ROLE_HOLDER_FORBIDDEN, naming the daemon's session and the legion-status scope, or by the check
 // in front of the handler with its own code, and the stored set and its times stay as they were.
 // The daemon's own token publishes the set the shared token published, which keeps every pair and
-// its time. Neither publication marks the project or sets daemon_proven on a pair.
+// its time. Neither publication marks the project or sets proof on the legacy fold.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	t.Parallel()
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
