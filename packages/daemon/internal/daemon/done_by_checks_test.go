@@ -1314,7 +1314,10 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	t.Parallel()
 	r, holdReads := newPersonClosedMergeRig(t)
 	key := r.key
-	first := closedByAPersonAfterItsMerge(r, key, holdReads)
+	first, firstPass := closedByAPersonAfterItsMerge(r, key, holdReads)
+	// The next assessment uses the same merge but must wait for its own pass.
+	r.person(http.MethodPost, "/api/v1/results/"+firstPass+"/retract",
+		map[string]string{"reason": "The original observation does not stand for the fresh assessment."}, http.StatusCreated, nil)
 	gates := r.forgetMerge(key)
 	sent := r.controllerRequest(key)
 	requestTaken(r, key, gates, sent)
@@ -1345,8 +1348,8 @@ func newPersonClosedMergeRig(t *testing.T) (*doneByChecksRig, *atomic.Bool) {
 // its head. The tester reports on its production check. A person then records the done status
 // with a passing after-merge result that Dispatch can read but the daemon has not fetched yet.
 // The done queues the close's message, and the close suspends its claims. Wait for both before
-// returning the closed production check.
-func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string, holdReads *atomic.Bool) record.ProductionCheck {
+// returning the closed production check and the result that let Dispatch accept the close.
+func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string, holdReads *atomic.Bool) (record.ProductionCheck, string) {
 	t := r.t
 	t.Helper()
 	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
@@ -1375,13 +1378,13 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string, holdReads *a
 		t.Fatalf("%s's production check after its pass is %+v, want generation 1's closed recorded at #%d and %s", issue, check, doneByChecksPull, doneByChecksMergeCommit)
 	}
 	holdReads.Store(true)
-	r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
+	pass := r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
 	holdReads.Store(false)
 	r.awaitCloseMessage(issue)
 	r.awaitNoRoleHolders(issue)
-	return check
+	return check, pass
 }
 
 // awaitCloseMessage waits until Dispatch holds the message a person's done of issue queued in the
