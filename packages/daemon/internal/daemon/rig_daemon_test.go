@@ -496,7 +496,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64) {
 			Report: `{"summary":"Start the issue's first step."}`}); err != nil {
 			return err
 		}
-		if _, err := r.records.MarkDesignOpen(ctx, tx, issue); err != nil {
+		if _, err := r.records.MarkDesignOpen(ctx, tx, record.Issue{Key: issue.Tree, Generation: issue.Generation}); err != nil {
 			return err
 		}
 		if base := r.world.basePull; base != nil {
