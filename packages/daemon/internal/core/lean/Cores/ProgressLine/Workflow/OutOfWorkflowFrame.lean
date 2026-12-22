@@ -266,14 +266,14 @@ elab "ow_step" : tactic => do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| apply ow_emit')
         | some c' =>
-          let lemma := Name.str `_root_.ProgressLine.Workflow.Ow c'.componentsRev.head!.toString
+          let lemma := Name.str `ProgressLine.Workflow.Ow c'.componentsRev.head!.toString
           unless env.contains lemma do throwError "ow_step: no lemma {lemma}"
           let id := mkIdent lemma
           `(tactic| apply $id)
         | none => throwError "ow_step: no step for {x}"
       else if c == ``Workflow.Stepping.mk then `(tactic| apply ow_update)
       else do
-        let lemma := Name.str `_root_.ProgressLine.Workflow.Ow c.componentsRev.head!.toString
+        let lemma := Name.str `ProgressLine.Workflow.Ow c.componentsRev.head!.toString
         unless env.contains lemma do throwError "ow_step: no lemma {lemma}"
         let id := mkIdent lemma
         `(tactic| apply $id)
@@ -458,6 +458,9 @@ theorem Ow.passAttested {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (passAtt
 theorem Ow.rejoinAttester {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ow_step
+  all_goals
+    rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    repeat' ow_step
 
 theorem Ow.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ow O st) : Ow O (takeMerge st t line claim n) := by
@@ -608,11 +611,8 @@ theorem Reach.ow {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 /-- Every path of a report keeps the issue's `outOfWorkflow`. -/
 theorem report_owKept (s : State) (t : Core.Time) (r : Report) : OwKept s (report s t r) := by
   have h0 : Ow s.outOfWorkflow { s, effects := [], «at» := t } := ow_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact owKept_refuse h0
-  · rw [report_appliedSame h]; exact owKept_same s
-  · rw [report_changedRetry h]; exact owKept_refuse h0
-  · rw [report_writeFailed h]; exact owKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
@@ -627,6 +627,7 @@ theorem report_owKept (s : State) (t : Core.Time) (r : Report) : OwKept s (repor
     rw [hw]; exact owKept_refuse (Ow.spend h0)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]; exact owKept_refuse h0
+  · rw [report_superseded h.1 h.2]; exact owKept_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact owKept_refuse h0
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
@@ -689,13 +690,11 @@ theorem agentAvailable_owKept (s : State) (t : Core.Time) (generation : Int64) (
 
 theorem awaitAgent_owKept (s : State) (t : Core.Time) (start : Owe) : OwKept s (awaitAgent s t start) := by
   have h0 : Ow s.outOfWorkflow { s, effects := [], «at» := t } := ow_init s t
-  have hE : ∀ ti, Ow s.outOfWorkflow { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } :=
-    fun _ => rfl
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, -, -, -, h⟩ |
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨_, _, _, _, _, h⟩ | ⟨ti, stp, -, -, -, h⟩ |
       ⟨ti, stp, since, -, -, h⟩ <;> rw [h]
   · exact owKept_same s
-  · rfl
-  · exact owKept_of (Ow.enterReady (hE ti))
+  · exact owKept_same s
+  · exact owKept_of (Ow.enterReady h0)
   · exact owKept_of (Ow.waitAgent (Ow.forgetRunningAgent (Ow.mootOwed h0)))
 
 theorem settle_owKept (s : State) (t : Core.Time) : OwKept s (settle s t) :=
@@ -880,11 +879,12 @@ theorem Ow.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
   opt_ow [owOpt_gate (O := O)]
 
 theorem Ow.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (engineRejoinAttester st ti) := by
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' ow_step
-  all_goals first
-    | exact Ow.engineWait ‹_›
-    | (unfold _root_.ProgressLine.Workflow.engineTell; repeat' ow_step)
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Ow.engineWait h
+  · rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    exact h
 
 theorem Ow.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
     OwOpt (Ow O) (engineReturnAttested st ti row) := by

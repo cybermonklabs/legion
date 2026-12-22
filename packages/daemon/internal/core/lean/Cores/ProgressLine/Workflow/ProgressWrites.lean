@@ -1517,6 +1517,7 @@ theorem moves_engineRejoinAttester {s : State} {y : Stepping} {ti : Nat} (h : Mo
   · rename_i hg
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hg
     obtain ⟨-, hok⟩ := hg
+    rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
     refine Moves.arrived (?_ : Moves s (engineTell _ _).s)
     show Moves s _
     refine h.put (by frame_rfl) rfl ⟨rfl, rfl, Or.inr (Or.inl (settled_join rfl rfl ?_))⟩
@@ -2851,23 +2852,33 @@ theorem readmitCarried_route_owed :
 end Writes.ReviewRoutes
 
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.passed_round_unjudged' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.passed_round_unjudged' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.passed_round_unjudged
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.odd_round_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.odd_round_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.odd_round_breaks
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.odd_round_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.odd_round_refutes' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.odd_round_refutes
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.handoff_route_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.handoff_route_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.handoff_route_breaks
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.handoff_route_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.handoff_route_refutes' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.handoff_route_refutes
 /-- info: 'ProgressLine.Workflow.Progress.Writes.moves_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -2875,7 +2886,9 @@ info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.handoff_route_refutes'
 /-- info: 'ProgressLine.Workflow.Progress.Writes.moves_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.moves_roundSettle
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.gitHub_route_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.gitHub_route_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.gitHub_route_breaks
 /-- info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.gitHub_route_refused' depends on axioms: [propext] -/
@@ -2889,7 +2902,9 @@ info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.runStarted_route_break
 /-- info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.runStarted_route_refused' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.runStarted_route_refused
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.replan_route_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.replan_route_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.replan_route_breaks
 /-- info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.replan_route_refused' depends on axioms: [propext] -/
@@ -2901,7 +2916,9 @@ info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.treeClear_route_breaks
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.treeClear_route_breaks
 /--
-info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.treeClear_route_owed' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.Writes.ReviewRoutes.treeClear_route_owed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms Writes.ReviewRoutes.treeClear_route_owed
 /--

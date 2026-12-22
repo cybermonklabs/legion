@@ -588,12 +588,15 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 }
 
 // requireIssueV2 answers whether the issue key names exists, and where it does not writes 404
-// ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
+// ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7). An issue the request's caller does not read
+// (hidesIssue) does not exist here, read or not.
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
-		return false
+	if !hidesIssue(r.Context(), key) {
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
+			return false
+		}
 	}
 	if !held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))

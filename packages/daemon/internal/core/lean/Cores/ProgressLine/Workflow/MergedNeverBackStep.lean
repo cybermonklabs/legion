@@ -97,7 +97,7 @@ theorem await_loop (s : State) (init : Core.Time)
   forIn_inv (fun x : Option (State × List Effect) × Core.Time => x.1 = none ∨ x.1 = some (s, [])) (Or.inl rfl)
     fun w _ b _ => hf w b
 
-/-- A start handed to the core: its wait ended where the core owes it already, owed at once, or held while its agent is
+/-- A start handed to the core changes nothing if already owed, is owed at once, or is held while its agent is
 busy (`AwaitAgentRepeat.awaitAgent_cases`); each writes only a task that runs. -/
 theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     MOut s (awaitAgent s t start) := by
@@ -107,16 +107,11 @@ theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks
       have := (C5Frames.taskIndex_found (l := s.tasks) (id := start.task) (by rw [hT.1])).1
       rwa [hT.1] at this
     exact await_facts hN hti hT.2.2.2.1
-  have hKE : ∀ ti, KeepsMerged { s, effects := [], «at» := t }
-      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun ti =>
-    KeepsMerged.put (KeepsMerged.refl _ hN) rfl
-      (TaskOK.congr ((KeepsMerged.refl { s, effects := [], «at» := t } hN).task ti) rfl rfl rfl rfl rfl rfl)
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
-      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨_, _, _, _, _, h⟩ | ⟨ti, stp, hT, _, _, h⟩ |
+      ⟨ti, stp, since, hT, _, h⟩ <;> rw [h]
   · exact mout_same hN []
-  · exact mout_keeps (hKE ti)
-  · have h1 := hS ti stp hT
-    exact mout_keeps (KeepsMerged.enterReady (hKE ti) ⟨TaskOK.congr h1.1 rfl rfl rfl rfl rfl rfl, h1.2⟩)
+  · exact mout_same hN []
+  · exact mout_keeps (KeepsMerged.enterReady (KeepsMerged.refl _ hN) (hS ti stp hT))
   · exact mout_keeps (KeepsMerged.waitAgent
       (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed (KeepsMerged.refl _ hN))) (hS ti stp hT))
 

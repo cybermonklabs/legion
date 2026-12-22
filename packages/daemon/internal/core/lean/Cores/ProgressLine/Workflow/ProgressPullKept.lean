@@ -241,7 +241,9 @@ end Progress
 end Workflow
 
 /--
-info: 'ProgressLine.Workflow.Progress.noMergeAtClosedPull_of_pullKept' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Progress.noMergeAtClosedPull_of_pullKept' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.noMergeAtClosedPull_of_pullKept
 

@@ -315,7 +315,9 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
 /-- info: 'ProgressLine.Workflow.UnreadRules.merged_unread_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_unread_stands
 /--
-info: 'ProgressLine.Workflow.UnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.UnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms gate_attester_unread_rejoins
 

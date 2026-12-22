@@ -458,11 +458,15 @@ theorem evidenceOf_putAttestation_other {ev : List Attestation} (hs : Sorted ev)
 /-- info: 'ProgressLine.Workflow.EvidenceSorted.putAttestation_sorted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms putAttestation_sorted
 /--
-info: 'ProgressLine.Workflow.EvidenceSorted.evidenceOf_putAttestation_self' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.EvidenceSorted.evidenceOf_putAttestation_self' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms evidenceOf_putAttestation_self
 /--
-info: 'ProgressLine.Workflow.EvidenceSorted.evidenceOf_putAttestation_other' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.EvidenceSorted.evidenceOf_putAttestation_other' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms evidenceOf_putAttestation_other
 

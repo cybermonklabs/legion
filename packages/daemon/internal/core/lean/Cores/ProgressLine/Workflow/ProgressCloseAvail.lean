@@ -384,6 +384,12 @@ theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
 
+theorem Fields.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep}
+    (h : Fields a st) : Fields a (clearRejoinedRound st t place step) := by
+  unfold Workflow.clearRejoinedRound
+  dsimp only [Id.run, pure, bind]
+  split <;> exact h
+
 theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (rejoinAttester st ti) := by
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
@@ -903,7 +909,10 @@ place made its merge, the held start's phase with it, and the issue's own pull r
 def freedMerge : State :=
   { C5Witness.freed with
     tasks := C5Witness.freed.tasks.map fun t =>
-      if t.id == "a" then { t with line := t.line.set 1 { t.line.getD 1 default with phase := Merging } } else t
+      if t.id == "a" then
+        { t with line := t.line.set 1 { t.line.getD 1 default with phase := Merging },
+                 pullState := PullRequestMerged, pullMergedIntoIssueBase := false }
+      else t
     agentWaiters := C5Witness.freed.agentWaiters.map fun w => { w with start := { w.start with phase := Merging } }
     pullRequest := { C5Witness.freed.pullRequest with state := PullRequestMerged, mergedIntoIssueBase := false }
     closeHeld := false }

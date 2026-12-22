@@ -53,7 +53,7 @@ issue's branch where `intoBase`. A read of `h`, where `inputs` holds one, compar
 def mTask (inputs : List Input) (pull : String) (intoBase : Bool) : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
-    joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h",
+    joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h", pullRepo := "o/r", pullNumber := 7,
     pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep], readCompared := carried,
     readComparedKnown := true }
 
@@ -90,6 +90,7 @@ theorem merged_lacking_moves :
     mergedLackingOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
     (mergedLackingOut.2.getD 1 default).merge.number = 7 ∧ (mergedLackingOut.2.getD 1 default).step.task = "m" ∧
     (mergedLackingOut.2.getD 1 default).step.place = 2 := by
+  unfold mergedLackingOut mergedLacking atGate mTask
   decide +kernel
 
 def mergedHoldingOut : State × List Effect := step mergedHolding (NewSettle 100)
@@ -146,20 +147,40 @@ theorem issue_base_passed_returns :
     cIssueBaseOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (cIssueBaseOut.2.getD 0 default).owe.failed = cFailed := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_lacking_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_lacking_moves' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_lacking_moves
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_holding_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_holding_moves' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_holding_moves
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.open_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.MergedGate.open_lacking_returns' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms open_lacking_returns
 /--
-info: 'ProgressLine.Workflow.Witnesses.MergedGate.issue_base_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.MergedGate.issue_base_lacking_returns' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms issue_base_lacking_returns
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_unread_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_unread_moves' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_unread_moves
 /--
-info: 'ProgressLine.Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms issue_base_passed_returns
 

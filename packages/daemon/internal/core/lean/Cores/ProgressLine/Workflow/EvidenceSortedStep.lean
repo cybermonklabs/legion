@@ -232,14 +232,8 @@ theorem evOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
     EvOut s (report s t r) := by
   have ha : EvS s { s, effects := [], «at» := t } := EvS.refl s [] t
   have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsDone.refl _ hN
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
-    exact evOut_refuse ha hk
-  · rw [report_appliedSame h]
-    exact evOut_same s []
-  · rw [report_changedRetry h]
-    exact evOut_refuse ha hk
-  · rw [report_writeFailed h]
     exact evOut_refuse ha hk
   · rw [report_noRun h]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -256,6 +250,14 @@ theorem evOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
     exact evOut_refuseSpent ha hk
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
+    exact evOut_refuse ha hk
+  · obtain ⟨hW, hs⟩ := h
+    have hT := hW.1
+    have f0 := (Fresh.bools hT.1.1).1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+    have fwk := OfTheWorker.bool hW
+    simp only [Case.worker] at fwk
+    navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
     exact evOut_refuse ha hk
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
@@ -318,8 +320,7 @@ theorem evOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.task
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact evOut_same s []
-  · exact evOut_keeps (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (EvS.refl s [] t)
-      (hKD ti)
+  · exact evOut_same s ([] : List Effect)
   · exact evOut_keeps (EvS.refl s [] t) (KeepsDone.enterReady (hKD ti) (EnterOK.congr (hE ti hT.1) rfl rfl))
   · exact evOut_keeps (EvS.refl s [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))

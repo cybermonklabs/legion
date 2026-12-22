@@ -714,12 +714,6 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 }
 
 // blockTypeMismatch says why a service block does not fit the source's type, or returns "".
-// A github block needs a source that serves GitHub tokens, and its value app needs a github-app
-// source, since only an App's key signs the App's JSON Web Token, and a github-app-kms source's
-// key signs no token that leaves the broker; its RepositoriesProject form needs a source that mints
-// on request (ActsAsGitHubApp), since a github-installations source's tokens are minted ahead of any
-// request and cannot be cut to the repositories a request names; a google block needs a
-// google-service-account source. Both the load and profiles check can decide this from the type.
 func blockTypeMismatch(profile *Profile, sourceType string) string {
 	switch {
 	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
@@ -728,8 +722,6 @@ func blockTypeMismatch(profile *Profile, sourceType string) string {
 		return "github.value app on a " + sourceType + " source, whose key is in Cloud KMS: no App JSON Web Token leaves the broker"
 	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
 		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
-	case profile.GitHub != nil && profile.GitHub.project && !ActsAsGitHubApp(sourceType):
-		return "github.repositories " + RepositoriesProject + " on a " + sourceType + " source, whose tokens were minted ahead of any request and cannot be cut to the repositories one names"
 	case profile.Google != nil && sourceType != TypeGoogleServiceAccount:
 		return "a google block on a " + kindOf(sourceType) + " source"
 	}

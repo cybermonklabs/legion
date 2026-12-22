@@ -434,7 +434,7 @@ elab "ph_step" : tactic => do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| apply ph_emit')
         | some c' =>
-          let lemma := Name.str `_root_.ProgressLine.Workflow.PassHead.Ph c'.componentsRev.head!.toString
+          let lemma := Name.str `ProgressLine.Workflow.PassHead.Ph c'.componentsRev.head!.toString
           unless env.contains lemma do throwError "ph_step: no lemma {lemma}"
           let id := mkIdent lemma
           `(tactic| apply $id)
@@ -459,7 +459,7 @@ elab "ph_step" : tactic => do
             | _ => st.isAppOfArity ``Workflow.Stepping.s 1
           if isSProj then `(tactic| apply ph_of_s) else `(tactic| apply ph_init')
       else do
-        let lemma := Name.str `_root_.ProgressLine.Workflow.PassHead.Ph c.componentsRev.head!.toString
+        let lemma := Name.str `ProgressLine.Workflow.PassHead.Ph c.componentsRev.head!.toString
         unless env.contains lemma do throwError "ph_step: no lemma {lemma}"
         let id := mkIdent lemma
         `(tactic| apply $id)
@@ -886,6 +886,9 @@ theorem Ph.passAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (passAtteste
 theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
+  all_goals
+    rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    repeat' ph_step
 
 theorem Ph.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ph st) : Ph (takeMerge st t line claim n) := by
@@ -1108,11 +1111,12 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
 /-- The rejoin of an attester whose own work is on main writes its task and a join, no evidence
 (`engineRejoinAttester`). -/
 theorem Ph.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineRejoinAttester st ti) := by
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' ph_step
-  all_goals first
-    | exact Ph.engineWait ‹_›
-    | (unfold _root_.ProgressLine.Workflow.engineTell; repeat' ph_step)
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Ph.engineWait h
+  · rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    exact h
 
 theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnAttested st ti row) := by
@@ -1247,11 +1251,11 @@ theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Op
 
 theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassReadHead s) :
     PhR (awaitAgent s at_ start) := by
-  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, -, -, -, -, hc⟩ | ⟨ti, stp, -, -, -, hc⟩ |
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨_, _, _, _, _, hc⟩ | ⟨ti, stp, -, -, -, hc⟩ |
       ⟨ti, stp, since, -, -, hc⟩ <;> rw [hc]
   · exact h
   · exact h
-  · exact Ph.enterReady (st := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ }) h
+  · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=

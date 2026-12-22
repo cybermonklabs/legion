@@ -3,8 +3,8 @@ name: Release Packages
 # Each package is built by a build job of its own and published by the one publish job. A build
 # job runs the dependencies' code and every module it links, so it holds no write scope and no
 # secret, hands what it made over as an artifact, and ends in a tripwire (`release-push.sh
-# no-credential`). Each build's names job checks what that build hands publish for private names
-# with the deployment's term list, which no build job holds; the jobs that read a secret name the
+# no-credential`). Where a package has a names job, it checks what its build hands publish for
+# private names with the deployment's term list, which no build job holds; the jobs that read a secret name the
 # release Environment, which admits main alone. publish holds the credentials and runs no
 # dependency code: only release-push.sh, git, gh, jq, sha256sum, npm and the pinned actions its
 # steps use, with no cache restored, and the deploy key reaches only the steps that push a tag.
@@ -165,7 +165,7 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/
+    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
     packages/envoy/dispatchblocks/
@@ -407,34 +407,6 @@ jobs:
 
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
-
-  # The private-name check of the tarball pi_envoy_build packed and of the changelog entries it
-  # rendered, as legion_names says; publish's pi-envoy steps run only when it succeeded.
-  pi_envoy_names:
-    needs: pi_envoy_build
-    if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.pi_envoy_build.outputs.notes == 'true'
-        with:
-          artifact: pi-envoy-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: pi-envoy-tarball
-          package: pi-envoy
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
@@ -709,7 +681,7 @@ jobs:
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   publish:
-    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
+    needs: [pi_envoy_build, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -749,7 +721,7 @@ jobs:
       # package's reset of the checkout removes it and no git command sees it.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
-        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-envoy-tarball

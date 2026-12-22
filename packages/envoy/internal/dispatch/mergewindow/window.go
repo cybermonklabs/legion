@@ -205,9 +205,12 @@ type window struct {
 	s Snapshot
 	// checkMode is whether the snapshot's repository takes its approval from the approval check
 	// (ApprovalCheck.CheckMode), read once from the snapshot.
-	checkMode  bool
-	prs        []PullRequest
-	readiness  []Readiness
+	checkMode bool
+	prs       []PullRequest
+	readiness []Readiness
+	// settled is whether a fact read keeps each pull request from ready whatever the fact its
+	// readiness names unread says (settledNotReady).
+	settled    []bool
 	trunk      []string
 	trunkKnown []bool
 	// chain is each pull request's landing run, bottom first; nil where it is broken.
@@ -232,13 +235,17 @@ type window struct {
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
-		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
+	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), settled: make([]bool, len(prs)),
+		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
 		required = RequiredHeadChecks(required)
+	}
+	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	if w.checkMode {
+		approvalCheck = s.ApprovalCheck.Name
 	}
 	for i, p := range prs {
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
@@ -247,6 +254,7 @@ func newWindow(s Snapshot) *window {
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
+		w.settled[i] = settledNotReady(p, w.readiness[i], required, approvalCheck, s.BotHeadChecks)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
@@ -535,15 +543,17 @@ func (w *window) inFlight(i int) bool {
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one, it is ready on a trunk not read, it is a ready layer on the default
-// branch whose stack shows no run now (stackUnread), or the merge bot could not read whether it
-// would take it (botUnread). A pull request with no queue place and no approval evidence of its
-// repository's mode (approvalEvidence: in review mode a standing approval, in check mode a run of
-// the approval check), neither of them unread, cannot be ready, whatever else is unread.
+// its readiness names one that no fact read settles (settledNotReady), it is ready on a trunk not
+// read, it is a ready layer on the default branch whose stack shows no run now (stackUnread), or
+// the merge bot could not read whether it would take it (botUnread). A pull request with no queue
+// place and no approval evidence of its repository's mode (approvalEvidence: in review mode a
+// standing approval, in check mode a run of the approval check), neither of them unread, cannot be
+// ready, whatever else is unread; nor can one whose required check, read at its head, has not
+// passed, whatever its state, its reviews or its approval check say.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
 	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" ||
+	return maybe && (w.readiness[i].Unread != "" && !w.settled[i] ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
 

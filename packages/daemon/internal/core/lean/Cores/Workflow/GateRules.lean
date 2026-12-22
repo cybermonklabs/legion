@@ -182,8 +182,8 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 
 /-! ## The stepping at a task's move -/
 
-/-- The body of `settleAttestations`'s loop, in the copy's own words, for the task `t` of the list `settled` that
-`finishAttested` left, from the stepping `st`; `settleAttestations_eq` shows the copy runs it. -/
+/-- The body of `settlePass`'s loop, in the copy's own words, for the task `t` of the list `settled` that
+`finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -226,9 +226,6 @@ def settleAt (st : Stepping) (j : Nat) : Stepping :=
 
 /-- doc.go line 652: its join is ready, each input it joins passed at a recorded head. -/
 def JoinReady (s : State) (t : Task) : Prop := (joinInputs s.tasks t).2 = true
-
-/-- The row of `t`'s step where it stands. -/
-def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
 /-- attest.go:851's guard before LEGION's `81211bb4`: a reviewer's step whose row is not completed stands only on the
 reviewer's own approval, and any other step stands. `Witnesses/WorkStandsGap.lean` records where it differed from

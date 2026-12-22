@@ -213,7 +213,7 @@ theorem settle_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       · exact Or.inl hp
       · refine Or.inr ⟨hw.1, hw.2.1, hjr', hw.2.2.2.1, ?_⟩
         have := hw.2.2.2.2
-        unfold WorkStandsDoc stepRow at this ⊢
+        unfold WorkStandsDoc SettleAttest.stepRow at this ⊢
         rw [rerun_rows]
         exact this
     have hst'' : HoldsStaleEvidence (rerunDone st).s (st.s.tasks.getD j default) :=
@@ -545,7 +545,9 @@ theorem first_start_counterexample :
   exact hn hj
 
 /--
-info: 'ProgressLine.Workflow.StaleEvidence.first_start_counterexample' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.StaleEvidence.first_start_counterexample' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms first_start_counterexample
 
@@ -564,11 +566,15 @@ info: 'ProgressLine.Workflow.StaleEvidence.first_start_counterexample' depends o
 /-- info: 'ProgressLine.Workflow.StaleEvidence.rerun_rejoins_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerun_rejoins_done
 /--
-info: 'ProgressLine.Workflow.StaleEvidence.settle_waits_on_rerun_need' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.StaleEvidence.settle_waits_on_rerun_need' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms settle_waits_on_rerun_need
 /--
-info: 'ProgressLine.Workflow.StaleEvidence.settle_leaves_no_stale_done' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.StaleEvidence.settle_leaves_no_stale_done' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms settle_leaves_no_stale_done
 

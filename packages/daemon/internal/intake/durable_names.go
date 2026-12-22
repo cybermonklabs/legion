@@ -179,7 +179,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 		// reads no retired name for a delete it cannot make: the operator's cleanup frees them.
 		NoDelete: true,
 		Owner:    fmt.Sprintf("legion daemon %s, pid %d", spec.Project, os.Getpid()),
-		Now:      spec.Now,
+		Now:      spec.Clock.Now,
 		// One create runs at most as long as the boot attempt that sends it (the daemon's
 		// bootTimeout, 30 s), so the record names its candidate until no create can land.
 		CreateBound: createBound,

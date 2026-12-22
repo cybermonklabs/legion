@@ -749,11 +749,8 @@ the attester stays at its step with its report owed. -/
 theorem report_refused_records_nothing (s : State) (t : Core.Time) (r : Report) (h : ¬ Taken s r) :
     (report s t r).1.tasks = s.tasks ∧ (report s t r).1.evidence = s.evidence := by
   have h0 : SameTE s { s, effects := [], «at» := t } := ⟨rfl, rfl⟩
-  rcases report_cases s r with h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | ⟨hJ, hRL⟩ | h1
+  rcases report_cases s r with h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | ⟨hJ, hRL⟩ | h1
   · rw [report_invalidReturnTo h1]; exact sameTE_refuse h0
-  · rw [report_appliedSame h1]; exact ⟨rfl, rfl⟩
-  · rw [report_changedRetry h1]; exact sameTE_refuse h0
-  · rw [report_writeFailed h1]; exact sameTE_refuse h0
   · rw [report_noRun h1]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
       with h2 | ⟨code, w, h2⟩
@@ -765,6 +762,14 @@ theorem report_refused_records_nothing (s : State) (t : Core.Time) (r : Report) 
     rw [hw]; exact sameTE_refuse h0
   · obtain ⟨w, hw⟩ := report_author (t := t) h1
     rw [hw]; exact sameTE_refuse h0
+  · obtain ⟨hW, hs⟩ := h1
+    have hT := hW.1
+    have f0 := (Fresh.bools hT.1.1).1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+    have fwk := OfTheWorker.bool hW
+    simp only [Case.worker] at fwk
+    navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
+    exact sameTE_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h1
     rw [hw]; exact sameTE_refuse h0
   · obtain ⟨w, hw⟩ := report_behind (t := t) h1
@@ -941,7 +946,11 @@ theorem fail_outcome (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
     · rw [joinInputs_ready_passed tasks u hj id hu] at hr
       cases hr
 
-/-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.report_refused_records_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StaleEvidenceOnce.report_refused_records_nothing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms report_refused_records_nothing
 /-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.fail_outcome' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fail_outcome
@@ -1046,7 +1055,11 @@ theorem approve_writes_current (st : Stepping) (t : Task) (row : Row) (hs : Sort
         · exact Or.inr rfl)).1 heq]
     exact hread
 
-/-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.approve_writes_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StaleEvidenceOnce.approve_writes_current' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms approve_writes_current
 /-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.pass_writes_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pass_writes_current
@@ -1054,7 +1067,11 @@ theorem approve_writes_current (st : Stepping) (t : Task) (row : Row) (hs : Sort
 #guard_msgs in #print axioms afterKeep_frame
 /-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.report_pass_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_pass_after
-/-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.onMain_failure_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StaleEvidenceOnce.onMain_failure_refused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms onMain_failure_refused
 
 end StaleEvidenceOnce

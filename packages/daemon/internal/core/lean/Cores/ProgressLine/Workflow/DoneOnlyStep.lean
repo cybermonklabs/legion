@@ -265,14 +265,8 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     DoneOut s (report s t r) := by
   have ha : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
   have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := ha.toKeeps
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
-    exact doneOut_refuse ha hk
-  · rw [report_appliedSame h]
-    exact doneOut_same hN []
-  · rw [report_changedRetry h]
-    exact doneOut_refuse ha hk
-  · rw [report_writeFailed h]
     exact doneOut_refuse ha hk
   · rw [report_noRun h]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -289,6 +283,14 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     exact doneOut_refuseSpent ha hk
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
+    exact doneOut_refuse ha hk
+  · obtain ⟨hW, hs⟩ := h
+    have hT := hW.1
+    have f0 := (Fresh.bools hT.1.1).1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+    have fwk := OfTheWorker.bool hW
+    simp only [Case.worker] at fwk
+    navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
     exact doneOut_refuse ha hk
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
@@ -338,9 +340,8 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
          repeat' kd_step)
 
-/-- An `AwaitAgent` changes nothing, ends the task's wait (and owes its start at once, `enterReady`, where the core
-does not owe it yet), or holds it in a wait (`waitAgent`): S2's answers (`AwaitAgentRepeat.awaitAgent_cases`), none of
-which makes a task done. -/
+/-- An `AwaitAgent` changes nothing, owes the task's start at once (`enterReady`), or holds it in a wait
+(`waitAgent`): S2's answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
 theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (awaitAgent s t start) := by
   have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
@@ -354,8 +355,7 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact doneOut_same hN []
-  · exact doneOut_keeps (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (NoNew.refl hN [] t)
-      (hKE ti)
+  · exact doneOut_same (s := s) hN []
   · exact doneOut_keeps (NoNew.refl hN [] t)
       (KeepsDone.enterReady (hKE ti) (EnterOK.congr (hE ti hT.1) rfl rfl))
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
@@ -440,7 +440,9 @@ theorem done_only_through_attestation_coverage :
 /-- info: 'ProgressLine.Workflow.done_only_through_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms done_only_through_attestation
 /--
-info: 'ProgressLine.Workflow.done_only_through_attestation_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.done_only_through_attestation_coverage' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms done_only_through_attestation_coverage
 

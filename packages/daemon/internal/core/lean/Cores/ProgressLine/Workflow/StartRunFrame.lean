@@ -631,11 +631,8 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 its role's entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
-  · rw [report_appliedSame h]; exact runsKept_same s
-  · rw [report_changedRetry h]; exact runsKept_refuse h0
-  · rw [report_writeFailed h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
@@ -649,6 +646,8 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw]; exact runsKept_refuse (Rf.spend h0)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]; exact runsKept_refuse h0
+  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
     rw [hw]; exact runsKept_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact runsKept_refuse h0
@@ -712,13 +711,11 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  have hE : ∀ ti, Rf s.openRuns s.generation { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } :=
-    fun _ => ⟨List.Sublist.refl _, rfl⟩
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, -, -, -, h⟩ |
       ⟨ti, stp, since, -, -, h⟩ <;> rw [h]
   · exact runsKept_same s
   · exact ⟨List.Sublist.refl _, rfl⟩
-  · exact runsKept_of (Rf.enterReady (hE ti))
+  · exact runsKept_of (Rf.enterReady h0)
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=

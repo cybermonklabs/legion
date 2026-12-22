@@ -259,7 +259,11 @@ theorem readAnswer_not_moved {s : State} {i : Nat} {inputs : List Input} (h : Re
 #guard_msgs in #print axioms moved_read_cases
 /-- info: 'ProgressLine.Workflow.PullHeadRules.stale_review_reenters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_review_reenters
-/-- info: 'ProgressLine.Workflow.PullHeadRules.stale_review_leaves_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.PullHeadRules.stale_review_leaves_wait' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms stale_review_leaves_wait
 /-- info: 'ProgressLine.Workflow.PullHeadRules.readAnswer_not_moved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms readAnswer_not_moved

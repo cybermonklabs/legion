@@ -629,7 +629,7 @@ elab "kp_step" : tactic => withMainContext do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| refine KeepsPN.emit ?_)
         | some c' =>
-          let nm := Name.str `_root_.ProgressLine.Workflow.KeepsPN c'.componentsRev.head!.toString
+          let nm := Name.str `ProgressLine.Workflow.KeepsPN c'.componentsRev.head!.toString
           unless env.contains nm do throwError "kp_step: no lemma {nm}"
           let lemma := mkIdent nm
           `(tactic| (show KeepsPNP _ _; apply $lemma))
@@ -642,7 +642,7 @@ elab "kp_step" : tactic => withMainContext do
           | refine KeepsPN.put (KeepsPN.refl _ (by assumption)) rfl ?_
           | refine kp_of_list (KeepsPN.ref_nodup (by assumption)) ?_)
       else do
-        let nm := Name.str `_root_.ProgressLine.Workflow.KeepsPN c.componentsRev.head!.toString
+        let nm := Name.str `ProgressLine.Workflow.KeepsPN c.componentsRev.head!.toString
         unless env.contains nm do throwError "kp_step: no lemma {nm}"
         let lemma := mkIdent nm
         `(tactic| apply $lemma)
@@ -1197,8 +1197,12 @@ theorem KeepsPN.engineMergeAttested {a st : Stepping} {ti : Nat} (h : KeepsPN a 
 join (`engineRejoinAttester`), or the wait for its attestation. -/
 theorem KeepsPN.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsPN a st) :
     KeepsPN a (_root_.ProgressLine.Workflow.engineRejoinAttester st ti) := by
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' kp_step
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact KeepsPN.engineWait h
+  · rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    exact KeepsPN.arrived (KeepsPN.engineTell (KeepsPN.put h rfl (TaskPN.rejoined (h.task ti))))
 
 /-! ### The engine's moves, which may err (`Option`) -/
 
@@ -1365,14 +1369,8 @@ theorem pnOut_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : St
 theorem pnOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
     PNOut s (report s t r) := by
   have hk : KeepsPN { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsPN.refl _ hN
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
-    exact pnOut_refuse hk rfl
-  · rw [report_appliedSame h]
-    exact pnOut_same rfl
-  · rw [report_changedRetry h]
-    exact pnOut_refuse hk rfl
-  · rw [report_writeFailed h]
     exact pnOut_refuse hk rfl
   · rw [report_noRun h]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -1389,6 +1387,13 @@ theorem pnOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
     exact pnOut_refuseSpent hk rfl
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
+    exact pnOut_refuse hk rfl
+  · obtain ⟨hW, hsup⟩ := h
+    have f0 := (Fresh.bools hW.1.1.1).1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hW.1
+    have fwk := OfTheWorker.bool hW
+    simp only [Case.worker] at fwk
+    navigate [↓ite_serves hW.1.1, f0, g1, g2, g3, fwk, hsup]
     exact pnOut_refuse hk rfl
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
@@ -1441,7 +1446,7 @@ theorem pnOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.task
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact pnOut_same rfl
-  · exact pnOut_of (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (hKE ti) rfl []
+  · exact pnOut_same rfl
   · refine pnOut_of (a := { s, effects := [], «at» := t }) ?_ rfl _
     exact KeepsPN.enterReady (hKE ti) (EnterPN.congr (hE ti hT.1) rfl rfl)
   · refine pnOut_of (a := { s, effects := [], «at» := t }) ?_ rfl _

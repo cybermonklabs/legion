@@ -384,7 +384,7 @@ theorem core_openRuns {P : List (String × Int64)} {a b : State} (h : ProgressEn
 request merged into the issue's base (`IdleCarried`'s merge case). -/
 theorem dropRun_keeps {P : List (String × Int64)} {E : Stepping} (h : ProgressEntry.Keeps P E) (r : OpenRun)
     (hc : (E.s.tasks.map (·.id)).Nodup → ∀ u ∈ E.s.tasks, Idle u → u.id = r.task →
-      phaseAt u = Merging ∧ E.s.pullRequest.state = PullRequestMerged ∧ E.s.pullRequest.mergedIntoIssueBase = true) :
+      phaseAt u = Merging ∧ u.pullState = PullRequestMerged ∧ u.pullMergedIntoIssueBase = true) :
     ProgressEntry.Keeps P { E with s.openRuns := E.s.openRuns.filter (· != r) } := by
   refine h.step (ProgressEntry.grows_of_eq rfl rfl) fun hI => Or.inr ?_
   have hC := (invAt_iff.mp hI).1
@@ -405,13 +405,33 @@ theorem grows_endMergeRun (st : Stepping) (r : OpenRun) : ProgressEntry.Grows st
     · exact ProgressEntry.Grows.refl _
   exact (h1.trans (ProgressEntry.grows_emit _ _)).trans (ProgressEntry.grows_of_eq rfl rfl)
 
+/-- A scalar merged pull request need not be the idle merge task's own pull request. -/
+def scalarMergeTask : Task :=
+  { (default : Task) with
+    id := "merge", state := TaskRunning, «at» := 1,
+    line := [{ (default : LineStep) with phase := Merging, role := Merger }],
+    pullState := PullRequestOpen }
+
+def scalarMergeState : State :=
+  { (default : State) with
+    tasks := [scalarMergeTask],
+    pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true } }
+
+/-- The scalar facts read by the old caller do not imply the merge task's own pull-request facts. -/
+theorem endMergeRun_scalar_not_task_cx :
+    scalarMergeTask ∈ scalarMergeState.tasks ∧ Idle scalarMergeTask ∧ phaseAt scalarMergeTask = Merging ∧
+      scalarMergeState.pullRequest.state = PullRequestMerged ∧
+      scalarMergeState.pullRequest.mergedIntoIssueBase = true ∧
+      (scalarMergeTask.pullState ≠ PullRequestMerged ∨ scalarMergeTask.pullMergedIntoIssueBase = false) := by
+  decide +kernel
+
 /-- The end of the merge run `r` of the task `T` keeps the invariant where `T`, idle, stands at a merge whose pull
 request merged into the issue's base: the owes it withdraws are of `r`'s task, role and entry, whose run is open
 (`OwesApart`), and its drop of `r` leaves `T` carried by the merge (`dropRun_keeps`). -/
 theorem endMergeRun_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {T : Task}
     {r : OpenRun} (hr : openMergeRun st.s T = some r) (hTm : T ∈ st.s.tasks)
-    (hT : Idle T → phaseAt T = Merging ∧ st.s.pullRequest.state = PullRequestMerged ∧
-      st.s.pullRequest.mergedIntoIssueBase = true) :
+    (hT : Idle T → phaseAt T = Merging ∧ T.pullState = PullRequestMerged ∧
+      T.pullMergedIntoIssueBase = true) :
     ProgressEntry.Keeps P (endMergeRun st r) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_endMergeRun st r))
@@ -421,8 +441,8 @@ theorem endMergeRun_keeps {P : List (String × Int64)} {st : Stepping} (h : Prog
   simp only [Bool.and_eq_true, beq_iff_eq] at hrp
   obtain ⟨⟨⟨hrt, hrpl⟩, -⟩, hrg⟩ := hrp
   have hcT : (st.s.tasks.map (·.id)).Nodup → ∀ u ∈ st.s.tasks, Idle u → u.id = r.task →
-      phaseAt u = Merging ∧ st.s.pullRequest.state = PullRequestMerged ∧
-        st.s.pullRequest.mergedIntoIssueBase = true := by
+      phaseAt u = Merging ∧ u.pullState = PullRequestMerged ∧
+        u.pullMergedIntoIssueBase = true := by
     intro hN u hu hidle hid
     have hu : u = T := C5Frames.eq_of_ids_nodup hN hu hTm (hid.trans hrt)
     subst hu
@@ -496,8 +516,8 @@ clause and stays carried. -/
 theorem carried_with {a b : State} {u : Task} (h : Carried a u) (hat : b.attests = a.attests)
     (hheld : (∃ i, HeldStart a u i) → ∃ i, HeldStart b u i)
     (hidle : Idle u → IdleCarried a u →
-      (phaseAt u = Merging → b.pullRequest.state = PullRequestMerged →
-        b.pullRequest.mergedIntoIssueBase = true ∨ b.closeHeld = true) ∧ IdleCarried b u) : Carried b u := by
+      (phaseAt u = Merging → u.pullState = PullRequestMerged →
+        u.pullMergedIntoIssueBase = true ∨ b.closeHeld = true) ∧ IdleCarried b u) : Carried b u := by
   obtain ⟨c1, c2, c3, c4, c5, c6, -, c8, c9⟩ := h
   exact ⟨c1, c2, c3, fun x => by rw [hat]; exact c4 x, c5, c6, fun hi => (hidle hi (c8 hi)).1,
     fun hi => (hidle hi (c8 hi)).2, fun hr hw => hheld (c9 hr hw)⟩
@@ -576,8 +596,8 @@ theorem atMergePull_keeps_new {P : List (String × Int64)} {s : State} (hI : Inv
     · exact hx
   have hcar : ∀ b : State, b.attests = s.attests → b.agentWaiters = s.agentWaiters → b.generation = s.generation →
       b.ownArchitect = s.ownArchitect → b.tasks = s.tasks →
-      (Idle T → (phaseAt T = Merging → b.pullRequest.state = PullRequestMerged →
-        b.pullRequest.mergedIntoIssueBase = true ∨ b.closeHeld = true) ∧ IdleCarried b T) → Carried b T := by
+      (Idle T → (phaseAt T = Merging → T.pullState = PullRequestMerged →
+        T.pullMergedIntoIssueBase = true ∨ b.closeHeld = true) ∧ IdleCarried b T) → Carried b T := by
     intro b ha hw hg ho ht hidle
     refine carried_with hCT ha (fun hh => ?_) (fun hi _ => hidle hi)
     rw [heldStart_iff] at hh ⊢
@@ -637,7 +657,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2 hk
+  have hpr := hok.2.2.2.2.2 hk
   suffices H : ∃ st : Stepping, pullRequestEvent s e.«at» e.pullRequest = (st.s, st.effects) ∧
       ProgressEntry.Keeps P st by
     obtain ⟨st, heq, hK⟩ := H
@@ -712,7 +732,11 @@ theorem eventKeeps_pullRequest_of
 
 /-- info: 'ProgressLine.Workflow.ProgressEvents.awaitAgent_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms awaitAgent_keeps_of
-/-- info: 'ProgressLine.Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms eventKeeps_pullRequest_of
 /-- info: 'ProgressLine.Workflow.ProgressEvents.standing_merging' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms standing_merging

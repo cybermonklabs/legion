@@ -2852,26 +2852,17 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
-    InvalidReturnTo r ∨ AppliedSame s r ∨ ChangedRetry s r ∨
-      (0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed) ∨
-      NoRun s r ∨ StaleAttempt s r ∨
+    InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
         (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
-      AnotherAuthor s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ (Judged s r ∧ RefusedLater s r) ∨
+      AnotherAuthor s r ∨
+      (OfTheWorker s r ∧ supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
+        (Case.entry s r).entry > (Case.entry s r).entry) ∨
+      StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ (Judged s r ∧ RefusedLater s r) ∨
       Taken s r := by
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
-  have h0' : 0 ≤ r.returnTo := Int64.not_lt.mp h0
-  by_cases hA : (appliedOf s.applied r.key).2 = true
-  · by_cases hb : (appliedOf s.applied r.key).1.report = r.body
-    · exact Or.inr (Or.inl ⟨h0', hA, hb⟩)
-    · exact Or.inr (Or.inr (Or.inl ⟨h0', Or.inl ⟨hA, hb⟩⟩))
-  have hA' : (appliedOf s.applied r.key).2 = false := Bool.eq_false_iff.mpr hA
-  by_cases hk : r.write = WriteKeyReused
-  · exact Or.inr (Or.inr (Or.inl ⟨h0', Or.inr ⟨hA', hk⟩⟩))
-  by_cases hf : r.write = WriteFailed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨h0', hA', hk, hf⟩)))
-  have hF : Fresh s r := ⟨h0', hA', hk, hf⟩
+  have hF : Fresh s r := Int64.not_lt.mp h0
   have hS : NoRun s r ∨ StaleAttempt s r ∨ Serves s r := by
     by_cases hz : r.serving = 0
     · by_cases ht : (taskIndex s.tasks r.task).2 = true
@@ -2882,14 +2873,14 @@ theorem report_cases (s : State) (r : Report) :
       · simp only [not_or, Decidable.not_not] at hg
         exact Or.inr (Or.inr ⟨hF, Or.inr ⟨hz, hg.1, hg.2⟩⟩)
   rcases hS with hS | hS | hS
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hS))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hS)))))
+  · exact Or.inr (Or.inl hS)
+  · exact Or.inr (Or.inr (Or.inl hS))
   by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
   simp only [not_or, Bool.not_eq_false] at hx
   have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩)))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hW : OfTheWorker s r := ⟨hO, by
     by_cases h1 : (Case.task s r).id = ""
     · exact Or.inl h1
@@ -2898,15 +2889,31 @@ theorem report_cases (s : State) (r : Report) :
     by_cases h3 : r.claim = ""
     · exact Or.inr (Or.inr (Or.inl h3))
     exact Or.inr (Or.inr (Or.inr (Classical.byContradiction fun h4 => hw ⟨h1, h2, h3, h4⟩)))⟩
+  by_cases hsup : supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
+      (Case.entry s r).entry > (Case.entry s r).entry
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hW, hsup⟩)))))
   by_cases h5a : StaleEntryAhead s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))
   by_cases h5b : StaleEntryBehind s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))
   by_cases hRL : RefusedLater s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
-      ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-      ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨⟨hW, h5a, h5b, hsup⟩, hRL⟩))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨⟨hW, h5a, h5b, hsup⟩, hRL⟩))))))))
+
+theorem report_superseded_c5 {s : State} {t : Core.Time} {r : Report}
+    (h : OfTheWorker s r ∧
+      supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
+        (Case.entry s r).entry > (Case.entry s r).entry) :
+    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+  have hT := h.1.1
+  obtain ⟨f0, _, _, _⟩ := Fresh.bools hT.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+  have fwk := OfTheWorker.bool h.1
+  simp only [Case.worker] at fwk
+  navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, h.2]
+  exact ⟨_, rfl⟩
 
 /-! ## The effects of every step -/
 
@@ -3071,17 +3078,16 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
       Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inr (Or.inr (Or.inr hat))⟩⟩⟩
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
-  rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact good_refuse (ok_init _ he)
-  · rw [report_appliedSame h]; exact good_nil
-  · rw [report_changedRetry h]; exact good_refuse (ok_init _ he)
-  · rw [report_writeFailed h]; exact good_refuse (ok_init _ he)
   · rw [report_noRun h]; exact good_servesNoRun he
   · obtain ⟨w, hw⟩ := report_stale (t := e.«at») h
     rw [hw]; exact good_refuseSpent (ok_init _ he)
   · obtain ⟨code, w, hw⟩ := report_noTask (t := e.«at») h
     rw [hw]; exact good_refuseSpent (ok_init _ he)
   · obtain ⟨w, hw⟩ := report_author (t := e.«at») h
+    rw [hw]; exact good_refuse (ok_init _ he)
+  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := e.«at») h
     rw [hw]; exact good_refuse (ok_init _ he)
   · obtain ⟨code, w, hw⟩ := report_ahead (t := e.«at») h
     rw [hw]; exact good_refuse (ok_init _ he)
@@ -4093,9 +4099,7 @@ def OpenOnce (stepFn : State → Event → State × List Effect) : Prop :=
       ∃ g, effs[i + 1]? = some g ∧ g.kind = EffectOpen ∧ g.open = o) ∧
     (∀ (i : Nat) (hi : i < effs.length), effs[i].kind = EffectOpen →
       ∃ (j : Nat) (hj : j < effs.length) (o : Core.Open), j + 1 = i ∧ expects s effs[j] = some o ∧
-        effs[i].open = o) ∧
-    (e.kind = EventReport → AppliedSame s e.report → effs = []) ∧
-    (e.kind = EventReport → Taken s e.report → AppliedSame (stepFn s e).1 e.report)
+        effs[i].open = o)
 
 def ResendOpensNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), let effs := (stepFn s e).2
@@ -4326,18 +4330,12 @@ theorem taken_applied {s : State} {e : Event} (hT : Taken s e.report) (he : e.ki
 C5 (a): each non-resent `owe_task` or `owe_entry` effect is followed at once by one `Open` of kind `step` of the
 owed run's subject, episode the owe's id, owner the issue's architect, work limit `DeliverBound`; the
 `stop` of a task stops is followed at once by one `Open` of kind `notice` of `<issue>/<task>`, episode
-the stop's id, `NoticeBound`; every `Open` is so preceded; an applied retry emits nothing; and a report
-the step takes is an applied retry after it.
+the stop's id, `NoticeBound`; every `Open` is so preceded.
 -/
 theorem open_once : OpenOnce step := by
   intro s e
   have hg := step_good s e
-  refine ⟨paired_next s _ hg.1, paired_prev s _ hg.1, fun hk hA => ?_, fun hk hT => ?_⟩
-  · rw [step_report_eq hk, report_appliedSame hA]
-  · rw [step_report_eq hk]
-    have ha := taken_applied hT hk
-    have hap := appliedOf_putApplied (b := e.report.body) hT.1.1.1.1.1.2.1
-    exact ⟨hT.1.1.1.1.1.1, by rw [ha, hap], by rw [ha, hap]⟩
+  exact ⟨paired_next s _ hg.1, paired_prev s _ hg.1⟩
 
 /-- C5 at an `AwaitAgent`: at most one `Open`, the wait's start obligation or the owed start's step obligation. -/
 theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
@@ -4552,18 +4550,8 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   rw [step_report_eq he]
   generalize e.«at» = t at hap ⊢
   generalize e.report = r at hap ⊢
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h, report_invalidReturnTo h]
-    exact noOpen_refuse
-  · rw [report_appliedSame h, report_appliedSame h]
-    simp
-  · rw [report_changedRetry h]
-    rw [report_changedRetry (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RETRY_CHANGED"
-      (retryChangedWords s.issue)).1) h]
-    exact noOpen_refuse
-  · rw [report_writeFailed h]
-    rw [report_writeFailed (s := (refuse { s, effects := [], «at» := t } 502 "DISPATCH_WRITE_FAILED"
-      (writeFailedWords s.issue)).1) h]
     exact noOpen_refuse
   · rw [report_noRun h] at hap ⊢
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -4590,6 +4578,12 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
     rw [hw]
     obtain ⟨w', hw'⟩ := report_author (t := t) (s := (refuse { s, effects := [], «at» := t } 409
       "HANDOFF_NOT_THE_STEPS_WORKER" w).1) (AnotherAuthor.same rfl h)
+    rw [hw']
+    exact noOpen_refuse
+  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
+    rw [hw]
+    obtain ⟨w', hw'⟩ := report_superseded_c5 (t := t)
+      (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w).1) h
     rw [hw']
     exact noOpen_refuse
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
@@ -4689,7 +4683,7 @@ def at_ (place : Int64) : State :=
 def by_ (role claim : String) (entry : Int64) (body : String) (verdict : String := "") : Report :=
   { (default : Report) with
     key := role ++ "-" ++ toString entry, claim, role, task := "a", generation := 3, serving := 3, entry,
-    commit := "h2", body, verdict, write := if body = "" then WriteNone else WriteWritten, record := "rec",
+    commit := "h2", body, verdict, record := "rec",
     version := 1, session := "s" }
 
 def planner : Report := by_ Planner "p" 1 "{}"
@@ -4828,7 +4822,7 @@ theorem merged_with_owed_refutes_old_moot_contract : ¬ OldMootOnlyAtWithdrawal 
 /--
 Each trigger of C5 (a) occurs: a planner's pass owes the implementer's task (`owe_task`), a stale
 tester's pass owes its current entry again (`owe_entry`), and a busy agent's start is held
-(`await_agent`), each followed by its `Open`; an applied retry and a taken report occur.
+(`await_agent`), each followed by its `Open`; a taken report occurs.
 -/
 theorem open_once_coverage :
     (kinds (step (at_ 1) (NewReport 200 planner)).2).take 2 = [EffectOweTask, EffectOpen] ∧
@@ -4841,7 +4835,6 @@ theorem open_once_coverage :
     (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2).take 2 = [EffectOweTask, EffectOpen] ∧
     (expects (at_ 2)
       ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.getD 0 default)).isSome ∧
-    AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner ∧
     Taken (at_ 1) planner := by
   decide
 
@@ -5013,7 +5006,9 @@ theorem run_end_coverage :
 /-- info: 'ProgressLine.Workflow.merge_base_cause_coverage' depends on axioms: [propext] -/
 #guard_msgs in #print axioms merge_base_cause_coverage
 /--
-info: 'ProgressLine.Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms merged_with_owed_refutes_old_moot_contract
 
@@ -5074,7 +5069,9 @@ info: 'ProgressLine.Workflow.restart_changes_nothing_coverage' depends on axioms
 /-- info: 'ProgressLine.Workflow.start_moot_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_moot_coverage
 /--
-info: 'ProgressLine.Workflow.start_point_refutes_old_work_point_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.start_point_refutes_old_work_point_contract' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms start_point_refutes_old_work_point_contract
 

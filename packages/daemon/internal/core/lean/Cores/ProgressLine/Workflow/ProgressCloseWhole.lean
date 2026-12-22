@@ -499,7 +499,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hN : x.attests 
     rcases AwaitAgentRepeat.awaitAgent_cases x at_ start with h | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩
     · rw [h]; exact MidKeeps.refl x
-    · rw [h]; exact endWait_keeps hT.2.2.2.1
+    · rw [h]; exact MidKeeps.refl x
     · rw [h]
       unfold AwaitAgentRepeat.owes
       have hti : ti < x.tasks.length := by
@@ -1032,9 +1032,17 @@ theorem closeProgress_of_excluded (h : ∀ (s : State) («at» : Core.Time) (mid
 
 /-- info: 'ProgressLine.Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress
-/-- info: 'ProgressLine.Workflow.Progress.Close.closeProgressExcluded_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.Close.closeProgressExcluded_step' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms closeProgressExcluded_step
-/-- info: 'ProgressLine.Workflow.Progress.Close.closeProgress_of_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.Close.closeProgress_of_excluded' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms closeProgress_of_excluded
 /-- info: 'ProgressLine.Workflow.Progress.Close.closeRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeRel

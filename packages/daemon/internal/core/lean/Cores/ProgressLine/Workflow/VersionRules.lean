@@ -606,7 +606,9 @@ theorem in_change_control :
 /-- info: 'ProgressLine.Workflow.VersionRules.identical_writes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms identical_writes_nothing
 /--
-info: 'ProgressLine.Workflow.VersionRules.out_of_workflow_starts_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.VersionRules.out_of_workflow_starts_nothing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms out_of_workflow_starts_nothing
 /-- info: 'ProgressLine.Workflow.VersionRules.opens_one_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -619,7 +621,11 @@ info: 'ProgressLine.Workflow.VersionRules.out_of_workflow_starts_nothing' depend
 #guard_msgs in #print axioms starts_one_change
 /-- info: 'ProgressLine.Workflow.VersionRules.judge_as_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms judge_as_today
-/-- info: 'ProgressLine.Workflow.VersionRules.later_over_kept_starts_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.VersionRules.later_over_kept_starts_nothing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms later_over_kept_starts_nothing
 /-- info: 'ProgressLine.Workflow.VersionRules.as_before_but_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms as_before_but_kept

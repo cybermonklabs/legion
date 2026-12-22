@@ -78,6 +78,7 @@ type planted struct {
 func plantDatabase(t *testing.T, prefix string, tables bool, plant func(login string) []string) planted {
 	t.Helper()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, prefix)
 	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
