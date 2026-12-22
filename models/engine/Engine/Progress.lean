@@ -105,7 +105,8 @@ private theorem onlySession {n a i : Nat}
 
 private theorem atMostOneChange (n : Nat) : (stallState n).dispatch.changes.length ≤ 1 := by
   match n with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | _ + 9 => decide
+  | 0 => exact Nat.zero_le _
+  | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | _ + 9 => exact Nat.le_refl 1
 
 private theorem statusStays {n : Nat} (h : 1 ≤ n) :
     (stallState n).dispatch.status 0 = some .in_progress := by
