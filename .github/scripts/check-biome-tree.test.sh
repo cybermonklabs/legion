@@ -94,23 +94,30 @@ run_check() {
   set -e
 }
 
+check_run() {
+  check "$@"
+  if [ "$2" != true ]; then
+    printf '    | %s\n' "${out//$'\n'/$'\n    | '}"
+  fi
+}
+
 echo "case: a clean tree passes, with Biome's own output"
 root=$(fixture clean)
 run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "keeps Biome's summary" "$(contains "$out" '^Checked [0-9]* files in ')"
-check "says Biome skipped nothing" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
+check_run "exits 0" "$(is "$status" 0)"
+check_run "keeps Biome's summary" "$(contains "$out" '^Checked [0-9]* files in ')"
+check_run "says Biome skipped nothing" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
 
 echo "case: a TypeScript file above the limit fails, naming the file (the control)"
 root=$(fixture over)
 ts "$root/src/big.ts" 3000
 git -C "$root" add src/big.ts
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "annotates the file for GitHub, with Biome's own sentence" \
+check_run "fails" "$(is "$status" 1)"
+check_run "annotates the file for GitHub, with Biome's own sentence" \
   "$(contains "$out" '^::error file=src/big.ts::src/big.ts: Biome reads none of this file and still exits 0. The size of the file is 2.9 KiB, which exceeds the configured maximum of 2.0 KiB')"
-check "counts the findings" "$(contains "$out" '^check-biome-tree: Biome skipped 1 file(s) for their size$')"
-check "names no other file" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
+check_run "counts the findings" "$(contains "$out" '^check-biome-tree: Biome skipped 1 file(s) for their size$')"
+check_run "names no other file" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 # The runner ends a workflow command's properties at `::` and splits them on `,`, so a file name
 # holding either must reach `file=` escaped, as check-workflow-files.sh's escape_property writes it,
@@ -120,8 +127,8 @@ root=$(fixture escaped)
 ts "$root/src/a,b::c.ts" 3000
 git -C "$root" add src
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "escapes the name in file=, and keeps it whole" \
+check_run "fails" "$(is "$status" 1)"
+check_run "escapes the name in file=, and keeps it whole" \
   "$(contains "$out" '^::error file=src/a%2Cb%3A%3Ac\.ts::src/a,b::c\.ts: Biome reads none of this file')"
 
 echo "case: a file Biome fails on fails with Biome's own output, and names no file"
@@ -129,9 +136,9 @@ root=$(fixture biome-fails)
 printf 'export const a   =1\n' > "$root/src/bad.ts"
 git -C "$root" add src/bad.ts
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "keeps Biome's diagnostic" "$(contains "$out" 'Formatter would have printed the following content')"
-check "names no file" "$(is "$(grep -c '^::error' <<< "$out")" 0)"
+check_run "fails" "$(is "$status" 1)"
+check_run "keeps Biome's diagnostic" "$(contains "$out" 'Formatter would have printed the following content')"
+check_run "names no file" "$(is "$(grep -c '^::error' <<< "$out")" 0)"
 
 echo "case: a file Biome fails on beside a file it skips: both are reported"
 root=$(fixture both)
@@ -139,9 +146,9 @@ printf 'export const a   =1\n' > "$root/src/bad.ts"
 ts "$root/src/big.ts" 3000
 git -C "$root" add src
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "keeps Biome's diagnostic" "$(contains "$out" 'Formatter would have printed the following content')"
-check "names the skipped file" "$(contains "$out" '^::error file=src/big.ts::')"
+check_run "fails" "$(is "$status" 1)"
+check_run "keeps Biome's diagnostic" "$(contains "$out" 'Formatter would have printed the following content')"
+check_run "names the skipped file" "$(contains "$out" '^::error file=src/big.ts::')"
 
 echo "case: each of 25 skipped files is named, though Biome prints 20 diagnostics by default"
 root=$(fixture many)
@@ -150,8 +157,8 @@ for i in $(seq -w 1 25); do
 done
 git -C "$root" add src
 run_check "$root"
-check "fails for the sizes alone" "$(contains "$out" '^check-biome-tree: Biome skipped 25 file(s) for their size$')"
-check "names all 25" "$(is "$(grep -c '^::error file=src/big[0-9]*\.ts::' <<< "$out")" 25)"
+check_run "fails for the sizes alone" "$(contains "$out" '^check-biome-tree: Biome skipped 25 file(s) for their size$')"
+check_run "names all 25" "$(is "$(grep -c '^::error file=src/big[0-9]*\.ts::' <<< "$out")" 25)"
 
 echo "case: a nested configuration that extends nothing keeps Biome's default of 1 MiB"
 root=$(fixture nested-default 4194304)
@@ -161,9 +168,9 @@ ts "$root/nested/big.ts" 1100000
 ts "$root/src/big.ts" 1100000
 git -C "$root" add .
 run_check "$root"
-check "fails for the size alone" "$(contains "$out" '^check-biome-tree: Biome skipped 1 file(s) for their size$')"
-check "names the file under the nested configuration" "$(contains "$out" '^::error file=nested/big.ts::')"
-check "names no file under the root limit" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
+check_run "fails for the size alone" "$(contains "$out" '^check-biome-tree: Biome skipped 1 file(s) for their size$')"
+check_run "names the file under the nested configuration" "$(contains "$out" '^::error file=nested/big.ts::')"
+check_run "names no file under the root limit" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 # The repository's own shape: the root biome.json's files.maxSize (2 MiB) and
 # packages/claude-envoy/biome.json, which sets `root: false`, its own includes and no files.maxSize.
@@ -178,45 +185,45 @@ ts "$root/packages/claude-envoy/src/big.ts" 1700000
 ts "$root/src/big.ts" 1700000
 git -C "$root" add .
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file under the nested configuration" \
+check_run "fails" "$(is "$status" 1)"
+check_run "names the file under the nested configuration" \
   "$(contains "$out" '^::error file=packages/claude-envoy/src/big.ts::.*exceeds the configured maximum of 1.0 MiB')"
-check "names no file under the root limit" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
+check_run "names no file under the root limit" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 echo "case: the script exits with Biome's own status (a stand-in Biome)"
 root=$(fixture status)
 stand_in "$root" 'echo "Checked 1 file in 1ms. No fixes applied."; exit 3'
 run_check "$root"
-check "exits 3" "$(is "$status" 3)"
-check "keeps the stand-in's output" "$(contains "$out" '^Checked 1 file in 1ms')"
+check_run "exits 3" "$(is "$status" 3)"
+check_run "keeps the stand-in's output" "$(contains "$out" '^Checked 1 file in 1ms')"
 
 echo "case: a size diagnostic with no file header exits 2 (a stand-in Biome)"
 root=$(fixture no-header)
 stand_in "$root" 'printf "  i The size of the file is 2.9 KiB, which exceeds the configured maximum of 2.0 KiB for this project.\nChecked 1 file in 1ms. No fixes applied.\n"'
 run_check "$root"
-check "exits 2" "$(is "$status" 2)"
-check "says it cannot name the file" "$(contains "$out" 'no file header before it, so this check cannot name the file Biome skipped')"
+check_run "exits 2" "$(is "$status" 2)"
+check_run "says it cannot name the file" "$(contains "$out" 'no file header before it, so this check cannot name the file Biome skipped')"
 
 echo "case: a Biome run that prints no summary exits 2, not clean (a stand-in Biome)"
 root=$(fixture no-summary)
 stand_in "$root" 'exit 0'
 run_check "$root"
-check "exits 2" "$(is "$status" 2)"
-check "says it cannot tell what Biome read" "$(contains "$out" 'Biome printed no summary line, so this check cannot tell what it read')"
-check "does not call the tree clean" "$(is "$(contains "$out" 'skipped no file')" false)"
+check_run "exits 2" "$(is "$status" 2)"
+check_run "says it cannot tell what Biome read" "$(contains "$out" 'Biome printed no summary line, so this check cannot tell what it read')"
+check_run "does not call the tree clean" "$(is "$(contains "$out" 'skipped no file')" false)"
 
 echo "case: a Biome run that checks no file exits 2, not clean (a stand-in Biome)"
 root=$(fixture checked-none)
 stand_in "$root" 'echo "Checked 0 files in 1ms. No fixes applied."'
 run_check "$root"
-check "exits 2" "$(is "$status" 2)"
-check "says Biome checked no file" "$(contains "$out" 'Biome checked no file, so this check has nothing to call clean')"
+check_run "exits 2" "$(is "$status" 2)"
+check_run "says Biome checked no file" "$(contains "$out" 'Biome checked no file, so this check has nothing to call clean')"
 
 echo "case: a tree with no Biome under node_modules exits 2"
 root=$(fixture no-biome)
 rm "$root/node_modules"
 run_check "$root"
-check "exits 2" "$(is "$status" 2)"
-check "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*run bun install first')"
+check_run "exits 2" "$(is "$status" 2)"
+check_run "says to install" "$(contains "$out" 'node_modules/.bin/biome is missing.*run bun install first')"
 
 summary "check-biome-tree.sh"
