@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The live tests run on a table shaped as claims is for its reads: its key columns and the indexes
@@ -383,7 +384,7 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 			exec(t, tx, parallelSettings)
 			query(t, tx, "select count(*) from claims where project = $1", "p")
 		})
-		done.Wait()
+		testwait.Returns(t, "the other backend's connect and read to end", done.Wait)
 		for _, measured := range onlyStatement(t, meter).Measured {
 			if measured.RowsRead != 20000 {
 				t.Errorf("the %s plan read %d rows, want 20,000: the other backend's read moved the counts", measured.Form, measured.RowsRead)
