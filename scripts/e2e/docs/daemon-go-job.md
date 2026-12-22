@@ -141,9 +141,11 @@ The count does not change the verdict; `run.json` records the nonzero counts by 
 The verdict is fail when a named test failed or is missing, or a step's Go exit was nonzero.
 Otherwise it is skip when a named test skipped, and the line names each one: `VERDICT skip tests=<comma-separated names>`.
 The runner reads the top-level test events from `go test -json`.
-For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
-A name that appears in no listed package is missing.
-A whole-package step that lists no tests or runs one outside the inventory produces no verdict; the Job reports which check failed.
+For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
+A name that emitted no result is missing.
+A whole-package step requires one terminal result per inventoried test from Go's own package import path.
+An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
+The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
 The client waits for the Job to complete before it reports the final failed-pod count.

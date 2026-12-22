@@ -31,7 +31,7 @@ go_library(
 )
 
 # container_test.go's row, which tests the container half itself: it starts a server through the
-# image helper, and runs in testnats_container_test and testnats_process_test alone.
+# image helper and runs only in testnats_container_test.
 _CONTAINER_TESTS = [
     "TestAnNkeyServerAdmitsItsUserAlone",
 ]
@@ -47,7 +47,7 @@ go_test(
     ],
     # Its pool rows (URL in nats_test.go) take the target's nats_jetstream service, so it runs in
     # the sandbox and reaches no server of the job; the container row runs in
-    # testnats_container_test and testnats_process_test.
+    # testnats_container_test.
     args = [
         "-test.skip",
         anchored(_CONTAINER_TESTS),

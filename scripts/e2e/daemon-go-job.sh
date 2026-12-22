@@ -454,7 +454,7 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     continue
   fi
   read_failures=0
-  if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; fi
+  if gcloud storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then downloaded=true; fi
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
     echo "Job admission: $current_admission"
@@ -466,14 +466,14 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     exit 3
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
-    if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
+    if gcloud storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
     if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     echo 'Job ended before verdict' >&2
     exit 3
   fi
   sleep 15
 done
-[[ $complete = true && $downloaded = true && -s "$out/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
+[[ $complete = true && $downloaded = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
 gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
 if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
   # Only a whole-package step gets its names from Go on the Job. All other request fields stay fixed.
@@ -488,8 +488,8 @@ if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
     else $steps end' "$out/run.json") || exit 3
 fi
 jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
-awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
-cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
+awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
+cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 for ((n=1; n<=job_steps; n++)); do
   gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
@@ -525,7 +525,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
     *) result=1 ;;
   esac
-done < "$out/verdict.tsv"
+done < "$work/verdict.tsv"
 # A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
 # verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
@@ -540,6 +540,7 @@ cache_report=$(jq -er '
   cache_report='Go module cache misses: not reported'
 }
 printf '%s\n' "$cache_report"
+mv "$work/verdict.tsv" "$out/verdict.tsv"
 case "$result" in
   0) echo 'VERDICT pass' ;;
   4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;

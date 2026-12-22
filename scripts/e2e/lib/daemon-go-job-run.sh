@@ -4,10 +4,10 @@ set -euo pipefail
 
 
 daemon_go_results() {
-  local log=$1 names=$2 module=$3 whole=${4:-false}
+  local log=$1 names=$2 module=$3 package=${4:-}
   # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
   # from a file.
-  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --argjson whole "$whole" '
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" '
     $names[0] as $names |
     INDEX($names[]; .) as $wanted |
     def package_name:
@@ -15,23 +15,24 @@ daemon_go_results() {
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
     (reduce inputs as $event ({results:{}, skipped:{}};
-      if ($event | type) != "object" or ($event.Test | type) != "string" or ($event.Package | type) != "string"
+      if ($event | type) != "object" or ($event.Test | type) != "string" or
+         (["pass", "skip", "fail"] | index($event.Action)) == null
       then .
-      elif $event.Action == "skip" and ($event.Test | contains("/"))
+      elif $package != "" and $event.Package != $package
+      then error("Go reported a terminal event from the wrong package: \($event.Test) from \($event.Package), expected \($package)")
+      elif ($event.Package | type) != "string"
+      then .
+      elif $event.Test | contains("/")
       then ($event.Test | split("/")[0]) as $name |
-        if $wanted[$name] != null then .skipped[$name] += 1 else . end
-      elif (["pass", "skip", "fail"] | index($event.Action)) != null and
-           ($event.Test | if $whole then test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$") else $wanted[.] != null end)
-      then
+        if $event.Action == "skip" and $wanted[$name] != null then .skipped[$name] += 1 else . end
+      elif $wanted[$event.Test] == null
+      then if $package != "" then error("Go ran tests outside the whole-package inventory: \($event.Test)") else . end
+      elif $package != "" and .results[$event.Test] != null
+      then error("Go reported a duplicate terminal event: \($event.Test)")
+      else
         (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
         .results[$event.Test][$event.Package] = ([.results[$event.Test][$event.Package] // 0, $rank] | max)
-      else . end)) as $out |
-    if $whole then
-      [$out.results | keys[] | select($wanted[.] == null)] as $extra |
-      if ($extra | length > 0) then
-        error("Go ran tests outside the whole-package inventory: \($extra | join(", "))")
-      else . end
-    else . end |
+      end)) as $out |
     $names[] as $name |
     ($out.results[$name] // {}) as $packages |
     ([$packages[]] | max // 0) as $rank |
@@ -232,7 +233,7 @@ daemon_go_main() {
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-    local module names pattern logged errors pg_names pg_pattern listing step_status
+    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     go_test=(go -C "$dir" test)
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
@@ -244,19 +245,27 @@ daemon_go_main() {
     if [ "$whole" = true ]; then
       # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${go_test[@]}" -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
       fi
-      if ! names=$(jq -Rsec '
-        [splits("\n") | select(test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] |
-        if length == 0 then error("Go listed no tests")
-        elif length != (unique | length) then error("Go listed duplicate test names")
-        else sort end' <<<"$listing"); then
+      if ! inventory=$(jq -ces '
+        [.[] | select(.Action == "start") | .Package] as $packages |
+        [.[] | select(.Action == "output" and (.Output | type) == "string")
+          | {package: .Package, name: (.Output | rtrimstr("\n"))}
+          | select(.name | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
+        ($listed | map(.name)) as $names |
+        if ($names | length) == 0 then error("Go listed no tests")
+        elif ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
+             any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
+        elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
+        else {package: $packages[0], names: ($names | sort)} end' <<<"$listing"); then
         echo "step $n: invalid Go test inventory for ${packages[0]}" >&2
         return 3
       fi
+      import_path=$(jq -r '.package' <<<"$inventory")
+      names=$(jq -c '.names' <<<"$inventory")
       pg_names=$(jq -c --slurpfile names <(printf '%s' "$names") '
         [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
       pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
@@ -292,7 +301,7 @@ daemon_go_main() {
     step_codes+=("$step_status")
     gcloud storage cp "$logged" "$destination/step-$n.log"
     gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
-    daemon_go_results "$logged" "$names" "$module" "$whole" > "$out/step-$n.verdict" || return 3
+    daemon_go_results "$logged" "$names" "$module" "$import_path" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where subtest_count; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")

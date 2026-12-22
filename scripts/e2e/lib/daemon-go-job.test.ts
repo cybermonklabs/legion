@@ -2367,6 +2367,34 @@ test("the client exits 3 on a failed Job and prints its failure reason", () => {
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
 });
 
+test.each([
+  ["empty inventory", { tests: [] }, "whole-package step has no valid Go test inventory"],
+  ["changed step", { packages: ["./internal/other"] }, "Job changed a requested step"],
+] as const)("the client refuses a returned whole-package %s", (_, override, diagnostic) => {
+  const { dir, fixture, step } = artifactJob();
+  const out = join(dir, "invalid");
+  writeFileSync(
+    join(fixture, "run.json"),
+    JSON.stringify({
+      step_exit_codes: [0],
+      steps: [
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/intake"],
+          whole_package: true,
+          tests: ["TestArtifact"],
+          pg_stat_tests: [],
+          ...override,
+        },
+      ],
+    })
+  );
+  const result = step(out, {}, "*");
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toContain(diagnostic);
+  expect(existsSync(join(out, "verdict.tsv"))).toBe(false);
+});
+
 test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (verdict) => {
   const { dir, fixture, step } = artifactJob();
   writeFileSync(
@@ -3006,6 +3034,88 @@ fi
     "1\tTestNeverInACallersStaleList\tPASS\t./internal/admit",
     "1\tTestSecond\tPASS\t./internal/admit",
   ]);
+});
+
+test.each([
+  ["wrong package", "Go reported a terminal event from the wrong package"],
+  ["duplicate result", "Go reported a duplicate terminal event"],
+  ["extra result", "Go ran tests outside the whole-package inventory"],
+  ["empty inventory", "Go listed no tests"],
+] as const)("the whole-package runner refuses %s", (fault, diagnostic) => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const out = join(dir, "out");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  const event = {
+    Action: "pass",
+    Package: "example.test/daemon/target",
+    Test: "TestWanted",
+  };
+  const events =
+    fault === "wrong package"
+      ? [{ ...event, Package: "example.test/daemon/other" }]
+      : fault === "duplicate result"
+        ? [event, event]
+        : fault === "extra result"
+          ? [event, { ...event, Test: "TestExtra" }]
+          : [event];
+  const start = { Action: "start", Package: event.Package };
+  const listed =
+    fault === "empty inventory"
+      ? []
+      : [{ Action: "output", Package: event.Package, Output: "TestWanted\n" }];
+  const listingJson = [start, ...listed, { ...start, Action: "pass" }]
+    .map((row) => JSON.stringify(row))
+    .join("\n");
+  const eventsJson = events.map((row) => JSON.stringify(row)).join("\n");
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+case " $* " in
+  *" mod edit "*) echo '{"Module":{"Path":"example.test/daemon"}}';;
+  *" -list "*)
+    case " $* " in
+      *" -json "*) printf '%s\\n' '${listingJson}';;
+      *) printf '%s' '${listed[0]?.Output ?? ""}';;
+    esac;;
+  *) printf '%s\\n' '${eventsJson}';;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  const config = join(dir, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      ...postgresConfig,
+      nats: false,
+      race: false,
+      timeout: "1m",
+      steps: [
+        {
+          dir: ".",
+          packages: ["./target"],
+          whole_package: true,
+          tests: [],
+          pg_stat_tests: [],
+        },
+      ],
+    })
+  );
+  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
+    cwd: dir,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(3);
+  expect(result.stderr.toString()).toContain(diagnostic);
+  expect(existsSync(join(out, "verdict.tsv"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
 
 test("a step the client splits in two reaches a verdict, with both steps' logs", () => {
