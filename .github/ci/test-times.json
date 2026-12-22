@@ -2940,6 +2940,10 @@
       "uncached_seconds": 20,
       "uncached_runs": ["50592398535"]
     },
+    "//packages/envoy/internal/dispatch/delivery/measures:measures_test": {
+      "uncached_seconds": 11.7,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/envoy/internal/dispatch/delivery:delivery_alone_test": {
       "uncached_seconds": 4.9,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -3020,6 +3024,10 @@
       "uncached_seconds": 6.4,
       "uncached_runs": ["50592398535"]
     },
+    "//packages/envoy/internal/dispatch/evals/independent:independent_test": {
+      "uncached_seconds": 17.3,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/envoy/internal/dispatch/events:events_test": {
       "uncached_seconds": 14.2,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -3092,12 +3100,28 @@
       "uncached_seconds": 18.6,
       "uncached_runs": ["50592398535", "50601219288"]
     },
+    "//packages/envoy/internal/dispatch/legion/metrics:metrics_test": {
+      "uncached_seconds": 35.1,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test": {
       "uncached_seconds": 0.4,
       "uncached_runs": ["50592398535"]
     },
     "//packages/envoy/internal/dispatch/legion:legion_test": {
       "uncached_seconds": 53.4,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
+    "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test": {
+      "uncached_seconds": 42.8,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
+    "//packages/envoy/internal/dispatch/legionfacts/independent:independent_test": {
+      "uncached_seconds": 13.9,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
+    "//packages/envoy/internal/dispatch/legionfacts:legionfacts_test": {
+      "uncached_seconds": 118.3,
       "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/envoy/internal/dispatch/memorybudget:memorybudget_test": {
@@ -3528,6 +3552,10 @@
       "uncached_seconds": 7.6,
       "uncached_runs": ["50592398535", "50601219288"]
     },
+    "//packages/envoy/internal/lint/boardreadpath:boardreadpath_test": {
+      "uncached_seconds": 7.1,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/envoy/internal/lint/changekindarms:changekindarms_test": {
       "uncached_seconds": 4.4,
       "uncached_runs": ["50592398535"]
@@ -3562,6 +3590,10 @@
     },
     "//packages/envoy/internal/lint/errorbody:errorbody_test": {
       "uncached_seconds": 9.1,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
+    "//packages/envoy/internal/lint/evalsimports:evalsimports_test": {
+      "uncached_seconds": 8.5,
       "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/envoy/internal/lint/eventinsert:eventinsert_test": {
