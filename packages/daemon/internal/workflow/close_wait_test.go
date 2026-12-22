@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
@@ -970,6 +972,74 @@ func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {
 	if stored := rig.stored(waitRoot); stored.Production == nil || stored.Production.State != record.ProductionOpening ||
 		stored.Production.MergeSHA != waitLaterMerge || len(stored.ProductionChecks) != 0 {
 		t.Fatalf("stored production wait = %+v, want a check of the newest merge to open, without relisting the earlier pass", stored)
+	}
+}
+
+func TestARepairedCloseDoesNotRestoreAnAnsweredProductionDefect(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
+	var defectID int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		defectID, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration,
+			Kind: record.DefectKindProduction, Text: "An earlier production look failed", Head: waitRootMerge, Role: claim.RoleTester, ReportedAt: rig.now})
+		return err
+	})
+	rig.read(waitRoot, answerOf(waitRoot, nil))
+	closedOnChecks(t, rig, waitRoot)
+	closed := rig.issue(waitRoot)
+	// Apply Dispatch's observation of the first close before its repair.
+	closed.DispatchStatus = record.DoneStatus
+	seedIssue(t, rig.pool, closed)
+	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: closed.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "in_progress", Title: closed.Title, ParentReopened: true, StatusChanged: true})
+	rig.stands(waitRoot, phase.Done, "in_progress")
+
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: record.DoneStatus, SubtreeDone: 1, SubtreeTotal: 1}}))
+	after := rig.issue(waitRoot)
+	if after.Phase != phase.Done || after.Status != record.DoneStatus || after.Generation != closed.Generation {
+		t.Fatalf("repaired parent stands at %s/%s in generation %d with wait %s; want done in generation %d without the answered production defect %d",
+			after.Phase, after.Status, after.Generation, after.CloseWait, closed.Generation, defectID)
+	}
+	if got := rig.statusWrites(waitRoot, record.DoneStatus); got != 2 {
+		t.Fatalf("done writes = %d; want one for the first close and one for the repair", got)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		defects, err := record.NewStore().OpenDefects(t.Context(), tx, waitRoot)
+		if err == nil && !slices.ContainsFunc(defects, func(d record.Defect) bool { return d.ID == defectID }) {
+			t.Fatalf("the repaired close rewrote the production defect %d; history must stand", defectID)
+		}
+		return err
+	})
+}
+
+func TestAStaleRepairFlagDoesNotHideTheNextChangesProductionWait(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Done, record.DoneStatus)
+	closed := rig.issue(waitRoot)
+	// A person's close can end a repair without rewriting its stored wait.
+	if err := putStoredWait(&closed, record.StoredWait{ReopenedParent: true, Entered: rig.now, EnteredGeneration: closed.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	seedIssue(t, rig.pool, closed)
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		started, err := rig.engine.StartNextChange(ctx, tx, closed, nil, ChangeInPlace(closed))
+		if err != nil {
+			return err
+		}
+		if started == nil || started.Generation == closed.Generation || started.Status != "todo" {
+			t.Fatalf("next change = %+v, want todo in a new generation", started)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("start the next change: %v", err)
+	}
+	wait := rig.stored(waitRoot)
+	if wait.Production == nil || wait.Production.State != record.ProductionAwaitingChange {
+		t.Fatalf("first next-change production wait = %+v; want awaiting_change despite the stale repair flag", wait.Production)
 	}
 }
 
