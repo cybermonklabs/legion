@@ -77,7 +77,7 @@ git apply -R packages/proof-editor/tests/controls/<id>.patch
 | control-match-class | `relabelled to another class` |
 | control-class-range | `which no class names for its extra c` |
 | control-table-param | `with the six live-letter entries taken out\|with one item, the kinds\|relabelled to another class\|which no class names for its extra c\|names its findings on exactly their surfaces` |
-| control-emptied-table | `a named finding of class\|a named finding, a deleted letter\|seed 1307 reads o2 once\|seed 631 reads a break\|seed 742 reads Carol\|seed 1166 reads, in the run\|seed 235 reads Carol\|seed 538.s extra b is o5\|seed 646.s line` |
+| control-emptied-table | `seeds 1334 and 1312 read a carried run\|seed 1307 reads o2 once\|seed 631 reads a break\|seed 742 reads Carol\|seed 1166 reads, in the run\|seed 235 reads Carol\|seed 538.s extra b is o5\|seed 646.s line` |
 | control-order-as-at-main | `one class names a line only` |
 | control-typed-before | `seed 28 loses Alice` |
 | control-late-delete | `which Carol deleted and whose delete reached` |
