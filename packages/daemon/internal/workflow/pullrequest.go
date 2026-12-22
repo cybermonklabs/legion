@@ -116,12 +116,12 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				}
 				// A sibling task's pull request does not replace this slot binding's pull request:
 				// only a pull request of the binding's task does, the task whose branch it is on,
-				// else the task that merges, as every read of a pull request's task reads it
+				// else the plan's one task that merges, as every read of a pull request's task reads it
 				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
 				if stored != nil {
 					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
-					if !held {
-						task, _ = stored.MergingTask()
+					if merging := stored.MergingTasks(); !held && len(merging) == 1 {
+						task = merging[0]
 					}
 					ends = task == issue.SlotBinding.Task
 				}
@@ -1114,11 +1114,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
-	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
-	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
-	// merge of that task, and takes only that merge (closeMerged): a merged pull request of a task
-	// another task needs is no merge of the issue, and the architect is told of it below as of a
+	// The merge of a task is the pull request of a task that merges by itself (Walk.Merges: the task
+	// of a run with no plan rows, each task no task needs, and each task that says it merges), which
+	// the scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
+	// merge of such a task, and takes only that merge (closeMerged): a merged pull request of a task
+	// that does not merge by itself is no merge of the issue, and the architect is told of it below as of a
 	// merge outside merging. Pull requests are keyed by repository and number, so a second pull
 	// request on a branch replaces no row. A generation's clear saves deleted merge evidence in
 	// the issue's snapshot (clearPullRequests); that evidence alone opens no production check.
@@ -2244,7 +2244,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	names := func(pr *record.PullRequest) bool {
 		return pr != nil && pr.Number == number && strings.EqualFold(pr.Repo, repo)
 	}
-	pr, err := store.MergeRunPullRequestRow(ctx, tx, key)
+	pr, err := store.MergeRunPullRequestRow(ctx, tx, key, "")
 	if err != nil {
 		return nil, nil, "", err
 	}

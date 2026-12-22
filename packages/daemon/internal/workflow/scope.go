@@ -241,15 +241,13 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 	if !ok {
 		return TaskScope{}, false
 	}
-	merging, _ := stored.MergingTask()
-	return scopeOfTask(issue, stored, row, merging), true
+	return scopeOfTask(issue, stored, row), true
 }
 
-// scopeOfTask is the scope of row, a task of stored, the plan of issue's run, whose task that
-// merges is merging (record.StoredPlan.MergingTask), "" for none: the issue as read, and the
-// task's walk (walkOfTask), where the task stands (TaskScope.standing).
-func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) TaskScope {
-	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored, taskID: row.ID}
+// scopeOfTask is the scope of row, a task of stored, the plan of issue's run: the issue as read,
+// and the task's walk (walkOfTask), where the task stands (TaskScope.standing).
+func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask) TaskScope {
+	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row), plan: stored, taskID: row.ID}
 }
 
 // noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
@@ -296,16 +294,14 @@ func scopeWithRunResult(ctx context.Context, store record.Store, tx pgx.Tx, s Ta
 }
 
 // scopesOn is the scope of each task of stored, the plan of issue's run, in task id order
-// (scopeOfTask, on the task that merges read once, as walksOf reads it), and the one scope
-// noPlanScope makes where stored is nil.
+// (scopeOfTask), and the one scope noPlanScope makes where stored is nil.
 func scopesOn(issue record.Issue, stored *record.StoredPlan) []TaskScope {
 	if stored == nil {
 		return []TaskScope{noPlanScope(issue)}
 	}
-	merging, _ := stored.MergingTask()
 	scopes := make([]TaskScope, len(stored.Tasks))
 	for at, row := range stored.Tasks {
-		scopes[at] = scopeOfTask(issue, stored, row, merging)
+		scopes[at] = scopeOfTask(issue, stored, row)
 	}
 	return scopes
 }
@@ -356,11 +352,12 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 	return scopes, nil
 }
 
-// mergingScope is the scope of the task of issue's plan whose work is the issue's that merges
-// (record.StoredPlan.MergingTask), read in tx: the task a fact that names no task of its own and
+// mergingScope is the scope of the issue's plan's one task that merges by itself
+// (record.StoredPlan.MergingTasks), read in tx: the task a fact that names no task of its own and
 // reaches none by its claim or its branch acts on, and the one whose retro, merge and pull request
-// are the issue's own (record.Store.MergePullRequest), whatever the plan's count of tasks. A run
-// with no plan rows is its issue (noPlanScope). A plan with no task that merges is an error.
+// are the issue's own (record.Store.MergePullRequest of no task), whatever the plan's count of
+// tasks. A run with no plan rows is its issue (noPlanScope). A plan with no task that merges, or
+// with several, is an error: such a fact names no task to act on.
 func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -373,12 +370,10 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // mergingScopeOn is mergingScope on stored, the plan of issue's run, which the caller read and
 // which is not nil.
 func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
-	task, ok := stored.MergingTask()
-	if !ok {
-		return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
-	}
-	if s, on := scopeOn(issue, stored, task); on {
-		return s, nil
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		if s, on := scopeOn(issue, stored, merging[0]); on {
+			return s, nil
+		}
 	}
 	return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
 }
@@ -707,7 +702,9 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 			return s, err == nil, err
 		}
 		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
-			task, _ = stored.MergingTask()
+			if merging := stored.MergingTasks(); len(merging) == 1 {
+				task = merging[0]
+			}
 		}
 	}
 	s, ok := scopeOn(issue, stored, task)
@@ -870,7 +867,7 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 		pr, err := e.store.PullRequestOfRun(ctx, tx, s.run)
 		return e.issuesOwn(s, pr), err
 	case s.taskID == (record.TaskID{}):
-		return e.store.MergePullRequest(ctx, tx, s.issue.Key)
+		return e.store.MergePullRequest(ctx, tx, s.issue.Key, "")
 	}
 	pr, ran, err := e.store.PullRequestOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
 	if err != nil || ran {
@@ -893,7 +890,7 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 	case s.taskID != (record.TaskID{}):
 		return e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
 	}
-	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
+	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key, "")
 }
 
 // runPullRequestRow is the row of the pull request s's applicable run names, and whether s has
@@ -1179,17 +1176,16 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 }
 
 // sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan of two or
-// more tasks with no needs among them and no one task that merges, the hold of its plan's
-// unrecorded needs (record.SinksHold): two or more walks, none with needs
-// (record.NeedsUnrecorded), and no walk merges, as walksOf marks the one task that merges
-// (Walk.Merges, record.MergingTaskOf: one at its merge with every other done). Never for a run
-// with no plan rows, whose one walk merges, nor for a plan whose needs are recorded, whatever
-// number of its tasks no task needs.
+// more tasks with no needs among them and no one task that takes the issue's merge, the hold of its
+// plan's unrecorded needs (record.SinksHold): two or more walks, none with needs
+// (record.NeedsUnrecorded), and no one of them at its merge with every other done
+// (record.HeldPlanTakesMerge). Never for a run with no plan rows, nor for a plan whose needs are
+// recorded, whatever number of its tasks no task needs.
 func sinksHeld(tasks []Walk) bool {
 	if len(tasks) == 0 || !tasks[0].Stored || !record.NeedsUnrecorded(tasks, func(w Walk) []string { return w.Needs }) {
 		return false
 	}
-	return !slices.ContainsFunc(tasks, func(w Walk) bool { return w.Merges })
+	return !record.HeldPlanTakesMerge(tasks, func(w Walk) (record.TaskPlace, record.TaskState) { return w.Place, w.State })
 }
 
 // sinksHoldFrom is the phase the hold of a plan's unrecorded needs is from, where issue's
