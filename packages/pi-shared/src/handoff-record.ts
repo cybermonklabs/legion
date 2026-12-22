@@ -77,10 +77,9 @@ import { staleGitLockNote } from "./git-lock";
  * report the agent gave, which the daemon refuses `HANDOFF_REPORT_UNEXPECTED`; the daemon refuses
  * that `@-` `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. A production
  * check's report (`check_opened_at`) resolves neither: `legion-phase-ops.ts` bypasses this module
- * for it, and so
- * does a completion with a rating and no verdict whose record says the claim serves a retro of no
- * phase (`completionRetroReport`). Without either, even a call on a done issue follows the phase
- * path and asks this module.
+ * for it, and so does a completion it sends as a retro's report (its rule on retro reports).
+ * Without either, even a call on a done issue follows the phase path and asks this module, a
+ * root architect's completion of the phase retro among them.
  *
  * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
  * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own
