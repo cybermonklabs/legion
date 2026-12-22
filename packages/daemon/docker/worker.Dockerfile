@@ -228,15 +228,13 @@ ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45
 # no artifact attestation (`gh attestation verify` answers 404), so that digest is the one check.
 # The binary prints a stamp of the commit it was built from, not its tag (v2026.12.14.00 prints
 # 20261214.024058.0), and the final step holds it to that stamp. A bump moves the two ARGs, that
-# stamp and the two watchman rows in one commit: otherwise the tools stage's digest check or the
-# final step fails the build, and .github/scripts/check-ci-tools.sh fails the change.
+# stamp and the two watchman rows in one commit. The image build verifies the tool digest.
 ARG WATCHMAN_TOOL=github:facebook/watchman@2026.12.14.00
 ARG WATCHMAN_SHA256=89b75c77e8c4a9b1158644bd9c74ab4c2d2cdeb1c279bf02959b59c219542e16
 # bazelisk, on PATH as `bazel` and `bazelisk`, and the Bazel it runs for the version .bazelversion
 # pins, from /opt/bazelisk with no download (the bazel stage). They are the `bazelisk` and `bazel`
 # rows of .github/ci-tools.yaml, which .github/actions/setup-bazel installs on a runner:
-# .github/scripts/check-ci-tools.sh holds each row's version and digest equal to the ARG of the
-# same tool here, and the bazel row's version to .bazelversion, so a bump moves the four together.
+# Update the versions and digests here, in the shared pins, and in .bazelversion together.
 # Each digest is the SHA-256 of the release binary whole, as the rows' are.
 ARG BAZELISK_VERSION=1.31.0
 ARG BAZELISK_SHA256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
@@ -523,8 +521,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 # scripts stay off, as for the language servers. Bun still applies the patch in patches/, so no
 # session is told to build, sync or repair the index (package.json states what else the patch
 # changes). Only the launcher's warm-up builds and updates it. This follows the workspace install
-# because every frozen Bun install in this file comes after the root workspace manifests
-# (.github/scripts/check-bun-workspace-manifests.sh).
+# because every frozen Bun install uses the root workspace manifests.
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
@@ -606,16 +603,13 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 # `scripts/build.ts --out` writes /out/claude-envoy from the source instead: the plugin's own files
 # with its skills symlinks resolved, since the image carries no repository root for them to point
 # into, and a fresh dist/ and legion/. It refuses any Bun but the one .bun-version pins, which the
-# bun stage's image carries (ARG BUN_VERSION; .github/scripts/check-bun-version.sh holds the ARG,
-# the pin and that base's row in .github/ci-images.yaml equal).
+# bun stage's image carries. Keep its digest and .bun-version in sync.
 # The copy drops group and other write, which a checkout's umask may have left, since the runtime
 # stage's final step refuses a plugin file anyone but root can write.
 COPY .bun-version /repo/.bun-version
 # The build reports bun.lock as the read behind each community skill it copies into a role's plugin
 # (buildLegionPlugin), since the lockfile decides which release the install put in node_modules.
-# plugin-deps put the same file at /repo/bun.lock and installed from it, but this stage copies it
-# itself: .github/scripts/check-image-build-inputs.sh counts a file a build reports reading as in
-# place only where a COPY of the build's own stage, above its step, puts it there.
+# The plugin-deps stage installs from the same lockfile; this stage copies it for its own build.
 COPY bun.lock /repo/bun.lock
 COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
@@ -835,15 +829,13 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+# The workspace uses the tools module, so its manifest participates in module resolution.
 COPY tools/go.mod tools/go.sum tools/
 # go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
 # command refuses a work file whose module it cannot read. tools stays in it, so the download
 # below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
-# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
-# so each go.mod holds that resolution.
+# build with the same resolved versions; keep each go.mod in sync with the workspace.
 RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
@@ -856,13 +848,11 @@ RUN go work edit -dropuse=./packages/envoy/infra
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
 # The root go.work.sum and the three modules' go.sum files hold every checksum this download needs.
-# The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
-# asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
-# the check has not yet run on, a missing checksum can make the download fetch into that directory
-# tiles and lookups that differ with the hour they are read, so the RUN still deletes it: the
-# cache it ships is then the same bytes for the same module files, and the runtime stage's layer of
-# it, with every layer after it, is reused. A pod's go reads this cache only through GOPROXY's file
-# proxy, and a go asks a proxy for the checksum database at <proxy>/sumdb/<name>/supported, which
+# With all checksums present the download does not contact sum.golang.org. A missing checksum
+# can make it write time-dependent data to sumdb, so the RUN deletes it. This keeps the shipped
+# cache stable for the same module files and lets BuildKit reuse the runtime layer. A pod's go
+# reads this cache only through GOPROXY's file proxy and looks for the checksum database at
+# <proxy>/sumdb/<name>/supported, which
 # this cache has never held. A go whose own GOMODCACHE is the image's (`docker run`, with no pod's
 # GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
 # from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
@@ -1211,8 +1201,7 @@ FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5
 ARG PGDG_KEY_SHA256
 # timescale/pg_textsearch v1.5.1: the commit its annotated tag points to, and the default_version
 # production's Cloud SQL offers.
-# .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# hold this commit as a literal. Update all three together when the version changes.
+# Move the worker build and the Bazel PostgreSQL fixture to the same extension release.
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
 # postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage.
@@ -1261,15 +1250,11 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # available", and no caller in this repository passes it), message catalogues (--disable-nls;
 # trixie-slim holds no tar catalogue either), and name lookups through an NSS module other than
 # files (the image's nsswitch.conf names files alone for passwd and group). ACLs and xattrs stay.
-# The stage starts from the tar-build image (.github/tar-build/tar-build.Dockerfile, a `built:` row
-# of .github/ci-images.yaml), which holds Alpine's toolchain, so this stage installs no package.
-# The packages carry no version pin, as the go-base stage's git carries none (DL3018): Alpine's
-# repository serves only its branch's current version, the tar-build image's digest is the pin,
-# and the second RUN prints `apk info -v`, the versions this build ran with. lzip and zstd are
-# there so that the suite's compress tests of those two programs run, and acl and attr (setfacl,
-# setfattr) so that its ACL and user-xattr tests do. As root, the first RUN makes the user 1000,
-# who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules says, and
-# /out, which that user owns. The second RUN writes to /out/licenses the licence texts of the two
+# The stage installs Alpine's build toolchain on a digest-pinned Alpine base. Alpine serves the
+# current packages for its branch, and the build prints their versions with `apk info -v`.
+# lzip and zstd enable their compression tests; acl and attr enable the ACL and user-xattr tests.
+# The stage creates user 1000 and gives it /out. The user runs the suite because GNU tar's
+# tests refuse to run as root. The second RUN writes to /out/licenses the licence texts of the two
 # libraries the binary links statically, each named with the version apk prints, for the notices
 # stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own release
 # of that version, since Alpine's musl ships none.
@@ -1621,11 +1606,8 @@ FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5
 # lockfile's sha512), or run it with --ignore-scripts on a cold cache, so its exit status is about
 # its downloads. The full install is CI's, on a runner that has make and g++.
 # python3-yaml: Debian's PyYAML for the image's python3, so `python3 -c "import yaml"` answers in a
-# pod. Six of this repository's own gates run python3 with `import yaml`:
-# .github/scripts/check-action-pins.sh, check-bun-version.sh, check-ci-images.sh,
-# check-image-trigger-paths.sh, check-release-credentials.sh, and check-workflow-files.sh through
-# ci_workflow_rules.py. A Legion role runs those gates on its own change before it returns the
-# work. apt is the one install route here. This stage's apt RUN is the only one the image allows
+# pod. The release image-trigger and credential checks use PyYAML.
+# This stage uses apt, not pip, to install Python packages. It has the only apt RUN the image allows
 # (the paragraph at the top of the stage says why), and trixie marks its python3 externally
 # managed (PEP 668), which refuses a pip install into it.
 # /opt/legion and /opt/legion/bin are created here, root-owned, before any COPY into them: a COPY
