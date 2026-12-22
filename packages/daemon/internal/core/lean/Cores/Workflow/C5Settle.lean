@@ -523,7 +523,6 @@ theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (j
   ok_unfold [Workflow.joinCarried]
   repeat' adds_step
 
-<<<<<<< HEAD
 /-- The release's rejoin of the attesters holding an agent a returned input waits for emits no run-end effect and owes
 no task: each is a rejoin. -/
 theorem AddsOwes.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
@@ -537,14 +536,11 @@ theorem AddsOwes.releaseBlockingAttesters {a x : Stepping} (h : AddsOwes a x) :
   ok_unfold [Workflow.releaseBlockingAttesters]
   repeat' adds_step
 
-||||||| 78952305fa53
-=======
 /-- The end of the waits for a verifying emits nothing. -/
 theorem AddsOwes.releaseVerifying {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseVerifying x) := by
   ok_unfold [Workflow.releaseVerifying]
   repeat' adds_step
 
->>>>>>> origin/main
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
 rewritten effect is of the same kind and owes the same run. -/
 theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
@@ -650,21 +646,10 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-<<<<<<< HEAD
-/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is one of the two run-end passes' (`endOverRuns_pass`), each of which leaves no task owed for its
-run; the release, join and return passes between them owe a task only by an owe effect of theirs, and the release of
-the agents emits no run-end effect and owes none (`AddsOwes`). -/
-||||||| 78952305fa53
-/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
-=======
-/-- C5 at a run's end over a whole `Settle`: the end of the waits for a verifying, the attestation pass and the join pass
-emit no run-end effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed
-for its run; and the release, join and return passes after it owe a task only by an owe effect of theirs
+/-- C5 at a run's end over a whole `Settle`: the verifying-wait release, attestation and join passes emit no run-end
+effect, so a `stopped` `end_step` is one of the two run-end passes' (`endOverRuns_pass`). The passes between them owe
+a task only by an owe effect, and the release of blocking attesters emits no run-end effect and owes none
 (`AddsOwes`). -/
->>>>>>> origin/main
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢

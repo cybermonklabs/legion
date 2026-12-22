@@ -3812,9 +3812,7 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-<<<<<<< HEAD
-/-- The release's rejoin of the attesters of `input` holding `identity`: each a rejoin as the attestation
-settle rejoins a task. -/
+/-- The release asks each attester of `input` holding `identity` to rejoin, unless a task verifies. -/
 theorem Ok.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity} (h : Ok s e A st)
     (he : e.kind = EventSettle) (ha : s.attests = true) (hl : s.lingers = false) :
     Ok s e A (rejoinBlockingAttesters st input identity) := by
@@ -3829,7 +3827,7 @@ theorem Ok.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : 
   · exact hb
   · exact Ok.rejoinAttester hb (Or.inr he) ha hl
 
-/-- A `Settle`'s release of the agents its returned inputs wait for: each attester it frees is rejoined
+/-- A `Settle` asks the attesters holding the agents its returned inputs wait for to rejoin
 (`Ok.rejoinBlockingAttesters`). -/
 theorem Ok.releaseBlockingAttesters {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (releaseBlockingAttesters st) := by
@@ -3860,13 +3858,6 @@ theorem Ok.releaseBlockingAttesters {st : Stepping} (h : Ok s e A st) (he : e.ki
         · exact hb
         · exact Ok.rejoinBlockingAttesters hb he hat hal
 
-/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, the tasks whose own head's read lacks an input return, the attesters holding the agents returned inputs
-wait for are rejoined, and the runs that made over end (`doc.go`, "A Settle at time t"). -/
-||||||| 78952305fa53
-/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
-=======
 /-- The end of the waits for a verifying, where no task verifies: each writes one task's wait, and no obligation opens,
 closes or is withdrawn. -/
 theorem Ok.releaseVerifying {st : Stepping} (h : Ok s e A st) : Ok s e A (releaseVerifying st) := by
@@ -3913,28 +3904,18 @@ theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
       · right
         simpa using hv
 
-/-- A `Settle`'s effects: the waits for a verifying end where no task verifies, the attestations settle, the runs over
-end, the held tasks are released, the joins made again, and the tasks whose own head's read lacks an input return
-(`doc.go`, "A Settle at time t"). -/
->>>>>>> origin/main
+/-- A `Settle` ends verifying waits where no task verifies, settles attestations, ends over runs, releases held tasks,
+asks carried joins, returns lacking inputs, releases blocking attesters and ends the runs made over by that release. -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
-<<<<<<< HEAD
-    exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  have h4 := Ok.releaseBlockingAttesters (Ok.returnLacking (Ok.joinCarried h3) he) he
-  exact (Ok.endOverRuns (starting := none) h4 (Or.inl he)).good
-||||||| 78952305fa53
-    exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
-=======
     exact (SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hd)).2.2.1.trans
       (releaseVerifying_ids _)
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
->>>>>>> origin/main
+  have h4 := Ok.releaseBlockingAttesters (Ok.returnLacking (Ok.joinCarried h3) he) he
+  exact (Ok.endOverRuns (starting := none) h4 (Or.inl he)).good
 
 /-! ### A run's end, on the pass -/
 
