@@ -194,6 +194,9 @@ go_test(
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
+    # Run the remainder in separate targets, so CI can schedule the shards independently.
+    # Each shard applies the same -test.skip and uses its own PostgreSQL and NATS services.
+    shards = 16,  # keep
     # Exclusive-if-local, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
