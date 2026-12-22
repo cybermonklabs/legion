@@ -29,6 +29,7 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 		evidence = filepath.Dir(daemonLog)
 	}
 	var binary string
+	var controlVersion int
 	for _, run := range []struct {
 		name    string
 		enabled bool
@@ -63,14 +64,19 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 			r.check(run.name+"/served-schema", func() {
 				schema := readSizeSchema(r.ownerStepsRig)
 				attr := schema.attribute(t, "plan_task", "pull_request")
-				if schema.Version != 23 || attr.Kind != "string" || attr.Since != 20 {
-					t.Fatalf("schema %d serves plan_task.pull_request %+v, want schema 23 with a string readable since 20", schema.Version, attr)
+				const firstWriter = 23
+				if schema.Version < firstWriter || attr.Kind != "string" || attr.Since != 20 {
+					t.Fatalf("schema %d serves plan_task.pull_request %+v, want schema %d or later with a string readable since 20", schema.Version, attr, firstWriter)
 				}
-				if run.enabled && attr.CreatableSince != schema.Version {
-					t.Fatalf("schema %d publishes plan_task.pull_request creatable_since=%d with creation enabled, want %d", schema.Version, attr.CreatableSince, schema.Version)
-				}
-				if !run.enabled && attr.CreatableSince <= schema.Version {
-					t.Fatalf("schema %d publishes plan_task.pull_request creatable_since=%d with creation disabled, want a later version", schema.Version, attr.CreatableSince)
+				if run.enabled {
+					if schema.Version != controlVersion || attr.CreatableSince != firstWriter {
+						t.Fatalf("enabled schema %d has plan_task.pull_request creatable_since=%d; want the control's schema %d with creation from %d", schema.Version, attr.CreatableSince, controlVersion, firstWriter)
+					}
+				} else {
+					controlVersion = schema.Version
+					if attr.CreatableSince <= schema.Version {
+						t.Fatalf("schema %d publishes plan_task.pull_request creatable_since=%d with creation disabled, want a later version", schema.Version, attr.CreatableSince)
+					}
 				}
 				t.Logf("served schema version %d; plan_task.pull_request since=%d creatable_since=%d", schema.Version, attr.Since, attr.CreatableSince)
 			})
