@@ -13,6 +13,9 @@ import (
 type sizes struct {
 	Scale float64
 
+	// inboxReader is the login --inbox-reader names, or empty (inbox_reader.go).
+	inboxReader string
+
 	// These budgets apply only to expert-press. Events remains the filler budget once the
 	// actual delivery plan is known. DocumentBlockRefs includes repeats in different blocks.
 	expertPress       bool
