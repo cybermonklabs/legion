@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -380,7 +381,7 @@ func TestALostReadLeavesHalfItsWindow(t *testing.T) {
 			if half := sent.Add(deadline.Sub(sent) / 2); time.Now().After(half) {
 				t.Fatalf("lost read %d, sent with %s of the window left, returned %s after it was sent, want within half of that, %s", sends, deadline.Sub(sent), time.Since(sent), deadline.Sub(sent)/2)
 			}
-			time.Sleep(fetch)
+			synctest.Sleep(fetch)
 		}
 		t.Fatalf("no read was answered within the %s window: %d sends", window, sends)
 	})
