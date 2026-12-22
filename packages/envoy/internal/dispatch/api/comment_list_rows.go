@@ -20,7 +20,6 @@ import (
 	"unsafe"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -351,7 +350,7 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

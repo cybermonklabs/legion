@@ -341,25 +341,7 @@ var (
 // position's Unsettled names each publication this read did not see settled.
 func Changes(ctx context.Context, pool *store.Pool, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
-	var change Change
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
-			return err
-		}
-		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
-			return err
-		}
-		touched, err := readTouched(ctx, tx, session, after, upTo, since)
-		if err != nil {
-			return err
-		}
-		if touched.empty() {
-			return nil
-		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, session, since, touched, commandOutcomes)
-		return err
-	})
+	change, err := readChanges(ctx, pool, session, after, upTo, since, commandOutcomes)
 	if err != nil {
 		return Change{}, fmt.Errorf("read session %q answers after %s: %w", session, after.Cursor(), err)
 	}
@@ -370,6 +352,31 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 		change.Removed = []model.SessionAnswerRef{}
 	}
 	return change, nil
+}
+
+func readChanges(ctx context.Context, pool *store.Pool, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+	tx, err := pool.Snapshot(ctx)
+	if err != nil {
+		return Change{}, err
+	}
+	defer tx.Rollback(ctx)
+	var change Change
+	if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
+		return Change{}, err
+	}
+	if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
+		return Change{}, err
+	}
+	touched, err := readTouched(ctx, tx, session, after, upTo, since)
+	if err != nil {
+		return Change{}, err
+	}
+	if !touched.empty() {
+		if change.Changed, change.Removed, err = renderTouched(ctx, tx, session, since, touched, commandOutcomes); err != nil {
+			return Change{}, err
+		}
+	}
+	return change, tx.Commit(ctx)
 }
 
 // maxAfterEvents is the most events an after read walks past its cursor; a cursor further behind

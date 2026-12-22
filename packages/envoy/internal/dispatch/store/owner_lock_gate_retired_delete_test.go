@@ -62,8 +62,8 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 		set local statement_timeout = '20s'`); err != nil {
 		t.Fatalf("bound the staged deregistration: %v", err)
 	}
-	deletePID := int32(deleter.Conn().PgConn().PID())
-	holderPID := int32(holder.Conn().PgConn().PID())
+	deletePID := int32(InnerConnForTest(deleter).PgConn().PID())
+	holderPID := int32(InnerConnForTest(holder).PgConn().PID())
 	deleted := make(chan error, 1)
 	deleterCtx, cancelDeleter := context.WithCancel(ctx)
 	deleteFinished := make(chan struct{})

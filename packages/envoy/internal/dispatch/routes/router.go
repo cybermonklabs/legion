@@ -652,16 +652,22 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) (*router, api.Ba
 	// the CSP report intake (cspReportsPath) resolve no caller and are not timed.
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart)))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, authLogoutPath.Pattern(), r.authLogout)))))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(),
+		r.resolveWriteMountPrincipal(background.WrapWriteMount(http.MethodPost, githubLinkStartRoute.Pattern(), r.authGitHubStart)))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(),
+		r.resolveWriteMountPrincipal(background.WrapWriteMount(http.MethodPost, githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(),
+		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports)))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM)))))
 	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
@@ -855,10 +861,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 // durable principal binding and whatever is linked to their account, which their next verified
 // sign-in finds again.
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
-		return
-	}
+	email := req.Context().Value(writeMountLoginKey{}).(string)
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
@@ -874,6 +877,21 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type writeMountLoginKey struct{}
+
+// resolveWriteMountLogin authenticates before an attempt. An issuer refresh or discovery
+// belongs to the request's identity, not to the logout, proxy or RUM forward work that might run
+// again.
+func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		email, ok := r.login(w, req)
+		if !ok {
+			return
+		}
+		next(w, req.WithContext(context.WithValue(req.Context(), writeMountLoginKey{}, email)))
+	}
 }
 
 // whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of
@@ -935,9 +953,6 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
-		return
-	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 

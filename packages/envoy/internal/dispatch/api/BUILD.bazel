@@ -484,6 +484,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -506,6 +507,7 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
+        "@org_golang_x_tools//go/cfg",
     ],
 )
 
@@ -807,6 +809,43 @@ go_test_part(
     tags = [],
 )
 
+# The write guards on the plain binary (shared), in //go:build !race files: they list and
+# type-check Dispatch's packages, their test support and the guard fixtures (buildCopyLockGraph)
+# with the declared go and module proxy in the tree of the module's files (source_tree).
+# //:go_work is the root workspace that go list runs in. Carrying //packages/envoy:tree here alone
+# keeps unrelated edits under packages/envoy/ off the other parts.
+# keep
+go_test_part(
+    name = "api_write_guards_test",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestEveryPlaceANewAttemptDoesAgainHasItsReason",
+            "TestEveryWriteTransactionComesFromTheType",
+            "TestNoCallLeavesPostgresInsideAWriteTransaction",
+            "TestNoServerCodeTakesAStoreTransactionsConnection",
+            "TestTheConnectionCheckSeesWhatItGuards",
+            "TestTheExternalCallCheckSeesWhatItGuards",
+            "TestTheOneWayInCheckSeesWhatItGuards",
+            "TestTheReworkCheckSeesWhatItGuards",
+        ]),
+    ],
+    data = [
+        ":commands_go_srcs",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    deadline = 900,
+    services = [],
+    shared = True,
+    tags = ["resources:memory:7500"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
 # The files of the envoy module the text guards' walks of moduleRoot keep: readModuleText's
 # (moduleTextScanSkipped: .sql, .sh, .py, .ts and .js), sqlFilesSpellingTheRule's (.sql) and
 # writingFunctions' (the store's *.up.sql migrations). A file of another kind is not read, so an
@@ -878,6 +917,15 @@ filegroup(
 exports_files(
     ["testdata/v1-only-routes.txt"],
     visibility = ["//packages/envoy/internal/dispatch/app:__pkg__"],
+)
+
+# The command the write guards list and type-check with the declared go (cmd/dispatch via
+# `go list`), as its sources (bazel/go:srcs.bzl): they run no binary Bazel built, so a run of them
+# compiles none.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = ["//packages/envoy/cmd/dispatch"],
 )
 
 # Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that

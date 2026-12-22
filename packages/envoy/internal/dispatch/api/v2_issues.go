@@ -366,16 +366,10 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-// patchIssueKeyedFor keys the issue PATCH's status-change form by the status change's keyed facts,
-// bound once with the row, and leaves every other PATCH to the row's own.
-func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
-	statusChange := s.statusChangeKeyedRoute()
-	return func(r *http.Request) (keyedRoute, bool) {
-		if !v2Body[patchIssueV2Input](r).isStatusChange() {
-			return keyedRoute{}, false
-		}
-		return statusChange, true
-	}
+// patchIssueHasStatusChange is the issue PATCH's status-change form, which the status change's
+// recovery keys (onlyWhen); every other PATCH is keyed by the row's own facts.
+func patchIssueHasStatusChange(r *http.Request) bool {
+	return v2Body[patchIssueV2Input](r).isStatusChange()
 }
 
 // statusChangeInput rejects other PATCH fields before any step runs; they would otherwise
@@ -907,33 +901,36 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 
 // patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
 // (answerIssueWrite), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in
-// the same transaction where the body names them; a body setting a status option or dry_run to
-// true makes the status change POST /api/v1/issues/{key}/status-change makes
-// (changeIssueStatusFrom) instead.
-func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := v2Body[patchIssueV2Input](r)
-	if body.isStatusChange() {
-		input, err := body.statusChangeInput()
-		if err != nil {
-			s.writeStatusChangeRefusal(w, r, err, nil)
+// the same transaction where the body names them, one transaction for each write attempt
+// (writeAttempts); a body setting a status option or dry_run to true makes the status change POST
+// /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom) instead, with the same planner
+// and the same recovery point type (statusChangeRecovery, through handle).
+func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		s.changeIssueStatusFrom(w, r, input)
-		return
-	}
-	var gates []issueDesignGate
-	if body.DesignGates != nil {
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		body := v2Body[patchIssueV2Input](r)
+		if body.isStatusChange() {
+			input, err := body.statusChangeInput()
+			if err != nil {
+				s.writeStatusChangeRefusal(w, r, err, nil)
+				return
+			}
+			s.changeIssueStatusFrom(w, r, input, handle)
 			return
 		}
-		gates = valid
+		var gates []issueDesignGate
+		if body.DesignGates != nil {
+			valid, err := validDesignGates(r, *body.DesignGates)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			gates = valid
+		}
+		s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 	}
-	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 }
 
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE

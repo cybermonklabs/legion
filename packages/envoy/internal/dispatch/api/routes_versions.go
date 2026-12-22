@@ -28,7 +28,6 @@ package api
 // one field whichever kind of declaration declared the route.
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -404,7 +403,7 @@ type routeRow struct {
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
-	// Handler answers the route.
+	// Handler answers a route that keeps no recovery point. Other routes use Recovery.
 	Handler http.HandlerFunc
 	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
 	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
@@ -538,19 +537,12 @@ type routeRow struct {
 	// which keys exist. The route tour holds such a route to that (TestV2RouteTour,
 	// missing-objects); a route without it is held to a 404 for a missing object.
 	ProjectScopedCallers bool
-	// Replay is how a repeat of a keyed write that commits a recovery point is answered
-	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
-	// that commits no recovery point.
-	Replay keyedReplay
+	// Recovery supplies both the writer and the readers for a keyed recovery point.
+	Recovery recoveryRoute
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue
 	// message is answered (keyedReread): the post read again as it stands now, so an edit or a
 	// delete since is in the answer. Nil for every other route.
 	Reread keyedReread
-	// Resumes and RefuseKey describe a keyed write with individually committed steps.
-	Resumes   bool
-	RefuseKey func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	// KeyedFor selects recovery for a decoded body variant without changing the default write.
-	KeyedFor func(*http.Request) (keyedRoute, bool)
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
@@ -571,6 +563,22 @@ type routeRow struct {
 	Deadline  Deadline
 	// DecisionBlockExempt is why the route leaves an ask block in its body unrefused (routeDecl).
 	DecisionBlockExempt string
+}
+
+func (row routeRow) handler() http.HandlerFunc {
+	if row.Recovery.handler != nil {
+		return row.Recovery.handler
+	}
+	return row.Handler
+}
+
+func (row *routeRow) keyed(r *http.Request) keyedRoute {
+	var keyed keyedRoute
+	if row.Recovery.when == nil || row.Recovery.when(r) {
+		keyed = row.Recovery.keyed
+	}
+	keyed.reread = row.Reread
+	return keyed
 }
 
 // bodyLimit is the bound the row's body is held to: the one it names, or else an upload's for an
@@ -681,14 +689,16 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
-		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
-		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
+		RefusesClosedOwner: declaration.RefusesClosedOwner,
+		Reread:             declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 	}
 	switch {
 	case declaration.HandlerKey != "":
 		row.Handler = s.deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Recovery != nil:
+		row.Recovery = declaration.Recovery(s)
 	case declaration.Handler != nil:
 		row.Handler = s.bound(declaration.Handler)
 	}
@@ -696,10 +706,6 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	row.RefuseKey = declaration.RefuseKey
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{
 		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,

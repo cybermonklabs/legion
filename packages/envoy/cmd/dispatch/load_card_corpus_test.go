@@ -203,12 +203,13 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code: 1, says: []string{"step 4, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
-			// Through the simple protocol, an EXPLAIN of this step would run its commit.
+			// The store's transaction refuses a text that holds transaction control before sending it,
+			// so neither the EXPLAIN nor the step runs, and the commit commits nothing.
 			name: "an insert and a commit in one step", project: "ICM", document: "4b6d8f0a-3c5e-4a7b-9d0f-2a4c6e8b0d3f",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
 			},
-			code: 1, says: []string{"step 5, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
+			code: 1, says: []string{`step 5, a statement: its explain failed, so it did not run: store: transaction control "commit" must use the transaction API`, "nothing of the plan is written"},
 		},
 		{
 			name: "a commit step", project: "CMT", document: "2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31",
@@ -266,6 +267,16 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			name: "a select step", project: "SEL", document: "6d8f0b2c-5e7a-4c9d-9b1f-4d6f8b0c2e5a",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`select 1`)) },
 			code:  1, says: []string{"step 5, a statement: SELECT 1 is not an insert, an update or a delete; nothing of the plan is written"},
+		},
+		{
+			// Sent unprepared with no parameter, the step's $1 reaches Postgres, which refuses the Bind
+			// that supplies none. A mode that prepares or describes the step first would have pgx
+			// refuse it on the client instead, an error that is not the server's answer (exit 3).
+			name: "a step that holds a parameter", project: "PRM", document: "a8b97415-308d-4b04-a4d8-22cef09aa118",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ($1, 'Parameter', 'a@example.test')`))
+			},
+			code: 1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: bind message supplies 0 parameters, but prepared statement "" requires 1`, "nothing of the plan is written"},
 		},
 		{
 			name: "an insert step whose reply is lost", project: "LST", document: "3a5c7e9b-2d4f-4a6c-8e1b-3d5f7a9c1e2d",

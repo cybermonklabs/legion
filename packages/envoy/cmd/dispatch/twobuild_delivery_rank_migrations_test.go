@@ -110,7 +110,7 @@ func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Stor
 	t.Helper()
 	database.SetLockingRetryBudgetForTest(time.Second)
 	holder := holdInTransaction(t, database, "lock table projects in exclusive mode")
-	pid := holder.Conn().PgConn().PID()
+	pid := store.BackendPID(holder)
 	ctx := testwait.Context(t)
 	err := database.MigrateSet(ctx, set)
 	var held bool

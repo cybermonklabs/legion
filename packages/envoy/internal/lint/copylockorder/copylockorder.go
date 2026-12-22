@@ -16,13 +16,14 @@
 // takes the copy lock is reported when a call before it, on some path that reaches it, took a
 // pending row or appended an event.
 //
-// A call reaches what the type checker says it names, every method of the closure's types that
-// implements an interface method it calls, and every function the closure stores in a variable
-// or field it calls through (package program). A function passed as an argument runs at the
-// call, except to the AfterFunc of a package AfterFuncPackages lists or to a Go method, which run
-// it on a goroutine of its own and so in a transaction of its own; a go statement is passed over
-// for the same reason, and a deferred call counts toward what a function takes but not toward its
-// order. A branch that ends in a return or a panic carries nothing past its if.
+// A call reaches what the type checker says it names, the method of every type of the closure,
+// an instance of a generic type among them, that implements the interface an interface method
+// call is made through, and every function the closure stores in a variable or field it calls
+// through (package program). A function passed as an argument runs at the call, except to the
+// AfterFunc of a package AfterFuncPackages lists or to a Go method, which run it on a goroutine of
+// its own and so in a transaction of its own; a go statement is passed over for the same reason,
+// and a deferred call counts toward what a function takes but not toward its order. A branch that
+// ends in a return or a panic carries nothing past its if.
 //
 // It orders calls, not statements: what a statement takes is read into the function whose body
 // holds it and ordered only where that function is called. Nor does it tell transactions apart,

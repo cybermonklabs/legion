@@ -12,7 +12,7 @@ var routePostIssuesKeyArtifacts = declareRow(func(s *server) routeRow {
 			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +
 			"that does not exist, both decided before the body is stored to disk or parsed; the body is still read and " +
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead.",
-		Handler:  s.uploadIssueArtifactV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadIssueArtifactV2, s.replayUpload(s.replayedUploadV2), nil),
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		// An issue document whose issue advice could not be read carries the document half
@@ -22,7 +22,6 @@ var routePostIssuesKeyArtifacts = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
 			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal)...,

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -372,7 +373,7 @@ func handle(kind string, handlers []RunnerEventHandler, event RunnerConsumerEven
 // exception 08, transaction rollback 40, insufficient resources 53, operator intervention 57,
 // system error 58).
 func storeFailure(tx pgx.Tx, err error) bool {
-	if conn := tx.Conn(); conn != nil && conn.IsClosed() {
+	if store.ConnClosed(tx) {
 		return true
 	}
 	var pgErr *pgconn.PgError

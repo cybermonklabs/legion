@@ -30,7 +30,9 @@ import {
   READ_BACK_GLUE,
   readBackGlue,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
+  UPLOAD_RECOVERY_GLUE,
   uploadPreconditionGlue,
+  uploadRecoveryGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
@@ -1115,6 +1117,83 @@ test("the document-text glue selects buildable forms, detects handler refusal co
   const missing = runProbe(probedModule(documentTextModule(), [], "api"));
   expect(missing.exitCode).not.toBe(0);
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
+});
+
+/** The api package's upload handler as a commit declares it: with the recovery handle, without
+ *  it, and with a signature no upload-recovery glue form calls. Each answers which it is. */
+const UPLOAD_RECOVERY_DECLARATIONS = {
+  withRecovery:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
+  withoutRecovery:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
+  other:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
+} as const;
+
+/** A planted module whose api package declares the types the upload handler's signatures name and
+ *  `declaration`, or no handler, beside a Probe that answers what the handler wrote when the
+ *  upload-recovery glue's form called it. */
+function uploadRecoveryModule(declaration?: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      ...(declaration === undefined ? [] : ["", 'import "net/http"']),
+      "",
+      "type server struct{}",
+      "type artifactTarget struct{}",
+      "type uploadRecovery struct{}",
+      "type recoveryHandle[T any] struct{}",
+      ...(declaration === undefined ? [] : ["", UPLOAD_RECOVERY_DECLARATIONS[declaration]]),
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      `import (\n\t"net/http"\n\t"net/http/httptest"\n)`,
+      "",
+      "func Probe() string {",
+      "\tanswer := httptest.NewRecorder()",
+      '\tskillScenariosUploadArtifact(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
+      "\treturn answer.Body.String()",
+      "}",
+    ],
+  });
+}
+
+// Each selected form builds and calls the handler its module declares; a handler declared in
+// another way, or none, is refused. The form for the handler without the recovery handle cannot
+// build against the one that takes it.
+test("the upload-recovery glue selects each handler signature's form and refuses another", () => {
+  const commit = "5".repeat(40);
+  const { withRecovery, withoutRecovery } = UPLOAD_RECOVERY_GLUE.forms;
+  const recovering = uploadRecoveryModule("withRecovery");
+  const plain = uploadRecoveryModule("withoutRecovery");
+  expect([recovering, plain].map((module) => uploadRecoveryGlue(module, commit))).toEqual([
+    withRecovery.source,
+    withoutRecovery.source,
+  ]);
+  const other = uploadRecoveryModule("other");
+  expect(() => uploadRecoveryGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of server.uploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
+  );
+  const none = uploadRecoveryModule();
+  expect(() => uploadRecoveryGlue(none, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${none} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(none, "internal", "dispatch", "api")} declares of server.uploadArtifactFor: it declares none`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[UPLOAD_RECOVERY_GLUE.placed, source]], "api"));
+  for (const [module, answered] of [
+    [recovering, "with recovery"],
+    [plain, "without recovery"],
+  ] as const) {
+    const called = probe(module, uploadRecoveryGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain(
+    "not enough arguments in call to (&server{}).uploadArtifactFor"
+  );
 });
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which

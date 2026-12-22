@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // liveWrite is one transaction's writes to one live document. They run on a fork of the room's
@@ -56,6 +57,7 @@ import (
 type liveWrite struct {
 	artifactID string
 	state      *roomState
+	attempt    *store.Attempt
 	// ownerClosed is whether the read beside the document owner's lock, which this transaction
 	// took and holds (joinLiveWrite, lockArtifactOwner), said its issue is closed. The fork read
 	// refuses a write on a closed issue by it (readFork, allowWriteInject), and a comment's anchor
@@ -309,7 +311,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 // write waits for it (awaitRetirement), and forks from the room the close was refused, or from the
 // store once it closed, never from a room the close then takes away under it.
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+	write := &liveWrite{artifactID: artifactID, attempt: store.RoomWaitAttempt(ctx), clientID: crdt.NewClientID(), done: make(chan struct{})}
 	for {
 		state := s.lockState(artifactID)
 		if state.reloading {
@@ -695,7 +697,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		s.failRoom(write.artifactID, err)
+		s.failRoomForAttempt(write.artifactID, err, write.attempt)
 		if errors.Is(err, ErrDocumentUnloadable) {
 			// A history that does not even merge (mergedThrough) is the one a decode refuses
 			// below: the state a rebuild repairs, which every retry meets again, and not a fault
@@ -714,7 +716,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 	loaded.Update = nil
 	if err != nil {
 		// A room's load of the same history would fail it, as loadTree does.
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomForAttempt(write.artifactID, fmt.Errorf("decode live document: %w", err), write.attempt)
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	write.clientID = fork.ClientID()
@@ -1043,7 +1045,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			s.afterPublishRefused(write.artifactID)
 		}
 		if !errors.Is(err, ErrServiceUnavailable) {
-			s.failRoom(write.artifactID, err)
+			s.failRoomForAttempt(write.artifactID, err, write.attempt)
 		}
 		return
 	}

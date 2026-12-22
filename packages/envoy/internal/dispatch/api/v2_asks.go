@@ -749,7 +749,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var asOf time.Time
 	ctx := r.Context()
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	err = func() error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
@@ -781,7 +787,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			return s.readAsksV2Threads(ctx, tx, who, rows, reader)
 		}
 		return nil
-	})
+	}()
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

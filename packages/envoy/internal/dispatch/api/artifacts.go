@@ -195,9 +195,11 @@ type jsonArtifactUpload struct {
 	Precondition *model.EditPrecondition `json:"precondition"`
 }
 
-func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
-	issueKey := r.PathValue("key")
-	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
+func (s *server) uploadArtifact(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		issueKey := r.PathValue("key")
+		s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey}, recovery)
+	}
 }
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
@@ -308,8 +310,8 @@ type uploadRecovery struct {
 
 // replayUpload answers a repeat of an upload that committed with the body read reads of the
 // upload's committed artifact and version, without writing another version: replayedUploadV1 for
-// /api/v1, replayedUploadV2 for /api/v2. replayKeptOrRecovered replays a kept answer before
-// reaching here; only that answer carries write advice.
+// /api/v1, replayedUploadV2 for /api/v2. The route's binding replays a kept answer before reaching
+// here (replayKeptAnswer); only that answer carries write advice.
 func (s *server) replayUpload(read func(context.Context, *http.Request, uploadRecovery) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
 	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
 		body, err := read(r.Context(), r, point)
@@ -391,7 +393,7 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apiErro
 	return unstorableText(field, string(content))
 }
 
-func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxArtifactBlobSize+(1<<20))
 	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
@@ -413,15 +415,16 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if !ok {
 		return
 	}
-	s.storeUpload(w, r, input, target, answerUploadV1)
+	s.storeUpload(w, r, input, target, answerUploadV1, recovery)
 }
 
 // storeUpload stores the upload input holds under target, once the route has read it: the work
 // of POST /api/v1/{issues,projects}/{key}/artifacts and
 // /api/v1/agents/{session_id}/artifacts (uploadArtifactFor) and their /api/v2 routes
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
-// in the body answer gives.
-func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+// in the body answer gives. A keyed upload commits the version it stored as its key's recovery
+// point, through the handle the route's binding gave it (recovery).
+func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer, recovery recoveryHandle[uploadRecovery]) {
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return
@@ -477,7 +480,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		}
 	}
 	input.contentType = storedType
-	s.storeArtifact(w, r, input, actor, kind, target, answer)
+	s.storeArtifact(w, r, input, actor, kind, target, answer, recovery)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -875,6 +878,7 @@ func (s *server) storeArtifact(
 	kind string,
 	target artifactTarget,
 	answer uploadAnswer,
+	recovery recoveryHandle[uploadRecovery],
 ) {
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
@@ -1136,7 +1140,7 @@ func (s *server) storeArtifact(
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+		return recovery.queue(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1682,7 +1686,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

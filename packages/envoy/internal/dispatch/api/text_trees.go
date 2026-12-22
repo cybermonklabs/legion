@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -490,7 +491,8 @@ func treesStorable(ctx context.Context) bool {
 // waits for a broadcast's delivery: a read's store of the trees it read for itself (storeOf) and
 // a committed write's store of the texts it stored (storeDisplayTreesIn, storeEventDisplayTrees)
 // are no part of the request's own work, whose answer is the same whether the tree is stored or
-// not. A caller that may store nothing (treesStorable) starts nothing.
+// not. A caller that may store nothing (treesStorable) starts nothing. The launch is recorded on
+// the request's write attempt, so no second attempt starts it again.
 //
 // It runs on ctx detached from its cancellation and its line (detachedFrom), since a caller who
 // goes away must not leave the saving to the next reader, and bounded by storeTreesTimeout, which
@@ -507,6 +509,7 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		if hold != nil {
 			hold()

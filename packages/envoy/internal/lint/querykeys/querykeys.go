@@ -202,7 +202,8 @@ func (n named) add(other named) {
 }
 
 // namedByRoutes is what the routes each file's handlers serve name, by the base name of the file
-// that declares the handler, and what every route names together. Each declaration is mounted at
+// that declares the handler (a method, or the function literal a Recovery binding's writer
+// factory returns), and what every route names together. Each declaration is mounted at
 // least once by a server with its test hooks in, and its mounts name the same keys, so each
 // declaration is read once. A multipart route reads its body's fields with r.FormValue, which also
 // accepts them in the URL's query, so the walk sees them as query keys; they are no drift, since
@@ -211,10 +212,11 @@ func namedByRoutes(pass *analysis.Pass, declarations []routes.Declared) (map[str
 	byFile := map[string]named{}
 	anywhere := newNamed()
 	for _, declared := range declarations {
-		if declared.Handler == nil {
+		at := declared.HandlerPos()
+		if !at.IsValid() {
 			continue
 		}
-		file := filepath.Base(pass.Fset.File(declared.Handler.Pos()).Name())
+		file := filepath.Base(pass.Fset.File(at).Name())
 		keys := newNamed()
 		for _, key := range tagsOf(declared.Query, "query") {
 			keys.params[key] = true

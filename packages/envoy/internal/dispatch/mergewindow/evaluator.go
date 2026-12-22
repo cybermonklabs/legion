@@ -281,7 +281,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	next := e.clock().Now().Add(PassInterval)
 	// The changes Dispatch recorded since the last pass become journal rows before any repository
 	// reads its undecided rows, so this pass decides them.
-	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
+	if err := execBulkLeaseWrite(ctx, lease, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
@@ -352,6 +352,10 @@ type passCost struct {
 
 	requests githubapp.RequestCounter
 }
+
+const invalidateCompletedInput = `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
+		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`
 
 // admissionLog is the admission list as a pass's log line carries it, in its order: each pull
 // request's number, whether its head is freed, waits (for the queue cap or for a layer below it in
@@ -704,9 +708,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	// Committed before the repository's first check-run write, not after it. A failed pass
 	// can never leave the old completed input authorizing a later skip. Whichever pass write
 	// first inserts the row stores watched_at; no later write moves it.
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
-		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+	if err := execLeaseWrite(ctx, lease, invalidateCompletedInput, m.repo, m.fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
@@ -789,11 +791,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 // zero time.
 func (e *Evaluator) end(p *publication) time.Time {
 	if !p.stopped {
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
+		if err := execLeaseWrite(p.ctx, p.lease, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
 			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
 			p.log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 		}
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+		if err := execLeaseWrite(p.ctx, p.lease, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
 			and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
 			and not exists (select 1 from merge_window_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha)`,
 			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
@@ -1484,7 +1486,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	} else if err != nil && holdsHead {
 		// The head gets no new success until createLands from now, and its next read waits for
 		// then too, since a read before it cannot show the run absent.
-		if _, holdErr := lease.Exec(ctx, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+		if holdErr := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
 			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
 			log.Error("dispatch: merge window: hold the head of a lost create", "error", holdErr)
 		}
@@ -1514,10 +1516,15 @@ func (e *Evaluator) post(p *publication, c change) {
 				appID, _, appErr = e.GitHub.AppIdentity(ctx)
 			}
 			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
-				tag, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
+				var forgot int64
+				deleteErr := inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+					tag, err := tx.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
+					forgot = tag.RowsAffected()
+					return err
+				})
 				if deleteErr != nil {
 					log.Error("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
-				} else if tag.RowsAffected() > 0 {
+				} else if forgot > 0 {
 					log.Info("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
 				}
 			} else {
@@ -1525,7 +1532,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
 			// GitHub's answer establishes that the target is gone.
-			if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
+			if err := execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
 				log.Error("dispatch: merge window: forget a run GitHub refused to patch", "error", err)
 			}
 		}

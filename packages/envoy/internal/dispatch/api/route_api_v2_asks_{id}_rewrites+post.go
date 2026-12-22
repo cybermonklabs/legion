@@ -23,7 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the " +
 			"agent's answer was read; a refine's ask.edited also holds the agent's own wording as rewrite.original. A " +
 			"refine is an edit: an answer to the wording before it is 409 ASK_EDITED. ask.rewriting, " +
-			"ask.edited and ask.rewrite_failed reach no session as a card. Each request is recorded rewrite_requested. A " +
+			"ask.edited and ask.rewrite_failed reach no session as a card. An attempt that has read the ask and its " +
+			"project records the request as rewrite_requested after its transaction ends, even on error, unless it ends " +
+			"in its own transaction conflict. A request whose attempts all conflict answers 503 WRITE_CONFLICT, " +
+			"starts no rewrite and records no row. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
 			"404 NOT_FOUND. An ask held in, anchored to or owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +

@@ -3,7 +3,7 @@
 Dispatch test binaries that use one Postgres server and one budget directory share one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
 `packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
 `storetest.Main` and `Run`, and each `MainEager…` and `RunEager…` form, take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
-`internal/dispatch/store`, `internal/pgmigrate`, `consumernames/pgstore` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
+`internal/pgmigrate`, `consumernames/pgstore` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.

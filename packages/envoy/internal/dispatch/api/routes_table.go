@@ -2,7 +2,6 @@ package api
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -234,6 +233,8 @@ type routeDecl struct {
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
+	// Recovery binds the writer and readers for a route that commits a recovery point.
+	Recovery func(*server) recoveryRoute
 
 	VariesOnAsks bool
 
@@ -403,19 +404,9 @@ type routeDecl struct {
 	// BodyLimit is the largest body the route reads and its answer to one byte past it, where that
 	// is not a JSON body's (jsonBodyLimit): an upload's, a handoff write's or a round trip's.
 	BodyLimit routeBodyLimit
-	// Replay is how a repeat of the route's keyed write is answered where the write commits a
-	// recovery point, built for the server that mounts the route (keyedReplay): a write that also
-	// delivers to sessions, whose deliveries a repeat finishes, an upload, whose stored version a
-	// repeat can read, and the status change, whose steps a repeat finishes. Nil for every other
-	// route.
-	Replay func(*server) keyedReplay
-	// Resumes and RefuseKey describe a keyed write with individually committed steps: the status
-	// change, whose refusals of a key name the steps it stored.
-	Resumes   bool
-	RefuseKey func(s *server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue message
 	// is answered (keyedReread): the post read again as it stands now, so an edit or a delete since
-	// is in the answer. The creates are not among them: each commits a recovery point (Replay).
+	// is in the answer. The creates are not among them: each commits a recovery point (Recovery).
 	Reread keyedReread
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key never
 	// keeps (keyedWrites): request_keys would hold the plaintext for a day where the route's own

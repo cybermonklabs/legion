@@ -137,12 +137,12 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 		}
 		routes++
 		name := route.Method + " " + route.Pattern
-		handler, reached, marked := route.Handler, false, []string(nil)
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		handler, reached, marked := route.handler(), false, []string(nil)
+		route.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
 			reached = true
 			marked = markedIDs(r.Context())
 			handler(w, r)
-		}
+		})
 		mux := http.NewServeMux()
 		mux.Handle(name, serve(route))
 		send := func(caller documentCaller, place documentPlace, body, key string) (*httptest.ResponseRecorder, bool, []string) {
@@ -259,13 +259,13 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 
 	t.Run("control: a read of the document past the read by id is heard", func(t *testing.T) {
 		route := tableRoute(t, "POST /api/v2/artifacts/{id}/restores")
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
 			var address string
 			if err := rig.database.Pool.QueryRow(r.Context(), `select ref_key from artifacts where id = $1`, r.PathValue("id")).Scan(&address); err != nil {
 				t.Errorf("the control's read of the document: %v", err)
 			}
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		mux := http.NewServeMux()
 		mux.Handle(route.Method+" "+route.Pattern, rig.served.routeHandler(route))
 		for _, sender := range []struct {

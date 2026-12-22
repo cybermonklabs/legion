@@ -57,10 +57,9 @@ type Policy struct {
 	VariesOnAsks bool
 	// BodyLimit is the largest body the route reads, zero for the bound of its body's kind.
 	BodyLimit BodyLimit
-	// NoRequestKey, Resumes and AnswerHoldsSecret are what the keyed layer reads of the route
-	// beside its hooks.
+	// NoRequestKey and AnswerHoldsSecret are what the keyed layer reads of the route beside its
+	// recovery binding (Recovery), which says whether its steps resume.
 	NoRequestKey      bool
-	Resumes           bool
 	AnswerHoldsSecret bool
 	// Versions is which versions serve a row, and OfINFRA979 marks a row that neither version
 	// decodes (routeRow.OfINFRA979).
@@ -147,7 +146,7 @@ func (row routeRow) policy() Policy {
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey,
-		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
+		AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
 		List: row.List, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
@@ -169,7 +168,7 @@ func (declaration routeDecl) policy() Policy {
 		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
 		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
 		CreatesCredential: declaration.CreatesCredential, VariesOnAsks: declaration.VariesOnAsks,
-		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
+		BodyLimit:         declaration.bodyLimit(),
 		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
@@ -204,7 +203,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
-		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,

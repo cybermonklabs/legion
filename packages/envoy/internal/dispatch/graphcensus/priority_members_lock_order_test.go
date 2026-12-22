@@ -109,14 +109,19 @@ func fireNow(t *testing.T, ctx context.Context, tx pgx.Tx, constraint string) {
 // fireBehind fires the pending events of one deferred constraint trigger of waiter on a goroutine
 // of its own, and returns once they have run or once waiter queues behind a lock holder holds. The
 // wait that waits for the firing's end is the caller's to run before it commits waiter.
+// It reads the backend before the trigger occupies the transaction's connection.
 func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constraint string) func() error {
 	t.Helper()
+	var pid uint32
+	if err := waiter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the waiting transaction's backend: %v", err)
+	}
 	fired := make(chan error, 1)
 	go func() {
 		_, err := waiter.Exec(ctx, `set constraints `+constraint+` immediate`)
 		fired <- err
 	}()
-	answer, early := storetest.WaitForQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), fired)
+	answer, early := storetest.WaitForQueuedBehind(t, holder, pid, fired)
 	if early {
 		t.Logf("%s ran without waiting for the other transaction", constraint)
 		return func() error { return answer }

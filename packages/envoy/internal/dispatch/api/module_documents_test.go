@@ -54,6 +54,7 @@ var _ = moduleRoutes("dispatch-documents",
 	"GET /api/v2/words",
 	"PATCH /api/v2/artifacts/{id}",
 	"POST /api/v1/artifacts/_test/quiesce",
+	"POST /api/v1/artifacts/_test/recovery-holds",
 	"POST /api/v1/artifacts/{id}/_test/block-cut",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
@@ -63,6 +64,7 @@ var _ = moduleRoutes("dispatch-documents",
 	"POST /api/v1/artifacts/{id}/restores",
 	"POST /api/v1/definitions",
 	"POST /api/v2/_test/artifacts/quiesce",
+	"POST /api/v2/_test/artifacts/recovery-holds",
 	"POST /api/v2/_test/artifacts/{id}/block-cut",
 	"POST /api/v2/_test/artifacts/{id}/emptied-task",
 	"POST /api/v2/_test/artifacts/{id}/hold-persistence",
@@ -140,6 +142,7 @@ var _ = AddPostCalls(map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence": noObject,
 	"POST /api/v1/definitions":                           noObject,
 	"POST /api/v1/artifacts/_test/quiesce":               noObject,
+	"POST /api/v1/artifacts/_test/recovery-holds":        noObject,
 })
 
 var _ = AddV2CreateCalls(map[string]v2CreateCall{
@@ -160,6 +163,7 @@ var _ = AddV2CreateCalls(map[string]v2CreateCall{
 
 var _ = AddTestHookNames([]string{
 	"POST /api/v1/artifacts/_test/quiesce",
+	"POST /api/v1/artifacts/_test/recovery-holds",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
@@ -685,4 +689,12 @@ func rewriteDefineTourSteps() []tourStep {
 var _ = AddDelegationComputationRows(map[string]bool{
 	"POST /api/v2/markdown-round-trips":      true,
 	"POST /api/v2/markdown-file-round-trips": true,
+})
+
+var _ = AddRecoveryRoutes(map[string]bool{
+	"POST /api/v1/definitions":                   false,
+	"POST /api/v2/agents/{session_id}/artifacts": false,
+	"POST /api/v2/definitions":                   false,
+	"POST /api/v2/issues/{key}/artifacts":        false,
+	"POST /api/v2/projects/{key}/artifacts":      false,
 })

@@ -426,7 +426,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err != nil {
 			return fmt.Errorf("lock drifted issues: %w", err)
 		}
-		s.taskProgressTest.publish(ctx, tx.Conn().PgConn().PID())
+		s.taskProgressTest.publish(ctx, store.BackendPID(tx))
 		if len(taken) > 0 {
 			held := make(map[string]bool, len(taken))
 			for _, owner := range taken {
@@ -503,14 +503,13 @@ var taskProgressLimits = taskProgressBounds{
 	idle:        taskProgressIdleTimeout,
 }
 
-// beginQuery is the begin of a batch's transaction with every bound armed in it, before any other
-// statement: one query of the simple protocol, which pgx sends for a begin query that carries no
-// argument (pgx.TxOptions.BeginQuery), so the bounds take one round trip and no statement of the
-// transaction runs before they hold.
-func (b taskProgressBounds) beginQuery() string {
+// settings arms every bound in a batch's transaction before any other statement of it runs: one
+// query of the simple protocol (pgx sends an Exec that carries no argument that way), so the
+// bounds take one round trip. They are not a begin query (pgx.TxOptions.BeginQuery), because the
+// store's transaction refuses one: each statement it runs must pass through its record.
+func (b taskProgressBounds) settings() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
-		"begin isolation level read committed",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
 		"set local lock_timeout = " + millis(b.lock),
@@ -531,10 +530,10 @@ type taskProgressTransaction struct {
 	err          error
 }
 
-// runTaskProgressTransaction runs fn in a transaction of a batch, opened by the bounds' begin query
-// (taskProgressBounds.beginQuery) under a client deadline of the transaction bound, and commits it
-// when fn answers nil. The rollback of a transaction that did not commit runs on a context ctx's
-// end does not end, within taskProgressRollbackTimeout.
+// runTaskProgressTransaction runs fn in a read-committed transaction of a batch whose bounds
+// (taskProgressBounds.settings) hold from its first statement, under a client deadline of the
+// transaction bound, and commits it when fn answers nil. The rollback of a transaction that did
+// not commit runs on a context ctx's end does not end, within taskProgressRollbackTimeout.
 func (s *Service) runTaskProgressTransaction(
 	ctx context.Context, phase string, page int, fn func(context.Context, pgx.Tx) error,
 ) (err error) {
@@ -549,16 +548,19 @@ func (s *Service) runTaskProgressTransaction(
 			test.afterTransaction(record)
 		}()
 	}
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: bounds.beginQuery()})
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}
-	record.pid = tx.Conn().PgConn().PID()
+	record.pid = store.BackendPID(tx)
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskProgressRollbackTimeout)
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
+	if _, err := tx.Exec(ctx, bounds.settings()); err != nil {
+		return fmt.Errorf("bound the task progress %s: %w", phase, err)
+	}
 	if err := fn(ctx, tx); err != nil {
 		return err
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1677,7 +1678,7 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // runs in the transaction itself and not in a subtransaction of it. pg_export_snapshot is the
 // probe: Postgres refuses it inside a subtransaction with SQLSTATE 25001 ("cannot export a
 // snapshot from a subtransaction") and exports the snapshot otherwise. A savepoint that is only
-// rolled back to stays open, which is what pgx's nested Rollback sends (ROLLBACK TO SAVEPOINT).
+// rolled back to stays open.
 //
 // The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
 // read before it, so a release that kept the read's `set local` would fail here, and the
@@ -1689,8 +1690,8 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // answers is the failed read's and not the row's.
 //
 // The last caller opens its transaction at a cut but passes the read a present-time context: the
-// end of the savepoint must follow the transaction it ran in, not that context, so a cut
-// transaction still ends the savepoint in two statements rather than one list its cut refuses.
+// read's savepoint and its end are the transaction's, whatever context the read is given, and the
+// read itself runs at the transaction's cut.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1775,18 +1776,19 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	}
 }
 
-// A statement that ends the progress read's savepoint and fails hands its error to the read's
-// caller, and the caller reads it as the bound ending a search statement. The bound can end the
-// ROLLBACK TO or the RELEASE as it ends any statement of the transaction, and either leaves the
-// transaction aborted: a read that answered over it, false or the done it read, would send the
-// caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
-// bound (embeddingProjectKeysFilled).
+// A statement that makes or ends the progress read's savepoint and fails hands its error to the
+// read's caller, and the caller reads it as the bound ending a search statement. The bound can end
+// the SAVEPOINT, or the list of ROLLBACK TO and RELEASE that ends it, as it ends any statement of
+// the transaction, and each leaves the transaction aborted: a read that answered over it, false or
+// the done it read, would send the caller on to a meaning statement that fails with SQLSTATE
+// 25P02, which no caller reads as the bound (embeddingProjectKeysFilled).
 //
-// Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
-// of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
-// transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it is the
-// cut's own refusal of the list (asof.Bind) that sends the end down its two statements. The fill
-// is recorded done, so a read whose end's error was lost answers true.
+// Each row answers one statement the store's transaction type sends for the savepoint with the
+// bound's error: the SAVEPOINT its Begin sends, or the list store.RollbackAndRelease sends, which
+// the type sends as one list at a cut too, as asof.Bind binds none of the type's own transaction
+// control. The stand-in is the transaction's driver, under the store's type (boundEndsTheEndTx),
+// where the type sends those statements. The fill is recorded done, so a read whose end's error
+// was lost answers true.
 //
 // The last row holds the read behind a lock too, so the read fails with 55P03 before its end
 // fails. The read hands back both errors, and the search classifies them as its bound ending the
@@ -1797,22 +1799,18 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 	_, database, deps := newTestServer(t, testServerOptions{})
 	served := directServer(deps)
 	present := testwait.Context(t)
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(present, cut)
-	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
+	atCut := asof.WithCut(present, databaseCut(t, database))
 	recordEmbeddingProjectKeyFill(t, database, true)
 	for _, row := range []struct {
-		name     string
-		ctx      context.Context
-		versions *store.TextVersions
-		ended    string
-		refused  []string
-		locked   bool
+		name   string
+		ctx    context.Context
+		ended  string
+		locked bool
 	}{
-		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, nil, false},
-		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, []string{list}, false},
-		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, []string{list}, false},
-		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, nil, true},
+		{"a present transaction whose SAVEPOINT the bound ends", present, "savepoint ", false},
+		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, "rollback to savepoint ", false},
+		{"a cut transaction whose list of ROLLBACK TO and RELEASE the bound ends", atCut, "rollback to savepoint ", false},
+		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, "rollback to savepoint ", true},
 	} {
 		// Not parallel: the last row locks the one progress row every row reads.
 		t.Run(row.name, func(t *testing.T) {
@@ -1820,21 +1818,25 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
 			}
 			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: row.versions}, bound)
+			conn, err := database.Pool.Acquire(present)
+			if err != nil {
+				t.Fatalf("take a connection for the search's transaction: %v", err)
+			}
+			defer conn.Release()
+			driver := &boundEndsTheEndTx{conn: conn, statement: row.ended}
+			tx, err := store.SnapshotOn(row.ctx, driver)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
-			defer func() { _ = read.Rollback(present) }()
-			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
+			defer func() { _ = tx.Rollback(present) }()
 
 			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			if !slices.Equal(tx.refused, row.refused) {
-				t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
-					tx.refused, row.refused)
+			if driver.ended != 1 {
+				t.Fatalf("the transaction sent %d statements starting %q, want 1: the stand-in ended none, so the row proves nothing",
+					driver.ended, row.ended)
 			}
 			if filled || err == nil {
-				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
+				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending the statement starting %q, want false and that statement's error: a savepoint the bound made or ended leaves the transaction aborted, and its caller must end its search with that error",
 					filled, err, row.ended)
 			}
 			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
@@ -1863,25 +1865,31 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 	}
 }
 
-// boundEndsTheEndTx answers statement, one statement that ends the progress read's savepoint
-// (endEmbeddingProjectKeysFilledRead), with the error Postgres raises for a statement its bound
-// ended, SQLSTATE 57014, without sending it, and sends every other statement on the transaction
-// it wraps. A test cannot make the server end that one statement on cue. refused holds each
-// statement the wrapped transaction refused at its cut (asof.Bind).
+// boundEndsTheEndTx is a transaction's driver under the store's type (store.SnapshotOn): it begins
+// a real transaction on conn and sends every statement on it but the one that starts with
+// statement, which it answers with the error Postgres raises for a statement its bound ended,
+// SQLSTATE 57014, without sending it. A test cannot make the server end that one statement on
+// cue. ended counts the statements it answered so.
 type boundEndsTheEndTx struct {
 	pgx.Tx
+	conn      *pgxpool.Conn
 	statement string
-	refused   []string
+	ended     int
+}
+
+func (tx *boundEndsTheEndTx) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	inner, err := tx.conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	tx.Tx = inner
+	return tx, nil
 }
 
 func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	if sql == tx.statement {
+	if strings.HasPrefix(sql, tx.statement) {
+		tx.ended++
 		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
 	}
-	tag, err := tx.Tx.Exec(ctx, sql, arguments...)
-	var refusal *asof.RefusedError
-	if errors.As(err, &refusal) {
-		tx.refused = append(tx.refused, sql)
-	}
-	return tag, err
+	return tx.Tx.Exec(ctx, sql, arguments...)
 }

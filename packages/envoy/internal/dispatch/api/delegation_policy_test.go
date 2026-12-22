@@ -95,10 +95,10 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				continue
 			}
 			ran := 0
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
-			}
+			})
 			mux := http.NewServeMux()
 			mux.Handle(name, rig.served.routeHandler(route))
 			response := httptest.NewRecorder()
@@ -130,10 +130,10 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			beforeKeys := delegationKeyCount(t, rig.database, key)
 			ran := 0
 			probeRoute := route
-			probeRoute.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			probeRoute.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
-			}
+			})
 			response := httptest.NewRecorder()
 			probe := delegationInventoryProbe(t, caller, route, scene, token, key)
 			if delegationOperationRows[name] || delegationComputationRows[name] {

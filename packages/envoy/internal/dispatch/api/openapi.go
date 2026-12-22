@@ -945,8 +945,9 @@ type RouteFacts struct {
 // Extensions are the members an operation of the route carries beside OpenAPI's own: who may call
 // it (x-auth), what its write belongs to (x-write-scope), the scopes it needs (x-oauth-scopes) and
 // a test hook's mark (x-test-hook); on a route /api/v2's rules bind, the declarations a client
-// reads to call it (v2Extensions); and on every route mounted under /api/v2, its command bindings
-// (x-cli) and its data checks (x-data-checks).
+// reads to call it (v2Extensions), and on a write they do not bind, the codes its attempt runner
+// and project check answer (unboundWriteCodes); and on every route mounted under /api/v2, its
+// command bindings (x-cli) and its data checks (x-data-checks).
 func Extensions(p Policy, facts RouteFacts) map[string]any {
 	extensions := map[string]any{"x-auth": string(p.Auth)}
 	if p.Scope != "" {
@@ -960,6 +961,8 @@ func Extensions(p Policy, facts RouteFacts) map[string]any {
 	}
 	if facts.V2 && facts.Decoded {
 		maps.Copy(extensions, v2Extensions(p, facts))
+	} else if writeMethod(facts.Method) {
+		extensions["x-refusal-codes"] = unboundWriteCodes(p, facts)
 	}
 	if facts.V2 {
 		switch {
@@ -973,6 +976,21 @@ func Extensions(p Policy, facts RouteFacts) map[string]any {
 		}
 	}
 	return extensions
+}
+
+// unboundWriteCodes are the refusal codes of a write /api/v2's rules do not bind, by name, each
+// with its status: the attempt runner's WRITE_CONFLICT, and PROJECT_SCOPE for a project's write
+// mounted under /api/v2, which runs behind the project check even as a test hook.
+func unboundWriteCodes(p Policy, facts RouteFacts) map[string]any {
+	codes := []apicode.Code{apicode.WriteConflict}
+	if facts.V2 && p.Scope == scopeProject {
+		codes = append(codes, apicode.ProjectScope)
+	}
+	named := make(map[string]any, len(codes))
+	for _, code := range codes {
+		named[code.Name()] = CodeStatus(code)
+	}
+	return named
 }
 
 // v2Extensions are the members a /api/v2 row's operation carries beside those of every
@@ -1050,8 +1068,9 @@ func CallerCodes() []apicode.Code {
 //     every code that resolution answers (CallerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
-//   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
-//     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
+//   - a write: the attempt runner's WRITE_CONFLICT and REQUEST_BODY_UNREADABLE, the login check's
+//     LOGIN_CHANGED, the sign-in check's SIGN_IN_REQUIRED, and the project check's
+//     PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
 //     by the row's class, and the drain's 413 for a body past the route's bound, a write that
 //     reads no body among them;
@@ -1127,6 +1146,9 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	}
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
+		if writeMethod(facts.Method) {
+			codes = append(codes, apicode.WriteConflict, apicode.RequestBodyUnreadable)
+		}
 		// The run layer answers a write whose Dispatch-Going-Run names a run that is not live,
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)

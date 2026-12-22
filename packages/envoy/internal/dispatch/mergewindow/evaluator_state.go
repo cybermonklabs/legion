@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
@@ -77,10 +79,63 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 	return s, err
 }
 
+// bulkLeaseWriteBound bounds a lease write whose size the backlog sets rather than a key: the
+// journal of Dispatch's recorded changes, which after an outage holds up to dispatchChangeLife of
+// them, and a decision of up to journalReadLimit rows. duty.LeaseCallFrom's bound is sized for rows
+// written by their key; a bulk write that outlasts it has its statement cut and the lease's session
+// closed, so the next pass meets the same backlog.
+const bulkLeaseWriteBound = 2 * time.Minute
+
+// inLeaseTx runs key-sized writes on the session that holds the advisory lock, bounded by
+// duty.LeaseCallFrom. Once started, the writes still belong to this pass even during shutdown.
+// Detach from the pass's cancellation because pgx closes the session if begin or commit meets a
+// cancelled context.
+func inLeaseTx(ctx context.Context, lease *pgxpool.Conn, fn func(context.Context, pgx.Tx) error) error {
+	return leaseTx(ctx, lease, duty.LeaseCallFrom, fn)
+}
+
+// inBulkLeaseTx is inLeaseTx for a bulk write, bounded by bulkLeaseWriteBound.
+func inBulkLeaseTx(ctx context.Context, lease *pgxpool.Conn, fn func(context.Context, pgx.Tx) error) error {
+	return leaseTx(ctx, lease, func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return clock.Real().WithTimeout(context.WithoutCancel(ctx), bulkLeaseWriteBound)
+	}, fn)
+}
+
+func leaseTx(ctx context.Context, lease *pgxpool.Conn, call func(context.Context) (context.Context, context.CancelFunc), fn func(context.Context, pgx.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func execLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, args ...any) error {
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
+}
+
+func execBulkLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, args ...any) error {
+	return inBulkLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
+}
+
 // recordMintRetry changes only the fresh mint's cooldown, never the publication retry.
 // A cached token's publication does not call it.
 func (e *Evaluator) recordMintRetry(lease *pgxpool.Conn, m *member, retry *time.Time) {
-	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_retry_at)
+	err := execLeaseWrite(m.ctx, lease, `insert into merge_window_passes (repo, watched_at, mint_retry_at)
 		values ($1,$2,$3) on conflict (repo) do update set mint_retry_at=excluded.mint_retry_at`,
 		m.repo, m.state.watched, retry)
 	if err != nil {
@@ -94,7 +149,7 @@ func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
 	if m.mintGiveWaySince.IsZero() {
 		return nil
 	}
-	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_give_way_since)
+	err := execLeaseWrite(m.ctx, lease, `insert into merge_window_passes (repo, watched_at, mint_give_way_since)
 		values ($1,$2,$3) on conflict (repo) do update set mint_give_way_since=excluded.mint_give_way_since`,
 		m.repo, m.state.watched, m.mintGiveWaySince)
 	if err != nil {
@@ -112,17 +167,15 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		e.mu.Unlock()
 		broker := e.broker()
 		var changed []model.Event
-		tx, err := lease.Begin(ctx)
-		if err == nil {
-			changed, err = storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
-			if err == nil {
-				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+		err := inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+			appended, err := storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
+			if err != nil {
+				return err
 			}
-			if err == nil {
-				err = tx.Commit(ctx)
-			}
-			tx.Rollback(ctx)
-		}
+			changed = appended
+			_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+			return err
+		})
 		if err == nil {
 			for _, event := range changed {
 				broker.Publish(event)
@@ -140,7 +193,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 	if due.IsZero() {
 		due = e.clock().Now().Add(passRetryAfter(failures))
 	}
-	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
+	err := execLeaseWrite(ctx, lease, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record the retry", "repository", repo, "error", err)
 	}
@@ -329,62 +382,53 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 // becomes the attempt's success_held_until and its next read, so they hold even if the pass that
 // sends the write ends before its answer.
 func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool, hold time.Time) error {
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
 	var held *time.Time
 	if !hold.IsZero() {
 		held = &hold
 	}
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
 		success_held_until=$5, observe_after=$5 where id=$1`, attempt, repo, head, create, held); err != nil {
-		return err
-	}
-	if create {
-		if _, err = tx.Exec(ctx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2`, repo, head); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if create {
+			if _, err := tx.Exec(ctx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2`, repo, head); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, confirmed bool) error {
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
-		return err
-	}
-	if create {
-		if _, err = tx.Exec(ctx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2`, repo, head, confirmed); err != nil {
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if create {
+			if _, err := tx.Exec(ctx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2`, repo, head, confirmed); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 		values ($1,$2,$3,$4,$5,$6,$7,$8)
 		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-		repo, v.Head, id, v.Conclusion, v.Title, summary, at, confirmed); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+			repo, v.Head, id, v.Conclusion, v.Title, summary, at, confirmed); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // A result from a lost session can record its own receipt and request observation, but cannot
@@ -429,7 +473,7 @@ func (b *publicationReadBudget) take() error {
 // a lost answer, and the head's absence keeps it, so a head that comes back has its next read when
 // the hold ends.
 func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
-	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
+	if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
 			when received_run_id=0 and success_held_until>$3 then success_held_until
 			else null::timestamptz end
@@ -527,7 +571,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 				// Failed reads have their own durable delay, independent of input
 				// fingerprints. Do not delay unattempted heads on budget exhaustion,
 				// or overwrite the wake from a receipt that arrived during this read.
-				if _, err := lease.Exec(ctx, `update merge_window_post_attempts set observe_after=$3
+				if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set observe_after=$3
 					where repo=$1 and head_sha=$2 and unresolved
 						and (received_run_id=0 or id=any($4::bigint[]))
 						and (observe_after is null or observe_after<=$5)`,
@@ -554,7 +598,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 				// title and summary or not, and the next pass patches both again.
 				row.summary = ""
 			}
-			if _, err := lease.Exec(ctx, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,
+			if err := execLeaseWrite(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,
 				repo, head, row.confirmed, row.summary); err != nil {
 				e.log().Error("dispatch: merge window: invalidate an observed publication", "head", head, "error", err)
 				unread[head], all = true, false
@@ -569,7 +613,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		// completion/admission ordering. Until it settles, a PATCH, which has no new id to order its
 		// output, and a create GitHub may still take stay observable. A create that holds the head is
 		// read again when its hold ends, so the head's success waits for its hold alone.
-		if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
+		if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
 			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
 			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null
 				when received_run_id=0 and success_held_until>$7 then success_held_until else $3::timestamptz end
@@ -626,17 +670,6 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	if len(found) == 0 && !adopt {
 		return nil, nil
 	}
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-	for _, attempt := range found {
-		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
-			attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
-			return nil, err
-		}
-	}
 	latest := observed.latest
 	// A run with a higher id than GitHub's latest makes the head's run uncertain, as the check of the
 	// posted row after this says too, and so does a create of a success that holds the head and can
@@ -644,17 +677,26 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	// head confirmed.
 	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
-	if adopt {
-		if _, err := tx.Exec(ctx, `
+	err := inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		for _, attempt := range found {
+			if _, err := tx.Exec(ctx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
+				attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
+				return err
+			}
+		}
+		if adopt {
+			if _, err := tx.Exec(ctx, `
 			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 			values ($1,$2,$3,$4,$5,$6,$7,$8)
 			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt, latest.confirmed); err != nil {
-			return nil, err
+				repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt, latest.confirmed); err != nil {
+				return err
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	if adopt {

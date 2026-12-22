@@ -136,8 +136,8 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // answers false, for the caller to exit 1 without running its tests: a server that answers the
 // take's connect and refuses it, a full one (SQLSTATE 53300) among them, ends the binary, since it
 // is the server the budget guards.
-// storetest's Run calls it for every package that runs it, and internal/dispatch/store's,
-// internal/pgmigrate's, consumernames/pgstore's and infra/core's natslive TestMains for theirs.
+// storetest's Run calls it for every package that runs it, internal/dispatch/store's among them,
+// and internal/pgmigrate's, consumernames/pgstore's and infra/core's natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()

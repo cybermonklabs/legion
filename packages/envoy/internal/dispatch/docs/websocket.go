@@ -403,7 +403,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			Observed:       class.observed,
 		}}
 		if _, err := a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates); err != nil {
-			return false, a.service.appendFailed(room, class.instance, err)
+			return false, a.service.appendFailed(ctx, room, class.instance, err)
 		}
 		return true, nil
 	}
@@ -442,7 +442,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
 		// A refusal for the delete or the closed issue starts the close and drops the update,
 		// whose instance the append has marked already (appendRoomTx).
-		return false, a.service.appendFailed(room, class.instance, err)
+		return false, a.service.appendFailed(ctx, room, class.instance, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -463,7 +463,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 // closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, a
 // refusal for a deleted document (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns
 // nil, and any other error fails the room and is returned.
-func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
+func (s *Service) appendFailed(ctx context.Context, room string, instance *roomInstance, err error) error {
 	if errors.Is(err, ErrIssueClosed) {
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
@@ -472,7 +472,7 @@ func (s *Service) appendFailed(room string, instance *roomInstance, err error) e
 		s.refuseDeletedDocumentAppend(room, instance)
 		return nil
 	}
-	s.failRoom(room, err)
+	s.failRoomForAttempt(room, err, store.RoomWaitAttempt(ctx))
 	return err
 }
 
@@ -1171,7 +1171,7 @@ func (s *Service) storeParked(room string) {
 			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
 		}
 		if err != nil {
-			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
+			s.appendFailed(ctx, room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		}
 	}
 }

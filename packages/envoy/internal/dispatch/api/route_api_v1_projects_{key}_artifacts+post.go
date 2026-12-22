@@ -27,8 +27,9 @@ var routePostV1ProjectsKeyArtifacts = declareRoute(routeDecl{
 		"process from the count. Edits a room accepts before its replacement close do not reach storage.\n\n" +
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
-	Handler:    (*server).uploadProjectArtifact,
-	Replay:     uploadReplayV1,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifact, s.replayUpload(s.replayedUploadV1), nil)
+	},
 	BodyLimit:  uploadBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/projects/{key}/artifacts"),
 	WriteClass: scopeProject,

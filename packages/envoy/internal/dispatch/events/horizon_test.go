@@ -823,7 +823,13 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 		t.Fatalf("create %s: %v", pausedXactIDFunction, err)
 	}
 
-	writer, writerXid := openEventWriter(ctx, t, database)
+	// This fixture exercises two-phase commit, which the request transaction refuses.
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire prepared event writer: %v", err)
+	}
+	t.Cleanup(conn.Release)
+	writer, writerXid := openEventWriterOn(ctx, t, conn)
 	if _, err := writer.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatalf("turn the event writer's triggers off: %v", err)
 	}
@@ -841,7 +847,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "rollback prepared '"+gid+"'") })
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the gate: %v", err)
 	}
@@ -851,7 +857,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 			open, got.safe, got.err, open, committed)
 	}
 	requireHorizonBelow(ctx, t, horizon, open)
-	if _, err := database.Pool.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
+	if _, err := conn.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
 		t.Fatalf("commit the prepared event write: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe < committed {
@@ -1856,7 +1862,14 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 // Broker.Append does before it draws an event id (the writer invariant).
 func openEventWriter(ctx context.Context, t *testing.T, database *store.Store) (pgx.Tx, uint64) {
 	t.Helper()
-	tx, err := database.Pool.Begin(ctx)
+	return openEventWriterOn(ctx, t, database.Pool)
+}
+
+func openEventWriterOn(ctx context.Context, t *testing.T, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}) (pgx.Tx, uint64) {
+	t.Helper()
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin event writer: %v", err)
 	}
@@ -2487,6 +2500,24 @@ const oldestEventWriterSelect = `
 	select (` + oldestWriter + `)::text from writers
 `
 
+// The two production reads of the event writers are constant expressions, which the write guards
+// can read; each must stay eventWritersFrom of its own inputs, the reading the synthetic-lock tests
+// build their reads from, and hold it once.
+func TestTheConstantEventWriterReadsAreEventWritersFromTheirInputs(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ read, writers, locks, xmax string }{
+		"StallHolderSQL":       {StallHolderSQL, stallEventWriters, "pg_locks", "pg_snapshot_xmax(pg_current_snapshot())"},
+		"oldestEventWriterSQL": {oldestEventWriterSQL, observedEventWriters, "pg_locks", "(select nx::text::xid8 from snapshot_bounds)"},
+	} {
+		if want := eventWritersFrom(row.locks, row.xmax); row.writers != want {
+			t.Errorf("%s's event writers are\n%s\nwant eventWritersFrom(%q, %q):\n%s", name, row.writers, row.locks, row.xmax, want)
+		}
+		if n := strings.Count(row.read, "with"+row.writers); n != 1 {
+			t.Errorf("%s holds its event writers %d times, want once", name, n)
+		}
+	}
+}
+
 // Run the epoch-boundary cases over lock rows of the test's own: no test server stands
 // at a multiple of 2^32, and a subtransaction's low bits can be below its parent's.
 func TestTheOldestEventWriterIsDatedAcrossAnEpochBoundary(t *testing.T) {
@@ -2540,7 +2571,13 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	prepared, xid := openEventWriter(ctx, t, database)
+	// The prepared transaction is two-phase commit, which the store's transaction refuses.
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the prepared transaction's connection: %v", err)
+	}
+	t.Cleanup(conn.Release)
+	prepared, xid := openEventWriterOn(ctx, t, conn)
 	gid := fmt.Sprintf("horizon-no-event-%d", xid)
 	if _, err := prepared.Exec(ctx, `create table no_event_prepared (id int)`); err != nil {
 		t.Fatal(err)
@@ -2548,7 +2585,7 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	if _, err := prepared.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "rollback prepared '"+gid+"'") })
 	id := commitHorizonEvent(ctx, t, database)
 	writer, _ := openEventWriter(ctx, t, database)
 	if _, err := writer.Exec(ctx, `set local application_name = 'actual-event-writer'`); err != nil {

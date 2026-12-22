@@ -171,7 +171,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
 	ctx := r.Context()
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

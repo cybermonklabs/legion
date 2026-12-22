@@ -12,7 +12,11 @@ import (
 // them. A route of the module states its key here and adds its entries of the route inventory
 // lists below, so it edits no other file's list (TestEachEntryIsInItsModulesFile).
 var _ = moduleRoutes("dispatch-platform",
+	"DELETE /api/v1/writes/_test/conflicts/{id}",
+	"DELETE /api/v2/_test/writes/conflicts/{id}",
 	"GET /api/v1/server-processes",
+	"GET /api/v1/writes/_test/attempts",
+	"GET /api/v2/_test/writes/attempts",
 	"GET /api/v2/dashboard-builds",
 	"GET /api/v2/events",
 	"GET /api/v2/limit-set",
@@ -20,9 +24,11 @@ var _ = moduleRoutes("dispatch-platform",
 	"GET /api/v2/source-maps/{file}",
 	"POST /api/v1/live/_test/disconnect",
 	"POST /api/v1/live/_test/rotate",
+	"POST /api/v1/writes/_test/conflicts",
 	"POST /api/v1/writes/_test/slow",
 	"POST /api/v2/_test/live/disconnect",
 	"POST /api/v2/_test/live/rotate",
+	"POST /api/v2/_test/writes/conflicts",
 	"POST /api/v2/_test/writes/slow",
 )
 
@@ -35,24 +41,33 @@ var _ = AddReadRowDrives(map[string]rowDrive{
 	},
 })
 
+var _ = AddReadRowDrives(map[string]rowDrive{
+	"GET /api/v1/writes/_test/attempts": {target: "/api/v1/writes/_test/attempts?method=POST&path=/api/v1/issues", fromMemory: testHookRead},
+})
+
 var _ = AddReadRowDriveCopies(map[string]driveCopy{
-	"GET /api/v2/dashboard-builds": {from: "GET /api/v1/dashboard/builds", target: "/api/v2/dashboard-builds"},
-	"GET /api/v2/events":           {from: "GET /api/v1/events/log", target: "/api/v2/events?after=0"},
-	"GET /api/v2/limit-set":        {from: "GET /api/v1/limits", target: "/api/v2/limit-set"},
+	"GET /api/v2/_test/writes/attempts": {from: "GET /api/v1/writes/_test/attempts", target: "/api/v2/_test/writes/attempts?method=POST&path=/api/v1/issues"},
+	"GET /api/v2/dashboard-builds":      {from: "GET /api/v1/dashboard/builds", target: "/api/v2/dashboard-builds"},
+	"GET /api/v2/events":                {from: "GET /api/v1/events/log", target: "/api/v2/events?after=0"},
+	"GET /api/v2/limit-set":             {from: "GET /api/v1/limits", target: "/api/v2/limit-set"},
 })
 
 var _ = AddReadRowDrives(driveAtBothVersions("/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`))
 
 var _ = AddPostCalls(map[string]postCall{
-	"POST /api/v1/live/_test/disconnect": noObject,
-	"POST /api/v1/live/_test/rotate":     noObject,
-	"POST /api/v1/writes/_test/slow":     noObject,
+	"POST /api/v1/live/_test/disconnect":  noObject,
+	"POST /api/v1/live/_test/rotate":      noObject,
+	"POST /api/v1/writes/_test/slow":      noObject,
+	"POST /api/v1/writes/_test/conflicts": noObject,
 })
 
 var _ = AddTestHookNames([]string{
 	"POST /api/v1/live/_test/disconnect",
 	"POST /api/v1/live/_test/rotate",
 	"POST /api/v1/writes/_test/slow",
+	"POST /api/v1/writes/_test/conflicts",
+	"DELETE /api/v1/writes/_test/conflicts/{id}",
+	"GET /api/v1/writes/_test/attempts",
 })
 
 var _ = AddTourRefusals(map[string][]tourRefusal{

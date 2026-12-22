@@ -610,11 +610,9 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = tx.Rollback(w.ctx)
-	if _, err := w.pools[0].Exec(w.ctx, `begin; set local dispatch.backlink_counts_worker = 'on';
-		update backlink_counts set count = `+strconv.FormatInt(count, 10)+`, keys = `+keptTextArray(keys)+`, deltas = `+keptBigintArray(deltas)+` where target_id = `+store.QuoteLiteral(ask)+`;
-		delete from backlink_marks where target_id = `+store.QuoteLiteral(ask)+`; commit`); err != nil {
-		t.Fatal(err)
-	}
+	w.asWorker(`
+		update backlink_counts set count = ` + strconv.FormatInt(count, 10) + `, keys = ` + keptTextArray(keys) + `, deltas = ` + keptBigintArray(deltas) + ` where target_id = ` + store.QuoteLiteral(ask) + `;
+		delete from backlink_marks where target_id = ` + store.QuoteLiteral(ask))
 	w.requireControlDiffers(keptChecks{}, "after the older snapshot's parts were written apart from it")
 }
 

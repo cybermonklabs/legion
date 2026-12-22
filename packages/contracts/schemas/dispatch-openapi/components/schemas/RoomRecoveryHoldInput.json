@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "delay_ms": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

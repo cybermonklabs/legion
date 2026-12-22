@@ -1460,3 +1460,15 @@ var _ = AddAgentTokenCalls(map[string]agentTokenCall{
 	"POST /api/v1/me/agent-tokens":       mintBothTokens,
 	"PATCH /api/v1/me/agent-tokens/{id}": patchTheWritingToken,
 })
+
+var _ = AddRecoveryRoutes(map[string]bool{
+	"POST /api/v1/agents/{session_id}/artifacts": false,
+	"POST /api/v1/agents/{session_id}/messages":  false,
+	"POST /api/v1/artifacts/{id}/comments":       false,
+	"POST /api/v1/broadcasts":                    false,
+	"POST /api/v1/issues/{key}/artifacts":        false,
+	"POST /api/v1/issues/{key}/comments":         false,
+	"POST /api/v1/issues/{key}/messages":         false,
+	"POST /api/v1/issues/{key}/status-change":    true,
+	"POST /api/v1/projects/{key}/artifacts":      false,
+})

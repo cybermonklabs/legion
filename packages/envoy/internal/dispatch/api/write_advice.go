@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -520,16 +519,6 @@ func (s *server) logAdviceError(route, issueKey, query string, err error) {
 // (boundClaimWalk), and xid_window_test.go's advisoryStatement finds advisory reads by it.
 const adviceTimeoutSetting = "set local statement_timeout = '500ms'"
 
-// readSavepoints numbers the savepoints readOnSavepoint opens, so that no two savepoints of a
-// transaction share a name. Postgres takes a savepoint's name to mean the newest savepoint of that
-// name, so under one name for all, the end of an outer read whose inner read left its savepoint
-// behind would roll back and release that inner savepoint, and leave the outer one open with the
-// outer read's bound in force for the rest of the write. Under a name of its own, the outer end
-// acts on its own savepoint, and its rollback discards every savepoint opened after it. A number
-// drawn at each call needs nothing from the caller, where a depth handed down a read's calls would
-// be wrong wherever a caller passed on the outer transaction or context instead of its own.
-var readSavepoints atomic.Uint64
-
 // readOnSavepoint runs read on a savepoint of tx and then rolls the savepoint back, whatever read
 // answered: each caller only reads, and the rollback undoes both the settings read made and a
 // failure that aborted the savepoint. A write's advisory reads run here, so a failed read costs
@@ -539,6 +528,15 @@ var readSavepoints atomic.Uint64
 // way. lostErr is set only when tx is not: the SAVEPOINT failed, which leaves nothing to roll back
 // to, or the rollback failed for another reason, or failed twice. Every later statement of tx then
 // fails with 25P02, until a rollback to a savepoint opened before this one.
+//
+// The savepoint is the store transaction's own (tx.Begin), which gives each savepoint of a
+// transaction a name of its own. Postgres takes a savepoint's name to mean the newest savepoint of
+// that name, so under one name for all, the end of an outer read whose inner read left its
+// savepoint behind would roll back and release that inner savepoint, and leave the outer one open
+// with the outer read's bound in force for the rest of the write. Under a name of its own, the
+// outer end acts on its own savepoint, and its rollback discards every savepoint opened after it.
+// The end is the type's too (store.RollbackAndRelease): one round trip rolls the savepoint back and
+// releases it, so the statements after a read that wrote nothing run in no subtransaction of it.
 //
 // A read that bounds its statements sets the bound inside the savepoint, after the SAVEPOINT, and
 // sets it back as its last statement (readUnderBound). The rollback then starts with no timer of
@@ -554,17 +552,14 @@ var readSavepoints atomic.Uint64
 // costs the inner read alone: the outer read still sets its bound back before its own rollback
 // starts. An inner lostErr is the outer read's failure, returned as its own: nothing can run on tx
 // until the outer rollback, which then starts under the outer read's bound (readUnderBound) and
-// discards the inner savepoint with its own (readSavepoints).
+// discards the inner savepoint with its own.
 func readOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (readErr, lostErr error) {
-	savepoint := "read_on_savepoint_" + strconv.FormatUint(readSavepoints.Add(1), 10)
-	if _, err := tx.Exec(ctx, "savepoint "+savepoint); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	readErr = read(tx)
-	// One round trip rolls the savepoint back and releases it, so the statements after a read that
-	// wrote nothing run in no subtransaction of it.
-	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
-	_, err := tx.Exec(ctx, end)
+	readErr = read(savepoint)
+	err = store.RollbackAndRelease(ctx, savepoint)
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
 		// The second rollback is for one cancel: one pending when the first arrived - a
 		// statement_timeout of the read's last statement that fired after that statement's last
@@ -575,11 +570,12 @@ func readOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 		// savepoint is still in place, and the failure aborted it, which gave back the outer
 		// transaction's settings: the second rollback runs under the outer bound, not the read's,
 		// with that cancel spent. A second 57014 is not that cancel's, and neither is any other
-		// failure.
+		// failure. The store sends a savepoint's end a second time only after a 57014, and only on
+		// its caller's second call.
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
-		_, err = tx.Exec(ctx, end)
+		err = store.RollbackAndRelease(ctx, savepoint)
 	}
 	return readErr, err
 }

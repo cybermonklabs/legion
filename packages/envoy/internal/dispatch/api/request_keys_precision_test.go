@@ -267,17 +267,17 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	}
 }
 
-// Every route whose declaration states a keyed-layer fact - a recovery point a repeat replays
-// (Replay), the post a kept answer holds read again (Reread), a write whose steps a repeat resumes
-// (Resumes), an answer no key keeps (AnswerHoldsSecret) or a body bound of its own (BodyLimit) - is
-// a route the server keys (keyedMethod): such a fact on a route the keyed layer never runs would be
-// a rule nothing applies.
+// Every route whose declaration states a keyed-layer fact - a recovery point a repeat answers
+// from (Recovery), the post a kept answer holds read again (Reread), an answer no key keeps
+// (AnswerHoldsSecret) or a body bound of its own (BodyLimit) - is a route the server keys
+// (keyedMethod): such a fact on a route the keyed layer never runs would be a rule nothing
+// applies.
 func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	t.Parallel()
 	for _, route := range (&server{}).routes() {
 		var states []string
 		for fact, stated := range map[string]bool{
-			"Replay": route.Replay != nil, "Reread": route.Reread != nil, "Resumes": route.Resumes,
+			"Recovery": route.Recovery.handler != nil, "Reread": route.Reread != nil,
 			"AnswerHoldsSecret": route.AnswerHoldsSecret,
 			"BodyLimit":         !route.columns && route.BodyLimit != jsonBodyLimit,
 		} {

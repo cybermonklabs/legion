@@ -352,7 +352,7 @@ const persistedHorizonSQL = `
 // the oldest is the one whose end a pending observation waits for. warnStall reads it, and a
 // test's wait on the horizon reads it too (internal/dispatch/horizontest), when the warning is
 // late.
-var StallHolderSQL = "with" + eventWritersFrom("pg_locks", "pg_snapshot_xmax(pg_current_snapshot())") + `
+const StallHolderSQL = "with" + stallEventWriters + `
 	select kind, pid, started, state, application_name, database, query from (
 		select 'backend' as kind, a.pid, a.xact_start as started, coalesce(a.state, '') as state,
 			coalesce(a.application_name, '') as application_name, coalesce(a.datname::text, '') as database,
@@ -834,7 +834,7 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 // caller reads it earlier in the transaction. A backend stores its transaction id before a later
 // id is handed out. Ids are widened before the least is taken, including subtransaction ids
 // across an epoch boundary (eventWritersFrom).
-var oldestEventWriterSQL = `
+const oldestEventWriterSQL = `
 	with snapshot_bounds as materialized (
 		select pg_snapshot_xmax(pg_current_snapshot())::text::numeric as nx
 	), prepared as (
@@ -849,7 +849,7 @@ var oldestEventWriterSQL = `
 			select x from prepared
 		) held, snapshot_bounds
 	), writer as (
-		with` + eventWritersFrom("pg_locks", "(select nx::text::xid8 from snapshot_bounds)") + `
+		with` + observedEventWriters + `
 		select ` + oldestWriter + ` as oldest from writers
 	)
 	select (case
