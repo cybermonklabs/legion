@@ -2,7 +2,7 @@ package delivery
 
 // A pull request's check settlement marks its issue through the delivery
 // intake. The CI bucket watch marks writes that produce no settlement:
-// running jobs, task branch jobs, and writes on a process with no GitHub App key.
+// running jobs and writes on a process with no GitHub App key.
 
 import (
 	"context"
@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -32,8 +31,8 @@ import (
 const ciRecordWatchHoldName = "dispatch-ci-record-watch"
 
 // recordWatchKeys is the watch's filter: the record keys of the CI bucket, four tokens each
-// (owner, repository, pull request or branch scope, commit). Read and
-// verification request keys have five tokens, so the watch excludes them.
+// (owner, repository, pull request, commit). Read and verification request keys have five
+// tokens, so the watch excludes them.
 const recordWatchKeys = "*.*.*.*"
 
 // The waits between two tries of the watch to attach (recordWatch.run): the first after a try
@@ -145,9 +144,6 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if err := markOpenHeadsOwed(ctx, w.pool); err != nil {
 		return err
 	}
-	if err := markTaskCIHeadsOwed(ctx, w.pool); err != nil {
-		return fmt.Errorf("mark current task branch heads for CI: %w", err)
-	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
 	for {
 		select {
@@ -200,13 +196,6 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	}
 	if !kept {
 		return nil
-	}
-	if st.Number == contracts.BranchCIRecord {
-		_, err := w.pool.Exec(ctx, `select check_states_owe(issue_key) from (
-			select distinct issue_key from check_states_task_branch_heads
-			where repo = lower($1) and head_sha = $2
-		) branches`, st.Owner+"/"+st.Repo, st.SHA)
-		return err
 	}
 	number, err := strconv.Atoi(st.Number)
 	if err != nil || number <= 0 {

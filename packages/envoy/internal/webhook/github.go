@@ -12,7 +12,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -243,7 +242,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
 		// It makes no record, and a finished default-branch Actions job is published below all the
 		// same.
-		var held []contracts.CIHead
+		recorded := 0
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
 			for _, head := range heads {
@@ -265,17 +264,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				failures.deliveryFailed(w, recordAction, err, on)
 				return
 			}
-			held = heads
+			recorded = len(heads)
 		}
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
-			recorded := len(held)
 			for _, o := range obs {
-				// The held write may already have updated this task branch.
-				if o.Number == contracts.BranchCIRecord && slices.ContainsFunc(held, func(head contracts.CIHead) bool {
-					return head.Number == o.Number
-				}) {
-					continue
-				}
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
@@ -367,11 +359,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		switch {
 		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
 			effect = "published"
-		case len(held) > 0:
+		case recorded > 0:
 			effect = "ci-recorded"
 		}
 		if effect == "ci-recorded" {
-			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, len(held))
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 		} else {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		}

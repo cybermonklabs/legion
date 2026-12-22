@@ -15,12 +15,10 @@ go_library(
         "names.go",
         "order.go",
         "record.go",
-        "ref_activity.go",
         "revision.go",
     ],
     importpath = "github.com/sjawhar/envoy/cievidence",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/commitid"],
 )
 
 go_test(

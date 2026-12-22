@@ -68,29 +68,6 @@ func postHeld(t *testing.T, handler http.HandlerFunc, logged *capturedLog, event
 	return response, logged.String()
 }
 
-func TestATaskBranchCheckAlsoUpdatesAlreadyHeldPullRequests(t *testing.T) {
-	logged := captureLog(t)
-	recorder := &mockRecorder{heldHeads: []contracts.CIHead{
-		{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA},
-	}}
-	publisher := &mockPublisher{}
-	handler := GitHubHandler("s", "@legion", "77", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-	response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "legion/ACME-7.repair", nil))
-	if response.Code != http.StatusOK || len(recorder.calls) != 1 || len(recorder.heldCalls) != 1 {
-		t.Fatalf("status=%d branch calls=%+v held calls=%+v, want 200 and one call for each scope",
-			response.Code, recorder.calls, recorder.heldCalls)
-	}
-	branch, held := recorder.calls[0], recorder.heldCalls[0]
-	if branch.Number != "branch" || held.Number != "" || branch.SHA != heldSHA || held.SHA != heldSHA ||
-		branch.CheckRunID != 500 || held.CheckRunID != 500 || !strings.Contains(lines, `number="7" held="true"`) {
-		t.Fatalf("the same GitHub job did not reach the branch and held pull request: branch=%+v held=%+v\n%s",
-			branch, held, lines)
-	}
-	if len(publisher.published) != 0 {
-		t.Fatalf("the branch job published a pull request event: %+v", publisher.published)
-	}
-}
-
 // A CI delivery that names no pull request goes onto the records the listener already holds of its
 // commit, under the attributed path's own rules: the verdict rule for a run, the suite rules for a
 // suite, and no commit status. A delivery that names a pull request takes the attributed path

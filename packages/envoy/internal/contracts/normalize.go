@@ -259,37 +259,10 @@ type CIObservation struct {
 	StartedAt string
 }
 
-// BranchCIRecord is the private CI record scope for a task branch without a
-// pull request. It does not name a PR or produce a PR settlement.
-const BranchCIRecord = "branch"
-
-var taskBranchPart = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}(\.([2-9]|[1-9][0-9]+))?$`)
-
-// TaskBranchIssue reads the Dispatch issue of a Legion task branch. In
-// particular, a join branch is not a task branch.
-func TaskBranchIssue(branch string) (string, bool) {
-	name, ok := strings.CutPrefix(branch, "legion/")
-	if !ok {
-		return "", false
-	}
-	issue, part, dotted := strings.Cut(name, ".")
-	if _, ok := IssueProject(issue); !ok {
-		return "", false
-	}
-	if dotted {
-		slug, _, _ := strings.Cut(part, ".")
-		if !taskBranchPart.MatchString(part) || slug == "join" || slug == "lock" || slug == "removing" {
-			return "", false
-		}
-	}
-	return issue, true
-}
-
 // GithubCIObservations extracts one CI observation per associated pull request. A delivery
 // names a pull request through its pull_requests list or through the check suite's
-// refs/pull/<n>/head branch (githubCIHeadBranchPullRequest). A check run on a task branch
-// that names no pull request uses BranchCIRecord. The observations are folded into durable
-// per-head state, not raw webhook envelopes.
+// refs/pull/<n>/head branch (githubCIHeadBranchPullRequest). The observations are folded
+// into durable per-head state, not raw webhook envelopes.
 //
 // GithubCIUnattributed maps a delivery that names no pull request for the records the
 // listener already holds of its commit. The rules both mappings apply, in githubCIObservationOf:
@@ -316,11 +289,7 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 	if len(numbers) == 0 {
 		number := githubCIHeadBranchPullRequest(event, body)
 		if number == "" {
-			branch := strings.TrimPrefix(nestedString(body, "check_run", "check_suite", "head_branch"), "refs/heads/")
-			if _, task := TaskBranchIssue(branch); event != "check_run" || !task {
-				return nil
-			}
-			number = BranchCIRecord
+			return nil
 		}
 		numbers = []string{number}
 	}

@@ -171,10 +171,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			proved[i].heads, proved[i].unordered = set.heads, !set.ordered
 		}
 	} else {
-		branches, err := delivery.TaskCIHeads(ctx, s.deps.Store.Pool, issueKey)
-		if err != nil {
-			return nil, 0, err
-		}
 		// A later check can refresh a merge and invalidate earlier comparisons.
 		for {
 			generation := reader.fills.generation
@@ -186,19 +182,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
 				p.heads = ciHeadsOf(compared.subjects)
-				mergedFallback := len(compared.subjects) != 0 && compared.subjects[0].basis.Merged
-				for _, branch := range branches {
-					if (p.scope != "" && branch.Repo != p.scope) ||
-						!slices.Contains(reader.appliesTo(issueKey, branch.Repo, branch.Branch), p.check.BlockID) {
-						continue
-					}
-					if mergedFallback {
-						p.heads = p.heads[:0]
-						mergedFallback = false
-					}
-					p.unordered = false
-					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: branch.Repo, HeadSHA: branch.SHA})
-				}
 			}
 			if generation == reader.fills.generation {
 				break
@@ -395,27 +378,14 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // issueCIHeads selects issue-wide heads without applying a check's branches, of the issue's pull
 // requests in the repository scope names (repositoryHeads), where scope is a check's
 // (ciRepoScopeOf), and of every repository where it is "". It selects the open pull request
-// heads, highest pull request number first. Without an open pull request or a task branch at the
-// named commit, it selects the final head of the pull request that merged last: in every
+// heads, highest pull request number first. Without an open pull request, it selects
+// the final head of the pull request that merged last: in every
 // repository the one head delivery.NewestPullRequestHead answers, and in one the head of the
 // lowest MergeRank among its rows. If it cannot order the merges, it returns no heads and false.
 //
 // It also selects the named commit if it is the head of an open or merged pull request
-// among those rows, including linked pull requests, or a current task branch head in scope.
-// Each repository and commit is read once. A commit that heads no such ref adds no head.
+// among those rows, including linked pull requests. Each repository and commit is read once.
 func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
-	branches, err := delivery.TaskCIHeads(ctx, s.deps.Store.Pool, issueKey)
-	if err != nil {
-		return nil, false, err
-	}
-	withBranches := func(heads []delivery.NewestHead) []delivery.NewestHead {
-		for _, branch := range branches {
-			if (scope == "" || branch.Repo == scope) && (reader.at == noCommitNamed || branch.SHA == reader.at) {
-				heads = withCIHead(heads, delivery.NewestHead{Repo: branch.Repo, HeadSHA: branch.SHA})
-			}
-		}
-		return heads
-	}
 	for {
 		generation := reader.fills.generation
 		attributed, err := reader.attributedHeads(ctx, issueKey)
@@ -433,10 +403,7 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		}
 		if len(heads) > 0 {
 			sortCIHeads(heads)
-			return withBranches(withNamedCommitHeads(heads, attributed, reader.at)), true, nil
-		}
-		if branchHeads := withBranches(nil); len(branchHeads) != 0 {
-			return withNamedCommitHeads(branchHeads, attributed, reader.at), true, nil
+			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
 		ordered := reader.mergedInOrder(ctx, attributed)
 		if generation != reader.fills.generation {
@@ -646,24 +613,6 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
 	}
-	if head.Number == 0 {
-		// The branch record already supplies this exact commit's runs.
-		// Do not ask GitHub for a synthetic pull request.
-		if s.deps.CIRecords == nil {
-			return nil, errors.New("Dispatch has no listener CI record bucket")
-		}
-		state, held, err := s.deps.CIRecords.Head(ctx, owner, repo, contracts.BranchCIRecord, head.HeadSHA)
-		if err != nil || !held {
-			return nil, err
-		}
-		runs := make(map[string]*ciRun)
-		for name := range names {
-			if run := recordedCIRun(state.Checks, name); run != nil {
-				runs[name] = run
-			}
-		}
-		return runs, nil
-	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	runs, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
@@ -855,9 +804,6 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 }
 
 func ciHeadDescription(head delivery.NewestHead) string {
-	if head.Number == 0 {
-		return fmt.Sprintf("%s, a task branch head of %s", head.HeadSHA, head.Repo)
-	}
 	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
 

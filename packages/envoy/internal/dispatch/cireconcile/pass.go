@@ -815,11 +815,6 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		return
 	}
 	r.checkApp(ctx)
-	if at = r.recoverTaskBranches(ctx, writer, &c); at != nil {
-		githubreads.NoteFailure(ctx, at.ended("while recovering task branches"))
-		r.report(&c, at, time.Since(started))
-		return
-	}
 	marks := r.readMarks(ctx, writer, &c)
 	now := r.clock()
 	c.marks = r.besideMarks(now)

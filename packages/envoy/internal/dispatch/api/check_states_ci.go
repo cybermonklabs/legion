@@ -34,7 +34,6 @@ type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
-	taskBranch   bool
 }
 
 // checkStatePullRequest is one pull request at a subject's commit. Its branch is the
@@ -156,18 +155,8 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	}
 	var states []cistore.State
 	var failed, overflowed error
-	count := len(head.pullRequests)
-	if head.taskBranch {
-		count++
-	}
-	for i := range count {
-		var pr checkStatePullRequest
-		number := contracts.BranchCIRecord
-		if i < len(head.pullRequests) {
-			pr = head.pullRequests[i]
-			number = strconv.Itoa(pr.number)
-		}
-		state, held, err := records.Head(ctx, owner, name, number, head.sha)
+	for _, pr := range head.pullRequests {
+		state, held, err := records.Head(ctx, owner, name, strconv.Itoa(pr.number), head.sha)
 		var overflow *cistore.OverflowError
 		switch {
 		case errors.As(err, &overflow):

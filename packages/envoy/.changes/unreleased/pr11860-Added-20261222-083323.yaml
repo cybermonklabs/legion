@@ -1,6 +1,6 @@
 kind: Added
 body: >-
-  Dispatch publishes CI results for task branches without pull requests and returns the job page as a separate field when GitHub supplies it.
+  Dispatch returns the CI job page as a separate field when GitHub supplies it.
 time: 2026-12-22T08:33:23Z
 custom:
     Issue: pr11860

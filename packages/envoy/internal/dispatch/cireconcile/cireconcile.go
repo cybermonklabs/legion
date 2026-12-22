@@ -253,8 +253,7 @@ type Reconciler struct {
 	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
 	// project's default repository, and asks which projects default to it. Nil reads no run, which
 	// is a test's Reconciler that is not about those runs.
-	CIResults    *delivery.CIResults
-	taskBranches taskBranchRecovery
+	CIResults *delivery.CIResults
 	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
 	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
 	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and

@@ -85,6 +85,32 @@ func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.
 	return rr.Code
 }
 
+func TestATaskBranchCheckUpdatesOnlyTheHeldPullRequest(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	h := head{"acme", "widgets", "7", heldCommit}
+	settledRecord(t, s, h, fake)
+
+	publisher := &heldRoutePublisher{}
+	if status := postHeldRun(t.Context(), t, s, publisher, h.owner, h.repo, h.sha, "lint", "legion/ACME-7.repair"); status != http.StatusOK {
+		t.Fatalf("the task branch check run answered %d, want 200", status)
+	}
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if run := st.Checks["lint"]; st.Owner != h.owner || st.Repo != h.repo || st.Number != "7" || st.SHA != heldCommit ||
+		run.CheckRunID != 5000 || run.Status != "completed" || run.Conclusion != "success" {
+		t.Fatalf("stored %s/%s#%s at %s with lint %+v, want acme/widgets#7 at %s with successful run 5000",
+			st.Owner, st.Repo, st.Number, st.SHA, run, heldCommit)
+	}
+	if keys := bucketKeys(t, s); len(keys) != 1 || keys[0] != h.key() {
+		t.Errorf("the task branch check run left CI records %v, want only the held pull request record %s", keys, h.key())
+	}
+	if count := publisher.count(); count != 0 {
+		t.Errorf("the task branch check run published %d envelopes, want none with CI copies off", count)
+	}
+}
+
 // unread makes s the store a listener holds from Open until its copy's first read of the bucket
 // completes: a watcher that has not read the bucket, and a copy and commit index that hold nothing
 // of it yet.
