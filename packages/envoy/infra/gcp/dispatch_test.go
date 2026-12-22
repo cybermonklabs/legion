@@ -3753,6 +3753,7 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 
 // Check every component Kubernetes provider registration in each workload shape: it must use
 // server-side apply and keep fixed-name ConfigMaps and Secrets available during data updates.
+// The test program declares no Kubernetes provider, so every provider checked is the component's.
 // Cluster-only mode builds no Kubernetes provider (dispatchClusterOnlyTypes).
 func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {
 	t.Parallel()
