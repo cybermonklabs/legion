@@ -55,7 +55,7 @@ func schemaPageOf(query url.Values) schemaPage {
 //
 // The fleet's numbers are all that separate an editor that knows an element from one that does
 // not, so a page is judged by the numbers it presents and by nothing else: an editor built before
-// the image's link (manifest version 19, creating up to 18) presents 19, below the 20 every
+// the image's link (manifest version 21, creating up to 18) presents 21, below the 22 every
 // process of this build creates up to, and is read-only while one serves. A page that sends no
 // schema_creatable presents no R to judge, so it is read-only on every fleet (schemaPage); a
 // process of a build before this rule counts it as creating up to 1.

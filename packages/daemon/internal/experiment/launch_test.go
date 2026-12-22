@@ -1,7 +1,12 @@
 package experiment
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -73,8 +78,8 @@ func TestTheArmsAreTheRecordedRowsInTheDeclaredOrder(t *testing.T) {
 	if !reflect.DeepEqual(arms.Variants, wantVariants) {
 		t.Errorf("Variants = %+v, want %+v", arms.Variants, wantVariants)
 	}
-	if want := []string{"/state/experiments/beta/on.md"}; !reflect.DeepEqual(arms.Instructions, want) {
-		t.Errorf("Instructions = %q, want %q", arms.Instructions, want)
+	if want := []runtime.VariantInstruction{{Experiment: "beta", Arm: "on", Path: "/state/experiments/beta/on.md"}}; !reflect.DeepEqual(arms.Instructions, want) {
+		t.Errorf("Instructions = %+v, want %+v", arms.Instructions, want)
 	}
 }
 
@@ -98,8 +103,8 @@ func TestTheMemoryBlocksArmReadsTheBlocksOwnInstructionsCopy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arms := ForLaunch(tc.project.ExperimentsDeclared("projects.TEST"), "/state").Arms(recorded, tree, tree, claim.RoleImplementer)
-			if want := []string{tc.want}; !reflect.DeepEqual(arms.Instructions, want) {
-				t.Errorf("Instructions = %q, want %q", arms.Instructions, want)
+			if want := []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: tc.want}}; !reflect.DeepEqual(arms.Instructions, want) {
+				t.Errorf("Instructions = %+v, want %+v", arms.Instructions, want)
 			}
 		})
 	}
@@ -156,5 +161,118 @@ func TestARoleAnExperimentLeavesOutTakesNoArmOfThatExperimentAlone(t *testing.T)
 		if arms := launch.Arms(recorded, tree, issue, tc.role); !reflect.DeepEqual(arms.Variants, tc.want) {
 			t.Errorf("the %s's Variants = %+v, want %+v", tc.role, arms.Variants, tc.want)
 		}
+	}
+}
+
+func TestOnlyEnrolledLiveTrialLaunchesEmitArmText(t *testing.T) {
+	const tree, issue = "DEMO-1", "DEMO-2"
+	for _, tc := range []struct {
+		name, declaration, drawMode, drawUnit string
+		carried, wantManifest                 bool
+		noInstructionFile                     bool
+		refusal                               string
+	}{
+		{name: "opted-in issue draw", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", wantManifest: true},
+		{name: "arbitrary hash draw", declaration: "mode: hash", drawMode: "hash", drawUnit: "issue"},
+		{name: "opted-in arm without an instruction file", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", noInstructionFile: true, wantManifest: true},
+		{name: "ordinary hash arm without an instruction file", declaration: "mode: hash", drawMode: "hash", drawUnit: "issue", noInstructionFile: true},
+		{name: "explicitly disabled", declaration: "mode: hash, live_trial: false", drawMode: "hash", drawUnit: "issue"},
+		{name: "shipment", declaration: "mode: on, on_variant: treatment", drawMode: "on", drawUnit: "issue"},
+		{name: "shipment cannot opt in", declaration: "mode: on, on_variant: treatment, live_trial: true", refusal: "live_trial"},
+		{name: "older shipment row", declaration: "mode: hash, live_trial: true", drawMode: "on", drawUnit: "issue"},
+		{name: "old row without draw mode", declaration: "mode: hash, live_trial: true", drawUnit: "issue"},
+		{name: "tree row", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "tree"},
+		{name: "carried row", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", carried: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			cfgPath := filepath.Join(stateDir, "legion.yaml")
+			body := fmt.Sprintf(`project: DEMO
+state_dir: %s
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+dispatch_url: http://127.0.0.1:8080
+dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+projects:
+  DEMO:
+    experiments:
+      baseline: {mode: on, unit: issue, starts_at: 2026-09-22T12:00:00Z, on_variant: shipped, variants: [{name: shipped, instructions: /etc/baseline.md}]}
+      prompt-trial: {%s, unit: issue, starts_at: 2026-09-22T12:00:00Z, variants: [{name: treatment, instructions: /etc/trial.md}, {name: control}]}
+gates:
+  design: root-issues
+github_apps:
+  implement: {app_id: "1", private_key: implement-test-key}
+  review: {app_id: "2", private_key: review-test-key}
+nats_urls: [nats://127.0.0.1:4222]
+`, stateDir, tc.declaration)
+			if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Load(cfgPath, func(string) string { return "" })
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("Load = %v, want a refusal for %s", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			declared := cfg.Projects["DEMO"].Experiments
+			const text = "Trial instructions."
+			const baseline = "Shipped instructions."
+			for i, fragment := range []string{baseline, text} {
+				experiment := declared[i]
+				copied := config.VariantInstructionsFile(stateDir, experiment.Name, experiment.Variants[0])
+				if err := os.MkdirAll(filepath.Dir(copied), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(copied, []byte(fragment+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drawnAt := declared[1].StartsAt
+			selected, wantText := "treatment", text
+			const ordinary = "\n\nWorker.\n\n" + baseline
+			if tc.noInstructionFile {
+				selected, wantText = "control", ""
+			}
+			wantPrompt := ordinary
+			if !tc.wantManifest && wantText != "" {
+				wantPrompt += "\n\n" + wantText
+			}
+			recorded := map[string][]record.Assignment{issue: {
+				{Experiment: "baseline", Variant: "shipped", Mode: "on", Unit: "issue", DrawnAt: &drawnAt},
+				{Experiment: "prompt-trial", Variant: selected, Mode: tc.drawMode, Unit: tc.drawUnit, DrawnAt: &drawnAt, Carried: tc.carried},
+			}}
+			arms := ForLaunch(declared, stateDir).Arms(recorded, tree, issue, claim.RoleImplementer)
+			prompt, manifest, err := runtime.ComposeLaunchPrompt(&runtime.SpawnSpec{
+				Claim: "legion-demo-demo-2-implementer", Generation: 2, Issue: issue, Backend: runtime.BackendOmp,
+				Prompt: runtime.PromptParts{Addressing: "Worker.", VariantInstructions: arms.Instructions},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prompt != wantPrompt {
+				t.Fatalf("prompt = %q, want %q", prompt, wantPrompt)
+			}
+			if !tc.wantManifest {
+				if manifest != "" {
+					t.Fatalf("launch without an opted-in issue draw emitted a manifest: %s", manifest)
+				}
+				return
+			}
+			var envelope struct {
+				Arms []struct {
+					Experiment, Arm, Text string
+				}
+			}
+			if err := json.Unmarshal([]byte(manifest), &envelope); err != nil {
+				t.Fatalf("reading enrolled launch's manifest: %v", err)
+			}
+			if len(envelope.Arms) != 1 || envelope.Arms[0].Experiment != "prompt-trial" ||
+				envelope.Arms[0].Arm != selected || envelope.Arms[0].Text != wantText {
+				t.Fatalf("manifest = %s, want exactly one prompt-trial arm %q with text %q", manifest, selected, wantText)
+			}
+		})
 	}
 }

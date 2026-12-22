@@ -348,18 +348,21 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 }
 
 const (
-	linkedImagesTypeMigration = 20261220140000
-	// The newest migration of the release before, the build of 19: the store the test starts from,
-	// whose type nodes 20261220103500 left at version 19, with every element it reads created.
-	releaseBeforeLinkedImages = 20261220103500
+	linkedImagesTypeMigration = 20261222150000
+	// The newest migration of the release before, the build of 21: the store the test starts from,
+	// whose type nodes 20261222135742 left at version 21, with plan_task's attests and pull_request
+	// and its needs into the issue tree created from 22.
+	releaseBeforeLinkedImages = 20261222135742
 )
 
 // TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
-// before, whose store holds every block type at version 19, then applies
-// 20261220140000_graph_supertags_linked_images and the migrations after it, and compares the block
-// schema with blocks.json: every block type at 20, and each element's numbers as the release before
-// left them. The store of the release before is the control: it builds a schema of version 19, and
-// without the migration requireEveryBlockTypeCarriesVersion names each type left at 19.
+// before, whose store holds every block type at version 21, then applies
+// 20261222150000_graph_supertags_linked_images and the migrations after it, and compares the block
+// schema with blocks.json: every block type at 22, plan_task's attests and pull_request and its
+// needs into the issue tree created from 23, and every other element's numbers as the release
+// before left them. The store of the release before is the control: it builds a schema of version
+// 21, and without the migration requireEveryBlockTypeCarriesVersion names each type left at 21 and
+// schemaDrift the three elements left creatable from 22.
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -372,18 +375,18 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 19)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 21)
 	before, err := schemanodes.Read(ctx, pool)
 	if err != nil {
 		t.Fatalf("build the schema of the release before from its nodes: %v", err)
 	}
-	if before.Version != 19 {
-		t.Fatalf("the store of the release before builds schema version %d, want 19", before.Version)
+	if before.Version != 21 {
+		t.Fatalf("the store of the release before builds schema version %d, want 21", before.Version)
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 20)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 22)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }

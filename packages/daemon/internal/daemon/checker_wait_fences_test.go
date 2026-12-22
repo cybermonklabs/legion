@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *testing.T) {
@@ -76,7 +77,7 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 			if err := r.runner.RunOnce(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			acts := name == "eligible" || name == "retro"
 			if got := len(r.rt.CallsOf("Resume")); (got > 0) != acts {
 				t.Fatalf("%s made %d runtime resumes, want acts=%t", name, got, acts)
@@ -170,7 +171,7 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 				} else if err := machine.Handle(t.Context(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 					t.Fatalf("the operator's stop of %s: %v", token, err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				ended = machine.Claim()
 				if ended.State != want || (want == supervise.StateFailed && !ended.Budgets.Spent(r.sup.deps.Limits)) {
 					t.Fatalf("the claim at the wake's terminal interleaving = %+v, want %s", ended, want)
@@ -192,7 +193,7 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 			if err := r.runner.RunOnce(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if ended.Token == "" || (ended.LastStartRow > 0) != late {
 				t.Fatalf("the terminal interleaving did not reach the intended fence: late=%t, ended=%+v", late, ended)
 			}

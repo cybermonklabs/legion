@@ -352,7 +352,8 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			}
 			return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(strings.NewReader(row.body))}, nil
 		}))
-		request := httptest.NewRequest(http.MethodGet, row.path, nil)
+		// Tagged as a handler's call is (server.go), so the Counter logs no untagged-path line naming it.
+		request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), GitHubCaller), http.MethodGet, row.path, nil)
 		request.Header.Set("Authorization", "Bearer "+row.token)
 		response, err := client.RoundTrip(request)
 		if err != nil {
@@ -372,7 +373,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 		calls++
 		return nil, io.ErrUnexpectedEOF
 	}))
-	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
+	request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), GitHubCaller), http.MethodGet, "/repos/fixture/private", nil)
 	request.Header.Set("Authorization", "Bearer fixture-token-first")
 	if _, err := failure.RoundTrip(request); err != io.ErrUnexpectedEOF {
 		t.Errorf("transport failure = %v, want %v", err, io.ErrUnexpectedEOF)

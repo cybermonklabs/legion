@@ -1,0 +1,21 @@
+kind: Changed
+body: >-
+  The `legion` tool's `handoff_complete` sends a retro's report without a rating, with no commit,
+  where the daemon's record says the claim serves a retro of no phase (`completionRetroReport`)
+  and names no `completionPhase` for it, as for the retro after a close. Before, the tool sent
+  that call down the step path, which refused it because the record names no phase. Where that
+  record names a phase, an unrated completion of any role but a root architect still takes the
+  step path, as the agent's next phase completion; the tool sends a root architect's completion
+  with no verdict, rated or not, as the retro's report wherever the record says its claim serves
+  that retro. A root architect's completion of the phase retro, which a run of the line before the
+  retro of no phase has it do as the owner of a task with no implementation step, takes the step
+  path where the record names that phase for its claim, without a rating too; before, the tool
+  refused it unless it carried `plan_rating` and `plan_reason`. The tool's text no longer names
+  `PLAN_RATING_REQUIRED` or `PLAN_RATING_UNEXPECTED`, which the daemon no longer answers (daemon
+  API contract entry `20261222003224_retro-rating-optional`): a retro's completion may carry
+  `plan_rating` and `plan_reason`, a completion without them is taken, a rating on any other
+  completion is taken and not recorded, and the daemon still refuses a malformed rating
+  (`PLAN_RATING_INPUT`).
+time: 2026-12-22T01:00:23Z
+custom:
+  Issue: INFRA-3570

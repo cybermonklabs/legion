@@ -16,12 +16,17 @@ import (
 	"unicode/utf8"
 )
 
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -81,6 +86,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body. A body that holds
+		// another repository's object goes as its marker on each.
+		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
+			item = GithubBodyMarker(item, input, len(input.Raw), reason)
+		} else {
+			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+		}
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -830,23 +845,19 @@ func githubTopicKinds() []string {
 // GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
 // copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, true)
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
-// and settlement topics, not cipher's Event Streams.
-func GithubWebhookFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, false)
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
 
-func githubFiltersWithoutCI(prefix string, streams bool) []string {
-	count := len(GithubTopicKinds) - 1
-	if !streams {
-		count--
-	}
-	filters := make([]string, 0, 2*count)
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+		if !slices.Contains(excluded, kind) {
 			filter := prefix + "." + kind
 			filters = append(filters, filter, filter+".>")
 		}

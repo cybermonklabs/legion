@@ -27,13 +27,13 @@ const (
 
 // BeforeLinkedImagesSchemaVersion and BeforeLinkedImagesSchemaCreatable are the schema numbers of
 // the release before the image's link and link title, built from pmdoc/schema/blocks.json version
-// 19: what each of its processes registers, and what each of its pages presents on a document
+// 21: what each of its processes registers, and what each of its pages presents on a document
 // socket, as schema_version and schema_creatable, with the version alone as its token
 // (packages/proof-editor/src/transport.ts). Such an editor knows no image link and drops it from
 // its copy of a document, and the numbers are what a process of a later build tells it apart by
 // (docs' schemaFleet). They are a past build's, so they do not move when this build's version does.
 const (
-	BeforeLinkedImagesSchemaVersion   = 19
+	BeforeLinkedImagesSchemaVersion   = 21
 	BeforeLinkedImagesSchemaCreatable = 18
 )
 

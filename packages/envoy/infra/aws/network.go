@@ -18,14 +18,16 @@ var (
 	publicSubnetCidrs  = [2]string{"10.0.128.0/20", "10.0.144.0/20"}
 )
 
-// network is a VPC a component made: its id, its CIDR, the private subnets its tasks run in, and
-// egress, what a task waits for before it can reach the internet: the NAT gateway, and both route
-// tables with their associations, the private one to the NAT gateway and the public one that takes
-// the NAT gateway's own traffic to the internet gateway.
+// network is a VPC a component made: its id, its CIDR, the private subnets its tasks run in, the
+// zones those subnets are in, in their order, and egress, what a task waits for before it can
+// reach the internet: the NAT gateway, and both route tables with their associations, the private
+// one to the NAT gateway and the public one that takes the NAT gateway's own traffic to the
+// internet gateway.
 type network struct {
 	vpcId          pulumi.StringOutput
 	cidr           pulumi.StringOutput
 	privateSubnets []pulumi.StringInput
+	zones          pulumi.StringArrayOutput
 	egress         []pulumi.Resource
 }
 
@@ -135,7 +137,7 @@ func newNetwork(ctx *pulumi.Context, name string, tags pulumi.StringMap, child [
 		}
 		egress = append(egress, routes)
 	}
-	return &network{vpcId: vpc.ID().ToStringOutput(), cidr: vpc.CidrBlock, privateSubnets: private, egress: egress}, nil
+	return &network{vpcId: vpc.ID().ToStringOutput(), cidr: vpc.CidrBlock, privateSubnets: private, zones: zones, egress: egress}, nil
 }
 
 // taskNetwork is where a component's task runs: its VPC and its subnets, named by the consumer or

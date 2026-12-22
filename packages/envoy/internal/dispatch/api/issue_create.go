@@ -101,6 +101,7 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+	r = s.withDocumentWriter(r)
 	var prelock func(ctx context.Context)
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		prelock = func(ctx context.Context) {

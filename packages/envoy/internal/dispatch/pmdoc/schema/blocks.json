@@ -1,5 +1,5 @@
 {
-  "version": 20,
+  "version": 22,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -14,8 +14,8 @@
     {
       "name": "image",
       "attribute_versions": {
-        "link": { "since": 20, "creatable_since": 20 },
-        "linkTitle": { "since": 20, "creatable_since": 20 }
+        "link": { "since": 22, "creatable_since": 22 },
+        "linkTitle": { "since": 22, "creatable_since": 22 }
       }
     },
     { "name": "html" },
@@ -136,7 +136,15 @@
         "needs": {
           "kind": "block[]",
           "targets": ["plan_task"],
-          "scope": "document"
+          "scope": "document",
+          "issue_tree_creatable_since": 23
+        },
+        "attests": {
+          "kind": "block[]",
+          "targets": ["plan_task"],
+          "scope": "document",
+          "since": 20,
+          "creatable_since": 23
         },
         "steps": {
           "kind": "string",
@@ -178,6 +186,11 @@
           "kind": "issue",
           "since": 17,
           "creatable_since": 19
+        },
+        "pull_request": {
+          "kind": "string",
+          "since": 20,
+          "creatable_since": 23
         }
       },
       "since": 3,
