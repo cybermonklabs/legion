@@ -55,7 +55,7 @@ def accepting : State := { signedState with issue := "LEGION-208", rows := [revi
 
 def reviewHandoff : Handoff :=
   { word := "review", version := 1, role := Reviewer, session := "s-r", head := "h1", verdict := "",
-    summary := "approved", body := "{\"head\":\"h1\"}" }
+    summary := "approved", body := "{\"head\":\"h1\"}", record := "" }
 
 theorem moves_to_retro :
     let out := step accepting (NewSignOff 300 "")

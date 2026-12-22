@@ -67,7 +67,7 @@ def Accepted (s : State) (T : Task) : Handoff :=
   if (stepAt T (T.«at» - 1)).2 = true then
     { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
       version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report }
+      summary := row.summary, body := row.report, record := "" }
   else default
 
 /-- The run the move ends, as every move names the run it leaves (`endingOf`): the acceptance's task, place and role,

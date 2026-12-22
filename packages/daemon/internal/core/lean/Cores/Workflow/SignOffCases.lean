@@ -35,7 +35,7 @@ open SignOffRules
 /-- The handoff the retro is owed with: the reviewer's report at place 2, under the review word. -/
 def reviewHandoff : Handoff :=
   { word := "review", version := 1, role := Reviewer, session := "s-r", head := "h1", verdict := "",
-    summary := "approved", body := "{\"head\":\"h1\"}" }
+    summary := "approved", body := "{\"head\":\"h1\"}", record := "" }
 
 /-- Signed off, task `a` moves on to its retro (place 4), owed to the implementer with the reviewer's report at entry 1;
 the acceptance's run (place 3) ends passed; no notice is told. -/
