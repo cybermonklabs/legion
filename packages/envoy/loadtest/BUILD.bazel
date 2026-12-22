@@ -286,6 +286,24 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Run the replay parsers on the shared Dispatch key and fence corpus.
+# gazelle:exclude fence_cases_test.go
+# gazelle:exclude key_cases_test.go
+# keep
+go_test(
+    name = "loadtest_text_cases_test",
+    srcs = [
+        "fence_cases_test.go",
+        "key_cases_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+)
+
 # cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
 # sources.
 # keep
