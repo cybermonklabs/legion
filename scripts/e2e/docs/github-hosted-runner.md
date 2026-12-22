@@ -191,6 +191,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR`
 
+- `PARENT_RULE_ON_EVIDENCE_DIR`
+
 - `PARENT_WAITS_EVIDENCE_DIR`
 
 - `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`

@@ -95,6 +95,12 @@ type doneByChecksOptions struct {
 	// controllerWake is the controller tick's period (controller_wake_interval_seconds); zero is
 	// the configuration's default hour.
 	controllerWake time.Duration
+	// natsURL is the broker the daemon and Dispatch run on, the one a live proof's script starts
+	// (liveNATSURLEnv); empty takes a server of the package's pool (workflowNATS).
+	natsURL string
+	// dispatchLog, when set, receives the scratch Dispatch's output of every start as well
+	// (scratchDispatchOptions.log).
+	dispatchLog io.Writer
 	// issues is each issue the run makes, in order, so Dispatch numbers the first ACME-1.
 	issues []doneByChecksIssueSpec
 	// tune, when set, changes the overrides the daemon boots with, after the rig's own
@@ -155,7 +161,10 @@ type doneByChecksRig struct {
 // registers the project's controller (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
-	natsURL := workflowNATS(t)
+	natsURL := options.natsURL
+	if natsURL == "" {
+		natsURL = workflowNATS(t)
+	}
 	proof := newLiveProofOn(t, natsURL)
 	proof.cfg.Project = doneByChecksProject
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: options.production}}
@@ -176,7 +185,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	if options.seedStagedDocuments {
 		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 	}
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv, log: options.dispatchLog})
 	// stepRecordsRig's boot points the daemon at its github's url, which is the rig's own stand-in
 	// here. That stand-in holds the pull requests, and the rig merges each itself (mergeOf), so the
 	// stepRecordsGitHub holds none.

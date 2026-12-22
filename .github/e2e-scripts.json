@@ -346,6 +346,17 @@
       "jj": true
     },
     {
+      "script": "parent-rule-on.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "PARENT_RULE_ON_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/parent-rule-on.sh; CI's pgvector service is the server it needs, its role creates each run's Dispatch database there, the driver builds and starts Dispatch and the daemon itself, twice, and the lib builds the nats-server packages/envoy pins; it reaches no outside service and starts no container, and its limit is its driver's own deadline of 30 minutes with ten more for the builds",
+      "jj": true
+    },
+    {
       "script": "held-merge-close.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
