@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.SettleRepeat
 
 /-!
 # The walk: every function of the copy makes a task done only through the gate
@@ -592,8 +593,12 @@ theorem KeepsDone.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
-    KeepsDone a (rejoinAttester x ti) := by
+theorem KeepsDone.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kd_step
+
+theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsDone a x) :
+    KeepsDone a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kd_step
 
@@ -618,6 +623,10 @@ theorem KeepsDone.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsDone
 
 theorem KeepsDone.joinCarried {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' kd_step
+
+theorem KeepsDone.releaseVerifying {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' kd_step
 
 theorem KeepsDone.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsDone a x) :
@@ -854,7 +863,10 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       show KeepsDone a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsDone.returnMoved hp
+      · split
+        -- while a task verifies the pass holds the task: the wait writes only its wait
+        · exact KeepsDone.waitVerifying hp
+        · exact KeepsDone.returnMoved hp
       · split
         · split
           · exact KeepsDone.tellGateStalled hp
@@ -883,10 +895,16 @@ theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (KeepsDone a) ?_ fun _ _ p hp => KeepsDone.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (KeepsDone a) (KeepsDone.waitAttestation h) fun _ _ p hp => KeepsDone.tellInputHead hp
+  have htells : KeepsDone a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
+      (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (KeepsDone a) (KeepsDone.waitAttestation h) fun _ _ p hp => KeepsDone.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
+    exact holdInputs_inv (KeepsDone a) (fun _ _ hp => KeepsDone.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (KeepsDone a) htells fun _ _ p hp => KeepsDone.returnInputStep hp
 
 theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :
@@ -1056,7 +1074,7 @@ ancestry read at its run, tells the architect a stalled gate or the work a block
 runs. -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+      (y = st ∨ (∃ carried, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 carried) ∨
         y = (queueAttestationReadAtRun st settled t).1 ∨ y = tellGateStalled st t ∨ y = tellGateWorkStalled st t ∨
         t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold SettleAttest.settleBody
@@ -1064,20 +1082,17 @@ theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
-    | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
+    | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
     | exact ⟨_, rfl, Or.inr (Or.inr (Or.inl rfl))⟩
     | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inl rfl)))⟩
     | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩))))⟩; simp_all)
 
-/-- The settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, its
-ancestry read asked, or its architect told of a stalled gate, none of which writes a task, or moved on where it runs
-and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of the loop writes only its
-own task but for tasks the finish makes done from passed (`SettleFrame.moveOn_frame`, `SettleFrame.rejoin_frame`):
-each move is of a task the gate of the walk did not make done. -/
-theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
-    KeepsDone a (settleAttestations x) := by
-  rw [SettleAttest.settleAttestations_eq]
+/-- One settle pass finishes passed tasks, then reads each remaining task. Reads and notices leave the task list
+unchanged; a rejoin or move changes only its own task, except for passed tasks made done by the finish. Thus a task
+that runs in the loop's snapshot still runs when moved, and the move cannot bypass the done gate. -/
+theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
+  rw [SettleAttest.settlePass_eq]
   split
   · exact h
   have hF : KeepsDone a (Workflow.finishAttested x) := KeepsDone.finishAttested h
@@ -1117,10 +1132,10 @@ theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | rfl | rfl | rfl | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | rfl | rfl | rfl | ⟨hr, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
-    · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
+    · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
     · exact ⟨KeepsDone.queueAttestationReadAtRun hy, hother _ ((DoneOnly.same_atRun y S.s t).whole.frame _)⟩
     · exact ⟨KeepsDone.tellGateStalled hy, hother _ ((SettleAttest.same_tellGate y t).whole.frame _)⟩
     · exact ⟨KeepsDone.tellGateWorkStalled hy, hother _ ((SettleAttest.same_tellWork y t).whole.frame _)⟩
@@ -1129,6 +1144,12 @@ theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)
       exact ⟨KeepsDone.moveOn hy hd, hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1⟩
   exact hP.1
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing, makes a task done only through the
+gate, as each pass does. -/
+theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
+    KeepsDone a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx) x h
 
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by
@@ -1142,6 +1163,8 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 
 /-- info: 'Workflow.KeepsDone.finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.finishPass
+/-- info: 'Workflow.KeepsDone.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms KeepsDone.settlePass
 /-- info: 'Workflow.KeepsDone.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.settleAttestations
 

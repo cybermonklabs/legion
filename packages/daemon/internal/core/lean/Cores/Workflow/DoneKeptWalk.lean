@@ -573,8 +573,12 @@ theorem KeepsPast.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
-    KeepsPast a (rejoinAttester x ti) := by
+theorem KeepsPast.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kp_step
+
+theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsPast a x) :
+    KeepsPast a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kp_step
 
@@ -599,6 +603,10 @@ theorem KeepsPast.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsPast
 
 theorem KeepsPast.joinCarried {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' kp_step
+
+theorem KeepsPast.releaseVerifying {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' kp_step
 
 theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsPast a x) :
@@ -767,8 +775,8 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
       (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns or rejoins tasks, or tells a stalled gate (`tellGateStalled`), and makes none
-done. -/
+/-- The settle's last pass makes no task done: it returns or rejoins a task, holds it while a task verifies, or
+tells the architect of a stalled gate without writing a task. -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -777,7 +785,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
       show KeepsPast a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsPast.returnMoved hp
+      · split
+        · exact KeepsPast.waitVerifying hp
+        · exact KeepsPast.returnMoved hp
       · split
         · split
           · exact KeepsPast.tellGateStalled hp
@@ -806,10 +816,16 @@ theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (KeepsPast a) ?_ fun _ _ p hp => KeepsPast.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (KeepsPast a) (KeepsPast.waitAttestation h) fun _ _ p hp => KeepsPast.tellInputHead hp
+  have htells : KeepsPast a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
+      (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (KeepsPast a) (KeepsPast.waitAttestation h) fun _ _ p hp => KeepsPast.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
+    exact holdInputs_inv (KeepsPast a) (fun _ _ hp => KeepsPast.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (KeepsPast a) htells fun _ _ p hp => KeepsPast.returnInputStep hp
 
 /-- A return of the step's own task `ti`, which stands in the list and, where done, is done where the reference says so
 (`hst`): it writes the task at an earlier place, keeping its state, where the attested work claims nothing. -/
@@ -871,15 +887,18 @@ theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true))
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
   simpa using h.1
 
-/-- The settle of the attestations, through its body by `kp_step`. The read the settle asks at a task's run
-(`queueAttestationReadAtRun`) is the first of a pair, which `kp_step` has no step for: its lemma closes it. -/
-theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
-    KeepsPast a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+/-- One pass of the settle keeps past tasks; its read at a task's run uses the frame for the pair's stepping. -/
+theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' kp_step
   all_goals first
     | exact attests_of_guard (by assumption)
     | exact KeepsPast.queueAttestationReadAtRun (by assumption)
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
+    KeepsPast a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by
@@ -893,6 +912,8 @@ theorem KeepsPast.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 
 /-- info: 'Workflow.KeepsPast.moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsPast.moveOn
+/-- info: 'Workflow.KeepsPast.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms KeepsPast.settlePass
 /-- info: 'Workflow.KeepsPast.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsPast.settleAttestations
 

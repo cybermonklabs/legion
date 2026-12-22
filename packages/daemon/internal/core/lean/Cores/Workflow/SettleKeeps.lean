@@ -4,7 +4,8 @@ import Cores.Workflow.SettleRules
 # What the passes of a `Settle` keep, and the join of the carried joins
 
 No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` and `Kept.releaseHeldRetro` prove it of the
+`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
+`Kept.releaseHeldRetro` prove it of the
 attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
@@ -388,7 +389,16 @@ theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
-theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
+theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by
+  kept_unfold [Workflow.waitVerifying]
+  repeat' kept_step
+
+
+theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow.releaseVerifying st) := by
+  kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' kept_step
+
+theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Kept a st) : Kept a (rejoinAttester st ti c) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step
 
@@ -445,14 +455,16 @@ theorem Kept.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Ta
   rw [he] at hk
   exact hk
 
-/-- The settle of the attestations, through its body by `kept_step`. The read it asks at a task's run
-(`queueAttestationReadAtRun`) answers a pair, which `kept_step` splits: its lemma closes the stepping the pair names. -/
-theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) := by
-  kept_unfold [Workflow.settleAttestations]
+/-- One settle pass keeps the fields in `Kept`, including when it queues a read or tells a stall. -/
+theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
+  kept_unfold [Workflow.settlePass]
   repeat' kept_step
   all_goals first
     | exact Kept.queueAttestationReadAtRun_eq (by assumption) (by assumption)
     | exact Kept.queueAttestationReadAtRun (by assumption)
+
+theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
+  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
@@ -533,20 +545,6 @@ theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Eff
   | last, f :: es, e => by
     obtain ⟨h1, h2⟩ := numbered_append (last + 1) es e
     exact ⟨by simp [numbered, lastOf, h1], by simp [lastOf, h2]⟩
-
-theorem forIn_range_induct {β : Type} (n : Nat) (init : β) (f : Nat → β → Id (ForInStep β))
-    (P : Nat → β → Prop) (h0 : P 0 init)
-    (hs : ∀ k b, k < n → P k b → ∃ b', f k b = ForInStep.yield b' ∧ P (k + 1) b') :
-    P n (forIn (List.range' 0 n) init f) := by
-  suffices ∀ m k b, k + m = n → P k b → P n (forIn (List.range' k m) b f) from this n 0 init (by omega) h0
-  intro m
-  induction m with
-  | zero => intro k b hk h; simp only [Nat.add_zero] at hk; subst hk; exact h
-  | succ m ih =>
-    intro k b hk h
-    obtain ⟨b', hf, hP⟩ := hs k b (by omega) h
-    rw [List.range'_succ, List.forIn_cons, hf]
-    exact ih (k + 1) b' (by omega) hP
 
 theorem joinsAgain_bool (t : Task) :
     (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued ||

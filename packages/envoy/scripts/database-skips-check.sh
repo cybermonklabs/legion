@@ -7,7 +7,8 @@
 # test's log with the Go SDK's test2json, `test2json -p <package>`, and runs database-skips.sh
 # --report over those events with --package <package> and with -run= and -skip= the target's own
 # -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name, or a log that
-# shows no test ran, fails the target.
+# shows no test ran, fails the target. In a shard of a go_test with shards, it passes the reader
+# the shard's lists (--shard), which wrapper.sh --shard wrote and exported.
 #
 # Usage (the wrapper's call): database-skips-check.sh <test log> <the arguments the test ran with>...
 # TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy, whose
@@ -70,6 +71,12 @@ done
 selection=()
 [[ -z $run_set ]] || selection+=("-run=$run")
 [[ -z $skip_set ]] || selection+=("-skip=$skip")
+# A shard of a go_test with shards (bazel/go/wrapper.sh --shard, which exports the two lists): the
+# reader holds only the EXPECTED_SKIPS lines of this shard's tests and of tests the binary does not
+# declare.
+if [[ -n ${GO_TEST_SHARD_TESTS:-} ]]; then
+  selection+=(--shard "$GO_TEST_SHARD_TESTS" "${GO_TEST_DECLARED_TESTS:?wrapper.sh --shard exports GO_TEST_DECLARED_TESTS beside GO_TEST_SHARD_TESTS}")
+fi
 
 import="github.com/sjawhar/envoy/$package"
 test2json="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/_main/bazel/go/test2json"

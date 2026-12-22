@@ -3,15 +3,12 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -71,128 +68,6 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 		})
 		return defined, found, err
 	}
-}
-
-// claimRepositoriesOf is the daemon's one read of the repositories it records for a claim
-// (appauth.ClaimRepositories), each role's gh bundle names beside the repository it is built for:
-// claimRepositoriesOnPool on st's pool. No store gives the nil reader, which records none.
-func claimRepositoriesOf(st *store.Store, project string) appauth.ClaimRepositories {
-	if st == nil {
-		return nil
-	}
-	return claimRepositoriesOnPool(st.Pool(), project)
-}
-
-// claimRepositoriesOnPool is claimRepositoriesOf's read, in a read-only transaction of its own on
-// pool: the repositories of the claim's issues (claimIssues), of each of their recorded pull
-// requests (record.Store.PullRequestSetsOf), which can be of another repository than the issue's
-// own where the issue links one, and of each issue of project they are blocked by
-// (claimBlockers). project is the Dispatch project whose live records an architect's tree is read
-// from.
-func claimRepositoriesOnPool(pool *store.Pool, project string) appauth.ClaimRepositories {
-	records := record.NewStore()
-	return func(ctx context.Context, issue string, role claim.Role) (named []ghrepo.Repository, err error) {
-		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			issues, err := claimIssues(ctx, tx, records, project, issue, role)
-			if err != nil {
-				return err
-			}
-			keys := make([]string, 0, len(issues))
-			for _, one := range issues {
-				keys = append(keys, one.Key)
-			}
-			sets, err := records.PullRequestSetsOf(ctx, tx, keys)
-			if err != nil {
-				return fmt.Errorf("read the pull requests of %s: %w", strings.Join(keys, ", "), err)
-			}
-			blockers, err := claimBlockers(ctx, tx, records, project, keys)
-			if err != nil {
-				return err
-			}
-			named, err = claimRepositoriesFrom(append(issues, blockers...), sets)
-			return err
-		})
-		return named, err
-	}
-}
-
-// claimIssues is the records a claim of role on issue works: the issue's own, and for the
-// architect, which works its tree, every live record of project in the issue's tree beside it.
-// An issue the store holds no record of works none.
-func claimIssues(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) ([]record.Issue, error) {
-	own, err := records.Issue(ctx, tx, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the record of %s: %w", issue, err)
-	}
-	if own == nil {
-		return nil, nil
-	}
-	worked := []record.Issue{*own}
-	if role != claim.RoleArchitect {
-		return worked, nil
-	}
-	live, err := records.LiveIssues(ctx, tx, project)
-	if err != nil {
-		return nil, fmt.Errorf("read the live records of the tree of %s: %w", issue, err)
-	}
-	for _, one := range live {
-		if one.Tree == own.Tree && one.Key != own.Key {
-			worked = append(worked, one)
-		}
-	}
-	return worked, nil
-}
-
-// claimBlockers is the record of each issue of project that one of keys is blocked by, as the
-// daemon's copy of Dispatch holds the links (record.DispatchIssueRow.Blockers), of any status: a
-// role reads the work its issue waits on, a finished blocker's merged change among it, in that
-// blocker's repository. A blocker of another project is left out, as is one the daemon holds no
-// record of: the secrets broker refuses a token that names a repository no issue of the
-// requesting project resolves to, and the daemon knows an issue's repository only from its record.
-// An issue that one of keys blocks, or that is related to it in any other way, is no blocker.
-func claimBlockers(ctx context.Context, tx pgx.Tx, records record.Store, project string, keys []string) ([]record.Issue, error) {
-	mirrored, err := records.DispatchIssuesOf(ctx, tx, keys)
-	if err != nil {
-		return nil, fmt.Errorf("read what %s wait on: %w", strings.Join(keys, ", "), err)
-	}
-	var blockedBy []string
-	for _, row := range mirrored {
-		// The read also answers the rows of the blockers themselves, whose own links are no
-		// claim's.
-		if slices.Contains(keys, row.Key) {
-			blockedBy = append(blockedBy, row.Blockers...)
-		}
-	}
-	blockers, err := records.IssuesOf(ctx, tx, project, blockedBy)
-	if err != nil {
-		return nil, fmt.Errorf("read the records of the issues %s wait on: %w", strings.Join(keys, ", "), err)
-	}
-	return blockers, nil
-}
-
-// claimRepositoriesFrom is the repository each of issues keeps GitHub's spelling of
-// (record.Issue.GitHubRepo, none where a record keeps none) and the repository of each of its
-// pull requests in sets, by issue key, in that order. A spelling that is no <owner>/<name> refuses
-// the read, naming the issue, as repositoriesOf refuses it.
-func claimRepositoriesFrom(issues []record.Issue, sets map[string][]record.PullRequest) ([]ghrepo.Repository, error) {
-	var named []ghrepo.Repository
-	for _, issue := range issues {
-		spellings := make([]string, 0, 1+len(sets[issue.Key]))
-		if issue.GitHubRepo != "" {
-			spellings = append(spellings, issue.GitHubRepo)
-		}
-		for _, pull := range sets[issue.Key] {
-			spellings = append(spellings, pull.Repo)
-		}
-		for _, spelling := range spellings {
-			repo, err := ghrepo.Parse("a repository the record of "+issue.Key+" names", spelling)
-			if err != nil {
-				return nil, err
-			}
-			named = append(named, repo)
-		}
-	}
-	return named, nil
 }
 
 // claimRole is what a claim's role is on its issue, resolved once (resolveClaimRole) for

@@ -91,6 +91,45 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
+// The kinds of the copy's read export (ReadAnswer, Link.readAnswerBytes): the engine's write of an answer, and the
+// loader's read of a digest-only read whose found inputs' digest is the read's, or is not.
+const (
+	ReadAnswerWrite       uint32 = 0
+	ReadDigestOnlyMatch   uint32 = 1
+	ReadDigestOnlyNoMatch uint32 = 2
+)
+
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswerWrite):
+// the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
+func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
+	leancodec.List(&w, inputs, PutInput)
+	w.String(digest)
+	w.String(compared)
+	return w.Bytes()
+}
+
+// EncodeDigestOnlyRead writes what the copy's read of a digest-only read reads (ReadDigestOnlyMatch,
+// ReadDigestOnlyNoMatch): the state and the id of the task read.
+func EncodeDigestOnlyRead(s workflow.State, task string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
+	return w.Bytes()
+}
+
+// DecodeTask reads one encoded task, as the copy's write of a read's answer answers it.
+func DecodeTask(b []byte) (workflow.Task, error) {
+	r := leancodec.NewReader(b)
+	t := GetTask(r)
+	if err := r.Done(); err != nil {
+		return workflow.Task{}, err
+	}
+	return t, nil
+}
+
 func PutState(w *leancodec.Writer, s workflow.State) {
 	w.String(s.Issue)
 	w.String(s.Tree)

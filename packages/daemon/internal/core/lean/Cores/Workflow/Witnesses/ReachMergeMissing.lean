@@ -166,7 +166,7 @@ def answer : List Input := [{ key := "head:t", head := "h" }, { key := "v", head
 
 /-- The engine's write of the answer `inputs` (E1, `EngineWrite.readAnswer`), its digest `d-t`. -/
 def readOf (s : State) (inputs : List Input) : State :=
-  withTask s 2 (answeredTask s (s.tasks.getD 2 default) inputs "d-t")
+  withTask s 2 (answeredTask s (s.tasks.getD 2 default) inputs "d-t" "c-t")
 
 def acts2 (s : State) : List Act := [.write (readOf s answer)]
 def r2 : State := factOf step r1 (acts2 r1) 300 [] []
@@ -188,7 +188,7 @@ theorem guard_takes :
   refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
-  refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r1 2 answer "d-t" "c-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -298,7 +298,7 @@ theorem control_passed_split_breaks :
 def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 [] []
 
 theorem full_ok : FactActs step 300 [] [] r1 [] [.write (readOf r1 full)] := by
-  refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r1 2 full "d-t" "c-t" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -316,7 +316,7 @@ theorem control_full :
 /-- The Prop that closes the case on this route: an answer holding each input `t`'s read compares. -/
 theorem answer_closes :
     ∀ x ∈ (readInputs r1 (r1.tasks.getD 2 default)).1,
-      headOf (answeredTask r1 (r1.tasks.getD 2 default) full "d-t").joinedInputs x.key = x.head := by
+      headOf (answeredTask r1 (r1.tasks.getD 2 default) full "d-t" "c-t").joinedInputs x.key = x.head := by
   decide +kernel
 
 def r2own : State := factOf step r1 [.write (readOf r1 ownOnly)] 300 [] []
@@ -542,6 +542,148 @@ theorem gate_covered_work_stays_quiet :
   all_goals decide +kernel
 
 end WorkGateWitnesses
+
+/-! ## A verifying starts after the attestation pass has told the gate stall
+
+`w` has finished; `t` is its non-merging tester, with a standing read missing `w`. The unique
+merge task `m` was held at its merge beside the retro. The child hold's cause is now gone and
+`m`'s own pull request has merged to main. The close settles attestations before releasing
+the held start, so no additional engine write or hand-off is needed to reach the pending hold.
+-/
+
+section PendingHoldWitness
+
+set_option maxRecDepth 100000
+set_option maxHeartbeats 0
+
+def pendingWaiter : Task := { blockedWorkGateTask with line := [testT] }
+
+def pendingMerger : Task :=
+  { (default : Task) with
+    id := "m", line := [{ implStep with claim := "im" }, mergeStep], «at» := 2,
+    state := TaskHeldForChildren, needs := ["t"], passedHead := "hm", joinedHead := "hm",
+    pullState := PullRequestMerged, pullHead := "hm", pullRepo := "o/r", pullNumber := 17 }
+
+def pendingStart : State :=
+  { blockedWorkGate with tasks := [wTask, pendingWaiter, pendingMerger],
+    pullRequest := { (default : PullRequest) with
+      task := "m", state := PullRequestMerged, head := "hm", repo := "o/r", number := 17 } }
+
+def pendingRank (id : String) : Nat := if id == "m" then 2 else if id == "t" then 1 else 0
+
+def pendingAfterTell : Stepping :=
+  settleAttestations { s := pendingStart, effects := [], «at» := 300 }
+
+def pendingClose : State × List Effect := step pendingStart (NewSettle 300)
+
+/-- The initial fixture meets `ContractL` and its fact meets `FactActsL`. Since `m` starts
+held, `InvL`'s implication from `NoHolds` is vacuous. This is a model-contract check,
+not a witness that the production loader yields this fixture. -/
+theorem pending_hold_start_contract :
+    InvL pendingStart ∧ ¬ NoHolds pendingStart ∧ FactActsL step 300 [] [] pendingStart [] [] := by
+  have hn : ¬ NoHolds pendingStart := by decide +kernel
+  refine ⟨⟨contractL_of (by contract_dec pendingRank), fun h => (hn h).elim⟩, hn, ?_⟩
+  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
+
+/-- The attestation pass tells `t` while there is no verifier. The release later in the same
+`NewSettle` takes `m`'s merge and leaves `t` at `WaitAttestation`. -/
+theorem pending_hold_reached_by_close :
+    SettleAttest.TellsWorkStalled pendingStart pendingWaiter ∧
+      aTaskVerifies pendingAfterTell.s.tasks = false ∧
+      pendingAfterTell.s.tasks = pendingStart.tasks ∧
+      pendingAfterTell.effects.map (·.notice) = [gateWorkStalledNotice pendingStart pendingWaiter] ∧
+      pendingClose.2.map (·.kind) = [EffectNotice, EffectTakeMerge] ∧
+      (pendingClose.2.getD 1 default).step.task = "m" ∧
+      (pendingClose.2.getD 1 default).merge.number = 17 ∧
+      (pendingClose.1.tasks.getD 2 default).state = TaskVerifying ∧
+      pendingClose.1.tasks.getD 1 default = pendingWaiter ∧
+      pendingClose.1.told = [workGateTold] ∧
+      closeFact step pendingStart 300 [] [] = pendingClose.1 := by
+  repeat' apply And.intro
+  all_goals decide +kernel
+
+theorem pending_hold_scoped :
+    Inv pendingClose.1 ∧ Progress.Kept pendingClose.1 ∧
+      pendingWaiter ∈ pendingClose.1.tasks ∧ merges pendingWaiter = false ∧
+      pendingWaiter.wait = WaitAttestation ∧ pendingWaiter.wait ≠ WaitVerifying ∧
+      (SettleAttest.TellsUnreadStalled pendingClose.1 pendingWaiter ∨
+        SettleAttest.TellsWorkStalled pendingClose.1 pendingWaiter) ∧
+      aTaskVerifies pendingClose.1.tasks = true := by
+  refine ⟨by inv_dec pendingRank, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-- The old next-move constructors all need one of these at their root: an idle task
+(including an unstarted task or queued merge), an agent or join wait, a due read, a
+dependency, an owed notice, or a recorded verifying wait. Even this disjunction,
+which does not require the dependent task to move or a notice to arrive, is false. -/
+theorem pending_hold_old_statement_false :
+    ¬ (Idle pendingWaiter ∨
+      pendingWaiter.wait = WaitAgent ∨ pendingWaiter.wait = WaitJoin ∨
+      (Attesting pendingWaiter ∧ ReadDue pendingClose.1 pendingWaiter) ∨
+      (∃ u ∈ pendingClose.1.tasks, WaitsForCases pendingClose.1 pendingWaiter u) ∨
+      (∃ n, NoticeOwed pendingClose.1 pendingWaiter n) ∨ pendingWaiter.wait = WaitVerifying) := by
+  have hIdle : ¬ Idle pendingWaiter := by decide +kernel
+  have hGate : ¬ GateStalled pendingClose.1 pendingWaiter := by decide +kernel
+  have hVerifies : aTaskVerifies pendingClose.1.tasks ≠ false := by decide +kernel
+  rintro (h | h | h | h | h | ⟨n, h⟩ | h)
+  · exact hIdle h
+  · exact (by decide +kernel : pendingWaiter.wait ≠ WaitAgent) h
+  · exact (by decide +kernel : pendingWaiter.wait ≠ WaitJoin) h
+  · exact (by decide +kernel : ¬ (Attesting pendingWaiter ∧ ReadDue pendingClose.1 pendingWaiter)) h
+  · exact (by decide +kernel : ¬ (∃ u ∈ pendingClose.1.tasks, WaitsForCases pendingClose.1 pendingWaiter u)) h
+  · cases h <;> first
+    | exact hIdle ‹Idle pendingWaiter›
+    | exact hGate ‹GateStalled pendingClose.1 pendingWaiter›
+    | exact hVerifies ‹aTaskVerifies pendingClose.1.tasks = false›
+  · exact (by decide +kernel : pendingWaiter.wait ≠ WaitVerifying) h
+
+theorem pending_hold_is_next_move (reaches : Notice → Prop) :
+    NextMove reaches pendingClose.1 pendingWaiter :=
+  .pendingHold (Or.inr (by decide +kernel)) (by decide +kernel)
+
+def PendingHoldRecordsWait (stepFn : State → Event → State × List Effect) : Prop :=
+  let out := stepFn pendingClose.1 (NewSettle 301)
+  out.1.tasks.getD 1 default = { pendingWaiter with wait := WaitVerifying } ∧
+    (out.1.tasks.getD 2 default).state = TaskVerifying ∧
+    out.1.told = pendingClose.1.told ∧ out.2 = []
+
+/-- On this actual core event the stale, blocked gate must record the hold, not do nothing
+because the preceding settle already told it. A verifier branch that skips the write fails
+the exact task equality even if its effects remain empty. -/
+theorem pending_hold_next_settle_records_wait : PendingHoldRecordsWait step := by
+  unfold PendingHoldRecordsWait
+  repeat' apply And.intro
+  all_goals decide +kernel
+
+/-- An open pull request at the held merge is not taken. The same stale gate sends its first
+notice and keeps its attestation wait, not a verifying hold or a duplicate notice. -/
+theorem pending_hold_no_verifier_control :
+    let m := { pendingMerger with pullState := PullRequestOpen }
+    let s := { pendingStart with tasks := [wTask, pendingWaiter, m],
+      pullRequest.state := PullRequestOpen }
+    let out := step s (NewSettle 300)
+    aTaskVerifies out.1.tasks = false ∧ out.1.tasks.getD 1 default = pendingWaiter ∧
+      (out.2.filter (fun e => e.kind == EffectNotice)).map (·.notice) =
+        [gateWorkStalledNotice s pendingWaiter] ∧
+      (step out.1 (NewSettle 301)).1.tasks.getD 1 default = pendingWaiter ∧
+      (step out.1 (NewSettle 301)).2 = [] := by
+  repeat' apply And.intro
+  all_goals decide +kernel
+
+/-!
+The pending state is the core's output before reloading the engine record. In
+`workflow/line.go:619-630`, `ownStateAfter` retains the verifying state only if
+`issuePhaseOfTasks` returns `Done`; the running task `t`, still waiting for attestation,
+prevents that. Without the issue's own verifying state, the loader's `line.state`
+(`corerun/workflowcore/line.go`) reads a done merge row as `TaskDone`, not `TaskVerifying`.
+`judgeCloseNoting` returns without closing outside verifying (`workflow/close_wait.go:1293-1296`),
+so checks finishing first is not an alternative transition from this fixture.
+
+`TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses`
+(`workflow/verifying_split_record_test.go`) covers the different persisted case: the
+waiter already has the verifying hold, the issue stands in verifying, and a successful
+checks close leaves no task waiting.
+-/
+end PendingHoldWitness
 
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_rejoins

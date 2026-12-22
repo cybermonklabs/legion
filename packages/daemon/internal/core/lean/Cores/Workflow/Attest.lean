@@ -22,6 +22,10 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
+/-- Go's `WaitVerifying`: what a held task waits for while another task verifies, the end of that verifying, since
+nothing re-attests or returns it until then (`aTaskVerifies`, `waitVerifying`): a passed task, or a running one that
+waited for its attestation. -/
+def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -46,6 +50,19 @@ def stepsPassed (t : Task) : Bool :=
 
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
+
+/-- Go's `aTaskVerifies`: a task of `tasks` verifies, the done task that merges while its issue's close waits. While one
+does, nothing re-attests or returns an input; the next change does it (LEGION's rule). So the settle rejoins
+no attester (`rejoinAttester`), its last pass returns no task (`returnLacking`), and a task either would move, passed or
+running and waiting for its attestation, records the verifying it waits for (`waitVerifying`). -/
+def aTaskVerifies (tasks : List Task) : Bool :=
+  tasks.any fun t => t.state == TaskVerifying
+
+/-- No task of `tasks` verifies where each of them is in another state. -/
+theorem aTaskVerifies_eq_false {tasks : List Task} :
+    aTaskVerifies tasks = false ↔ ∀ t ∈ tasks, t.state ≠ TaskVerifying := by
+  unfold aTaskVerifies
+  simp [List.any_eq_false]
 
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
@@ -128,6 +145,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
+/-- The live work inputs used by coverage checks and completions, without the gate's captured join inputs. -/
 def workInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in t.needs ++ implementationInputs tasks t do
@@ -144,6 +162,7 @@ def gateNeedPrefix : String := "gate-need:"
 def gateJoinHead : String := gateJoinPrefix ++ "@head"
 def gateJoinGeneration : String := gateJoinPrefix ++ "@generation"
 
+/-- The join takes its live work inputs plus the attestation heads the gate captured for the join. -/
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let (inputs, ready) := workInputs tasks t
   if !ready then return ([], false)
@@ -273,7 +292,16 @@ def passNamesFailedWords : String := "a passing report cannot name failedTasks. 
 def failedNeedRejectionWords : String := "an approval cannot report failed implementation inputs; nothing was recorded"
 def attestationWaitingWords : String := "This step waits for its inputs or its gate. Nothing was recorded."
 def inputRunningWords : String := "An implementation input has not passed at a recorded head. Nothing was recorded."
-def staleReadWords : String := "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
+def staleReadWords : String :=
+  "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " ++
+  "Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " ++
+  "If you still owe the step, use the current head of its task branch. " ++
+  "If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " ++
+  "To retry the same completion, resend its original `report` unchanged if it had one. " ++
+  "For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " ++
+  "If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " ++
+  "Then call `legion` with `op: handoff_complete`. " ++
+  "This lets the daemon check ancestry for the current entry, attempt and submitted head."
 def rejoinReason : String :=
   "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 
@@ -493,10 +521,15 @@ def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
     "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
 
 /-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
-merged pull request as the state holds it: they name the merged head. -/
+merged pull request as the state holds it: they name the merged head and the route that works. A merge into another
+issue's branch is no merge of the task, so a pull request of the task's branch to its base takes its place; after a
+merge to main the implementer tells its architect what the merged head lacks, which stops the task with stop_task and
+gives a plan version with a new task in its place. -/
 def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
+  let next := if pr.mergedIntoIssueBase then "otherwise open a pull request of the task's branch to its base and complete again."
+    else s!"otherwise tell your architect what {pr.head} lacks: it stops task {task} with stop_task, then gives a plan version with a new task in its place for that work."
   s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
-    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; otherwise your architect decides this issue's phase."
+    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; " ++ next
 
 /-- The words of `implementsOnSettledPullRequest`'s refusal of `task`'s completion at `commit`. -/
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
@@ -867,6 +900,15 @@ def doneTasks (tasks : List Task) : Nat := Id.run do
       n := n + 1
   return n
 
+/-- Go's `verifyingWaits`: the tasks that wait for a verifying (`WaitVerifying`), which the settle's loop reads beside
+`doneTasks` (`settleRounds`, `Step.lean`). -/
+def verifyingWaits (tasks : List Task) : Nat := Id.run do
+  let mut n := 0
+  for t in tasks do
+    if t.wait == WaitVerifying then
+      n := n + 1
+  return n
+
 /-- One pass of Go's `for` loop in `finishAttested`. -/
 def finishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
@@ -956,6 +998,7 @@ def gateStalledNotice (s : State) (t : Task) : Notice :=
   { (default : Notice) with
     to := s.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect, why := why }
 
+/-- Both stall notices use the same issue, generation, task and join attempt key. -/
 def tellGateStalled (st : Stepping) (t : Task) : Stepping := Id.run do
   let told : Told := { kind := ToldGateStalled, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{t.joinAttempt}" }
   if st.s.told.contains told then return st

@@ -259,7 +259,9 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.read_after_return_control",
 	"Workflow.Progress.Close.Cx.unreadableGate_control",
 	"Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+	"Workflow.Progress.Close.Cx.cx_workNotStandingMain",
+	"Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins",
+	"Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
@@ -313,6 +315,14 @@ func TestLean_Progress_Close_Cx_cx_workNotStandingMain(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingMain")
 }
 
+func TestLean_Progress_Close_Cx_cx_mainUnjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins")
+}
+
+func TestLean_Progress_Close_Cx_workNotStanding_unjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
+}
+
 var progressModProgressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
 	"Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
 	"Workflow.Progress.Close.CxOrdering.cx_headsRecorded",
@@ -350,7 +360,8 @@ func TestLean_Progress_Close_Cx_readHead_control(t *testing.T) {
 var progressModProgressCloseLacking = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseLacking",
 	"Workflow.Progress.Close.returnLacking_tasks",
 	"Workflow.Progress.Close.settleInput_contract",
-	"Workflow.Progress.Close.closeFact_eq")
+	"Workflow.Progress.Close.closeFact_eq",
+	"Workflow.Progress.Close.settleFix_fixpoint")
 
 func TestLean_Progress_Close_returnLacking_tasks(t *testing.T) {
 	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.returnLacking_tasks")
@@ -362,6 +373,10 @@ func TestLean_Progress_Close_settleInput_contract(t *testing.T) {
 
 func TestLean_Progress_Close_closeFact_eq(t *testing.T) {
 	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.closeFact_eq")
+}
+
+func TestLean_Progress_Close_settleFix_fixpoint(t *testing.T) {
+	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.settleFix_fixpoint")
 }
 
 var progressModProgressCloseRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRead",
@@ -409,10 +424,20 @@ func TestLean_Progress_Close_Route_route_stalls(t *testing.T) {
 }
 
 var progressModProgressCloseSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseSettle",
-	"Workflow.Progress.Close.attestSettled_of_rel")
+	"Workflow.Progress.Close.attestSettled_of_rel",
+	"Workflow.Progress.Close.attestationComplete_wait",
+	"Workflow.Progress.Close.settle_holds_pending")
 
 func TestLean_Progress_Close_attestSettled_of_rel(t *testing.T) {
 	progressModProgressCloseSettle.Check(t, "Workflow.Progress.Close.attestSettled_of_rel")
+}
+
+func TestLean_Progress_Close_attestationComplete_wait(t *testing.T) {
+	progressModProgressCloseSettle.Check(t, "Workflow.Progress.Close.attestationComplete_wait")
+}
+
+func TestLean_Progress_Close_settle_holds_pending(t *testing.T) {
+	progressModProgressCloseSettle.Check(t, "Workflow.Progress.Close.settle_holds_pending")
 }
 
 var progressModProgressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseWhole",
@@ -1152,7 +1177,13 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.mergeQueued_releases",
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
-	"Workflow.Progress.engineMove_releases")
+	"Workflow.Progress.engineMove_releases",
+	"Workflow.Progress.heldByVerifying_releases",
+	"Workflow.Progress.pendingHold_releases")
+
+func TestLean_Progress_pendingHold_releases(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.pendingHold_releases")
+}
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1228,6 +1259,10 @@ func TestLean_Progress_startReadyJoin_releases(t *testing.T) {
 
 func TestLean_Progress_engineMove_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.engineMove_releases")
+}
+
+func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
 }
 
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
@@ -1434,7 +1469,7 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
 	"Workflow.Progress.Stalls.mainGate_stalls",
 	"Workflow.Progress.Stalls.reviewRound_stalls",
-	"Workflow.Progress.Stalls.settleFixpoint_stalls",
+	"Workflow.Progress.Stalls.settleFixpoint_onePass",
 	"Workflow.Progress.Stalls.readmit_stalls",
 	"Workflow.Progress.Stalls.readmit_start_stalls",
 	"Workflow.Progress.Stalls.readmit_agent_stalls",
@@ -1488,8 +1523,8 @@ func TestLean_Progress_Stalls_reviewRound_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.reviewRound_stalls")
 }
 
-func TestLean_Progress_Stalls_settleFixpoint_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_stalls")
+func TestLean_Progress_Stalls_settleFixpoint_onePass(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_onePass")
 }
 
 func TestLean_Progress_Stalls_readmit_stalls(t *testing.T) {
@@ -1524,7 +1559,10 @@ var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.actsL_of_actsOK",
 	"Workflow.Progress.factActs_of_L",
 	"Workflow.Progress.factActsL_of",
-	"Workflow.Progress.factsOKL_of")
+	"Workflow.Progress.factsOKL_of",
+	"Workflow.Progress.oneSink_refutes_two_sinks",
+	"Workflow.Progress.oneSink_one_sink",
+	"Workflow.Progress.oneSink_two_sinks_at_merge")
 
 func TestLean_Progress_contract_of_L(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.contract_of_L")
@@ -1560,6 +1598,18 @@ func TestLean_Progress_factActsL_of(t *testing.T) {
 
 func TestLean_Progress_factsOKL_of(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.factsOKL_of")
+}
+
+func TestLean_Progress_oneSink_refutes_two_sinks(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_refutes_two_sinks")
+}
+
+func TestLean_Progress_oneSink_one_sink(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_one_sink")
+}
+
+func TestLean_Progress_oneSink_two_sinks_at_merge(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_two_sinks_at_merge")
 }
 
 var progressModProgressWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressWhole",
@@ -1692,6 +1742,13 @@ var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_input_changes",
 	"Workflow.Witnesses.ReachMergeMissing.gate_covered_work_stays_quiet",
 	"Workflow.Witnesses.ReachMergeMissing.gate_work_and_attestation_stalls_share_notice_key",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_start_contract",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_reached_by_close",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_scoped",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_old_statement_false",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_is_next_move",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_next_settle_records_wait",
+	"Workflow.Witnesses.ReachMergeMissing.pending_hold_no_verifier_control",
 	"Workflow.Witnesses.ReachMergeMissing.control_passed_split_breaks",
 	"Workflow.Witnesses.ReachMergeMissing.acts1_ok",
 	"Workflow.Witnesses.ReachMergeMissing.acts2_ok",
@@ -1770,6 +1827,34 @@ func TestLean_Witnesses_ReachMergeMissing_gate_covered_work_stays_quiet(t *testi
 
 func TestLean_Witnesses_ReachMergeMissing_gate_work_and_attestation_stalls_share_notice_key(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_work_and_attestation_stalls_share_notice_key")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_start_contract(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_start_contract")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_reached_by_close(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_reached_by_close")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_scoped(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_scoped")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_old_statement_false(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_old_statement_false")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_is_next_move(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_is_next_move")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_next_settle_records_wait(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_next_settle_records_wait")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_pending_hold_no_verifier_control(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.pending_hold_no_verifier_control")
 }
 
 func TestLean_Witnesses_ReachMergeMissing_control_passed_split_breaks(t *testing.T) {

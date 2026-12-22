@@ -26,18 +26,23 @@ is the gate's, the join it asks carries the head the task was joined at and the 
 `Join.snapshot`), which the carrier writes before it enqueues the join. A task that runs, and whose last join already
 carried the snapshot its gate reads now (`stallsAtGate`, `gateSnapshotSame`), is not rejoined: unless the told record of
 its stall stands (one per issue, generation, task and join attempt, `gateStalledTold`), the pass tells its architect
-the stall and puts that record (`tellGateStalled`); it leaves the task as it was.
+the stall and puts that record (`tellGateStalled`); it leaves the task as it was. While a task of the state the pass
+begins with verifies (`aTaskVerifies`), the pass returns, rejoins and tells nothing (LEGION's rule, #11141): each task
+it would return, rejoin or tell stalled stays where it stands, and a passed one, or one that waits for its attestation,
+records the verifying it waits for (`waitVerifying`); the hold comes before the stall's tell.
 
-- `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
-  implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
-  `rejoinsUnread` names that does not stall at its gate (`RejoinedBy`); leaves each such task that stalls as it was, the
-  told record of its stall standing after the pass (`StalledBy`); and leaves every other task as it was. It removes no
-  start and no told record, and keeps the issue and the generation (`ToldKept`). `returnLacking_returns` and
-  `returnLacking_stalls` are the statements over a pass (`ReturnsLacking`, `StallsLacking`), which the copy's meets.
+- `returnLacking_spec`: where no task verifies, the settle's last pass (`returnLacking`) returns each task
+  `returnsLacking` names to its last implementation step, its count of returns raised, entered with its start owed or
+  held; rejoins each task `rejoinsUnread` names that does not stall at its gate (`RejoinedBy`); leaves each such task
+  that stalls as it was, the told record of its stall standing after the pass (`StalledBy`). It leaves every other task
+  as it was, also while a task verifies; it removes no start and no told record, and keeps the issue and the generation
+  (`ToldKept`). `returnLacking_returns` and `returnLacking_stalls` are the statements over a pass (`ReturnsLacking`,
+  `StallsLacking`), which the copy's meets. `returnLacking_holds` and `rejoinAttester_records` state the hold while a
+  task verifies over a pass and over a rejoin (`HeldRecorded`, `RejoinRecordsHold`).
 - `tellGateStalled_spec`: where the stall's told record stands, the tell changes nothing; else it puts the record and
   emits the architect's notice (`gateStalledNotice`) as its one effect. It writes no task.
-- `rejoinAttester_spec`: a rejoin writes the task at its index alone (`RejoinedBy`), removes no start and no told
-  record, and asks the join of the task's next attempt at its first attesting place (`AsksJoin`).
+- `rejoinAttester_spec`: where no task verifies, a rejoin writes the task at its index alone (`RejoinedBy`), removes no
+  start and no told record, and asks the join of the task's next attempt at its first attesting place (`AsksJoin`).
 - `gate_shut_on_lacking`: the merge's gate never opens on a read that lacks an input for a task whose own pull request
   did not merge to main: where it opens, the task's own head's read found every input (`gate_opens_on_own_head_read`).
   A task that merges and waits there is returned by `returnLacking_spec`; it reaches the gate again only at the head of
@@ -253,7 +258,8 @@ theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnrea
 
 /-- The settle's last pass tells task `t` of `s` stalled at its merge's gate instead of rejoining it (`returnLacking`,
 `tellGateStalled`): `t` runs, and the snapshot its last join carried is the one its gate reads now
-(`gateSnapshotSame`), so a new join would bring in nothing new. -/
+(`gateSnapshotSame`), so a new join would bring in nothing new. The pass tells it only where no task of `s` verifies;
+while one does, it holds `t` as it holds every task it would rejoin (`rejoinAttester`). -/
 def stallsAtGate (s : State) (t : Task) : Bool :=
   t.state == TaskRunning && gateSnapshotSame s t
 
@@ -334,11 +340,11 @@ theorem toldKept_tellGateStalled (x : Stepping) (t : Task) : ToldKept x (tellGat
 
 /-! ## What a rejoin and a return write beside the tasks -/
 
-/-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing and its first attesting
-place is a step; else nothing. The gate's head and snapshot ride on the join the rejoin asks, so no field of the task
-holds them (INFRA-6532). -/
-theorem rejoin_tasks (x : Stepping) (n : Nat) :
-    (rejoinAttester x n).s.tasks =
+/-- What a rejoin writes of the tasks where no task verifies: the task at `n` rejoined where it implements nothing and
+its first attesting place is a step; else nothing. The gate's head and snapshot ride on the join the rejoin asks, so no
+field of the task holds them (INFRA-6532); a carried join (`c`) writes the task the same way. -/
+theorem rejoin_tasks (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = false) (c : Bool := false) :
+    (rejoinAttester x n c).s.tasks =
       if implements (x.s.tasks.getD n default) = false ∧
           (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
       then x.s.tasks.set n (Rejoined (x.s.tasks.getD n default)) else x.s.tasks := by
@@ -353,30 +359,45 @@ theorem rejoin_tasks (x : Stepping) (n : Nat) :
   · have hi' : implements T = false := by simpa using hi
     cases ok
     · simp [hi']
-    · simp only [hi', Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, and_self,
+    · simp only [hi', hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, and_self,
         emit, clearRejoinedRound_eq]
       show (putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n _) = _
       rw [SettleFrame.mootOwed_tasks]
       rfl
 
-/-- A rejoin removes no told record, keeps the issue and the generation, and only adds effects. -/
-theorem rejoin_keeps (x : Stepping) (n : Nat) :
-    (rejoinAttester x n).s.told = x.s.told ∧ (rejoinAttester x n).s.issue = x.s.issue ∧
-      (rejoinAttester x n).s.generation = x.s.generation ∧
-      ∃ l, (rejoinAttester x n).effects = x.effects ++ l := by
+/-- The wait for a verifying writes one task's wait alone: it keeps the told records, the issue and the generation, and
+adds no effect. -/
+theorem waitVerifying_told (x : Stepping) (n : Nat) :
+    (waitVerifying x n).s.told = x.s.told ∧ (waitVerifying x n).s.issue = x.s.issue ∧
+      (waitVerifying x n).s.generation = x.s.generation ∧ ∃ l, (waitVerifying x n).effects = x.effects ++ l := by
+  rcases waitVerifying_cases x n with e | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl, rfl, [], (List.append_nil _).symm⟩
+
+theorem toldKept_waitVerifying (x : Stepping) (n : Nat) : ToldKept x (waitVerifying x n) := by
+  obtain ⟨w1, w2, w3, -⟩ := waitVerifying_told x n
+  exact ⟨fun m hm => by rw [w1]; exact hm, w2, w3⟩
+
+/-- A rejoin, carried (`c`) or not, removes no told record, keeps the issue and the generation, and only adds effects;
+while a task verifies it is the wait for that verifying (`waitVerifying_told`), or nothing. -/
+theorem rejoin_keeps (x : Stepping) (n : Nat) (c : Bool := false) :
+    (rejoinAttester x n c).s.told = x.s.told ∧ (rejoinAttester x n c).s.issue = x.s.issue ∧
+      (rejoinAttester x n c).s.generation = x.s.generation ∧
+      ∃ l, (rejoinAttester x n c).effects = x.effects ++ l := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize x.s.tasks.getD n default = T
   generalize stepAt T (firstAttesting T) = p
   obtain ⟨step, ok⟩ := p
   dsimp only
+  -- the task implements or has no attesting step, the hold while a task verifies, or the rejoin
   split
-  · exact ⟨rfl, rfl, rfl, [], (List.append_nil _).symm⟩
-  · rw [emit_eq, clearRejoinedRound_eq, mootOwed_eq]
-    exact ⟨rfl, rfl, rfl, _, List.append_assoc _ _ _⟩
+  all_goals (try split)
+  all_goals first
+    | (rw [emit_eq, clearRejoinedRound_eq, mootOwed_eq]; exact ⟨rfl, rfl, rfl, _, List.append_assoc _ _ _⟩)
+    | exact waitVerifying_told x n
+    | exact ⟨rfl, rfl, rfl, [], (List.append_nil _).symm⟩
 
-theorem toldKept_rejoin (x : Stepping) (n : Nat) : ToldKept x (rejoinAttester x n) := by
-  obtain ⟨k1, k2, k3, -⟩ := rejoin_keeps x n
+theorem toldKept_rejoin (x : Stepping) (n : Nat) (c : Bool := false) : ToldKept x (rejoinAttester x n c) := by
+  obtain ⟨k1, k2, k3, -⟩ := rejoin_keeps x n c
   exact ⟨fun m hm => by rw [k1]; exact hm, k2, k3⟩
 
 /-- An entry keeps the told records, the issue and the generation: each case of `Entry` states its whole output from
@@ -466,13 +487,14 @@ theorem toldKept_returnMoved (x : Stepping) (id : String) (why : FailedInput)
   exact ⟨fun m hm => by rw [k1]; exact hm, k2, k3⟩
 
 /-- One pass of `returnLacking`'s loop removes no told record and keeps the issue and the generation, whichever of its
-branches it takes: the return, the stall's tell, the rejoin, or none. -/
+branches it takes: the return, the hold while a task verifies, the stall's tell, the rejoin, or none. -/
 theorem toldKept_lackingStep (s0 : State) (t : Task) (x : Stepping)
     (hlt : (taskIndex x.s.tasks t.id).1 < x.s.tasks.length) : ToldKept x (lackingStep s0 t x) := by
   unfold lackingStep
   repeat' split
   all_goals first
     | with_reducible exact toldKept_returnMoved x _ _ hlt
+    | with_reducible exact toldKept_waitVerifying x _
     | with_reducible exact toldKept_tellGateStalled x t
     | with_reducible exact toldKept_rejoin x _
     | with_reducible exact ToldKept.refl x
@@ -497,20 +519,21 @@ and snapshot ride on the join the rejoin asks, not on the task (INFRA-6532). -/
 def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = Rejoined X) ∧ ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- The rejoin of the task at `n`, which implements nothing: only index `n` written (`RejoinedBy`), no start and no
-told record removed, the issue and the generation kept; where its first attesting place is on its line, the join of
-its next attempt asked there (`AsksJoin`). -/
+/-- The rejoin of the task at `n`, which implements nothing, where no task verifies (`aTaskVerifies`): only index `n`
+written (`RejoinedBy`), no start and no told record removed, the issue and the generation kept; where its first
+attesting place is on its line, the join of its next attempt asked there (`AsksJoin`). While a task verifies the rejoin
+holds the task instead (`rejoinAttester_records`). -/
 theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
-    (hi : implements (x.s.tasks.getD n default) = false) :
+    (hi : implements (x.s.tasks.getD n default) = false) (hv : aTaskVerifies x.s.tasks = false) :
     (rejoinAttester x n).s.tasks.length = x.s.tasks.length ∧
     (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
     RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) ∧
     (∀ i, Rows.starts i x ≤ Rows.starts i (rejoinAttester x n)) ∧ ToldKept x (rejoinAttester x n) ∧
     ((stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true →
       ∃ l, (rejoinAttester x n).effects = x.effects ++ l ∧ AsksJoin (x.s.tasks.getD n default) l) := by
-  have ht := rejoin_tasks x n
+  have ht := rejoin_tasks x n hv
   obtain ⟨-, -, -, hl⟩ := rejoin_keeps x n
-  have hasks := fun hok => (rejoin_exact x n hn hi hok).2
+  have hasks := fun hok => (rejoin_exact x n hn hi hok hv).2
   by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hi, hok⟩)] at ht
     rw [ht]
@@ -523,24 +546,27 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, starts_le_of_prefix hl,
       toldKept_rejoin x n, hasks⟩
 
-/-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: each task it returns
-(`returnsLacking`: its own head's read lacks an input, or it implements and cannot be read in the current generation,
-passed or at the merge's gate) stands returned to its last implementation step, its start owed or held; each task its
-rejoin case names (`rejoinsUnread`: a task that implements nothing and cannot be read, passed, LEGION's decision of
-2026-12-17 08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z, or waiting there with a standing
-read that lacks an attestation head its gate needs, INFRA-6532) stands rejoined (`RejoinedBy`), unless it stalls at its
-gate (`stallsAtGate`): then it stands as it was, the told record of its stall standing (`StalledBy`); every other task
-is as it was; no start and no told record is removed, and the issue and the generation are kept (`ToldKept`). -/
+/-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: where no task verifies, each
+task it returns (`returnsLacking`: its own head's read lacks an input, or it implements and cannot be read in the
+current generation, passed or at the merge's gate) stands returned to its last implementation step, its start owed or
+held; each task its rejoin case names (`rejoinsUnread`: a task that implements nothing and cannot be read, passed,
+LEGION's decision of 2026-12-17 08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z, or waiting
+there with a standing read that lacks an attestation head its gate needs, INFRA-6532) stands rejoined (`RejoinedBy`),
+unless it stalls at its gate (`stallsAtGate`): then it stands as it was, the told record of its stall standing
+(`StalledBy`); every other task is as it was, also while a task verifies; no start and no told record is removed, and
+the issue and the generation are kept (`ToldKept`). While a task verifies the pass returns, rejoins and tells nothing:
+the hold comes before the stall's tell, and each task the pass names stays where it stands or waits for that verifying
+(`SettleAttest.returnLacking_verifying`, LEGION's rule). -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
     (∀ j < st.s.tasks.length,
-      (returnsLacking st.s (st.s.tasks.getD j default) = true →
+      (returnsLacking st.s (st.s.tasks.getD j default) = true → aTaskVerifies st.s.tasks = false →
         ReturnedBy st out (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
-      (rejoinsUnread st.s (st.s.tasks.getD j default) = true →
+      (rejoinsUnread st.s (st.s.tasks.getD j default) = true → aTaskVerifies st.s.tasks = false →
         stallsAtGate st.s (st.s.tasks.getD j default) = false →
         RejoinedBy (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
-      (rejoinsUnread st.s (st.s.tasks.getD j default) = true →
+      (rejoinsUnread st.s (st.s.tasks.getD j default) = true → aTaskVerifies st.s.tasks = false →
         stallsAtGate st.s (st.s.tasks.getD j default) = true →
         StalledBy st.s out (st.s.tasks.getD j default) (out.s.tasks.getD j default)) ∧
       (returnsLacking st.s (st.s.tasks.getD j default) = false →
@@ -548,6 +574,15 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
         out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
     (∀ i, Rows.starts i st ≤ Rows.starts i out) ∧ ToldKept st out := by
   dsimp only
+  cases hv : aTaskVerifies st.s.tasks
+  case true =>
+    -- a task verifies: the pass writes the tasks alone (`returnLacking_verifying`), so it removes no start and no told
+    -- record, and no clause with no task verifying applies
+    obtain ⟨L, hL, hids, hall⟩ := returnLacking_verifying st hc.1 hv
+    rw [hL]
+    refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun _ h => absurd h (by decide),
+      fun _ h => absurd h (by decide), fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2 hr hu⟩,
+      fun i => Nat.le_of_eq rfl, ⟨fun _ h => h, rfl, rfl⟩⟩
   have hnd := hc.1
   let X := fun j => st.s.tasks.getD j default
   let P : Nat → Stepping → Prop := fun n x =>
@@ -564,22 +599,22 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
   have hfin : ∀ x, P st.s.tasks.length x →
       x.s.tasks.length = st.s.tasks.length ∧
       (∀ j < st.s.tasks.length,
-        (returnsLacking st.s (X j) = true → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
-        (rejoinsUnread st.s (X j) = true → stallsAtGate st.s (X j) = false →
+        (returnsLacking st.s (X j) = true → false = false → ReturnedBy st x (X j) (x.s.tasks.getD j default)) ∧
+        (rejoinsUnread st.s (X j) = true → false = false → stallsAtGate st.s (X j) = false →
           RejoinedBy (X j) (x.s.tasks.getD j default)) ∧
-        (rejoinsUnread st.s (X j) = true → stallsAtGate st.s (X j) = true →
+        (rejoinsUnread st.s (X j) = true → false = false → stallsAtGate st.s (X j) = true →
           StalledBy st.s x (X j) (x.s.tasks.getD j default)) ∧
         (returnsLacking st.s (X j) = false → rejoinsUnread st.s (X j) = false → x.s.tasks.getD j default = X j)) ∧
       (∀ i, Rows.starts i st ≤ Rows.starts i x) ∧ ToldKept st x := by
     rintro x ⟨-, hids, hall, hst, htk⟩
-    refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun hr => (hall j hj).1 hj hr,
-      fun hu hs => (hall j hj).2.1 hj hu hs, fun hu hs => (hall j hj).2.2.1 hj hu hs,
+    refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun hr _ => (hall j hj).1 hj hr,
+      fun hu _ hs => (hall j hj).2.1 hj hu hs, fun hu _ hs => (hall j hj).2.2.1 hj hu hs,
       fun hr hu => (hall j hj).2.2.2 (by simp [hr, hu])⟩, hst, htk⟩
   rw [returnLacking_eq]
   split
   · rename_i hg
     simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
-    refine ⟨rfl, fun j hj => ⟨fun hr => ?_, fun hu _ => ?_, fun hu _ => ?_, fun _ _ => rfl⟩,
+    refine ⟨rfl, fun j hj => ⟨fun hr _ => ?_, fun hu _ _ => ?_, fun hu _ _ => ?_, fun _ _ => rfl⟩,
       fun _ => Nat.le_refl _, ToldKept.refl _⟩
     · exfalso
       unfold returnsLacking at hr
@@ -623,7 +658,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
             (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default := by
         unfold lackingStep
-        simp only [hguard, ↓reduceIte]
+        simp only [hguard, hv, Bool.false_eq_true, ↓reduceIte]
         rw [← returnInput_moved, hlt]
         show returnInput x _ (lastImplementation (x.s.tasks.getD (taskIndex x.s.tasks _).1 default)) _ default = _
         rw [hkk, hxn]
@@ -686,13 +721,14 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       · have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
         have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
         by_cases hs : stallsAtGate st.s (X n) = true
-        · -- the pass tells the stall of the task at `n` and leaves it (INFRA-6532)
+        · -- no task verifying, the pass tells the stall of the task at `n` and leaves it (INFRA-6532)
           have hs' : ((st.s.tasks.getD n default).state == TaskRunning &&
               gateSnapshotSame st.s (st.s.tasks.getD n default)) = true := hs
           have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x =
               tellGateStalled x (st.s.tasks.getD n default) := by
             unfold lackingStep
-            simp only [hguard, hu', hs', Bool.false_eq_true, ↓reduceIte]
+            simp only [hguard, hu', hv, hs', Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and,
+              Bool.false_eq_true, ↓reduceIte]
           rw [hstepEq] at htk'
           rw [hstepEq]
           obtain ⟨g1, -, g3, -, -, g6, -, -⟩ := tellGateStalled_spec x (st.s.tasks.getD n default)
@@ -726,16 +762,41 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
             · subst hjn'
               exact hxn
             · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
-        · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z)
+        · -- the pass rejoins the task at `n` (LEGION's decision of 2026-12-17 08:05Z), no task verifying
           have hs' : ((st.s.tasks.getD n default).state == TaskRunning &&
               gateSnapshotSame st.s (st.s.tasks.getD n default)) = false := Bool.eq_false_iff.mpr hs
           have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = rejoinAttester x n := by
             unfold lackingStep
-            simp only [hguard, hu', hs', Bool.false_eq_true, ↓reduceIte]
+            simp only [hguard, hu', hv, hs', Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and,
+              Bool.false_eq_true, ↓reduceIte]
             rw [hkk]
           rw [hstepEq] at htk'
           rw [hstepEq]
-          obtain ⟨hlen', hothers, hrej, hge, -, -⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
+          -- no task of `x` verifies either: each task the loop already passed is returned (running), rejoined
+          -- (running) or as it was, or told stalled (as it was)
+          have hvx : aTaskVerifies x.s.tasks = false := by
+            have hv0 : aTaskVerifies st.s.tasks = false := hv
+            refine Rows.aTaskVerifies_of_each hlenx hv0 fun j hj => ?_
+            by_cases hc : j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)
+            · rcases hc.2 with hr' | hu''
+              · right
+                obtain ⟨-, -, -, hs, -⟩ := (hall j hj).1 hc.1 hr'
+                rcases hs with hs | hs <;> rw [hs] <;> decide
+              · cases hsj : stallsAtGate st.s (X j)
+                · obtain ⟨h1, h2⟩ := (hall j hj).2.1 hc.1 hu'' hsj
+                  cases hok : (stepAt (X j) (firstAttesting (X j))).2
+                  · left
+                    exact h2 hok
+                  · right
+                    rw [h1 hok]
+                    show TaskRunning ≠ TaskVerifying
+                    decide
+                · left
+                  exact ((hall j hj).2.2.1 hc.1 hu'' hsj).1
+            · left
+              exact (hall j hj).2.2.2 hc
+          obtain ⟨hlen', hothers, hrej, hge, -, -⟩ :=
+            rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi) hvx
           rw [hxn] at hrej
           generalize rejoinAttester x n = y at hlen' hothers hrej hge htk' ⊢
           have hcy := contract_congr hcx hlen' fun j hj => by
@@ -795,33 +856,68 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one): from every stepping whose
-tasks keep the rows' contract, each task the pass's return cases name (`returnsLacking`: its own pull request did not
-merge to main, it passed or waits for attestation at the merge's gate, and its own head's read lacks an input, or it
-implements and no run of it at its place stands in the current generation, LEGION's decisions of 2026-12-17 06:33Z
-and 08:05Z) is returned to its last implementation step, its start owed or held: no such task is left neither done
-nor returned. -/
+tasks keep the rows' contract and none of which verifies, each task the pass's return cases name (`returnsLacking`: its
+own pull request did not merge to main, it passed or waits for attestation at the merge's gate, and its own head's read
+lacks an input, or it implements and no run of it at its place stands in the current generation, LEGION's decisions of
+2026-12-17 06:33Z and 08:05Z) is returned to its last implementation step, its start owed or held: no such task is left
+neither done nor returned. While a task verifies the pass returns nothing (`HeldRecorded`). -/
 def ReturnsLacking (pass : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, returnsLacking st.s (st.s.tasks.getD j default) = true →
+  ∀ st : Stepping, Contract st.s → aTaskVerifies st.s.tasks = false → ∀ j < st.s.tasks.length,
+    returnsLacking st.s (st.s.tasks.getD j default) = true →
     ReturnedBy st (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
 /-- The copy's settle returns each task whose own head's read lacks an input, and each task that implements and that
-it cannot read, passed or at the merge's gate. -/
-theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc j hj hr =>
-  ((returnLacking_spec st hc).2.1 j hj).1 hr
+it cannot read, passed or at the merge's gate, where no task verifies. -/
+theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc hv j hj hr =>
+  ((returnLacking_spec st hc).2.1 j hj).1 hr hv
+
+/-- The companion while a task verifies (LEGION's rule), over a settle pass: from every stepping whose tasks
+keep the rows' contract and a task of which verifies, each task the pass's return cases name stays where it stands and
+records the verifying it waits for (`verifyingHeld`): it is neither returned nor held with no wait to read. -/
+def HeldRecorded (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, Contract st.s → aTaskVerifies st.s.tasks = true → ∀ j < st.s.tasks.length,
+    returnsLacking st.s (st.s.tasks.getD j default) = true →
+    (pass st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default)
+
+/-- The copy's settle holds each task its return cases name while a task verifies, the task's wait recorded. -/
+theorem returnLacking_holds : HeldRecorded returnLacking := by
+  intro st hc hv j hj hr
+  obtain ⟨L, hL, -, hall⟩ := returnLacking_verifying st hc.1 hv
+  rw [hL]
+  have h0 : lastImplementation (st.s.tasks.getD j default) ≠ 0 :=
+    (lastImplementation_spec _ (hc.2.2 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
+  exact (hall j hj).1 hr h0
+
+/-- The same companion over a rejoin `rj` (the copy's `rejoinAttester`, or a planted one): while a task verifies, a
+task that implements nothing and has an attesting step to go back to, passed or waiting for its attestation, stays
+where it stands and records the verifying it waits for (`verifyingHeld`). -/
+def RejoinRecordsHold (rj : Stepping → Nat → Stepping) : Prop :=
+  ∀ x n, n < x.s.tasks.length → aTaskVerifies x.s.tasks = true → implements (x.s.tasks.getD n default) = false →
+    (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true →
+    (rj x n).s.tasks.getD n default = verifyingHeld (x.s.tasks.getD n default)
+
+/-- The copy's rejoin holds such a task while a task verifies, its wait recorded. -/
+theorem rejoinAttester_records : RejoinRecordsHold rejoinAttester := by
+  intro x n hn hv hi hok
+  show (rejoinAttester x n).s.tasks.getD n default = _
+  rw [rejoin_verifying x n hi hok hv]
+  exact waitVerifying_getD_self x n hn
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one): from every stepping whose
-tasks keep the rows' contract, each task the pass's rejoin case names (`rejoinsUnread`) that stalls at its merge's
-gate (`stallsAtGate`: it runs, and its last join carried the snapshot its gate reads now) is not rejoined: it stands as
-it was, and the told record of its stall stands after the pass (`StalledBy`, INFRA-6532). -/
+tasks keep the rows' contract and none of which verifies, each task the pass's rejoin case names (`rejoinsUnread`) that
+stalls at its merge's gate (`stallsAtGate`: it runs, and its last join carried the snapshot its gate reads now) is not
+rejoined: it stands as it was, and the told record of its stall stands after the pass (`StalledBy`, INFRA-6532). While a
+task verifies the hold comes first: such a task waits for that verifying and no stall is told
+(`SettleAttest.returnLacking_verifying_rejoin`, `RejoinRecordsHold`). -/
 def StallsLacking (pass : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, rejoinsUnread st.s (st.s.tasks.getD j default) = true →
-    stallsAtGate st.s (st.s.tasks.getD j default) = true →
+  ∀ st : Stepping, Contract st.s → aTaskVerifies st.s.tasks = false → ∀ j < st.s.tasks.length,
+    rejoinsUnread st.s (st.s.tasks.getD j default) = true → stallsAtGate st.s (st.s.tasks.getD j default) = true →
     StalledBy st.s (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
-/-- The copy's settle does not rejoin a task that stalls at its merge's gate: it leaves it as it was, the told record
-of its stall standing. -/
-theorem returnLacking_stalls : StallsLacking returnLacking := fun st hc j hj hu hs =>
-  ((returnLacking_spec st hc).2.1 j hj).2.2.1 hu hs
+/-- The copy's settle does not rejoin a task that stalls at its merge's gate where no task verifies: it leaves it as it
+was, the told record of its stall standing. -/
+theorem returnLacking_stalls : StallsLacking returnLacking := fun st hc hv j hj hu hs =>
+  ((returnLacking_spec st hc).2.1 j hj).2.2.1 hu hv hs
 
 /-! ## A task whose own pull request merged -/
 
@@ -895,6 +991,10 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
 #guard_msgs in #print axioms returnLacking_returns
 /-- info: 'Workflow.LackingRules.returnLacking_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnLacking_stalls
+/-- info: 'Workflow.LackingRules.returnLacking_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnLacking_holds
+/-- info: 'Workflow.LackingRules.rejoinAttester_records' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rejoinAttester_records
 /-- info: 'Workflow.LackingRules.gate_shut_on_lacking' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_shut_on_lacking
 /--

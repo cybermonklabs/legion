@@ -27,9 +27,12 @@ that implements nothing is rejoined.
   not the one its gate reads now. `gate_lacking_stalls`: where it is that one (`LackGateStallCase`), the pass does not
   rejoin the task: it stands as it was, and the told record of its stall (one per issue, generation, task and join
   attempt, `gateStalledTold`) stands after the pass (`StallsIn`, `StalledBy`).
+- Each case holds no task verifying (`Unread`, `LackGate`): while a task verifies, the pass rejoins and tells nothing,
+  and holds each such task for that verifying (`LackingRules.returnLacking_spec`, `SettleAttest.returnLacking_verifying`;
+  LEGION's rule).
 - `rejoinsUnread_iff` and `rejoin_cases_disjoint`: the pass's rejoin case is a passed case
   (`passedRejoins`) or a gate case (`gateRejoins`), and no task is in both.
-- `returnLacking_gate_frame`: with no gate case, the pass is `passedRejoinPass`.
+- `returnLacking_gate_frame`: where no task verifies and no task is in a gate case, the pass is `passedRejoinPass`.
 - `merged_stays`: a task whose own pull request merged to main, a task waiting at its merge's gate among them, is
   neither returned nor rejoined by the pass: at its gate it stands as merged (`MergedGate.lean`).
 -/
@@ -60,15 +63,15 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
     rejoinsUnread s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
+  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
+  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
 
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z), where its last join's snapshot is not the one its gate reads
 now (INFRA-6532). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm
     ((stallsAtGate_running hu.2.1).trans hu.2.2.2.2.2.2)).1 hu.2.2.2.2.2.1
 
 /-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/
@@ -79,24 +82,36 @@ theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat
   rw [gate_attester_unread_rejoins st hc j hj hu]
   exact ⟨rfl, rfl⟩
 
+/-- INFRA-6532's gate case, of task `t` in state `s`: the plan attests and the tree does not linger, `t`'s work is not
+on main, it runs and waits for attestation at its merge's gate, merges and implements nothing, its needs are done, and
+its standing read lacks an attestation head its gate needs (`gateReadLacksHead`); and no task of `s` verifies
+(`aTaskVerifies`: while one does, the pass holds `t` instead of rejoining it or telling its stall, LEGION's rule). -/
 def LackGate (s : State) (t : Task) : Prop :=
   s.attests = true ∧ s.lingers = false ∧ onMain t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     merges t = true ∧ implements t = false ∧ inputsDone s.tasks t = true ∧ readStands s t = true ∧
-    containsAttestationHeads s t = false
+    containsAttestationHeads s t = false ∧ aTaskVerifies s.tasks = false
 
+/-- No task verifies where a task is in `LackGate`. -/
+theorem LackGate.calm {s : State} {t : Task} (h : LackGate s t) : aTaskVerifies s.tasks = false :=
+  h.2.2.2.2.2.2.2.2.2.2
+
+/-- `LackGate` where the rejoin has an attesting step to go back to and the snapshot its last join carried is not the
+one its gate reads now: the pass rejoins the task. -/
 def LackGateAttesterCase (s : State) (t : Task) : Prop :=
   LackGate s t ∧ (stepAt t (firstAttesting t)).2 = true ∧ gateSnapshotSame s t = false
 
+/-- `LackGate` where the snapshot the task's last join carried is the one its gate reads now: the pass tells its
+stall. -/
 def LackGateStallCase (s : State) (t : Task) : Prop :=
   LackGate s t ∧ gateSnapshotSame s t = true
 
 theorem rejoinsUnread_of_lackGate {s : State} {t : Task} (h : LackGate s t) : rejoinsUnread s t = true := by
-  obtain ⟨ha, hl, hm, hr, hw, hmg, hi, hd, hs, hx⟩ := h
+  obtain ⟨ha, hl, hm, hr, hw, hmg, hi, hd, hs, hx, -⟩ := h
   unfold rejoinsUnread gateReadLacksHead
   simp [ha, hl, hm, hr, hw, hmg, hi, hd, hs, hx]
 
 theorem gate_lacking_rejoins : RejoinsIn LackGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_lackGate hu.1)
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_lackGate hu.1) hu.1.calm
     ((stallsAtGate_running hu.1.2.2.2.1).trans hu.2.2)).1 hu.2.1
 
 theorem gate_lacking_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
@@ -107,7 +122,7 @@ theorem gate_lacking_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : 
   exact ⟨rfl, rfl⟩
 
 theorem gate_lacking_stalls : StallsIn LackGateStallCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).2.2.1 (rejoinsUnread_of_lackGate hu.1)
+  ((returnLacking_spec st hc).2.1 j hj).2.2.1 (rejoinsUnread_of_lackGate hu.1) hu.1.calm
     ((stallsAtGate_running hu.1.2.2.2.1).trans hu.2)
 
 /-! ## Every other case is as it was -/
@@ -195,9 +210,12 @@ theorem passedRejoinPass_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- From every stepping no task of which is in the decided case, the settle's last pass is the pass before the
-decision: the same state and the same effects. -/
-theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
+/-- From every stepping no task of which verifies and no task of which is in the decided case, the settle's last pass
+is the pass before the decision: the same state and the same effects. A passed task never stalls at its gate, so the
+stall's tell (INFRA-6532) never takes one of its tasks. Where a task verifies, `SettleAttest.returnLacking_verifying`
+states the pass. -/
+theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = false)
+    (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
   rw [returnLacking_eq, passedRejoinPass_eq]
   by_cases hg : (!st.s.attests || st.s.lingers) = true
@@ -205,16 +223,18 @@ theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gate
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep passedRejoinStep
-    rw [rejoinsUnread_iff, h t ht, Bool.or_false]
+    rw [rejoinsUnread_iff, h t ht, Bool.or_false, hv]
     cases hpr : passedRejoins st.s t
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-    · have hp : t.state = TaskPassed := by
+    · (simp only [Bool.not_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte]) <;> rfl
+    · -- a passed task never stalls at its gate, so the pass rejoins it as the pass before the decision does
+      have hp : t.state = TaskPassed := by
         simp only [passedRejoins, Bool.and_eq_true, beq_iff_eq] at hpr
         exact hpr.1.1.2
       have hr : (t.state == TaskRunning) = false := by
         rw [hp]
         decide
-      simp only [hr, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      (simp only [hr, Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and, Bool.and_false,
+        Bool.false_eq_true, ↓reduceIte]) <;> rfl
 
 /-! ## A task whose own pull request merged to main -/
 

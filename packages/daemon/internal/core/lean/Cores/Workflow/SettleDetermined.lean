@@ -3,15 +3,17 @@ import Cores.Workflow.SettlePasses
 /-!
 # The settle rule fixes the settle (INFRA-6532)
 
-`Workflow.settle_moves` states a relation between the settle's input `st` and its output: `MovesBody st out`
+`Workflow.settle_moves` states a relation between one pass of the settle (`settlePass`, which `settleAttestations`
+repeats until a pass changes nothing) and its input `st`: `MovesBody st out`
 (`Acceptance.Settle.MovesBody`, beside `settle_moves`; `Acceptance.Settle.settleMovesFor_copy` checks it is the
-statement word for word). `settle_passes` reads its first pass as `AttestationsSettled st out`, which is
+statement word for word). `settle_passes` reads each pass of its first pass as `AttestationsSettled st out`, which is
 `SettleKeeps.Kept st out ∧ MovesBody st out`.
 
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
-Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settleAttestations` meets both, so
-each holds of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`,
-`settle_moves_iff`). Where the plan does not attest or the tree lingers, the relation names its output, the input.
+Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
+of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
+These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest
+or the tree lingers, the relation names its output, the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a queued
 read (`QueuesRead`) is `queueAttestationRead` on the state the rounds leave; a move starts from the pass recorded
@@ -52,19 +54,13 @@ gate reads now is no longer rejoined in three cases, none of which moves a task:
 - a read of its head stands and its join is blocked (`TellsWorkStalled`): the settle tells the architect the work its
   head lacks (`tellGateWorkStalled`, `step_stall`).
 
-Where its join is not blocked and no read is queued, it still rejoins (`RejoinsWaiting`). The old relation read the
-rejoin as the join no longer current whatever the snapshot (`OldRejoinsWaiting`, which is `RejoinsWaiting` or one of
-the three cases, `oldWaiting_iff`), so it still rejoins the task of each case, or leaves it where its line has no
-attesting place (`oldStep_queue`, `oldStep_unread`, `oldStep_stall`, `oldRule_queue`, `oldRule_unread`,
-`oldRule_stall`). The rule now keeps that task as it was, so where its line has an attesting place no task meets both
-rules (`rules_queue_disjoint`, `rules_unread_disjoint`, `rules_stall_disjoint`), and on an attesting input whose tree
-does not linger the old relation refuses every output of the new one (`old_refuses_queue`, `old_refuses_unread`,
-`old_refuses_stall`), the copy's output too (`old_refuses_copy_queue`, `old_refuses_copy_unread`,
-`old_refuses_copy_stall`). So `oldMovesBody_of` and `oldSettled_of` take `RejoinsKept` on an attesting input whose
-tree does not linger, which each pair below meets, its one task moving on (`kept_of_one`). The record reads the rejoin
-itself as the new relation does (`rejoinedFrom`, whose join carries the gate's reason, the task's joined head and the
-snapshot its gate reads now where its gate's read lacks a head or its last join carried a snapshot), as it reads the
-leaving of a place (`Leaves`), so the two compare the same rejoin.
+Where the join is not blocked and no read is queued, the task still rejoins (`RejoinsWaiting`).
+Both relations hold a task for a verifier at its turn. Without a verifier, the old rule
+rejoins each of these three cases (`OldRejoinsWaiting`), or leaves it where the line has no attesting
+place (`oldStep_queue`, `oldStep_unread`, `oldStep_stall`). The new rule does not rejoin in these cases.
+The disjointness and refusal theorems therefore require an attesting place and no verifier at the
+task's turn. They compare one pass, not the repeated settle. Both relations use `rejoinedFrom` for
+the exact rejoin, including first-join carry and the gate reason, head and snapshot.
 
 Why the fields were free, and what fixes each now. In `OldMovedStep` the stepping `B` that a move starts from was tied
 to the stepping before it only by `AttestFrame`: runs, owed, applied, `MovedAt`, each task's place, and effects that
@@ -106,14 +102,14 @@ theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' 
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
     exact chain_determines (hr ha hl).2 (hr' ha hl).2
 
-/-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's settle. -/
+/-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's pass (`settlePass`). -/
 theorem settle_moves_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : MovesBody st A) :
-    A = settleAttestations st :=
+    A = settlePass st :=
   settle_moves_determines hA (settle_moves st hN)
 
-/-- Where the tasks' ids are distinct, `settle_moves`' relation holds of the copy's settle and of nothing else. -/
+/-- Where the tasks' ids are distinct, `settle_moves`' relation holds of the copy's pass and of nothing else. -/
 theorem settle_moves_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
-    MovesBody st A ↔ A = settleAttestations st := by
+    MovesBody st A ↔ A = settlePass st := by
   refine ⟨settle_moves_is_the_copy hN, fun h => ?_⟩
   subst h
   exact settle_moves st hN
@@ -123,19 +119,19 @@ theorem settled_determines {st A A' : Stepping} (hA : AttestationsSettled st A) 
     A = A' :=
   settle_moves_determines (moves_of_settled hA) (moves_of_settled hA')
 
-/-- Where the tasks' ids are distinct, an output in `AttestationsSettled` is the copy's settle. -/
+/-- Where the tasks' ids are distinct, an output in `AttestationsSettled` is the copy's pass (`settlePass`). -/
 theorem settled_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : AttestationsSettled st A) :
-    A = settleAttestations st :=
+    A = settlePass st :=
   settled_determines hA (copy_settled st hN)
 
 /-- Where the tasks' ids are distinct, the relation refuses an output that differs from the copy's in any part `f`. -/
 theorem refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (f : Stepping → α)
-    (h : f (settleAttestations st) ≠ f A) : ¬ MovesBody st A :=
+    (h : f (settlePass st) ≠ f A) : ¬ MovesBody st A :=
   fun hA => h (congrArg f (settle_moves_is_the_copy hN hA).symm)
 
 /-- So does `AttestationsSettled`. -/
 theorem settled_refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (f : Stepping → α)
-    (h : f (settleAttestations st) ≠ f A) : ¬ AttestationsSettled st A :=
+    (h : f (settlePass st) ≠ f A) : ¬ AttestationsSettled st A :=
   fun hA => refused hN f h (moves_of_settled hA)
 
 /-! ## The relation before the restatement -/
@@ -190,26 +186,27 @@ def OldRejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
-/-- `SettleStep` before the restatement and before the queued read: a task that goes back by the rule as it then read
-(`OldRejoinsWaiting`) rejoins, so a task whose read is now queued (`QueuesRead`) or whose stall is now told
-(`TellsUnreadStalled`, `TellsWorkStalled`) rejoins here (`oldStep_queue`, `oldStep_unread`, `oldStep_stall`); any
-task neither rejoined nor moved on is left. -/
+/-- The old waiting rule, with the same idle and carried first-join cases as the new rule. -/
+def OldRejoins (s : State) (t : Task) : Prop :=
+  RejoinsIdle s t ∨ OldRejoinsWaiting s t ∨ RejoinsUnjoined s t
+
+/-- The old step rejoins instead of queueing or telling, but still holds for a verifier. -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
-  ((RejoinsIdle st.s T ∨ OldRejoinsWaiting st.s T) →
-    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
+  (OldRejoins st.s T →
+    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k (decide (RejoinsUnjoined st.s T))) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
-  (¬ (RejoinsIdle st.s T ∨ OldRejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
+  (¬ OldRejoins st.s T → ¬ SettleAttest.MovesOn st.s T → Y = X)
 
-/-- `AttestRule` before the restatement, its rejoin read as before the queued read (`OldRejoinsWaiting`); it has no
-clause for the queued read, which `AttestRule` now appends. -/
+/-- The old rule, before queueing reads and telling stalls in place of rejoining. -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
-  ((RejoinsIdle s T ∨ OldRejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
-    outT = Rejoined T ∧ AsksJoin T m) ∧
+  (OldRejoins s T → (stepAt T (firstAttesting T)).2 = true →
+    (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
@@ -234,7 +231,9 @@ def OldMovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           (holdable (st.s.tasks.getD j default) = true ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
@@ -341,17 +340,23 @@ theorem stalls_not_waiting {s : State} {t : Task} (h : TellsWorkStalled s t) : �
   · exact Bool.false_ne_true (hg.symm.trans hg')
   · exact Bool.false_ne_true (hb.symm.trans hb')
 
-theorem queues_not_rejoins {s : State} {t : Task} (h : QueuesRead s t) :
-    ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) :=
-  fun c => c.elim (settled_not_idle h.2.1) (queues_not_waiting h)
+theorem queues_not_rejoins {s : State} {t : Task} (h : QueuesRead s t) : ¬ Rejoins s t := by
+  rintro (hi | hw | hu)
+  · exact settled_not_idle h.2.1 hi
+  · exact queues_not_waiting h hw
+  · exact hu.2.2.2.2.2.2.1 h.2.1.2.2.2.2
 
-theorem unread_not_rejoins {s : State} {t : Task} (h : TellsUnreadStalled s t) :
-    ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) :=
-  fun c => c.elim (settled_not_idle h.2.1) (unread_not_waiting h)
+theorem unread_not_rejoins {s : State} {t : Task} (h : TellsUnreadStalled s t) : ¬ Rejoins s t := by
+  rintro (hi | hw | hu)
+  · exact settled_not_idle h.2.1 hi
+  · exact unread_not_waiting h hw
+  · exact hu.2.2.2.2.2.2.1 h.2.1.2.2.2.2
 
-theorem stalls_not_rejoins {s : State} {t : Task} (h : TellsWorkStalled s t) :
-    ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) :=
-  fun c => c.elim (settled_not_idle h.2.1) (stalls_not_waiting h)
+theorem stalls_not_rejoins {s : State} {t : Task} (h : TellsWorkStalled s t) : ¬ Rejoins s t := by
+  rintro (hi | hw | hu)
+  · exact settled_not_idle h.2.1 hi
+  · exact stalls_not_waiting h hw
+  · exact hu.2.2.2.2.2.2.1 h.2.1.2.2.2.2
 
 /-- None of those tasks moves on: it implements nothing and its join is no longer current. -/
 theorem queues_not_moves {s : State} {t : Task} (h : QueuesRead s t) : ¬ SettleAttest.MovesOn s t :=
@@ -414,12 +419,14 @@ theorem oldMovedStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
 /-- A task's settle leaves the stepping as it was where the rule before the queued read neither sent the task back nor
 moved it on: the rule now neither sends it back, nor moves it on, nor takes another step in place of a rejoin. -/
 theorem step_left {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y)
-    (hr : ¬ (RejoinsIdle st.s (st.s.tasks.getD k default) ∨ OldRejoinsWaiting st.s (st.s.tasks.getD k default)))
+    (hr : ¬ OldRejoins st.s (st.s.tasks.getD k default))
     (hm : ¬ SettleAttest.MovesOn st.s (st.s.tasks.getD k default)) : Y = X := by
   unfold SettleStep at h
   dsimp only at h
-  exact (h.2.2 (fun c => hr (Or.imp_right waiting_old c)) hm).2.2.2 (fun c => hr (Or.inr (queues_old c)))
-    (fun c => hr (Or.inr (unread_old c))) (fun c => hr (Or.inr (stalls_old c)))
+  exact (h.2.2 (fun c => hr (Or.imp_right (Or.imp_left waiting_old) c)) hm).2.2.2
+    (fun c => hr (Or.inr (Or.inl (queues_old c))))
+    (fun c => hr (Or.inr (Or.inl (unread_old c))))
+    (fun c => hr (Or.inr (Or.inl (stalls_old c))))
 
 /-- A task's settle is its settle before the restatement where the rule still sends back the task the rule before the
 queued read sent back; where it does not, the old settle rejoined the task (`oldStep_queue`). -/
@@ -431,7 +438,7 @@ theorem oldSettleStep_of {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleS
   unfold SettleStep at h
   unfold OldSettleStep
   dsimp only at h ⊢
-  exact ⟨fun hr => h.1 (Or.imp_right hk hr), fun hm => oldMovedStep_of (h.2.1 hm) hX, hL⟩
+  exact ⟨fun hr => h.1 (Or.imp_right (Or.imp_left hk) hr), fun hm => oldMovedStep_of (h.2.1 hm) hX, hL⟩
 
 /-- An entry keeps whether the plan attests. -/
 theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -469,19 +476,35 @@ theorem movesFrom_attests {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e 
   · have he := entry_attests (h.2 hl)
     exact he
 
+private theorem rejoinedFrom_attests (X : Stepping) (k : Nat) (c : Bool) :
+    (rejoinedFrom X k c).s.attests = X.s.attests := by
+  by_cases hv : aTaskVerifies X.s.tasks = true
+  · rw [rejoinedFrom_verifying X k hv]
+    rcases waitVerifying_cases X k with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
+  · simp [rejoinedFrom, hv]
+
+private theorem gateStepResult_attests (T : Task) (k : Nat) (X normal : Stepping)
+    (hn : normal.s.attests = X.s.attests) : (GateStepResult T k X normal).s.attests = X.s.attests := by
+  unfold GateStepResult
+  split
+  · split
+    · exact rejoinedFrom_attests _ _ _
+    · rfl
+  · exact hn
+
 /-- A task's settle keeps whether the plan attests. -/
 theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y) :
     Y.s.attests = X.s.attests := by
   unfold SettleStep at h
   dsimp only at h
-  by_cases hr : RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)
+  by_cases hr : Rejoins st.s (st.s.tasks.getD k default)
   · cases hok : (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2
     · have e := (h.1 hr).2 hok
       subst e
       rfl
     · have e := (h.1 hr).1 hok
-      subst e
-      rfl
+      rw [e]
+      exact rejoinedFrom_attests _ _ _
   · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
     · have hM := h.2.1 hm
       unfold MovedStep at hM
@@ -495,11 +518,14 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
         subst e
         exact (waitAttestation_attests _ k).trans (keeps4_attests (roundsFrame_gateRead X k).1.1)
     · by_cases hq : QueuesRead st.s (st.s.tasks.getD k default)
-      · exact (congrArg (fun Z : Stepping => Z.s.attests) ((h.2.2 hr hm).1 hq)).trans (attests_queue X _ _)
+      · rw [(h.2.2 hr hm).1 hq]
+        exact gateStepResult_attests _ _ _ _ (attests_queue X _ _)
       · by_cases hu : TellsUnreadStalled st.s (st.s.tasks.getD k default)
-        · exact (congrArg (fun Z : Stepping => Z.s.attests) ((h.2.2 hr hm).2.1 hu)).trans (attests_tellGate X _)
+        · rw [(h.2.2 hr hm).2.1 hu]
+          exact gateStepResult_attests _ _ _ _ (attests_tellGate X _)
         · by_cases hs : TellsWorkStalled st.s (st.s.tasks.getD k default)
-          · exact (congrArg (fun Z : Stepping => Z.s.attests) ((h.2.2 hr hm).2.2.1 hs)).trans (attests_tellWork X _)
+          · rw [(h.2.2 hr hm).2.2.1 hs]
+            exact gateStepResult_attests _ _ _ _ (attests_tellWork X _)
           · have e := (h.2.2 hr hm).2.2.2 hq hu hs
             subst e
             rfl
@@ -533,7 +559,8 @@ theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h 
     (hk : OldRejoinsWaiting st.s (st.s.tasks.getD j default) → RejoinsWaiting st.s (st.s.tasks.getD j default)) :
     OldAttestRule st j outT m := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  exact ⟨h1, fun hr => h2 (Or.imp_right hk hr), fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
+  exact ⟨h1, fun hr => h2 (Or.imp_right (Or.imp_left hk) hr),
+    fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement where the input does
 not attest, or its tree lingers, or its rejoins are kept (`RejoinsKept`). Where the input attests, its tree does not
@@ -553,29 +580,27 @@ theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A)
 
 /-! ### The queued read and the notices of a stall, where the two relations part -/
 
-/-- A task whose read is queued leaves the stepping its settle reached it with, that read queued on the state the
-rounds leave (`queueAttestationRead`). -/
+/-- A queueable read, or the verifying hold that takes precedence over it. -/
 theorem step_queue {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y)
     (hq : QueuesRead st.s (st.s.tasks.getD k default)) :
-    Y = queueAttestationRead X (roundsWritten (st.s.tasks.length + 1) st).s (st.s.tasks.getD k default) := by
+    Y = GateStepResult (st.s.tasks.getD k default) k X
+      (queueAttestationRead X (roundsWritten (st.s.tasks.length + 1) st).s (st.s.tasks.getD k default)) := by
   unfold SettleStep at h
   dsimp only at h
   exact (h.2.2 (queues_not_rejoins hq) (queues_not_moves hq)).1 hq
 
-/-- A task whose stall is told where no read of its head stands and none can be queued leaves the stepping its settle
-reached it with, the architect's notice of that stall told (`tellGateStalled`). -/
+/-- An unread stall notice, or the verifying hold that takes precedence over it. -/
 theorem step_unread {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y)
     (hu : TellsUnreadStalled st.s (st.s.tasks.getD k default)) :
-    Y = tellGateStalled X (st.s.tasks.getD k default) := by
+    Y = GateStepResult (st.s.tasks.getD k default) k X (tellGateStalled X (st.s.tasks.getD k default)) := by
   unfold SettleStep at h
   dsimp only at h
   exact (h.2.2 (unread_not_rejoins hu) (unread_not_moves hu)).2.1 hu
 
-/-- A task whose blocked work is told leaves the stepping its settle reached it with, the architect's notice of that
-work told (`tellGateWorkStalled`). -/
+/-- A work stall notice, or the verifying hold that takes precedence over it. -/
 theorem step_stall {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y)
     (hs : TellsWorkStalled st.s (st.s.tasks.getD k default)) :
-    Y = tellGateWorkStalled X (st.s.tasks.getD k default) := by
+    Y = GateStepResult (st.s.tasks.getD k default) k X (tellGateWorkStalled X (st.s.tasks.getD k default)) := by
   unfold SettleStep at h
   dsimp only at h
   exact (h.2.2 (stalls_not_rejoins hs) (stalls_not_moves hs)).2.2.1 hs
@@ -584,61 +609,72 @@ theorem step_stall {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st
 theorem oldStep_queue {st : Stepping} {k : Nat} {X Y : Stepping} (h : OldSettleStep st k X Y)
     (hq : QueuesRead st.s (st.s.tasks.getD k default)) :
     ((stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
-      Y = rejoinedFrom X k) ∧
+      Y = rejoinedFrom X k false) ∧
     ((stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = false → Y = X) := by
   unfold OldSettleStep at h
   dsimp only at h
-  exact h.1 (Or.inr (queues_old hq))
+  simpa only [decide_eq_false (fun hu => queues_not_rejoins hq (Rejoins.unjoined hu))] using
+    h.1 (Or.inr (Or.inl (queues_old hq)))
 
 /-- So it rejoined a task whose blocked work is now told, or left it where its line has no attesting place. -/
 theorem oldStep_stall {st : Stepping} {k : Nat} {X Y : Stepping} (h : OldSettleStep st k X Y)
     (hs : TellsWorkStalled st.s (st.s.tasks.getD k default)) :
     ((stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
-      Y = rejoinedFrom X k) ∧
+      Y = rejoinedFrom X k false) ∧
     ((stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = false → Y = X) := by
   unfold OldSettleStep at h
   dsimp only at h
-  exact h.1 (Or.inr (stalls_old hs))
+  simpa only [decide_eq_false (fun hu => stalls_not_rejoins hs (Rejoins.unjoined hu))] using
+    h.1 (Or.inr (Or.inl (stalls_old hs)))
 
 /-- And a task whose stall is told where no read of its head stands and none is queued. -/
 theorem oldStep_unread {st : Stepping} {k : Nat} {X Y : Stepping} (h : OldSettleStep st k X Y)
     (hu : TellsUnreadStalled st.s (st.s.tasks.getD k default)) :
     ((stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
-      Y = rejoinedFrom X k) ∧
+      Y = rejoinedFrom X k false) ∧
     ((stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = false → Y = X) := by
   unfold OldSettleStep at h
   dsimp only at h
-  exact h.1 (Or.inr (unread_old hu))
+  simpa only [decide_eq_false (fun hj => unread_not_rejoins hu (Rejoins.unjoined hj))] using
+    h.1 (Or.inr (Or.inl (unread_old hu)))
 
 /-- Before the queued read, the rule sent that task back to its first attesting place and asked its join, where its
 line has one. -/
 theorem oldRule_queue {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : OldAttestRule st j outT m)
     (hq : QueuesRead st.s (st.s.tasks.getD j default))
     (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    outT = Rejoined (st.s.tasks.getD j default) ∧ AsksJoin (st.s.tasks.getD j default) m :=
-  h.2.1 (Or.inr (queues_old hq)) hf
+    (aTaskVerifies (settleAt st j).s.tasks = false →
+      outT = Rejoined (st.s.tasks.getD j default) ∧ AsksJoin (st.s.tasks.getD j default) m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld (st.s.tasks.getD j default)) outT) :=
+  h.2.1 (Or.inr (Or.inl (queues_old hq))) hf
 
 /-- And so it did a task whose blocked work is now told. -/
 theorem oldRule_stall {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : OldAttestRule st j outT m)
     (hs : TellsWorkStalled st.s (st.s.tasks.getD j default))
     (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    outT = Rejoined (st.s.tasks.getD j default) ∧ AsksJoin (st.s.tasks.getD j default) m :=
-  h.2.1 (Or.inr (stalls_old hs)) hf
+    (aTaskVerifies (settleAt st j).s.tasks = false →
+      outT = Rejoined (st.s.tasks.getD j default) ∧ AsksJoin (st.s.tasks.getD j default) m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld (st.s.tasks.getD j default)) outT) :=
+  h.2.1 (Or.inr (Or.inl (stalls_old hs))) hf
 
 /-- And so it did a task whose stall is told where no read of its head stands and none is queued. -/
 theorem oldRule_unread {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : OldAttestRule st j outT m)
     (hu : TellsUnreadStalled st.s (st.s.tasks.getD j default))
     (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    outT = Rejoined (st.s.tasks.getD j default) ∧ AsksJoin (st.s.tasks.getD j default) m :=
-  h.2.1 (Or.inr (unread_old hu)) hf
+    (aTaskVerifies (settleAt st j).s.tasks = false →
+      outT = Rejoined (st.s.tasks.getD j default) ∧ AsksJoin (st.s.tasks.getD j default) m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld (st.s.tasks.getD j default)) outT) :=
+  h.2.1 (Or.inr (Or.inl (unread_old hu))) hf
 
 /-- The rule before the queued read keeps as it was no task it sent back at a line with an attesting place: the
 rejoined task waits for its join, the task kept for its attestation. -/
 theorem oldRule_not_kept {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : OldAttestRule st j outT m)
     (hw : OldRejoinsWaiting st.s (st.s.tasks.getD j default))
     (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false)
     (hT : outT = st.s.tasks.getD j default) : False := by
-  have e : Rejoined (st.s.tasks.getD j default) = st.s.tasks.getD j default := (h.2.1 (Or.inr hw) hf).1.symm.trans hT
+  have e : Rejoined (st.s.tasks.getD j default) = st.s.tasks.getD j default :=
+    ((h.2.1 (Or.inr (Or.inl hw)) hf).1 hv).1.symm.trans hT
   exact (show WaitJoin ≠ WaitAttestation by decide) ((congrArg (fun u : Task => u.wait) e).trans hw.2.1.2.1)
 
 /-- The rule now keeps a task whose read is queued as it was (its eighth clause), so where its line has an attesting
@@ -646,25 +682,28 @@ place no task meets both rules. -/
 theorem rules_queue_disjoint {st : Stepping} {j : Nat} {outT : Task} {m : List Effect}
     (h : AttestRule st j outT m) (h' : OldAttestRule st j outT m)
     (hq : QueuesRead st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) : False := by
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) : False := by
   obtain ⟨-, -, -, -, -, -, -, h8, -⟩ := h
-  exact oldRule_not_kept h' (queues_old hq) hf (h8 hq).1
+  exact oldRule_not_kept h' (queues_old hq) hf hv ((h8 hq).1 hv).1
 
 /-- It keeps a task whose blocked work is told as it was too (its ninth clause). -/
 theorem rules_stall_disjoint {st : Stepping} {j : Nat} {outT : Task} {m : List Effect}
     (h : AttestRule st j outT m) (h' : OldAttestRule st j outT m)
     (hs : TellsWorkStalled st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) : False := by
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) : False := by
   obtain ⟨-, -, -, -, -, -, -, -, h9, -⟩ := h
-  exact oldRule_not_kept h' (stalls_old hs) hf (h9 hs).1
+  exact oldRule_not_kept h' (stalls_old hs) hf hv ((h9 hs).1 hv).1
 
 /-- And a task whose stall is told where no read of its head stands and none is queued (its tenth clause). -/
 theorem rules_unread_disjoint {st : Stepping} {j : Nat} {outT : Task} {m : List Effect}
     (h : AttestRule st j outT m) (h' : OldAttestRule st j outT m)
     (hu : TellsUnreadStalled st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) : False := by
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) : False := by
   obtain ⟨-, -, -, -, -, -, -, -, -, h10⟩ := h
-  exact oldRule_not_kept h' (unread_old hu) hf (h10 hu).1
+  exact oldRule_not_kept h' (unread_old hu) hf hv ((h10 hu).1 hv).1
 
 /-- Where the input attests, its tree does not linger, and no output of task `j` meets both rules, the relation before
 the restatement refuses every output of `settle_moves`' relation. -/
@@ -681,47 +720,53 @@ place, the relation before the restatement refuses every output of `settle_moves
 `oldMovesBody_of` needs `RejoinsKept`. -/
 theorem old_refuses_queue {st A : Stepping} {j : Nat} (h : MovesBody st A) (ha : st.s.attests = true)
     (hl : st.s.lingers = false) (hj : j < st.s.tasks.length) (hq : QueuesRead st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) :
     ¬ OldMovesBody st A :=
-  old_refuses_of h ha hl hj fun _ _ r r' => rules_queue_disjoint r r' hq hf
+  old_refuses_of h ha hl hj fun _ _ r r' => rules_queue_disjoint r r' hq hf hv
 
 /-- And so it does where a task has its blocked work told at such a line. -/
 theorem old_refuses_stall {st A : Stepping} {j : Nat} (h : MovesBody st A) (ha : st.s.attests = true)
     (hl : st.s.lingers = false) (hj : j < st.s.tasks.length)
     (hs : TellsWorkStalled st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) :
     ¬ OldMovesBody st A :=
-  old_refuses_of h ha hl hj fun _ _ r r' => rules_stall_disjoint r r' hs hf
+  old_refuses_of h ha hl hj fun _ _ r r' => rules_stall_disjoint r r' hs hf hv
 
 /-- And where a task has its stall told at such a line where no read of its head stands and none is queued. -/
 theorem old_refuses_unread {st A : Stepping} {j : Nat} (h : MovesBody st A) (ha : st.s.attests = true)
     (hl : st.s.lingers = false) (hj : j < st.s.tasks.length)
     (hu : TellsUnreadStalled st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) :
     ¬ OldMovesBody st A :=
-  old_refuses_of h ha hl hj fun _ _ r r' => rules_unread_disjoint r r' hu hf
+  old_refuses_of h ha hl hj fun _ _ r r' => rules_unread_disjoint r r' hu hf hv
 
 /-- And where the tasks' ids are distinct, it refuses the copy's settle there. -/
 theorem old_refuses_copy_queue {st : Stepping} {j : Nat} (hN : (st.s.tasks.map (·.id)).Nodup)
     (ha : st.s.attests = true) (hl : st.s.lingers = false) (hj : j < st.s.tasks.length)
     (hq : QueuesRead st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    ¬ OldMovesBody st (settleAttestations st) :=
-  old_refuses_queue (settle_moves st hN) ha hl hj hq hf
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) :
+    ¬ OldMovesBody st (settlePass st) :=
+  old_refuses_queue (settle_moves st hN) ha hl hj hq hf hv
 
 theorem old_refuses_copy_stall {st : Stepping} {j : Nat} (hN : (st.s.tasks.map (·.id)).Nodup)
     (ha : st.s.attests = true) (hl : st.s.lingers = false) (hj : j < st.s.tasks.length)
     (hs : TellsWorkStalled st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    ¬ OldMovesBody st (settleAttestations st) :=
-  old_refuses_stall (settle_moves st hN) ha hl hj hs hf
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) :
+    ¬ OldMovesBody st (settlePass st) :=
+  old_refuses_stall (settle_moves st hN) ha hl hj hs hf hv
 
 theorem old_refuses_copy_unread {st : Stepping} {j : Nat} (hN : (st.s.tasks.map (·.id)).Nodup)
     (ha : st.s.attests = true) (hl : st.s.lingers = false) (hj : j < st.s.tasks.length)
     (hu : TellsUnreadStalled st.s (st.s.tasks.getD j default))
-    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
-    ¬ OldMovesBody st (settleAttestations st) :=
-  old_refuses_unread (settle_moves st hN) ha hl hj hu hf
+    (hf : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true)
+    (hv : aTaskVerifies (settleAt st j).s.tasks = false) :
+    ¬ OldMovesBody st (settlePass st) :=
+  old_refuses_unread (settle_moves st hN) ha hl hj hu hf hv
 
 /-! ## The end of a step, read whatever ids its effects took -/
 
@@ -763,7 +808,7 @@ def OneMove (st : Stepping) : Prop :=
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
     SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
-    ¬ (RejoinsIdle st.s (st.s.tasks.getD 0 default) ∨ RejoinsWaiting st.s (st.s.tasks.getD 0 default)) ∧
+    ¬ Rejoins st.s (st.s.tasks.getD 0 default) ∧
     (settleAt st 0).s.tasks.getD 0 default = st.s.tasks.getD 0 default
 
 instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_instance
@@ -787,9 +832,11 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
     OldMovesBody st A := by
   obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
-  have hrej' : ¬ (RejoinsIdle st.s (st.s.tasks.getD 0 default) ∨
-      OldRejoinsWaiting st.s (st.s.tasks.getD 0 default)) :=
-    fun c => c.elim (fun c => hrej (Or.inl c)) (moves_not_oldWaiting hmo)
+  have hrej' : ¬ OldRejoins st.s (st.s.tasks.getD 0 default) := by
+    rintro (c | c | c)
+    · exact hrej (Rejoins.idle c)
+    · exact moves_not_oldWaiting hmo c
+    · exact hrej (Rejoins.unjoined c)
   have hlenA : A.s.tasks.length = 1 := by
     have := congrArg List.length hids
     simp only [List.length_map] at this
@@ -804,7 +851,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     · rw [hl] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
-      exact Or.inr (Or.inr ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
     · left
       have h1 : A.s.tasks.length ≤ j + 1 := by omega
       have h2 : st.s.tasks.length ≤ j + 1 := by omega
@@ -839,8 +886,8 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
 /-- The task of `soloCase`. -/
 abbrev soloTask : Task := soloCase.s.tasks.getD 0 default
 
-/-- The copy's settle of `soloCase`. -/
-def soloOut : Stepping := settleAttestations soloCase
+/-- The copy's pass of the settle of `soloCase`. -/
+def soloOut : Stepping := settlePass soloCase
 
 /-- What the copy writes: `x` past its one place, passed, its wait left; its phase-finished notice and the end of its
 run, numbered 1 and 2; every other field as the input has it. -/
@@ -1282,13 +1329,14 @@ def retroCase : Stepping :=
 /-- The task of `retroCase`. -/
 abbrev retroTask : Task := retroCase.s.tasks.getD 0 default
 
-/-- The copy's settle of `retroCase`: `x` enters its retro, a run of the implementer kept there and the task owed. -/
-def retroOut : Stepping := settleAttestations retroCase
+/-- The copy's pass of the settle of `retroCase`: `x` enters its retro, a run of the implementer kept there and the task
+owed. -/
+def retroOut : Stepping := settlePass retroCase
 
-/-- The copy's settle of `retroCase` with Beneath `["c"]`: `x` held for its children at its retro, no run kept and
-nothing owed. The old relation fixed the output's Beneath to that of the stepping the move starts from, and
+/-- The copy's pass of the settle of `retroCase` with Beneath `["c"]`: `x` held for its children at its retro, no run
+kept and nothing owed. The old relation fixed the output's Beneath to that of the stepping the move starts from, and
 `AttestFrame` left that stepping's Beneath free, so it admitted this output for `retroCase`. -/
-def holdOut : Stepping := settleAttestations { retroCase with s.beneath := ["c"] }
+def holdOut : Stepping := settlePass { retroCase with s.beneath := ["c"] }
 
 /-- `x` held for its children at its retro, its retro-held code told. -/
 def holdTask : Task :=

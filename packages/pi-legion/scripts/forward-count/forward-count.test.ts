@@ -1866,6 +1866,7 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   start_commit: null,
   repo: null,
   pull_request: null,
+  plan_document: null,
   ...parts,
 });
 
@@ -1919,7 +1920,7 @@ describe("collect and resolve with local readers", () => {
           case `/api/v1/issues/${record.issue}/steps`:
             return Response.json({
               issue: record.issue,
-              tasks: [{ task: record.task, steps: [record] }],
+              tasks: [{ task: record.task, document: null, steps: [record] }],
             });
           case `/api/v1/issues/${record.issue}/events`:
             return Response.json([

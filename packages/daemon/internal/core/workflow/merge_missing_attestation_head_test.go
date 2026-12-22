@@ -400,3 +400,103 @@ func TestBlockedWorkAndAttestationStallsEmitOnlyTheWorkNotice(t *testing.T) {
 		t.Fatalf("the shared stall marker did not suppress another notice: %+v", replay)
 	}
 }
+
+func TestGateRecoveryWaitsWhileAnotherTaskVerifies(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+	for _, tc := range []struct {
+		name        string
+		standing    bool
+		blocked     bool
+		hasRun      bool
+		alreadyTold bool
+	}{
+		{name: "read would be queued", hasRun: true},
+		{name: "unreadable blocked join", blocked: true},
+		{name: "standing blocked work", standing: true, blocked: true, hasRun: true},
+		{name: "standing blocked work already told", standing: true, blocked: true, hasRun: true, alreadyTold: true},
+		{name: "standing unblocked work", standing: true, hasRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gate := Task{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
+				State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w"}, JoinedHead: "h", JoinBlocked: tc.blocked,
+				JoinedInputs: []Input{{Key: "head:t", Head: "h"}},
+				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
+					{Key: gateJoinPrefix + "w", Head: "hw"}}}
+			if tc.standing {
+				gate.ReadComparedKnown = true
+				gate.ReadCompared = []Input{{Key: "w", Head: "hw"}}
+			}
+			s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
+				Tasks: []Task{
+					{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
+					gate,
+					{ID: "other", State: TaskVerifying},
+				},
+				Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+			if tc.hasRun {
+				s.Runs = []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}}
+			}
+			if tc.alreadyTold {
+				s.Told = []Told{{Kind: ToldGateStalled, Key: "LEG-7:3:t:0"}}
+			}
+			after, effects := Step(s, NewSettle(5))
+			if after.Tasks[1].Wait != WaitVerifying {
+				t.Fatalf("the gate did not record its verifying wait: %+v", after.Tasks[1])
+			}
+			if slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectJoin && e.Join.Task == "t" ||
+					e.Kind == EffectReadInputs && e.Inputs.Task == "t" ||
+					e.Kind == EffectNotice && e.Notice.Task == "t"
+			}) {
+				t.Fatalf("the gate moved or notified while another task verified: %+v", effects)
+			}
+			released := clone(after)
+			released.Tasks[2].State = TaskDone
+			next, later := Step(released, NewSettle(6))
+			if next.Tasks[1].Wait == WaitVerifying {
+				t.Fatalf("the gate did not leave its verifying wait: state %+v effects %+v", next.Tasks[1], later)
+			}
+		})
+	}
+}
+
+func TestMissingAttestationGateWaitsWhileAnotherTaskVerifies(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+	gate := Task{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
+		State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, JoinedHead: "h",
+		JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		ReadComparedKnown: true,
+		GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
+			{Key: gateJoinPrefix + "attestation:w:v:1", Head: "r"}, {Key: gateJoinPrefix + "v", Head: "hv"},
+			{Key: gateJoinPrefix + "w", Head: "hw"}, {Key: gateNeedPrefix + "attestation:w:v:1", Head: "r"}}}
+	s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
+		Tasks: []Task{
+			{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
+			{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv", JoinedHead: "hv"},
+			gate,
+			{ID: "other", State: TaskVerifying},
+		},
+		Evidence: []Attestation{{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r", Verdict: VerdictPass}},
+		Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+	if !gateReadLacksHead(s, gate) || !gateSnapshotSame(s, gate) {
+		t.Fatal("fixture must have a standing gate read that lacks the attestation head on the same snapshot")
+	}
+	after, effects := Step(s, NewSettle(5))
+	if after.Tasks[2].Wait != WaitVerifying || slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectJoin && e.Join.Task == "t" || e.Kind == EffectNotice && e.Notice.Task == "t"
+	}) {
+		t.Fatalf("the gate did not wait for verification before rejoining or notifying: state %+v effects %+v", after.Tasks[2], effects)
+	}
+	released := clone(after)
+	released.Tasks[3].State = TaskDone
+	next, later := Step(released, NewSettle(6))
+	if next.Tasks[2].Wait == WaitVerifying {
+		t.Fatalf("the gate did not leave its verifying wait: state %+v effects %+v", next.Tasks[2], later)
+	}
+}

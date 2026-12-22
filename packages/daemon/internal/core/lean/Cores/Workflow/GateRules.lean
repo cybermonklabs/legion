@@ -182,23 +182,28 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 
 /-! ## The stepping at a task's move -/
 
-/-- The body of `settleAttestations`'s loop, in the copy's own words, for the task `t` of the list `settled` that
-`finishAttested` left, from the stepping `st`; `settleAttestations_eq` shows the copy runs it. -/
+/-- The body of `settlePass` for a task from the snapshot that `finishAttested` left.
+The verifier guard reads the current stepping `st`, after the preceding tasks, not that snapshot.
+`settlePass_eq` shows the copy runs this body. -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
-    return .yield (rejoinAttester st ti)
+    return .yield (rejoinAttester st ti false)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+      return .yield (rejoinAttester st ti true)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if aTaskVerifies st.s.tasks then
+      return .yield (rejoinAttester st ti false)
     if !rejected && !unreported row && gateSnapshotSame settled t then
       if !readStands settled t then
         if inputsDone settled.tasks t then
@@ -209,7 +214,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
           return .yield (tellGateStalled st t)
       else if t.joinBlocked then
         return .yield (tellGateWorkStalled st t)
-    return .yield (rejoinAttester st ti)
+    return .yield (rejoinAttester st ti false)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
@@ -236,9 +241,6 @@ def settleAt (st : Stepping) (j : Nat) : Stepping :=
 
 /-- doc.go line 652: its join is ready, each input it joins passed at a recorded head. -/
 def JoinReady (s : State) (t : Task) : Prop := (joinInputs s.tasks t).2 = true
-
-/-- The row of `t`'s step where it stands. -/
-def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
 /-- attest.go:851's guard before LEGION's `81211bb4`: a reviewer's step whose row is not completed stands only on the
 reviewer's own approval, and any other step stands. `Witnesses/WorkStandsGap.lean` records where it differed from
@@ -297,8 +299,9 @@ rejoins such a task whose own pull request merged (`workflow/attestation.go:719`
 of its merged work back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the
 skip of 2026-12-17 22:52Z here too; `MergedNeverBack.lean`). Before `Step.lean:542-557` the third case was the join no
 longer current alone; with the snapshot the same, a queueable read is queued (`QueuesRead`), and with the join blocked
-the architect is told (`TellsUnreadStalled`, `TellsWorkStalled`): none of those rejoins. A rejected or unreported row
-still rejoins whatever the snapshot. -/
+the architect is told (`TellsUnreadStalled`, `TellsWorkStalled`). A rejected or unreported row
+still selects the rejoin regardless of the snapshot. An active verifier at the task's turn takes precedence
+over all three alternatives (`SettleAttest.GateOutcome`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ WorkUnreported s t ∨
@@ -356,6 +359,16 @@ def MovesOn (s : State) (t : Task) : Prop :=
     ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
     ReviewLets s t
 
+/-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
+`fj_moves`): a task that implements nothing, running and waiting for attestation at a place of its line, its join
+ready, whose work does not stand, before its first join: no joined head, and no run of its own at its first attesting
+place. A request for changes at that join sent an input back (`returnAttested`) before its step ever ran, so it has no
+report a later settle could stand on, and its step's start was the one held behind the join. Once its inputs pass
+again it is rejoined, its join carried. -/
+def RejoinsUnjoined (s : State) (t : Task) : Prop :=
+  implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
+    (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (latestRunAt s.runs t.id (firstAttesting t)).2 = false
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
@@ -370,6 +383,18 @@ instance (s : State) (t : Task) : Decidable (TellsUnreadStalled s t) := by
   unfold TellsUnreadStalled; infer_instance
 instance (s : State) (t : Task) : Decidable (TellsWorkStalled s t) := by unfold TellsWorkStalled; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
+
+/-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
+idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
+waiting before its first join at a step whose work does not stand (`RejoinsUnjoined`). -/
+def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t
+
+instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
+
+theorem Rejoins.idle {s : State} {t : Task} (h : RejoinsIdle s t) : Rejoins s t := Or.inl h
+theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoins s t := Or.inr (Or.inl h)
+theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr h)
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/

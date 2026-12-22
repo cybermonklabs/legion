@@ -174,6 +174,7 @@ theorem t_moves_only_held (reaches : Notice → Prop) (h : NextMove reaches s t)
       | exact absurd (hw.symm.trans ‹SettleAttest.TellsWorkStalled s t›.2.1.2.1) (by decide)
   | mergeQueued hm => exact absurd hm.1 hni
   | startReady _ hu' _ => exact absurd hu' hu
+  | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
 
 /-- `w`'s move: M5, it waits for its join. -/
 theorem w_moves (reaches : Notice → Prop) : NextMove reaches s w := NextMove.join rfl rfl

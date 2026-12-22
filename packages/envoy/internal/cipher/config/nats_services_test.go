@@ -307,7 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, capture-read, operator or probe")
 }
 
 // A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
@@ -329,6 +329,23 @@ func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-worker"
+	const capture = "capture-read/-/*=" + account
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "capture-read/host-a/*=" + account, "names a machine id"},
+		{"exchange scope", "capture-read/-/-=" + account, "write *"},
+		{"project scope", "capture-read/-/PRIV=" + account, "scope * or - where allowed"},
+		{"Google account", "capture-read/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"duplicate profile", capture + " jsread/-/*=" + account + " " + capture, `both entries are asked for by the user "capture-read"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
 	}
 }
 
