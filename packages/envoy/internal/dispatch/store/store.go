@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -667,7 +668,9 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // migrateSet applies the set load answers through version, or the whole set where version is
 // math.MaxInt.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
+	zzL := time.Now()
 	migrations, err := s.loadSet(load)
+	zzAdd("load", zzL)
 	if err != nil {
 		return err
 	}
@@ -710,9 +713,13 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 // step's budget where the store has one (indexBuildStep). A run with nothing pending, as every
 // start of a migrated database, opens no connection for the key.
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) (err error) {
+	zzStart := time.Now()
+	defer func() { zzAdd("applyPending", zzStart); zzReport() }()
 	run := s.locking.ForRun()
 	run.GiveWayTo = IndexBuildApplication
+	zzP := time.Now()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
+	zzAdd("prepare", zzP)
 	if err != nil {
 		return err
 	}
@@ -733,7 +740,9 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return err
 		}
 	}
+	zzG := time.Now()
 	plan, err := s.guardRun(ctx, runKey, run, migrations, recorded, selected)
+	zzAdd("guardRun", zzG)
 	if err != nil {
 		return err
 	}
@@ -759,7 +768,14 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			}
 			continue
 		}
-		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
+		zzA := time.Now()
+		err := s.applyMigrationWith(ctx, run, migrations, migration)
+		if migration.NonTransactional {
+			zzAdd("applyNonTx", zzA)
+		} else {
+			zzAdd("applyTx", zzA)
+		}
+		if err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
@@ -1191,7 +1207,18 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		plan := guardPlanOf(ctx)
 		measured := migration
 		measured.SQL = plan.text(migration)
-		if err := locking.Exec(ctx, tx, measured, s.Pool.Config().BeforeConnect); err != nil {
+		zzName := "execPlain"
+		if measured.SQL != migration.SQL {
+			zzName = "execMeasured"
+			if os.Getenv("ZZ_NOMEASURE") != "" {
+				measured.SQL = migration.SQL
+				zzName = "execMeasuredOff"
+			}
+		}
+		zzE := time.Now()
+		zzErr := locking.Exec(ctx, tx, measured, s.Pool.Config().BeforeConnect)
+		zzAdd(zzName, zzE)
+		if err := zzErr; err != nil {
 			if refusal := plan.refusal(migration, err); refusal != nil {
 				return refusal
 			}
