@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/cmd/edited-migrations",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
     ],

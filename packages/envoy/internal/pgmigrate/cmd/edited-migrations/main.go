@@ -20,15 +20,18 @@
 // Postgres's tokens, and the event store's files are ClickHouse's SQL.
 //
 // Dispatch's store, whose row of stores sets checkAdded, also holds each migration the change adds,
-// one whose version the base lacks, to pgmigrate.CheckAdded, which reads it with pgmigrate's
-// statement reader, its do and function bodies included, and the body of each function or
-// procedure it calls that an earlier migration defines. It refuses, with no waiver, a statement the
-// reader does not know, dynamic SQL the reader cannot read, a composite type's attribute change, a
-// rename of a function or a schema, and, on a table of the base (one the change does not create),
-// an index build without concurrently, a unique constraint or an inline unique, and a reindex, each
+// one whose version the base lacks, to pgmigrate.CheckAdded with Dispatch's list of the landed
+// texts it admits as written (store.AdmittedAnySize). CheckAdded reads the migration with the
+// guard's statement reader, its do and function bodies included, and the body of each function or
+// procedure it calls that an earlier migration defines. It refuses, with no waiver, each form the
+// guard refuses at any size (pgmigrate.AnySizeRefusal), a statement of a body or an execute other
+// than a data statement among them, and an attach or a partition of that makes a partition tree
+// deeper than one level; and, on a table of the base (one the change does not create, or one rows
+// of the base reach), an index build without concurrently that is not unique and a reindex, each
 // of which has a marked build as its route: a -- squawk-ignore line changes none of these. A
-// rewrite of such a table, a column type change, cluster, a primary-key or exclusion constraint,
-// attach partition, and an index alter other than set or reset of its index pass only with a
+// unique build without concurrently, a unique constraint or an inline unique, a rewrite of such a
+// table, a column type change, cluster, a primary-key or exclusion constraint, attach partition,
+// and an index alter other than set or reset of its index pass only with a
 // -- pgmigrate:large-table-reviewed <reason> line right before the statement. The broker's and the
 // event store's added migrations are not read.
 //
@@ -61,6 +64,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
@@ -72,15 +76,17 @@ import (
 // whose migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file
 // it applied is refused here before a deployment refuses it. checkAdded marks a store whose added
 // migrations are held to pgmigrate.CheckAdded: Dispatch's alone, whose runner's guard refuses at
-// the step, on a large table, what that rule refuses before the merge.
+// the step, on a large table, what that rule refuses before the merge. admitted is the store's
+// list of landed texts that CheckAdded admits as written, the one its runner's guard admits.
 var stores = []struct {
 	name, dir, former string
 	rule              pgmigrate.EditRule
 	isNew, checkAdded bool
+	admitted          pgmigrate.AdmittedTexts
 }{
-	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false, true},
-	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false, false},
-	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true, false},
+	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false, true, store.AdmittedAnySize},
+	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false, false, nil},
+	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true, false, nil},
 }
 
 func main() {
@@ -141,7 +147,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		check, err := checkStore(repository, *base, store.name, store.dir, store.former, store.rule, store.checkAdded)
+		check, err := checkStore(repository, *base, store.name, store.dir, store.former, store.rule, store.checkAdded, store.admitted)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
@@ -162,10 +168,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 // checkStore loads the base's set of dir, every file of dir as the base commit holds it
 // (gitfs.Read), and this tree's, both with pgmigrate.Load, and compares them under the store's
 // rule; where checkAdded is set, it also holds the migrations this tree adds to
-// pgmigrate.CheckAdded. A base that has no dir but has former, the store's directory before it
-// moved, holds the set there. Historical census companions are left out before Load reads the
-// base, since they are no longer valid migration files.
-func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule, checkAdded bool) (*pgmigrate.EditCheck, error) {
+// pgmigrate.CheckAdded, with admitted, the store's list of landed texts it admits as written. A
+// base that has no dir but has former, the store's directory before it moved, holds the set there.
+// Historical census companions are left out before Load reads the base, since they are no longer
+// valid migration files.
+func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule, checkAdded bool, admitted pgmigrate.AdmittedTexts) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" {
 		if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", base+":"+dir); err != nil {
@@ -193,7 +200,7 @@ func checkStore(repository, base, store, dir, former string, rule pgmigrate.Edit
 	}
 	check := pgmigrate.CheckEdits(store, rule, baseSet, head)
 	if checkAdded {
-		check.ChecksAdded, check.AddedRefusals = true, pgmigrate.CheckAdded(baseSet, head)
+		check.ChecksAdded, check.AddedRefusals = true, pgmigrate.CheckAdded(baseSet, head, admitted)
 	}
 	return check, nil
 }
