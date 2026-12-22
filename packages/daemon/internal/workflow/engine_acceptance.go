@@ -209,6 +209,7 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
+// completionChildren reads the children for holdBeforeRetro, an engine transition with no core effect.
 func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {

@@ -110,13 +110,12 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 // is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
 // event read them through it.
 func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) {
-	childInputs := childwait.Hold(s.ExplicitPlan, ownMerged)
-	switch {
-	case childInputs && len(s.Beneath) > 0:
+	switch childwait.HoldAcceptance(s.ExplicitPlan, ownMerged, len(s.Beneath) != 0, len(s.Resting) != 0, len(s.OpenChildren) != 0) {
+	case childwait.AcceptanceBeneath:
 		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
-	case len(s.Resting) > 0:
+	case childwait.AcceptanceResting:
 		return signOffRestingRoot, restingNames(s.Resting), true
-	case childInputs && len(s.OpenChildren) > 0:
+	case childwait.AcceptanceOpenChild:
 		return signOffChildOpen, openChildNames(s.OpenChildren), true
 	}
 	return "", "", false
@@ -189,7 +188,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried}, Children: open})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})

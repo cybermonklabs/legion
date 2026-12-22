@@ -54,7 +54,9 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	r.openChild("LEGION-209", "todo")
-	got := r.apply(report.Key, workflow.NewReport(0, report))
+	event := workflow.NewReport(ms(epoch), report)
+	next, _ := workflow.Step(r.load(event), event)
+	got := r.apply(report.Key, event)
 	var kinds []workflow.EffectKind
 	for _, f := range workflowEffects(got.Effects) {
 		kinds = append(kinds, f.Kind)
@@ -80,9 +82,55 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	}
 	s := r.load(workflow.Event{})
 	if s.Tasks[0].State != workflow.TaskAwaitingChildren || s.ChildrenWait.Owner != "default" || s.ChildrenWait.Start != workflow.Implementing ||
-		!reflect.DeepEqual(s.ChildrenWait.Children, []string{"LEGION-209"}) || s.ChildrenWait.Since == 0 || s.ChildrenWaitedAt != s.ChildrenWait.Since {
-		t.Errorf("the issue loads its task %+v and its wait %+v at %d, want the task awaiting its children and the wait on LEGION-209 holding implementing",
-			s.Tasks[0], s.ChildrenWait, s.ChildrenWaitedAt)
+		!reflect.DeepEqual(next.ChildrenWait.Children, []string{"LEGION-209"}) ||
+		!reflect.DeepEqual(s.ChildrenWait.Children, next.ChildrenWait.Children) || s.ChildrenWait.Since == 0 || s.ChildrenWaitedAt != s.ChildrenWait.Since {
+		t.Errorf("the issue loads its task %+v and wait %+v, want the implementer's start held on the core's children %v",
+			s.Tasks[0], s.ChildrenWait, next.ChildrenWait.Children)
+	}
+}
+
+func TestATerminalWaitKeepsTheCoresChildrenInOrder(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Admitted, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, false, contractTask{id: plan.DefaultTask, roles: []string{"implementer", "tester"}}); err != nil {
+			return err
+		}
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Testing)
+		return err
+	})
+	report := testerFail(t, r)
+	report.Key, report.Verdict = "terminal-wait:tester-pass", workflow.VerdictPass
+
+	parent := issueKey
+	for _, key := range []string{"LEGION-209", "LEGION-210"} {
+		recordtest.Seed(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: issueKey, Parent: &parent, Project: "LEGION", Title: "child", Generation: 3, Status: "in_progress",
+			Rank: "V1", LastDispatchSeq: 1}, phase.Implementing)
+	}
+	r.openChild("LEGION-209", "in_progress")
+	r.openChild("LEGION-211", "todo")
+
+	event := workflow.NewReport(ms(epoch), report)
+	next, _ := workflow.Step(r.load(event), event)
+	want := []string{"LEGION-209", "LEGION-211", "LEGION-210"}
+	if next.ChildrenWait.Start != workflow.Retro || !reflect.DeepEqual(next.ChildrenWait.Children, want) {
+		t.Fatalf("core wait = %+v, want retro held by %v", next.ChildrenWait, want)
+	}
+	r.apply(report.Key, event)
+	saved := r.load(workflow.Event{}).ChildrenWait
+	if saved.Start != next.ChildrenWait.Start || !reflect.DeepEqual(saved.Children, next.ChildrenWait.Children) {
+		t.Errorf("saved wait starts %s and lists %v; core wait starts %s and lists %v",
+			saved.Start, saved.Children, next.ChildrenWait.Start, next.ChildrenWait.Children)
+	}
+	const reason = "the tester completed testing, while these Dispatch children of LEGION-208 were open: LEGION-209 (in_progress), LEGION-211 (todo), LEGION-210"
+	if saved.Reason != reason {
+		t.Errorf("saved wait reason = %q, want %q", saved.Reason, reason)
 	}
 }
 

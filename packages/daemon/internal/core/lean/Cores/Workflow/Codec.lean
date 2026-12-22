@@ -711,7 +711,8 @@ instance : Wire Effect where
   put x rest := Wire.put x.id <| Wire.put x.kind <| Wire.put x.owe <| Wire.put x.notice <|
     Wire.put x.refuse <| Wire.put x.open <| Wire.put x.close <| Wire.put x.moot <|
     Wire.put x.step <| Wire.put x.read <| Wire.put x.merge <| Wire.put x.tell <| Wire.put x.late <|
-    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message rest
+    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message <|
+    Wire.put x.children rest
   get bs := do
     let (id, bs) ← Wire.get (α := Core.EffectID) bs
     let (kind, bs) ← Wire.get (α := EffectKind) bs
@@ -730,8 +731,9 @@ instance : Wire Effect where
     let (join, bs) ← Wire.get (α := Join) bs
     let (agentWait, bs) ← Wire.get (α := AgentWaitIdentity) bs
     let (message, bs) ← Wire.get (α := Message) bs
+    let (children, bs) ← Wire.get (α := List OpenChild) bs
     pure (⟨id, kind, owe, notice, refuse, o, close, moot, step, read, merge, tell, late, inputs, join,
-      agentWait, message⟩, bs)
+      agentWait, message, children⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-! ## Each instance's law, by name -/
@@ -1076,7 +1078,7 @@ instance : Mark Effect where
     Mark.mark (p + 7) x.close, Mark.mark (p + 8) x.moot, Mark.mark (p + 9) x.step,
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.merge, Mark.mark (p + 12) x.tell,
     Mark.mark (p + 13) x.late, Mark.mark (p + 14) x.inputs, Mark.mark (p + 15) x.join,
-    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message⟩
+    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message, Mark.mark (p + 18) x.children⟩
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 

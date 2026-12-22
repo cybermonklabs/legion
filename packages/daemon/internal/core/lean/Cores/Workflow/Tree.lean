@@ -261,6 +261,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
       st := { st with s.runs := st.s.runs.map fun run => { run with beforeWait := true } }
   st := (emit st { (default : Effect) with
     kind := EffectAwaitChildren
+    children := «open»
     owe := { (default : Owe) with
       claim := claimOf st.s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
       movedBack, report := carried } }).2
@@ -374,12 +375,12 @@ def endChildrenFirst (hold : String) : String :=
 /-- Refusing sign-off leaves an already-running acceptance in place. -/
 def signOffHoldWords (code issue names : String) : String :=
   if code == signOffChildInWorkflow then
-    s!"{issue} is not accepted while these issues beneath it are still in the workflow: {names}. The default task waits for their included work. Sign off again once that work finishes. " ++
+    s!"{issue} is not accepted while these issues beneath it are still in the workflow: {names}. The default task waits for their included work. The parent releases its admission slot for this wait if it holds one. Sign off again once that work finishes. " ++
       endChildrenFirst "acceptance"
   else if code == signOffRestingRoot then
     s!"{issue} is not accepted while these roots that rest on its approval are still in the workflow: {names}. The design-gate step of each rests on an approval of {issue}, so {issue} is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. Sign off again once each one is done or out of the workflow"
   else
-    s!"{issue} is not accepted while these Dispatch children of it are open: {names}. The default task waits for those children. Sign off again once they finish. " ++
+    s!"{issue} is not accepted while these Dispatch children of it are open: {names}. The default task waits for those children. The parent releases its admission slot for this wait if it holds one. Sign off again once they finish. " ++
       otherProjectChild ++ " " ++ ownTreeChildMover ++ " " ++ endChildrenFirst "acceptance"
 
 /-- Where the return out of awaiting_children takes the start `t` holds (the engine's `goesBack`,

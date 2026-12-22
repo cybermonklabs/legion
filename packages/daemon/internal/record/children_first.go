@@ -72,7 +72,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 // readChildWaits makes the judgements of parents' open Dispatch children that one pass makes
 // (ReadLineFacts) and writes them on facts: the children-first waits of the issues whose first
 // phase has not started (ChildrenFirstCandidates, childWaits), kept only where the plan that first
-// phase takes leaves the children inputs of its work (ownerFirstPlans, childwait.Inputs), in
+// phase takes leaves the children inputs of its work (firstPlanVersions, childwait.Inputs), in
 // facts' childrenFirst; the open children of every started parent (StartedParents), in
 // StartedParentWaits; and whether an owner gave the plan in force of each parent that waits on its
 // children, in OwnerPlans. It returns the open children of each parent of held (RetroHeldParents).
@@ -83,7 +83,7 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 // Its reads do not grow with the number of parents: one of the mirror's children of every parent a
 // judgement reads, one of the daemon's record of every child, one of the plan versions of the
 // candidates and waiting parents, and a fixed number more for the candidates' first plans
-// (ownerFirstPlans); none where no issue can wait on its children. It runs under the one fact lock
+// (firstPlanVersions); none where no issue can wait on its children. It runs under the one fact lock
 // every fact takes (intake.ApplyFact), so a read per parent would cost a round trip per parent on
 // every fact.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts *LineFacts,
@@ -118,12 +118,12 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 				facts.OwnerPlans[key] = true
 			}
 		}
-		owners, err := ownerFirstPlans(ctx, tx, store, own, firstKeys, versions)
+		selected, err := firstPlanVersions(ctx, tx, store, own, firstKeys, versions)
 		if err != nil {
 			return nil, err
 		}
 		for _, key := range firstKeys {
-			if !childwait.Inputs(owners[key]) {
+			if !childwait.Inputs(selected[key].Source == PlanSourceOwner) {
 				delete(first, key)
 			}
 		}
@@ -133,18 +133,15 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	return withoutHeldUnderAccepted(waitsOf(waits, held), records, pass), nil
 }
 
-// ownerFirstPlans says, for each issue of keys, whether the first phase it waits to start takes a
-// plan an owner gave, by the rules workflow's planFirstStep takes the plan by: none where the
-// issue's plan group runs the project's default steps (Assignment.UsesDefaultPlan) or its current
-// generation holds the default plan; its current generation's owner's plan where a giver of it owns
-// the issue now (GivenByOwner); else, but on a next change (EarlierPlanForFirstStep), the newest
-// plan in force that a present owner gave (PlansInForce). own holds the issues' records and versions
-// their current generations' newest plan versions. Whatever the number of issues, it reads their
-// plan groups, their plans in force and the trees of those whose givers are judged over their tree
-// in one statement each, and nothing where keys is empty.
-func ownerFirstPlans(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, keys []string,
+// firstPlanVersions is the plan version the first phase of each issue of keys takes, as
+// FirstPlanVersion selects it (the selection workflow's planFirstStep takes the plan by), and the
+// zero version where it takes the project's default steps. own holds the issues' records and
+// versions their current generations' newest plan versions. Whatever the number of issues, it reads
+// their plan groups, their plans in force and the trees of those whose givers are judged over their
+// tree in one statement each, since it runs under the fact lock, and nothing where keys is empty.
+func firstPlanVersions(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, keys []string,
 	versions map[string]PlanVersion,
-) (map[string]bool, error) {
+) (map[string]PlanVersion, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -152,22 +149,14 @@ func ownerFirstPlans(ctx context.Context, tx pgx.Tx, store Store, own map[string
 	if err != nil {
 		return nil, err
 	}
-	var judged []string
-	for _, key := range keys {
-		if !PlanGroupOf(groups[key]).UsesDefaultPlan() && versions[key].Source != PlanSourceDefault {
-			judged = append(judged, key)
-		}
-	}
-	if len(judged) == 0 {
-		return nil, nil
-	}
-	inForce, err := store.PlansInForceOf(ctx, tx, judged)
+	inForce, err := store.PlansInForceOf(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
 	var trees []string
-	for _, key := range judged {
-		reads, err := givenOverTree(own[key], append([]PlanVersion{versions[key]}, inForce[key]...))
+	for _, key := range keys {
+		// The current owner plan is already among the plans in force.
+		reads, err := givenOverTree(own[key], inForce[key])
 		if err != nil {
 			return nil, err
 		}
@@ -180,37 +169,17 @@ func ownerFirstPlans(ctx context.Context, tx pgx.Tx, store Store, own map[string
 	if err != nil {
 		return nil, err
 	}
-	owners := make(map[string]bool, len(judged))
-	for _, key := range judged {
+	selected := make(map[string]PlanVersion, len(keys))
+	for _, key := range keys {
 		issue := own[key]
 		ownersGave := func(version PlanVersion) (bool, error) {
 			return givenByOwner(version, issue, func() ([]Issue, error) { return members[issue.Tree], nil })
 		}
-		if owners[key], err = firstPlanIsOwners(issue, versions[key], inForce[key], ownersGave); err != nil {
+		if selected[key], err = FirstPlanVersion(issue, PlanGroupOf(groups[key]).UsesDefaultPlan(), versions[key], inForce[key], ownersGave); err != nil {
 			return nil, err
 		}
 	}
-	return owners, nil
-}
-
-// firstPlanIsOwners is ownerFirstPlans' answer for issue, whose current generation's newest plan
-// version is current and whose plans in force are inForce, in the order they were given; ownersGave
-// judges a version's givers (GivenByOwner).
-func firstPlanIsOwners(issue Issue, current PlanVersion, inForce []PlanVersion, ownersGave func(PlanVersion) (bool, error)) (bool, error) {
-	if current.Source == PlanSourceOwner {
-		if owners, err := ownersGave(current); err != nil || owners {
-			return owners, err
-		}
-	}
-	if OnNextChange(issue) {
-		return false, nil
-	}
-	for _, version := range slices.Backward(inForce) {
-		if owners, err := ownersGave(version); err != nil || owners {
-			return owners, err
-		}
-	}
-	return false, nil
+	return selected, nil
 }
 
 // RetroHeldParents is every issue of issues in the workflow held before its retro or its merge, in

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The owner's acceptance writes no phases row the core reads: its work is the owner's sign-off. The
@@ -67,5 +68,26 @@ func TestTheOwnersSignOffIsTheAcceptanceStepsCompletion(t *testing.T) {
 				t.Fatalf("the rows the sign-offs %+v add = %+v (%d rows before, %d after); want %+v", tc.signOffs, added, len(before), len(after), tc.want)
 			}
 		})
+	}
+}
+
+func TestAnOpenChildDoesNotHoldSignOffAfterTheParentsPullRequestMerged(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Accepting, nil)
+	r.openChild("LEGION-209", "backlog")
+	event := workflow.NewSignOff(ms(epoch), "")
+
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c9"})
+	if refusal, _ := workflow.SignOffJudgement(r.load(event), ""); refusal == nil || refusal.Code != "SIGNOFF_CHILD_OPEN" {
+		t.Fatalf("sign-off while the pull request is open = %+v, want the open child to hold it", refusal)
+	}
+
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c9"})
+	s := r.load(event)
+	if len(s.OpenChildren) != 1 || s.OpenChildren[0].Key != "LEGION-209" {
+		t.Fatalf("open children after the merge = %+v, want LEGION-209 still open", s.OpenChildren)
+	}
+	if refusal, accepted := workflow.SignOffJudgement(s, ""); refusal != nil || accepted != "default" {
+		t.Fatalf("sign-off with a merged pull request = task %q, refusal %+v, want default accepted", accepted, refusal)
 	}
 }

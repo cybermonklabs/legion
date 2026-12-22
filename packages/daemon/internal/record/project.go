@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -961,13 +962,14 @@ type LineFacts struct {
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
 	// entry for one no open child holds. It is the children the held word awaiting_children names
 	// (HeldReasonOf), and the admission pass keeps a saved start waiting by them (admit's
-	// childrenWaits). It is apart from ChildWaits, the wait of an issue whose first phase has not
-	// started: a started parent's children hold no first phase, so no children-first notice, no
-	// children_first word and no wait of a started issue on another issue (Waits) reads them.
-	// ReadLineFacts fills it, since the judgement reads the mirror against the daemon's records in
-	// the transaction the line is never given; it is never stored, and each read of the facts
-	// judges it again.
+	// childrenWaits). These children are also inputs of the sign-off hold (SignOffChildWaits),
+	// but cannot hold the parent's first phase or cause a children-first notice.
+	// The judgement needs the mirror and the daemon's records in one transaction, so the
+	// line reads it as a fact and never stores it.
 	StartedParentWaits map[string]ChildWait
+	// SignOffChildWaits names the children or work beneath an accepting issue that the core's
+	// sign-off hold names. Unlike a saved start, the accepting step stays open during this wait.
+	SignOffChildWaits map[string][]string
 	// RetroHolds is the three holds on the acceptance of each parent held before its retro or its
 	// merge (RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it whose work has
 	// still to happen (WorkBeneath), the roots still in the workflow that rest on its approval
@@ -1274,7 +1276,68 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if facts.OwnPullsMerged, err = ownPullsMerged(ctx, tx, store, pass.own(), held); err != nil {
 		return LineFacts{}, err
 	}
+	if facts.SignOffChildWaits, err = readSignOffChildWaits(ctx, tx, store, facts, pass); err != nil {
+		return LineFacts{}, err
+	}
 	return facts, nil
+}
+
+func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts LineFacts, pass *passChain) (map[string][]string, error) {
+	var parents map[string]struct{}
+	var candidates map[string][]string
+	for _, issue := range pass.issues {
+		if issue.Phase != phase.Accepting || !InWorkflow(issue) {
+			continue
+		}
+		if parents == nil {
+			parents = make(map[string]struct{})
+			for _, child := range pass.chain() {
+				if child.Parent != nil {
+					parents[*child.Parent] = struct{}{}
+				}
+			}
+		}
+		var beneath []string
+		if _, hasRecordedChild := parents[issue.Key]; hasRecordedChild {
+			beneath = openBeneathIn(issue, pass.chain())
+		}
+		if len(beneath) == 0 && len(facts.StartedParentWaits[issue.Key].Open) == 0 {
+			continue
+		}
+		if candidates == nil {
+			candidates = make(map[string][]string)
+		}
+		candidates[issue.Key] = beneath
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	keys := slices.Sorted(maps.Keys(candidates))
+	plans, err := store.CurrentPlanVersions(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	pulls, err := store.PullRequestsOf(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	resting, err := RestingRootsOn(ctx, tx, store, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		pr, open := pulls[key], facts.StartedParentWaits[key]
+		switch childwait.HoldAcceptance(plans[key].Source == PlanSourceOwner, IssueMerged(&pr),
+			len(candidates[key]) != 0, len(resting[key]) != 0, len(open.Open) != 0) {
+		case childwait.AcceptanceBeneath:
+			// The candidate already holds the work beneath the parent.
+		case childwait.AcceptanceOpenChild:
+			candidates[key] = openChildren(open)
+		default:
+			delete(candidates, key)
+		}
+	}
+	return candidates, nil
 }
 
 // ownPullsMerged is LineFacts.OwnPullsMerged over the parents of held whose saved retro or merge

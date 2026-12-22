@@ -131,6 +131,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
+	// Select the sign-off's task before reading the tree holds: whether a child holds the
+	// actual sign-off depends on whether that task's pull request has merged.
+	if e.Kind == workflow.EventSignOff {
+		if refusal, task := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+			if err := c.subjectOf(ctx, tx, *issue, stored, task, &s); err != nil {
+				return workflow.State{}, err
+			}
+		}
+	}
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
@@ -157,10 +166,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
-		}
-	case workflow.EventSignOff:
-		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
 		}
 	}
 	if err != nil {

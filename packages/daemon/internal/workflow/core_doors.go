@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -438,25 +437,16 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, at
-// the standing of the work there, with the start's pull request and the fact's re-admission; the
-// issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack
-// whether it went back. The core tells the awaiting-children notice itself, so this tells none.
+// to, on issue's wait on open, the children the core selected for that wait: the wait keeps the
+// task that start would have given, built on the report of the step that ended, handoff, at the
+// standing of the work there, with the start's pull request and the fact's re-admission; the issue
+// is written where its tasks put it, the pod's backstops cancelled and the merge forward dropped
+// as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack whether
+// it went back. The core tells the awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool,
+	movedBack bool, open []record.OpenChild,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return err
-	}
-	var open []record.OpenChild
-	if childwait.TerminalPhase(string(start)) {
-		open, err = e.completionChildren(ctx, tx, issue)
-	} else {
-		open, err = e.childrenOpen(ctx, tx, issue, nil)
-	}
 	if err != nil {
 		return err
 	}

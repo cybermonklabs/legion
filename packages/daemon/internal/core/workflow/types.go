@@ -510,7 +510,8 @@ type Effect struct {
 	Join      Join
 	AgentWait AgentWaitIdentity
 
-	Message Message
+	Message  Message
+	Children []OpenChild `json:",omitempty"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.

@@ -86,7 +86,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
 // Issue.ObservedStepRole), the plan groups and the pull requests the children waits read
-// (experiment_assignments for a first start's plan, ownerFirstPlans; pull_requests for the merge of
+// (experiment_assignments for a first start's plan, firstPlanVersions; pull_requests for the merge of
 // a parent whose saved retro or merge start waits, ownPullsMerged), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.

@@ -634,6 +634,7 @@ def childWaitEffects (s : State) (last : Core.EffectID) (t : Task) (mb : Bool) (
   let held := { t with state := TaskAwaitingChildren }
   [{ (default : Effect) with
       id := last + 1, kind := EffectAwaitChildren
+      children := kids
       owe := { (default : Owe) with
         claim := claimOf s held t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
         movedBack := mb, report := c } },
@@ -2449,6 +2450,7 @@ theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : 
         effects := st.effects ++
           [{ (default : Effect) with
               id := st.s.lastEffect + 1, kind := EffectAwaitChildren,
+              children := «open»
               owe := { (default : Owe) with
                 claim := claimOf st.s held held.«at», role := step.role, task := t.id, place := t.«at»,
                 phase := step.phase, movedBack := mb, report := c } },

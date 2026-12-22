@@ -1557,22 +1557,27 @@ func (s *Postgres) PlansInForceOf(ctx context.Context, tx pgx.Tx, issues []strin
 // nil where no owner gave a plan that is in force. The versions are read, and their rows closed,
 // before each giver is judged, since a transaction runs one statement at a time.
 func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*StoredPlan, error) {
-	version, err := newestOwnerPlanVersion(ctx, store, tx, issue)
-	if err != nil || version.Source == "" {
+	given, err := store.PlansInForce(ctx, tx, issue.Key)
+	if err != nil {
 		return nil, err
+	}
+	version, err := newestOwnerPlanVersion(given, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
+	}
+	if version.Source == "" {
+		return nil, nil
 	}
 	return store.Plan(ctx, tx, issue.Key, version.Generation)
 }
 
-func newestOwnerPlanVersion(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (PlanVersion, error) {
-	given, err := store.PlansInForce(ctx, tx, issue.Key)
-	if err != nil {
-		return PlanVersion{}, err
-	}
-	for _, version := range slices.Backward(given) {
-		owner, err := GivenByOwner(ctx, store, tx, version, issue)
+func newestOwnerPlanVersion(inForce []PlanVersion, ownersGave func(PlanVersion) (bool, error)) (PlanVersion, error) {
+	for _, version := range slices.Backward(inForce) {
+		owner, err := ownersGave(version)
 		if err != nil {
-			return PlanVersion{}, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
+			return PlanVersion{}, err
 		}
 		if owner {
 			return version, nil
@@ -1581,14 +1586,51 @@ func newestOwnerPlanVersion(ctx context.Context, store Store, tx pgx.Tx, issue I
 	return PlanVersion{}, nil
 }
 
-// EarlierPlanForFirstStep is the owner's plan a first step falls back to when the current
-// generation holds none. A next change takes none: an earlier generation's plan describes the work
-// that merged.
-func EarlierPlanForFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (PlanVersion, error) {
-	if OnNextChange(issue) {
+// FirstPlanVersion selects a stored version for the first step from the current
+// generation's newest version and the plans in force in giving order. A zero
+// result means the step must write the project's default plan.
+// The workflow's planFirstStep and the admission pass's children-first read (readChildWaits) both
+// ask it, so the plan admission judges a first start by is the plan that start takes.
+func FirstPlanVersion(issue Issue, usesDefault bool, current PlanVersion, inForce []PlanVersion,
+	ownersGave func(PlanVersion) (bool, error),
+) (PlanVersion, error) {
+	// A hand-over's carried default keeps its steps, even in a default group.
+	if current.Source == PlanSourceDefault {
+		return current, nil
+	}
+	if usesDefault {
 		return PlanVersion{}, nil
 	}
-	return newestOwnerPlanVersion(ctx, store, tx, issue)
+	if current.Source == PlanSourceOwner {
+		owner, err := ownersGave(current)
+		if err != nil {
+			return PlanVersion{}, err
+		}
+		if owner {
+			return current, nil
+		}
+	}
+	if OnNextChange(issue) {
+		// The earlier plan describes the work that already merged.
+		return PlanVersion{}, nil
+	}
+	return newestOwnerPlanVersion(inForce, ownersGave)
+}
+
+// FirstPlanOf reads one issue's inputs to FirstPlanVersion. The version rows
+// must be closed before GivenByOwner can read the tree on the same transaction.
+func FirstPlanOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, usesDefault bool) (PlanVersion, error) {
+	current, err := store.CurrentPlanVersions(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return PlanVersion{}, err
+	}
+	inForce, err := store.PlansInForce(ctx, tx, issue.Key)
+	if err != nil {
+		return PlanVersion{}, err
+	}
+	return FirstPlanVersion(issue, usesDefault, current[issue.Key], inForce, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
 }
 
 // PlansOfEarlierOwners is each plan in force of issue (Store.PlansInForce) that only earlier owners
