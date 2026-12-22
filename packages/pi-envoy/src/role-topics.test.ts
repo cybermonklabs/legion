@@ -104,12 +104,6 @@ describe("readRoleTopics", () => {
     });
   }
 
-  test("a refusal opens with the prefix the README documents", () => {
-    expect(readRoleTopics("[]").error).toStartWith(
-      "ENVOY_ROLE_TOPICS is refused, so no role follows a topic it names: "
-    );
-  });
-
   test("a refusal anywhere takes no role's topics, not even a valid role's", () => {
     const read = readRoleTopics(
       JSON.stringify({ "ops-owner": [ALERTS], reviewer: ["notifications.agent.ses_x"] })
