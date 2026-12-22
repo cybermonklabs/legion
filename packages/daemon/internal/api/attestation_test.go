@@ -21,6 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// attestedJoinedHead is the head task c's join stands at, which its attester's report names as a
+// whole commit id; unreadHead is a whole commit id no read of the fixture holds, so a completion
+// at it needs a comparison from GitHub.
+const (
+	attestedJoinedHead = "c0c0000000000000000000000000000000000000"
+	unreadHead         = "dead000000000000000000000000000000000000"
+)
+
 func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) { testAmbiguousAttestationRole(t, role) })
@@ -68,11 +76,11 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		}
 		if role == claim.RoleReviewer {
 			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
-				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
+				Decision: &record.ReviewDecision{State: "changes_requested", Head: attestedJoinedHead}}); err != nil {
 				return err
 			}
 		}
-		return records.SetJoinedHeads(ctx, tx, key, 1, "c", "joined-head", map[string]string{"a": "source-a", "b": "source-b"})
+		return records.SetJoinedHeads(ctx, tx, key, 1, "c", attestedJoinedHead, map[string]string{"a": "source-a", "b": "source-b"})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +131,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	}
 	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: at,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
-	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: "joined-head", Report: tester.report(word, 1)}
+	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: attestedJoinedHead, Report: tester.report(word, 1)}
 	return h, facts, tester, req
 }
 
@@ -214,7 +222,7 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = tokens })
 	req.Verdict, req.FailedTasks = "pass", nil
 	invalid := req
-	invalid.Commit, invalid.PlanRating, invalid.PlanReason, invalid.GrantID = "a-head-that-needs-compare", new(0), new("invalid"), tester.grant(t)
+	invalid.Commit, invalid.PlanRating, invalid.PlanReason, invalid.GrantID = unreadHead, new(0), new("invalid"), tester.grant(t)
 	refused(t, h.complete(invalid), http.StatusBadRequest, "PLAN_RATING_INPUT")
 	if tokens.mints.Load() != 0 || len(facts.recorded()) != 0 {
 		t.Fatal("invalid plan-rating form minted a GitHub token or recorded a fact")
@@ -259,7 +267,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: attestedJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})

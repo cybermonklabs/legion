@@ -164,7 +164,7 @@ def formerHead (t : Task) (row : Row) (tested : String) : String × Bool :=
   if t.pullState != PullRequestOpen || t.pullHead == "" || t.pullHead == tested then ("", false)
   else (t.pullHead, t.pullReadAt > row.completed)
 
-/-- Go's `standingTester`: the tester's row and run of the step `t` stands at where its report waits on the check
+/-- Go's `StandingTester`: the tester's row and run of the step `t` stands at where its report waits on the check
 states, whatever else `t` waits for: `t` runs at a step of testing, that step's row is completed with a serial and no
 verdict, and `t` waits neither on its attestation, which a decided report holds at its gate, nor on a verifying, which
 the return of a task's inputs holds it at in place of that wait (`returnLacking`) and leaves only back to it. Its bound
@@ -178,11 +178,6 @@ def standingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
     return (default, default, false)
   let (entry, _) := entryRun s.runs t.id t.«at» step.role
   return (row, entry, true)
-
-/-- Go's `waitingTester`: a standing report whose task waits on nothing else. -/
-def waitingTester (s : State) (t : Task) : Row × Run × Bool :=
-  let (row, entry, ok) := standingTester s t
-  if !ok || t.wait != "" then (default, default, false) else (row, entry, true)
 
 /-- Go's `testingWaitOf`. -/
 def testingWaitOf (t : Task) (row : Row) (entry : Run) (head : String) : TestingWait :=

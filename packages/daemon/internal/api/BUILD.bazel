@@ -347,6 +347,7 @@ go_test(
         "handoff_task_key_test.go",
         "handoff_tasks_test.go",
         "handoff_test.go",
+        "handoff_tester_commit_test.go",
         "handoff_verdict_test.go",
         "harness_test.go",
         "hash_gate_test.go",

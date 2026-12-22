@@ -190,16 +190,24 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Tested, err = c.tested(ctx, tx, *issue, s, e); err != nil {
 		return workflow.State{}, err
 	}
-	bounds, err := c.store.PendingTestingWaitBounds(ctx, tx, issue.Key)
-	if err != nil {
-		return workflow.State{}, err
-	}
-	for _, w := range bounds {
-		s.WaitBounds = append(s.WaitBounds, testingWait(w))
+	// The pending bounds mirror the outbox in the state the progress proof reads; a report asks a
+	// bound and a testing event drops one, and no other event touches them.
+	if e.Kind == workflow.EventReport || e.Kind == workflow.EventTesting {
+		bounds, err := c.store.PendingTestingWaitBounds(ctx, tx, issue.Key)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		for _, w := range bounds {
+			s.WaitBounds = append(s.WaitBounds, testingWait(w))
+		}
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		task := ""
+		if site, found := workflow.ReportSiteOf(s, e.Report); found {
+			task = s.Tasks[site.Task].ID
+		}
+		err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
@@ -272,35 +280,6 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 		place = step.At
 	}
 	return l.place(place)
-}
-
-// reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
-// its claim's run of the highest entry (the engine's completionScope reads the claim's run); else,
-// for the role's own claim, the first task whose line holds the merge; else the plan's one task.
-func reportTask(s workflow.State, r workflow.Report) string {
-	if r.Task != "" {
-		return r.Task
-	}
-	var found *workflow.Run
-	for i, run := range s.Runs {
-		if r.Claim != "" && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
-			found = &s.Runs[i]
-		}
-	}
-	if found != nil {
-		return found.Task
-	}
-	if r.OwnClaim {
-		for _, t := range s.Tasks {
-			if slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Merging }) {
-				return t.ID
-			}
-		}
-	}
-	if len(s.Tasks) == 1 {
-		return s.Tasks[0].ID
-	}
-	return ""
 }
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the

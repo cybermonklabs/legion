@@ -24,8 +24,9 @@
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
 //     Save marks each new one (record.MarkMergerCompletion).
-//   - Evidence: task_attestations (PutAttestation per new row). Told: the attestation's marks of the
-//     issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
+//   - Evidence: task_attestations (PutAttestation per new or changed row, a pending one, verdict "",
+//     among them, which the decision of the check states updates in place). Told: the attestation's
+//     marks of the issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
 //   - PullRequest, Linked, Implementer: for a report or a pull request event, the task's pull request
 //     as the engine's completion reads it, every review and merge-state field of it, its check line
 //     (Engine.HeadChecks), working copy (Engine.WorkingCopyArg) and review_on_github

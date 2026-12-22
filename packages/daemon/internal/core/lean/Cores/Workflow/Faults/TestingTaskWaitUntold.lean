@@ -1,3 +1,4 @@
+import Cores.Workflow.TestingLaws
 import Cores.Workflow.Witnesses.Testing
 
 /-!

@@ -419,6 +419,7 @@ go_test(
         "owner_acceptance_test.go",
         "owners_call_test.go",
         "parent_text_test.go",
+        "pending_attestation_test.go",
         "pending_basis_leave_test.go",
         "pending_basis_status_change_test.go",
         "person_approval_test.go",

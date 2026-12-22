@@ -669,77 +669,77 @@
     },
     {
       "name": "Workflow.TestingRules.judge_waits_missing",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingJudgement",
       "test": "TestLean_TestingRules_judge_waits_missing"
     },
     {
       "name": "Workflow.TestingRules.judge_pass_iff_yes",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingJudgement",
       "test": "TestLean_TestingRules_judge_pass_iff_yes"
     },
     {
       "name": "Workflow.TestingRules.judge_leavesCI_skips_ci",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingJudgement",
       "test": "TestLean_TestingRules_judge_leavesCI_skips_ci"
     },
     {
       "name": "Workflow.TestingRules.judge_former_head_fails_not_ended",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingJudgement",
       "test": "TestLean_TestingRules_judge_former_head_fails_not_ended"
     },
     {
       "name": "Workflow.TestingRules.fence_unmet_moves_nothing",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_fence_unmet_moves_nothing"
     },
     {
       "name": "Workflow.TestingRules.early_fail_moves_nothing",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_early_fail_moves_nothing"
     },
     {
       "name": "Workflow.TestingRules.tested_head_only",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_tested_head_only"
     },
     {
       "name": "Workflow.TestingRules.report_asks_bound",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_report_asks_bound"
     },
     {
       "name": "Workflow.TestingRules.bound_told_once",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_bound_told_once"
     },
     {
       "name": "Workflow.TestingRules.serial_report_keeps_no_verdict",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_serial_report_keeps_no_verdict"
     },
     {
       "name": "Workflow.TestingRules.report_holds_bound",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_report_holds_bound"
     },
     {
       "name": "Workflow.TestingRules.no_head_marks_bound",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_no_head_marks_bound"
     },
     {
       "name": "Workflow.TestingRules.wait_bound_drops_its_wait",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_wait_bound_drops_its_wait"
     },
     {
       "name": "Workflow.TestingRules.task_wait_decides_nothing",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_task_wait_decides_nothing"
     },
     {
       "name": "Workflow.TestingRules.task_wait_bound_marks",
-      "module": "Cores.Workflow.TestingRules",
+      "module": "Cores.Workflow.TestingLaws",
       "test": "TestLean_TestingRules_task_wait_bound_marks"
     },
     {

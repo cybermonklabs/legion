@@ -654,6 +654,8 @@ MODULES = {
         "Cores.Workflow.Step",
         "Cores.Workflow.StepVerifying",
         "Cores.Workflow.SupersedingRules",
+        "Cores.Workflow.TestingJudgement",
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.TestingRules",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
@@ -1169,45 +1171,59 @@ MODULES = {
         "Cores.Workflow.StartHandedOff",
     ],
     "Cores.Workflow.Faults.TestingBelowFence": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingBoundKept": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingBoundNotHeld": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingBoundTwice": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingEarlyFail": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingFailsNoRead": [
+        "Cores.Workflow.TestingJudgement",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingKeepsPass": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingLeavesCIOn": [
+        "Cores.Workflow.TestingJudgement",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingNoBound": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingNoHeadUnmarked": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingPullHead": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingSkipsMissing": [
+        "Cores.Workflow.TestingJudgement",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingTaskWaitIgnored": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.TestingTaskWaitUntold": [
+        "Cores.Workflow.TestingLaws",
         "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.UnreadJoinUnready": [
@@ -1749,8 +1765,14 @@ MODULES = {
     "Cores.Workflow.TestingFrame": [
         "Cores.Workflow.Rows.Frame",
     ],
-    "Cores.Workflow.TestingRules": [
+    "Cores.Workflow.TestingJudgement": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.TestingLaws": [
+        "Cores.Workflow.TestingRules",
+    ],
+    "Cores.Workflow.TestingRules": [
+        "Cores.Workflow.TestingJudgement",
     ],
     "Cores.Workflow.Tree": [
         "Cores.Workflow.Stepping",

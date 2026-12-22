@@ -1352,6 +1352,15 @@ test("the description names return_to and the daemon's three refusals of it", ()
   expect(missing).toEqual([]);
 });
 
+// The description is where the tester reads what its report's commit must be: the daemon's
+// refusal of a commit that is no whole commit id, by its code and in the contracts' words for the
+// rule (COMMIT_ID_RULE_WORDS), written out here so the test reads the words a tester sees.
+test("the description names the daemon's refusal of a tester's commit that is no whole commit id", () => {
+  expect(legionToolDescription({ envoyPublish: "envoy_publish" })).toContain(
+    "The daemon refuses a tester's report whose commit is not a whole commit id, 40 lowercase hex characters, or 64 for a SHA-256 repository (INVALID_COMMIT)"
+  );
+});
+
 // A host that carries request_backward_move or read_build states it in its own text with the
 // sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
 // backticked, and accepting, the phase an architect moves its issue back from; the build's names

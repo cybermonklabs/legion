@@ -1627,8 +1627,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
 // retains its own wait for children.
 // A carried tester's report that waits on Dispatch's check states (its phase row holds a serial and
-// no verdict, and its task runs at that step) is reopened as no report: the new generation runs the
-// step again, so the old report decides nothing there and the step's report is owed again.
+// no verdict, and its task runs at that step) is reopened as no report, and its pending
+// attestations in the new generation are deleted: the new generation runs the step again, so the
+// old report decides nothing there and the step's report is owed again.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1695,7 +1696,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	}
 	if carried {
 		if _, err := tx.Exec(ctx, reopenCarriedWaitingTesters, issue, int64(to)); err != nil {
-			return fmt.Errorf("%s: reopen the tester reports that wait on check states: %w", describe, err)
+			return fmt.Errorf("%s: reopen the tester reports that wait on check states and delete their pending attestations: %w", describe, err)
 		}
 	}
 	noteRecordWrite(ctx)
@@ -1704,15 +1705,29 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 
 // reopenCarriedWaitingTesters reopens, for issue ($1), each tester's phase row that waits on the
 // check states (a serial, a record, no verdict) where generation $2's plan runs that row's task at
-// that row's step: the row is written back to no report, as the next phase's start writes it.
-const reopenCarriedWaitingTesters = `update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0,
+// that row's step, or holds it there: the row is written back to no report, as the next phase's
+// start writes it. A held task keeps its place, and the release of its hold runs that step again
+// (workflow's restart), so its tester's row is reopened as a running task's is. A task that waits
+// there for its attestation or for a verifying holds a report the check states decided, as the
+// core's StandingTester reads it: its gate opens only for a completed row, and a waiting step is no
+// running step that a start reaches, so its row is carried as it was.
+//
+// It also deletes, in generation $2, each pending attestation (verdict "") of a reopened report:
+// the core settles every pending row of the attester at that step with the next report's verdict
+// (settleTesterEvidence), so a row left there would pass or fail at heads that report never tested.
+// The report's decided rows stay.
+const reopenCarriedWaitingTesters = `with reopened as (update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0,
 	handoff_report = '', handoff_session = '', summary = '', decision = null, completed_at = '0001-01-01 00:00:00+00',
 	states_serial = null, return_to = 0, failed_tasks = '{}', tested_head = ''
 	where p.issue = $1 and p.role = 'tester' and p.states_serial is not null and p.verdict = '' and p.handoff_record <> ''
 	and exists (select 1 from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
-		where t.issue = p.issue and t.generation = $2 and t.task = p.step_task and t.state = 'running'
-		and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester')`
+		where t.issue = p.issue and t.generation = $2 and t.task = p.step_task and t.state in ('running', 'held')
+		and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester'
+		and t.step_wait not in ('` + string(StepWaitAttestation) + `', '` + string(StepWaitVerifying) + `'))
+	returning p.step_task, p.step_place)
+	delete from task_attestations a using reopened r
+	where a.issue = $1 and a.generation = $2 and a.attester = r.step_task and a.position = r.step_place and a.verdict = ''`
 
 // DeletePlan deletes the plan of issue at generation, every row of it in each of the four tables
 // (the tasks, the steps and the roles go with their versions, on delete cascade).

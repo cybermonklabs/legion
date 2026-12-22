@@ -4,6 +4,9 @@ package api
 // tester's completion of testing still carries the verdict pass or fail on every plugin contract
 // (400 TESTER_VERDICT_REQUIRED), names returnTo only with fail (400 RETURN_TO_NEEDS_FAIL), and is
 // refused before the daemon writes its test record, so a refused completion leaves no record.
+// A tester's completion that carries a report names no commit or a whole commit id
+// (commitid.Valid), as the head whose check states decide the move, and any other commit is
+// refused 400 INVALID_COMMIT before that record as well.
 // Where Dispatch's answer to that write carries `check_states_serial`, the workflow judges the
 // completion by its verdict as sent and takes it, the tester's phase row holds no verdict, and
 // the check states, carried by check.state_changed events at the head the test record names,

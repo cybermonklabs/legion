@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -412,6 +413,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	if role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
+		return
+	}
+	// On a test record that carries a check states serial, a taken report's commit is the head whose
+	// states decide the testing move, and a state names a whole commit id alone, so any other
+	// spelling would hold the move until its bound. The serial is known only once the record is
+	// written, so every report is held to this before that write. The core refuses a completion with
+	// no report whatever its commit, by its rule 15 if no earlier rule refuses it.
+	if role == claim.RoleTester && req.Report != "" && req.Commit != "" && !commitid.Valid(req.Commit) {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_COMMIT", fmt.Sprintf(
+			"commit %q is not a whole commit id, %s: name the head you tested in full and send the completion again; nothing was recorded",
+			req.Commit, commitid.Words))
 		return
 	}
 	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {

@@ -246,9 +246,10 @@
 //     the states are read at (rule 17).
 //   - Of each task: PullReadAt, when GitHub last answered a read of its own pull request at the
 //     head the record holds (record.PullRequest.StateReadAt), which every move of that head clears.
-//   - WaitBounds: the wait of each testing_wait_bound row of the issue whose bound the daemon has
-//     not applied (record.Store.PendingTestingWaitBounds), in row order: the bounds the testing
-//     decision asked and that have not fired.
+//   - WaitBounds, at a report or a testing event, the only events that ask or drop a bound: the
+//     wait of each testing_wait_bound row of the issue whose bound the daemon has not applied
+//     (record.Store.PendingTestingWaitBounds), in row order: the bounds the testing decision asked
+//     and that have not fired.
 //
 // No field lives only in memory.
 //

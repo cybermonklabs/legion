@@ -23,7 +23,7 @@ const phaseReturnToRelease = "the release that keeps the step a tester's complet
 // the triggers and every row as they stood before the first application and after it.
 func TestTheTestingMoveWaysBackRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 	t.Parallel()
-	for _, version := range []int{checkStateSerialsVersion, phaseVerdictGoneVersion, phaseReturnToVersion} {
+	for _, version := range []int{checkStateSerialsVersion, phaseVerdictGoneVersion, phaseReturnToVersion, taskAttestationPendingVersion} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			t.Parallel()
 			block, err := migrations.WayBack(version)

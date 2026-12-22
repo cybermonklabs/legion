@@ -115,13 +115,13 @@ func formerHead(t Task, row Row, tested string) (string, bool) {
 	return t.PullHead, t.PullReadAt > row.Completed
 }
 
-// standingTester is the tester's row and run of the step t stands at where its report waits on the
+// StandingTester is the tester's row and run of the step t stands at where its report waits on the
 // check states, whatever else t waits for: t runs at a step of testing, that step's row is completed
 // with a serial and no verdict, and t waits neither on its attestation, which a decided report holds
 // at its gate, nor on a verifying, which the return of a task's inputs holds it at in place of that
 // wait (returnLacking) and leaves only back to it. Its bound belongs to the report, so a report
 // stands through t's wait for its join, and the bound tells the owner even then.
-func standingTester(s State, t Task) (Row, Run, bool) {
+func StandingTester(s State, t Task) (Row, Run, bool) {
 	step, ok := stepAt(t, t.At)
 	if !ok || t.State != TaskRunning || t.Wait == WaitAttestation || t.Wait == WaitVerifying || step.Phase != Testing {
 		return Row{}, Run{}, false
@@ -131,16 +131,6 @@ func standingTester(s State, t Task) (Row, Run, bool) {
 		return Row{}, Run{}, false
 	}
 	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-	return row, entry, true
-}
-
-// waitingTester is a standing report (standingTester) whose task waits on nothing else: the only
-// report the check states decide.
-func waitingTester(s State, t Task) (Row, Run, bool) {
-	row, entry, ok := standingTester(s, t)
-	if !ok || t.Wait != "" {
-		return Row{}, Run{}, false
-	}
 	return row, entry, true
 }
 
@@ -169,7 +159,7 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // asks its bound all the same. It answers whether it moved the task.
 func (st *stepping) decideTesting(ti int, cause string) bool {
 	t := st.s.Tasks[ti]
-	row, entry, ok := standingTester(st.s, t)
+	row, entry, ok := StandingTester(st.s, t)
 	if !ok {
 		return false
 	}
@@ -207,8 +197,10 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		switch {
 		case len(waiting) > 0:
 			move = testingMove{Head: head, WaitsFor: WaitsForChecks, Waiting: waiting, NotEnded: notEnded(ts, waiting)}
-			if atFormer, _ := judgeStates(ts, st.s.LeavesCI, former); owesRead && len(atFormer) == 0 {
-				move.WaitsFor, move.Recorded = WaitsForHead, former
+			if owesRead {
+				if atFormer, _ := judgeStates(ts, st.s.LeavesCI, former); len(atFormer) == 0 {
+					move.WaitsFor, move.Recorded = WaitsForHead, former
+				}
 			}
 		case len(failing) > 0:
 			move = testingMove{Head: head, Failing: failing}
@@ -237,8 +229,9 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		st.moveOn(ti, carried, ended, worked)
 		return true
 	}
-	ended.Why, ended.Head, ended.Failing = move.sentence(), move.Head, move.Failing
-	st.returnWork(ti, namedReturn(st.s.Issue, st.s.Tasks[ti], row), carried, move.sentence(), ended, worked)
+	why := move.sentence()
+	ended.Why, ended.Head, ended.Failing = why, move.Head, move.Failing
+	st.returnWork(ti, namedReturn(st.s.Issue, st.s.Tasks[ti], row), carried, why, ended, worked)
 	return true
 }
 
@@ -345,6 +338,7 @@ func namedReturn(issue string, t Task, row Row) int64 {
 // leaves that report standing, has a later entry.
 func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool) {
 	t := st.s.Tasks[ti]
+	cloned := false
 	for i, a := range st.s.Evidence {
 		if a.Attester != t.ID || a.Position != t.At || a.Verdict != "" {
 			continue
@@ -354,7 +348,9 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 			verdict = VerdictFail
 		}
 		a.Verdict = verdict
-		st.s.Evidence = slices.Clone(st.s.Evidence)
+		if !cloned {
+			st.s.Evidence, cloned = slices.Clone(st.s.Evidence), true
+		}
 		st.s.Evidence[i] = a
 	}
 }
@@ -385,7 +381,7 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
-		row, entry, ok := standingTester(st.s, t)
+		row, entry, ok := StandingTester(st.s, t)
 		if !ok {
 			continue
 		}

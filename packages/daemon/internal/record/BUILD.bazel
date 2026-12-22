@@ -178,6 +178,7 @@ go_test(
         "architect_entry_test.go",
         "architect_wake_test.go",
         "assignments_test.go",
+        "attestation_pending_test.go",
         "attestations_test.go",
         "awaiting_test.go",
         "branch_from_test.go",

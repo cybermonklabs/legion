@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -452,6 +453,93 @@ func TestATestersCompletionAtAFormerHeadGoesBackOnItsQueuedRead(t *testing.T) {
 	}
 }
 
+// seedTwoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two tasks, a at its implementer's
+// step and b at its tester's step, so the issue stands in implementing from a while b stands in
+// testing, and b's pull request 86 open at head code on b's own branch.
+func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	records := record.NewStore()
+	issue := record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	tasks := []record.PlanTask{
+		{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+	}
+	steps := []record.PlanStep{
+		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		{Issue: issue.Key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		{Issue: issue.Key, Generation: 1, Task: "b", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+	}
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+			return err
+		}
+		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, nil, nil); err != nil {
+			return err
+		}
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "b"))
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
+			Number: 86, Branch: branch, Base: "main", HeadSHA: "code", HeadUpdatedAt: captureHeadUpdated, Failing: []string{}, Generation: 1}); err != nil {
+			return err
+		}
+		_, err = seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1 on two tasks: %v", err)
+	}
+}
+
+// A testing head read is judged by where its pull request's own task stands, not by the issue's
+// own phase: on a plan of two tasks task b stands in testing, its tester having tested
+// headReadTested while the record holds b's pull request at code, and task a keeps the issue in
+// implementing. The read reads GitHub once and applies the answer; it does not finish with the
+// issue's implementing as its reason.
+func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newReadRig(t, seedTwoTaskCapture, func(int32) pullAnswer { return cleanPull })
+	if at, _ := capturePhase(t, rig.pool); at != phase.Implementing {
+		t.Fatalf("CAPTURE-1 stands in %s, want implementing from task a: the case's own premise", at)
+	}
+	var standing phase.Phase
+	if err := store.TransactWith(ctx, rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 86)
+		if err != nil || pr == nil {
+			return fmt.Errorf("read pull request 86: %v (recorded %t)", err, pr != nil)
+		}
+		standing, _, _, _, _, err = workflow.StandingOfPullRequest(ctx, records, tx, *pr)
+		return err
+	}); err != nil {
+		t.Fatalf("read where pull request 86's task stands: %v", err)
+	}
+	if standing != phase.Testing {
+		t.Fatalf("pull request 86's task stands in %s, want testing from task b: the case's own premise", standing)
+	}
+
+	payload := record.TestingHeadRead{TestingWait: record.TestingWait{Task: "b", Entry: 1, CompletedAt: captureHeadUpdated.Add(time.Minute),
+		Record: "test-CAPTURE-1", Serial: 3, Tested: headReadTested, Repo: "acme/widgets", Number: 86}}
+	if err := rig.runner.testingHeadRead(ctx, record.OutboxRow{ID: 1, Issue: "CAPTURE-1"}, payload); err != nil {
+		t.Fatalf("run task b's testing head read: %v", err)
+	}
+	if skipped := rig.lines(t, headReadSkipped); len(skipped) != 0 {
+		t.Fatalf("the row finished without a read, why %q, want a read: task b stands in testing", fmt.Sprint(skipped[0]["why"]))
+	}
+	if got := rig.reads.Load(); got != 1 {
+		t.Fatalf("GitHub was read %d times, want once", got)
+	}
+	if answered := rig.lines(t, headReadAnswered); len(answered) != 1 || answered[0]["readHead"] != "code" {
+		t.Fatalf("the row logged answers %v, want one at head code", answered)
+	}
+}
+
 // waitBoundCapture is a workflow that keeps each bound of a testing move's wait applied to it, and
 // changes nothing.
 type waitBoundCapture struct{ applied []intake.TestingWaitBound }
@@ -552,8 +640,8 @@ func TestTheRunnerDeliversTheTestingWaitBound(t *testing.T) {
 }
 
 // waitBoundsLoad is a handler that loads the workflow core's state of issue in the fact's own
-// transaction, as the core's runner loads it for an event of that fact, and keeps the pending
-// bounds the load holds (workflow.State.WaitBounds).
+// transaction, as the core's runner loads it for a testing event, and keeps the pending bounds the
+// load holds (workflow.State.WaitBounds).
 type waitBoundsLoad struct {
 	core  workflowcore.Core
 	issue string
@@ -561,7 +649,7 @@ type waitBoundsLoad struct {
 }
 
 func (l *waitBoundsLoad) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	s, err := l.core.Load(ctx, tx, l.issue, coreworkflow.Event{}, corerun.Kept[coreworkflow.Effect]{})
+	s, err := l.core.Load(ctx, tx, l.issue, coreworkflow.Event{Kind: coreworkflow.EventTesting}, corerun.Kept[coreworkflow.Effect]{})
 	l.waits = s.WaitBounds
 	return intake.Result{}, err
 }
