@@ -137,6 +137,10 @@ type runtimeScenario struct {
 	// Gates is the open verdict published for a member's issue, by pull-request number; every other
 	// member's issue publishes an open gate, as its Legion daemon would.
 	Gates map[int]bool
+	// LegionBranches are the pull requests, by number, whose head branch is their issue's Legion
+	// branch (legion/ACME-<n>), so the bot reads their issue's design gate; every other pull request
+	// is on feature-<n>, whose gate the bot does not read.
+	LegionBranches map[int]bool
 	// Pulls is how many pull requests the scenario opens, 3 where it is 0, each editing a file of
 	// its own (runtimePullFile).
 	Pulls int
@@ -338,7 +342,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		file := runtimePullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
-			parent, baseRef = h.pulls[0].Head, "feature-1"
+			parent, baseRef = h.pulls[0].Head, h.headRef(1)
 		}
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
@@ -615,12 +619,21 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
 	base := h.base
 	for _, lower := range h.pulls {
-		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
+		if p.BaseRef == h.headRef(lower.Number) {
 			base = lower.Head
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+}
+
+// headRef is the head branch of pull request number: its issue's Legion branch where the scenario
+// names it in LegionBranches, else feature-<number>.
+func (h *mergeBotRuntime) headRef(number int) string {
+	if h.scenario.LegionBranches[number] {
+		return "legion/" + strings.TrimPrefix(h.pullBody(number), "Dispatch: ")
+	}
+	return fmt.Sprintf("feature-%d", number)
 }
 
 // publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
@@ -632,7 +645,7 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 		"action":       "submitted",
 		"repository":   map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
 	})
 }
 
