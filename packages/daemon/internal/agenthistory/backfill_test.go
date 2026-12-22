@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // legionProject is the Legion project token of a `legion.yaml` whose project is sjawhar/legion,
@@ -63,7 +64,9 @@ func (l *logs) lines(fragments ...string) []string {
 
 func (l *logs) logger() *slog.Logger { return slog.New(slog.NewTextHandler(l, nil)) }
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_agenthistory_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_agenthistory_test", func() int { return testwait.Run(m) }))
+}
 
 // migratedStore is a migrated clone opened as the daemon's store, and the clone's URL for Oh My
 // Pi's session table, which the tests read and write through ompsessions.ConnectURL, and through a
