@@ -43,8 +43,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
 		title: "First-message phase proof", number: 123, home: r.home, profile: r.profile,
 		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
-	// The legion tool completes a step only from the issue's own working copy.
-	r.rt.canonicalWorkspaces(liveRepo)
 	completion.initWorkspace(t.TempDir())
 	completion.serveGitHub()
 	r.githubAPI = completion.github.url
@@ -58,7 +56,8 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		t.Fatalf("profile does not name the rig model once: %s", body)
 	}
 	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, model.url, 1))
-	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change."}, true)
+	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
+		"report": completion.report("implement")}, true)
 	defer call.release()
 
 	implementer := r.token(issue, claim.RoleImplementer)
@@ -83,11 +82,9 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
 	r.boot()
 	call.awaitReached(t, 3*time.Minute)
-	implementerClaim, found := r.heldClaim(implementer)
-	if !found || implementerClaim.Session == "" {
+	if _, found := r.heldClaim(implementer); !found {
 		t.Fatal("implementer has no registered session")
 	}
-	completion.writeRecord(implementerClaim.Session, "implement")
 	call.release()
 	select {
 	case <-completionReached:

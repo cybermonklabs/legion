@@ -215,6 +215,42 @@ func TestPanePairs(t *testing.T) {
 	}
 }
 
+// Under runtime.tmux.session_store postgres a pane is told Oh My Pi's two session variables, as a
+// pod's role container is: OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the file
+// that holds the session database's URL, never the URL itself. Under the files store it is told
+// neither, and its pairs are the files store's exactly.
+func TestPanePairsCarryTheSessionVariablesUnderASessionDatabaseAlone(t *testing.T) {
+	spec := testSpec()
+	files := secretFiles("/state", spec)
+	in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370", EnvoyURL: "http://127.0.0.1:9020"}
+	told := func(pairs []string) map[string]string {
+		values := map[string]string{}
+		for i := 1; i < len(pairs); i += 2 {
+			name, value, _ := strings.Cut(pairs[i], "=")
+			values[name] = value
+		}
+		return values
+	}
+
+	onFiles := panePairs(spec, in, files)
+	for _, name := range []string{"OMP_SESSION_STORAGE", "OMP_SESSION_SQL_DSN_FILE"} {
+		if value, ok := told(onFiles)[name]; ok {
+			t.Errorf("a pane under the files store is told %s=%s", name, value)
+		}
+	}
+
+	in.SessionDSNFile = "/etc/legion/session-dsn"
+	inDatabase := panePairs(spec, in, files)
+	values := told(inDatabase)
+	if values["OMP_SESSION_STORAGE"] != "sql" || values["OMP_SESSION_SQL_DSN_FILE"] != "/etc/legion/session-dsn" {
+		t.Errorf("a pane under a session database is told OMP_SESSION_STORAGE=%q, OMP_SESSION_SQL_DSN_FILE=%q; want sql and the URL file",
+			values["OMP_SESSION_STORAGE"], values["OMP_SESSION_SQL_DSN_FILE"])
+	}
+	if len(inDatabase) != len(onFiles)+4 {
+		t.Errorf("a pane under a session database is told %d pairs, want the files store's %d and the two session variables", len(inDatabase)/2, len(onFiles)/2)
+	}
+}
+
 // The runtime tells no pane an XDG base directory, a tree's or the controller's, and makes no
 // home for one under the state directory: a pane reads the operator's own directories, which it
 // inherits from the daemon through the pane environment. An operator who wants a pane's own sets
@@ -240,44 +276,6 @@ func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "home")); !os.IsNotExist(err) {
 		t.Errorf("the runtime made a home under the state directory (stat: %v)", err)
-	}
-}
-
-// The seven stall limits a Legion session's turn runs on reach a pane as ordinary -e pairs: the
-// daemon merges the ones it holds into the spec's Env (the daemon package's SpawnSpec, after its
-// fork) and a pane carries Env verbatim, so nothing of them is tmux's own, and the controller's
-// pane is told them exactly as a phase worker's is.
-func TestPanePairsCarryTheStallLimits(t *testing.T) {
-	t.Parallel()
-	limits := map[string]string{
-		"LEGION_STALL_ARCHITECT_AFTER": "3",
-		"LEGION_STALL_CALL_BOUND_MS":   "3600000",
-		"LEGION_STALL_CALL_GRACE_MS":   "300000",
-		"LEGION_STALL_REMINDER_MS":     "45000",
-		"LEGION_STALL_RESUME_MS":       "15000",
-		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
-	}
-	in := PaneInputs{
-		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh",
-		GHDefault: "acme", GH: "/usr/bin/gh",
-	}
-	controller := runtime.SpawnSpec{
-		Claim: claim.ControllerToken("omp"), Project: "omp", Role: claim.RoleController, Generation: 1,
-		BootToken: "boot-secret", Env: map[string]string{},
-		Prompt: runtime.PromptParts{RolePromptPaths: []string{"/roles/controller-root.md"}},
-	}
-	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": testSpec(), "the controller": controller} {
-		t.Run(kind, func(t *testing.T) {
-			maps.Copy(spec.Env, limits)
-			pairs := panePairs(spec, in, secretFiles("/state", spec))
-			for name, value := range limits {
-				if !slices.Contains(pairs, name+"="+value) {
-					t.Errorf("%s's -e pairs = %q, want %q among them", kind, pairs, name+"="+value)
-				}
-			}
-		})
 	}
 }
 
@@ -524,6 +522,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
+		SessionDSNFile:          "/etc/legion/session-dsn",
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
 	}
 	owned := maps.Clone(runtimeOwned)

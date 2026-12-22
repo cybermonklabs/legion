@@ -3,9 +3,7 @@
  *  catalog or GitHub: a refused argument must stop before any of them, which a PATH of stand-ins
  *  that record their own run shows, and a control run that gets past the arguments shows that the
  *  same stand-ins do record a call. The image rows run `--dry-run` in a repository of the test's
- *  own, whose commits hold ci.yaml with the anchor, with it moved, and without it. The cache rows
- *  run `--via local` against a stand-in docker whose pod leaves a BEP: a repeat run must measure
- *  the targets again, so a test result a cache served is refused unless `--reuse-test-results`. */
+ *  own, whose commits hold ci.yaml with the anchor, with it moved, and without it. */
 
 import { afterAll, describe, expect, test } from "bun:test";
 import {
@@ -27,7 +25,19 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const tools = fileURLToPath(new URL("../tools/", import.meta.url));
 const fixtures = fileURLToPath(new URL("./fixtures/browser-job/", import.meta.url));
-const anchorReader = join(tools, "job", "ci-anchor.sh");
+/** browser-job.sh and each file of job/ that it runs, sources or reads, as paths from this file. A
+ *  repository of the test's own holds each where the real one sits. They are named one by one, and
+ *  job/ is not copied whole, so that the structure census (web/scripts/census/groups/scripts.ts)
+ *  finds the test that runs each of them. */
+const copiedTools = [
+  "../tools/browser-job.sh",
+  "../tools/job/catalog.sh",
+  "../tools/job/ci-anchor.sh",
+  "../tools/job/job.template.yaml",
+  "../tools/job/pod.sh",
+  "../tools/job/render.sh",
+];
+const anchorReader = fileURLToPath(new URL("../tools/job/ci-anchor.sh", import.meta.url));
 const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
 
 const root = mkdtempSync(join(tmpdir(), "browser-job-test-"));
@@ -48,33 +58,44 @@ const movedImage =
 const options =
   "--user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined";
 
-/** A directory of stand-ins for every command that reaches the catalog, a cluster, the bucket or
- *  a container: each appends its name and arguments to `called` and fails. */
-function trapped(): { bin: string; called: string } {
+/** Each named command records its arguments and fails instead of reaching an external service
+ * or touching the host. */
+function trapped(names = ["agent-secrets", "docker", "gcloud", "gh", "kubectl"]): {
+  bin: string;
+  called: string;
+} {
   const dir = scratch();
   const bin = join(dir, "bin");
   const called = join(dir, "called");
   mkdirSync(bin);
-  for (const name of ["agent-secrets", "docker", "gcloud", "gh", "kubectl"]) {
+  for (const name of names) {
     writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${called}'\nexit 97\n`);
     chmodSync(join(bin, name), 0o755);
   }
   return { bin, called };
 }
 
-/** A repository of the test's own holding browser-job.sh and job/ where the real ones sit, and one
- *  commit for each ci.yaml text, in order; answers the repository and the commits. */
-function repository(...ciTexts: readonly string[]): {
+/** A repository of the test's own holding `copiedTools`, with one commit per CI workflow.
+ * A string names a commit that ships the helper; an object describes a pre-helper commit. */
+function repository(
+  ...ciTexts: readonly (string | { workflow: string; runtimeSource: string })[]
+): {
   env: Record<string, string>;
   repo: string;
   shas: string[];
 } {
   const dir = scratch();
   const repo = join(dir, "repo");
-  const toolsCopy = join(repo, "packages", "dispatch", "e2e", "tools");
-  mkdirSync(toolsCopy, { recursive: true });
-  cpSync(join(tools, "browser-job.sh"), join(toolsCopy, "browser-job.sh"));
-  cpSync(join(tools, "job"), join(toolsCopy, "job"), { recursive: true });
+  const e2eCopy = join(repo, "packages", "dispatch", "e2e");
+  mkdirSync(join(e2eCopy, "tools", "job"), { recursive: true });
+  const runtimeInputs = join(repo, "tools", "bazelci", "cmd", "runtime-inputs");
+  mkdirSync(runtimeInputs, { recursive: true });
+  const helper = ".github/scripts/dispatch-browser-runtime-inputs.sh";
+  const helperSource = fileURLToPath(new URL(`../../../../${helper}`, import.meta.url));
+  mkdirSync(join(repo, ".github", "scripts"), { recursive: true });
+  for (const tool of copiedTools) {
+    cpSync(fileURLToPath(new URL(tool, import.meta.url)), join(e2eCopy, tool.slice("../".length)));
+  }
   const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(join(dir, "home")) };
   const git = (...args: string[]) => {
     const ran = Bun.spawnSync(["git", ...args], { cwd: repo, env, stderr: "pipe", stdout: "pipe" });
@@ -83,9 +104,20 @@ function repository(...ciTexts: readonly string[]): {
   };
   git("init", "-q");
   const shas: string[] = [];
-  for (const text of ciTexts) {
+  for (const fixture of ciTexts) {
     mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
-    writeFileSync(join(repo, ".github", "workflows", "ci.yaml"), text);
+    writeFileSync(
+      join(repo, ".github", "workflows", "ci.yaml"),
+      typeof fixture === "string" ? fixture : fixture.workflow
+    );
+    const main = join(runtimeInputs, "main.go");
+    if (typeof fixture === "string") {
+      cpSync(helperSource, join(repo, helper));
+      rmSync(main, { force: true });
+    } else {
+      rmSync(join(repo, helper), { force: true });
+      writeFileSync(main, fixture.runtimeSource);
+    }
     git("add", "-A");
     git(
       "-c",
@@ -98,6 +130,8 @@ function repository(...ciTexts: readonly string[]): {
     );
     shas.push(git("rev-parse", "HEAD"));
   }
+  // Run the current launcher, even when the selected commit predates its shared script.
+  cpSync(helperSource, join(repo, helper));
   return { env, repo, shas };
 }
 
@@ -163,11 +197,6 @@ describe("browser-job.sh refuses a bad command line before it reaches anything",
       "another --via",
       () => ["--commit", sha, "--targets", "//a:b", "--out", out(), "--via", "cloud"],
       /--via is job or local, not cloud/,
-    ],
-    [
-      "another --lane",
-      () => ["--commit", sha, "--targets", "//a:b", "--out", out(), "--lane", "nightly"],
-      /--lane is full or pull-request, not nightly/,
     ],
     [
       "--no-cache beside --cache-read-only",
@@ -378,6 +407,61 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     rowLimit("short", "short", "short", "short", "short")
   );
 
+  for (const [name, runtimeSource, accepted] of [
+    [
+      "a pre-helper commit with a lane-free browser command renders a Job",
+      "func browser() {}\n",
+      true,
+    ],
+    [
+      "refuses a commit whose runtime-inputs needs a browser lane",
+      "func browser(lane string) {}\n",
+      false,
+    ],
+    [
+      "refuses a commit whose runtime-inputs has no browser command",
+      "func identities() {}\n",
+      false,
+    ],
+  ] as const) {
+    test(
+      name,
+      async () => {
+        const { env, repo, shas } = repository({ workflow: fixture("ci.yaml"), runtimeSource });
+        const { bin, called } = trapped();
+        const ran = await browserJob(
+          join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
+          ["--commit", shas[0], "--targets", "//a:b", "--out", join(scratch(), "out"), "--dry-run"],
+          {
+            ...env,
+            PATH: `${bin}:${env.PATH}`,
+            BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt"),
+          }
+        );
+        if (accepted) {
+          expect(ran.code).toBe(0);
+          const manifest = Bun.YAML.parse(ran.stdout) as {
+            spec: { template: { spec: { containers: { args: string[] }[] } } };
+          };
+          const args = manifest.spec.template.spec.containers[0].args;
+          expect(args).toHaveLength(4);
+          expect(args[3]).toBe(
+            readFileSync(join(repo, ".github/scripts/dispatch-browser-runtime-inputs.sh"), "utf8")
+          );
+        } else {
+          expect(ran.code).toBe(2);
+          expect(ran.stderr).toContain(
+            `${shas[0]} does not support runtime-inputs browser without a lane`
+          );
+          expect(ran.stderr).toContain("688f1614");
+          expect(ran.stdout).toBe("");
+        }
+        expect(existsSync(called)).toBe(false);
+      },
+      rowLimit("short")
+    );
+  }
+
   test(
     "a commit this clone does not hold is refused by name",
     async () => {
@@ -392,36 +476,25 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
     },
     rowLimit("short")
   );
-
-  test(
-    "the Job tells its pod to run every target, and with --reuse-test-results to take cached results",
-    async () => {
-      const { env, repo, shas } = repository(fixture("ci.yaml"));
-      for (const [more, value] of [
-        [[], "0"],
-        [["--reuse-test-results"], "1"],
-      ] as const) {
-        const ran = await browserJob(
-          join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
-          [
-            "--commit",
-            shas[0],
-            "--targets",
-            "//packages/dispatch:e2e_all",
-            "--out",
-            join(scratch(), "out"),
-            "--dry-run",
-            ...more,
-          ],
-          { ...env, BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt") }
-        );
-        expect(ran.code).toBe(0);
-        expect(ran.stdout).toContain(`- {name: BJ_REUSE_TEST_RESULTS, value: "${value}"}`);
-      }
-    },
-    rowLimit("short", "short")
-  );
 });
+
+test(
+  "pod.sh refuses an empty runtime script before creating its work directories",
+  async () => {
+    const { bin, called } = trapped(["mkdir"]);
+    const ran = await runBounded({
+      argv: ["bash", join(tools, "job/pod.sh"), "https://example.invalid/legion.git", ""],
+      bound: "short",
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      from: import.meta.url,
+    });
+    expect(ran.code).toBe(0);
+    expect(ran.stdout).toContain("BJ-SETUP-FAILED the launcher supplied no browser runtime script");
+    expect(ran.stdout.trimEnd()).toEndWith("BJ-DONE");
+    expect(existsSync(called)).toBe(false);
+  },
+  rowLimit("short")
+);
 
 describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every end but an unread one", () => {
   /** A run of browser-job.sh at a commit of a repository of the test's own, against the stand-ins
@@ -540,133 +613,6 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
       expect(await proc.exited).toBe(2);
       expect(performance.now() - signalled).toBeLessThan(15_000);
       expect(calls(called)).toMatch(deleted);
-    },
-    rowLimit("short")
-  );
-});
-
-describe("a repeat run measures the targets again: a result a cache served is refused unless --reuse-test-results", () => {
-  const cachedBep = join(fixtures, "..", "selection-replay", "bep-cached.jsonl");
-  const shard11 = "//packages/dispatch:e2e_pull_request_shard_11";
-  const shard101 = "//packages/dispatch:e2e_pull_request_shard_101";
-
-  /** A BEP of results this run made, one for each label. */
-  function executedBep(...labels: readonly string[]): string {
-    const file = join(scratch(), "bep.json");
-    const events = labels.map((label) =>
-      JSON.stringify({
-        id: { testResult: { attempt: 1, label, run: 1, shard: 1 } },
-        testResult: {
-          executionInfo: { strategy: "local" },
-          status: "PASSED",
-          testAttemptDurationMillis: "426339",
-        },
-      })
-    );
-    writeFileSync(file, `${events.join("\n")}\n`);
-    return file;
-  }
-
-  /** A `--via local` run of browser-job.sh at a commit of a repository of the test's own, whose
-   *  pod (fixtures/browser-job/fake-docker.sh) leaves `bep` as its bep.json; answers the run, its
-   *  records directory and the docker calls. */
-  async function localRun(bep: string, ...more: string[]) {
-    const { env, repo, shas } = repository(fixture("ci.yaml"));
-    const dir = scratch();
-    const bin = join(dir, "bin");
-    mkdirSync(bin);
-    writeFileSync(
-      join(bin, "docker"),
-      `#!/bin/sh\nexec bash '${join(fixtures, "fake-docker.sh")}' "$@"\n`
-    );
-    chmodSync(join(bin, "docker"), 0o755);
-    const called = join(dir, "called");
-    const out = join(dir, "out");
-    const ran = await browserJob(
-      join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
-      [
-        "--commit",
-        shas[0],
-        "--targets",
-        `${shard11},${shard101}`,
-        "--out",
-        out,
-        "--via",
-        "local",
-        ...more,
-      ],
-      {
-        ...env,
-        BROWSER_JOB_LOCAL_CACHE: join(dir, "store"),
-        FAKE_BEP: bep,
-        FAKE_CALLED: called,
-        PATH: `${bin}:${env.PATH}`,
-      }
-    );
-    return { called: existsSync(called) ? readFileSync(called, "utf8") : "", out, ran };
-  }
-
-  test(
-    "a run whose BEP holds results a cache served exits 2, naming the cache and each target, and keeps its records",
-    async () => {
-      const repeat = await localRun(cachedBep, "--cache", "repeat");
-      expect(repeat.ran.code).toBe(2);
-      expect(repeat.ran.stderr).toContain(
-        `refused: 2 test results came from the cache 'repeat', not from this run, so their times and outputs are a stored run's: ${shard101} ${shard11}; pass --reuse-test-results to take a cached result`
-      );
-      expect(existsSync(join(repeat.out, "bep.json"))).toBe(true);
-      expect(repeat.called).toContain("-e BJ_REUSE_TEST_RESULTS=0");
-
-      // One result the server held, read by a run that named no cache.
-      const oneCached = join(scratch(), "bep.json");
-      writeFileSync(
-        oneCached,
-        `${JSON.stringify({ id: { testResult: { label: shard11 } }, testResult: { cachedLocally: true, status: "PASSED" } })}\n`
-      );
-      const uncached = await localRun(oneCached, "--no-cache");
-      expect(uncached.ran.code).toBe(2);
-      expect(uncached.ran.stderr).toContain(
-        `refused: 1 test result came from a cache, not from this run, so its time and outputs are a stored run's: ${shard11}; pass --reuse-test-results to take a cached result`
-      );
-    },
-    rowLimit("short", "short")
-  );
-
-  test(
-    "with --reuse-test-results the same BEP is the run's, and the pod is told to take cached results",
-    async () => {
-      const { called, out, ran } = await localRun(
-        cachedBep,
-        "--cache",
-        "repeat",
-        "--reuse-test-results"
-      );
-      expect(ran.code).toBe(0);
-      expect(ran.stderr).not.toContain("refused");
-      expect(existsSync(join(out, "bep.json"))).toBe(true);
-      expect(called).toContain("-e BJ_REUSE_TEST_RESULTS=1");
-    },
-    rowLimit("short")
-  );
-
-  test(
-    "control: a BEP of results this run made passes",
-    async () => {
-      const { ran } = await localRun(executedBep(shard11, shard101), "--cache", "repeat");
-      expect(ran.code).toBe(0);
-      expect(ran.stderr).toContain("outputs in");
-    },
-    rowLimit("short")
-  );
-
-  test(
-    "a BEP that is not JSON is refused as unknown, never passed as a run's",
-    async () => {
-      const bep = executedBep(shard11);
-      writeFileSync(bep, `${readFileSync(bep, "utf8")}{"id":`);
-      const { ran } = await localRun(bep, "--cache", "repeat");
-      expect(ran.code).toBe(2);
-      expect(ran.stderr).toContain("so whether a test result came from a cache is unknown");
     },
     rowLimit("short")
   );

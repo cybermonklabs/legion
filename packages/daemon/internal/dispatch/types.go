@@ -155,14 +155,16 @@ type Client interface {
 	// one, and every approved review below version that is no person's, which the reader passes
 	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
-	Handoff(ctx context.Context, id string) (Handoff, error)
+	// WriteHandoff writes one handoff record under the session the write names, keyed by its
+	// Idempotency-Key, and answers the record Dispatch holds for it (HTTPClient.WriteHandoff).
+	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	// PutGatedSteps publishes the design-gate steps the deployment gates onto project's Dispatch
 	// project row, in the order it gates them; an empty list is a deployment that gates none.
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
 	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
 	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
+	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.
@@ -187,9 +189,22 @@ type Client interface {
 	// the version Dispatch holds replaces all four, and one at or below it changes nothing (a
 	// version left out, the source default, counts as 0), so a plan sent again or late changes nothing.
 	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
+	// PutAttestation writes one attestation of the issue onto Dispatch under its key. Dispatch
+	// replaces the attestation's fact with a write whose attempt and entry are not below the ones
+	// it holds and changes nothing for one below them; an equal pair replaces, so the outbox sends
+	// one attestation's writes in the order they were made.
+	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
+	// OutageJoin adds one undelivered obligation, with the last start error it knows or the text
+	// that says none is recorded, to the project's one outage item, through Dispatch's dedicated
+	// route, POST /api/v2/projects/{key}/legion-outages, opening the item's issue first if it has
+	// none. It answers the issue's key.
+	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
+	// OutageEnd closes the item's issue through Dispatch's ordinary close; a repeat closes nothing.
+	// An end that arrives before its item's join opened the issue is refused to be retried.
+	OutageEnd(ctx context.Context, project string, item, effect int64) error
 }
 
 // DesignGateDocument is one entry of an issue's design-gate publication, as Dispatch's route
@@ -246,6 +261,10 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
+	// StepPullRequest is the pull request the run worked on, `repo` and `pull_request`, left out
+	// together where the write names none. A Dispatch before the two members refuses no write over
+	// them: it takes no key it does not know and drops it.
+	*StepPullRequest
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a
@@ -284,6 +303,13 @@ type StepExperiment struct {
 	Variant    string `json:"variant"`
 }
 
+// StepPullRequest is the pull request a step's run worked on, as the record's step route takes it:
+// the repository, owner/name, and its number from 1, both written or neither.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+}
+
 // StepCommits is what the record's commits route takes beside the run's identity
 // (HTTPClient.PutStepCommits): the commit the run started at, its task's head then, and the commit
 // it ended at, the one the ending completion or review decision named, else its task's head then,
@@ -317,12 +343,45 @@ type PlanDocument struct {
 }
 
 // PlanTask is one task of a plan's write: its id, its steps in order, each a role or `role:key`,
-// and the tasks it needs, each by its id, [] for a task that needs none. A nil Needs writes no
-// member, which Dispatch reads as needs not recorded.
+// the tasks it needs, each by its id, [] for a task that needs none, and the steps of the plan that
+// attest its work, [] for none required. A nil Needs or Attesters writes no member, which Dispatch
+// reads as not recorded.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It mirrors the record's own PlanAttester, because this package imports
+// no record of the daemon's.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
+}
+
+// AttestationWrite is the body of an attestation's write, as Dispatch's route takes it, the actor
+// and the key aside: the attesting run's step record id, that run's entry and join attempt, the
+// attested task's head the step read, the head it read it at, its verdict (pass, fail or read) and
+// the handoff its completion named, left out for none. It mirrors the record's own
+// AttestationRecord.
+type AttestationWrite struct {
+	Step       string `json:"step"`
+	Entry      int64  `json:"entry"`
+	Attempt    int    `json:"attempt"`
+	SourceHead string `json:"source_head"`
+	ReadHead   string `json:"read_head"`
+	Verdict    string `json:"verdict"`
+	Report     string `json:"report,omitempty"`
+}
+
+// AttestationKey is the key of an attestation in Dispatch: the plan's generation, the attested
+// task, the attesting task and the place of the attesting step in that task.
+type AttestationKey struct {
+	Generation     uint64
+	Task, Attester string
+	Place          int
 }
 
 // LegionLabel is the Dispatch label that hands an issue to Legion. A human sets it from the issue
@@ -1107,9 +1166,10 @@ var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event a
 // (NoRoute), or with a 405, which is what a build without the route answers. ArtifactChanges wraps
 // it around Dispatch's own refusal, so errors.Is finds it and the message keeps what Dispatch
 // said. It is no reason to stop asking: while a release of Dispatch rolls out, two builds serve,
-// and the next attempt can reach the one with the route (packages/envoy/cmd/dispatch/README.md,
-// two builds at once), so a caller retries it as any failure of the read, and records the pair
-// unreadable only once its bounded attempts have all failed.
+// and the next attempt can reach the one with the route (the routes rule in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). A caller
+// retries it as any failure of the read and records the pair unreadable only once its bounded
+// attempts have all failed.
 var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 // ErrDocumentNotFound is a Dispatch that holds no document of the id a read of one document
@@ -1155,27 +1215,38 @@ func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
 
-// Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
-// the issue carrying it, its phase word (plan, implement, test or review; phase.Handoff), its
-// version among that phase's records, and the actor that wrote it. The record's text is not read
-// here: the daemon holds a completion to who wrote which record, and what a handoff says is the
-// next role's to read with `dispatch handoff-read`.
+// Handoff is one phase handoff record Dispatch keeps on an issue, as the daemon wrote it for a
+// completion: the issue carrying it, its phase word (plan, implement, test or review;
+// phase.Handoff), its version among that phase's records, the actor that wrote it, and the session
+// of the step it reports.
 type Handoff struct {
-	ID       string
-	IssueKey string
-	Phase    string
-	Version  int
-	Author   HandoffAuthor
+	ID          string
+	IssueKey    string
+	Phase       string
+	Version     int
+	Author      HandoffAuthor
+	StepSession string
 }
 
-// HandoffAuthor is the actor that wrote a handoff record: Kind is `session` for a record a session
-// wrote with `dispatch handoff-write`, ID that session.
+// HandoffAuthor is the actor that wrote a handoff record: Kind is `session`, ID the session that
+// wrote it — the daemon's own, on a record it wrote of a step (Handoff.StepSession), and the
+// step's own, on a record that session wrote itself.
 type HandoffAuthor struct {
 	Kind string
 	ID   string
 }
 
-func (a HandoffAuthor) IsSession(id string) bool { return a.Kind == "session" && a.ID == id }
+// HandoffWrite is one handoff record the daemon writes for a completion (HTTPClient.WriteHandoff):
+// Issue's record of the phase word Phase, written for Session, the session of the completing
+// claim, with Body, the completion's report, under Key, the Idempotency-Key every retry of that
+// completion carries.
+type HandoffWrite struct {
+	Issue   string
+	Phase   string
+	Session string
+	Body    string
+	Key     string
+}
 
 // Caller is who Dispatch takes a credential for, as GET /api/v1/whoami answers a credential that is
 // not a person's browser session (its whoamiAgent): Session is the session the credential proved,

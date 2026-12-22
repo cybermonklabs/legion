@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,6 +55,10 @@ type Store struct {
 	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
 	// between that read and the record it writes.
 	afterConfirmationClaims func(ctx context.Context)
+	// releasing holds each tree whose reserved cleanup a caller runs now (CleanupReservedTree), by
+	// releasingTree. A daemon keeps one store and holds its project alone (TakeProject), so these
+	// are every cleanup of the project's trees that is running.
+	releasing sync.Map
 }
 
 // Open connects to dsn and waits for the server to answer.
@@ -217,19 +222,22 @@ func (s *Store) RecordBoot(ctx context.Context, project string, at time.Time) (i
 
 // RecordWorkflowBoot writes the boot of a daemon with the workflow, which
 // records it before it applies any fact (the daemon's openWorkflow), and returns
-// its id, as RecordBoot does. reset runs first in the transaction: the boot's
-// reset after an earlier release's boot (record.ResetGatesAfterEarlierRelease),
-// which reads the newest daemon_boot row of the project before this boot's, and
-// whose writes commit with the boot or not at all. Then the transaction writes
-// the boot's daemon_boot row and its row of design_gate_verdict_boots, the
-// marker, which says the boot ran that reset. So a daemon_boot row with no
-// marker is a boot that ran none: an earlier release's, which knows nothing of
-// the hash gate's columns, or a boot of this release without the workflow
-// (RecordBoot).
-func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.Time, reset func(context.Context, pgx.Tx) error) (int64, error) {
+// its id, as RecordBoot does. first runs first in the transaction, and its writes
+// commit with the boot or not at all: the daemon's recordBoot runs there the
+// boot's reset after an earlier release's boot
+// (record.ResetGatesAfterEarlierRelease), which reads the newest daemon_boot row
+// of the project before this boot's, and then queues the run's boot event and the
+// design-gate answers that reset moved, so a boot that fails or stops after this
+// leaves them queued, and one whose queue is refused leaves no reset either. Then
+// the transaction writes the boot's daemon_boot row and its row of
+// design_gate_verdict_boots, the marker, which says the boot ran that reset. So a
+// daemon_boot row with no marker is a boot that ran none: an earlier release's,
+// which knows nothing of the hash gate's columns, or a boot of this release
+// without the workflow (RecordBoot).
+func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.Time, first func(context.Context, pgx.Tx) error) (int64, error) {
 	var id int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := reset(ctx, tx); err != nil {
+		if err := first(ctx, tx); err != nil {
 			return err
 		}
 		var err error
@@ -251,6 +259,42 @@ func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (i
 	var id int64
 	err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id)
 	return id, err
+}
+
+// RecordBootRelease writes release, the build a daemon with the workflow names itself by, on boot
+// id's daemon_boot row in tx, "" writing none (a release not known). The boot's repair of the open
+// production checks writes it in its own transaction, so a row carries a release only where that
+// boot's repair pass committed, and the next boot reads it (PreviousBootRelease): a boot that
+// stopped before its repair leaves the repair to the next boot of the same release. An id no row
+// carries is refused.
+func RecordBootRelease(ctx context.Context, tx pgx.Tx, id int64, release string) error {
+	tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
+	if err != nil {
+		return fmt.Errorf("record the release of boot %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("record the release of boot %d: no such boot", id)
+	}
+	return nil
+}
+
+// PreviousBootRelease is the release of project's newest boot before boot (daemon_boot's id order)
+// as tx reads it, with known false where no such boot is recorded or its release is not: a boot of
+// a release before the column, or one whose repair of the open production checks did not commit
+// (RecordBootRelease).
+func PreviousBootRelease(ctx context.Context, tx pgx.Tx, project string, boot int64) (release string, known bool, err error) {
+	var stored *string
+	err = tx.QueryRow(ctx, "select release from daemon_boot where project = $1 and id < $2 order by id desc limit 1", project, boot).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the release of the boot of %s before boot %d: %w", project, boot, err)
+	}
+	if stored == nil {
+		return "", false, nil
+	}
+	return *stored, true, nil
 }
 
 // StopBoot stamps the end of one boot. An id no row carries is refused rather

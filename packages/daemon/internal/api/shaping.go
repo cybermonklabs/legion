@@ -520,7 +520,7 @@ func movedAt(moved []bool, rows, place int) []bool {
 //
 // The claims a caller's contract was read from are the state's own snapshot's, because the body
 // is: a claim and the state it was projected into cannot come from two moments
-// (store.Store.EveryClaimOfProjectTx).
+// (store.Store.ShownClaimsTx).
 // A state whose claims the source could not read is no state at all — its claim views are built
 // from them — so the route refuses it before this runs, and no readable state is left whose
 // caller's contract is unknown.
@@ -1657,8 +1657,16 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
 // `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
 // wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
-// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
-// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
+// (phaseStandIn), and in `verifying` from that entry on. `root_merge_read` is served as
+// `tree_closed`, held by the same root: the owed members of a re-admitted root whose request for
+// new work waits for its merge read read `tree_closed` before blockedCycleAndMergeReadContract
+// gave the wait its own while the root's linger deadline was still ahead, and `design_gate` once
+// it had passed. The strip stands one word in for each word, whatever state the row's issue is
+// in, and of those two only `tree_closed` is true in both windows: the root is closed and
+// lingers. `design_gate`, a person's approval owed, is not what holds such an issue, so a reader
+// below the entry reads `tree_closed` after the deadline too. `children_first`, `at_work` and
+// `tree_closed` arrived with the field at
+// heldContract, so no reader that knows `admission.held` refuses any of them
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
 // is served as `unclassified` (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
@@ -1667,6 +1675,8 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldChildrenFirst, true
 	case record.HeldCloseWaits:
 		return record.HeldAtWork, true
+	case record.HeldRootMergeRead:
+		return record.HeldTreeClosed, true
 	}
 	return "", false
 }
@@ -2194,20 +2204,23 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
 // the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
-// gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
-// `z.enum` of the words before it and refuses the whole body for another.
+// gateBasisContract, the `close_waits` of defectCallsContract and the `root_merge_read` of
+// blockedCycleAndMergeReadContract, and tomorrow any word the table gives a later arrival. A reader
+// from heldContract up to such a contract reads `reason` with a `z.enum` of the words before it and
+// refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own. Every other such word is
+// gateBasisContract gave it its own, `close_waits` as `at_work`, the word a merged issue whose
+// close waits read before defectCallsContract gave the wait its own, and `root_merge_read` as
+// `tree_closed`, held by the same root. Every other such word is
 // served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
 // read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
-// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
+// declares is no word any older reader is known to admit. `unclassified`, `children_first`,
+// `at_work` and `tree_closed` all arrived with the field, so every reader that knows the field
+// admits them. So the
 // row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
@@ -2674,6 +2687,52 @@ func withFixAttempts(issue Issue) Issue {
 // answered is left as it was.
 func withMaxFixAttempts(state State) State {
 	state.Settings.maxFixAttemptsShown = true
+	return state
+}
+
+// roundsStandIn is the `rounds` a caller below noRoundCountContract is served on every worker's
+// phase view and every task's counts: zero. Nothing counts review rounds from that contract on,
+// and the plugin reads the key as optional and acts on none of it, so the stand-in gives that
+// contract's reader the key its record holds and reports nothing. One value stands for every view
+// of every body, so it is a constant and each view carries a flag rather than a number
+// (PhaseView.roundsShown, TaskCountsView.roundsShown).
+const roundsStandIn = 0
+
+// reviewRoundCapStandIn is the `review_round_cap` a caller below noRoundCountContract is served
+// in the settings block: three, the setting's default before that contract removed it from
+// legion.yaml. Such a reader types the key as a positive integer, and reads no value from it that
+// moves anything; it is a constant for the reason roundsStandIn is (Settings.reviewRoundCapShown).
+const reviewRoundCapStandIn = 3
+
+// withRounds is the issue whose workers' phase views and tasks' counts carry `rounds`, the key
+// noRoundCountContract took off this route, as the stand-in a reader below that contract is
+// served. The worker map and the task list are copied, so the state the source answered is left
+// as it was.
+func withRounds(issue Issue) Issue {
+	if len(issue.Workers) > 0 {
+		workers := make(map[claim.Role]PhaseView, len(issue.Workers))
+		for role, worker := range issue.Workers {
+			worker.roundsShown = true
+			workers[role] = worker
+		}
+		issue.Workers = workers
+	}
+	if len(issue.Tasks) > 0 {
+		tasks := slices.Clone(issue.Tasks)
+		for place := range tasks {
+			tasks[place].Counts.roundsShown = true
+		}
+		issue.Tasks = tasks
+	}
+	return issue
+}
+
+// withReviewRoundCap is state whose settings block carries `review_round_cap`, the key
+// noRoundCountContract took off the settings, as the stand-in a reader below that contract is
+// served beside `rounds`. The block is a value of the state's own, so the state the source
+// answered is left as it was.
+func withReviewRoundCap(state State) State {
+	state.Settings.reviewRoundCapShown = true
 	return state
 }
 

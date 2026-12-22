@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,9 +12,13 @@ import (
 	"sync/atomic"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const fragmentName = "prosemirror"
@@ -153,6 +158,91 @@ func LoggedError(err error) slog.Value {
 // RefusalClass returns the fixed class of a document refusal, or an empty string for other errors.
 func RefusalClass(err error) string {
 	return pmdoc.RefusalClass(err, refusalClasses...)
+}
+
+// roomFailureClasses name the faults other than document refusals that a room's failure or a
+// room's load can carry, each by fixed words chosen before any error is seen, the most particular
+// first: a class is matched by sentinel, never by an error's message, which can quote a document,
+// an update, a credential or a panic's value.
+var roomFailureClasses = [...]struct {
+	class string
+	err   error
+}{
+	{"panic", errLoadPanic},
+	{"panic", pmdoc.ErrPanic},
+	{"room_behind_head", ErrRoomBehindHead},
+	{"room_reloading", errRoomReloading},
+	{"unobserved_commit", errUnobservedCommit},
+	{"service_unavailable", ErrServiceUnavailable},
+	{"document_unloadable", ErrDocumentUnloadable},
+	{"document_too_large", ErrDocumentTooLarge},
+	{"too_many_elements", pmdoc.ErrTooManyElements},
+	{"issue_closed", ErrIssueClosed},
+	{"invalid_update", crdt.ErrInvalidUpdate},
+	{"canceled", context.Canceled},
+	{"deadline_exceeded", context.DeadlineExceeded},
+	{"pool_closed", store.ErrPoolClosed},
+	{"nested_acquire", poolguard.ErrNestedAcquire},
+	{"no_rows", pgx.ErrNoRows},
+	{"tx_closed", pgx.ErrTxClosed},
+	{"tx_commit_rollback", pgx.ErrTxCommitRollback},
+}
+
+// roomFailureClass is the bounded class a log names a room's failure, a failed room load or a
+// refusal of a failed room by (failRoomLocked, logLoadFailure, awaitRoomRecovery): "room_failed"
+// for the refusal a failed room answers its readers and loads with (errRoomFailed), whatever the
+// class of the failure it wraps, which the refused reader did not meet; else a document refusal's
+// fixed class (RefusalClass), else the first of roomFailureClasses err matches, else "postgres" or
+// "postgres_connect" for an error the database or a connection to it answered, else
+// "unclassified". It never reads err's message, so the log holds no text of the document, its
+// updates, a credential or a panic; the error the service passes on keeps its message and its
+// chain.
+func roomFailureClass(err error) string {
+	if errors.Is(err, errRoomFailed) {
+		return "room_failed"
+	}
+	if class := RefusalClass(err); class != "" {
+		return class
+	}
+	for _, known := range roomFailureClasses {
+		if errors.Is(err, known.err) {
+			return known.class
+		}
+	}
+	if store.ReadSQLState(err).PgError() != nil {
+		return "postgres"
+	}
+	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
+		return "postgres_connect"
+	}
+	return "unclassified"
+}
+
+// roomFailureSQLState is the field a log writes beside the class "postgres" (roomFailureClass):
+// "sqlstate", the SQLSTATE code the database answered err with, five digits or upper-case letters
+// that tell a statement timeout (57014), a lock timeout (55P03) and a serialization failure
+// (40001) apart, and never the answer's message. For any other error, or a code of any other
+// shape, it is the empty attribute, which a handler drops.
+func roomFailureSQLState(err error) slog.Attr {
+	answered := store.ReadSQLState(err).PgError()
+	if answered == nil || roomFailureClass(err) != "postgres" || !sqlStateShaped(answered.Code) {
+		return slog.Attr{}
+	}
+	return slog.String("sqlstate", answered.Code)
+}
+
+// sqlStateShaped reports whether code has the shape of a SQLSTATE code: five digits or upper-case
+// letters.
+func sqlStateShaped(code string) bool {
+	if len(code) != 5 {
+		return false
+	}
+	for _, c := range []byte(code) {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server

@@ -24,7 +24,7 @@ func legSteps(verdict string) []runStep {
 		ranStep("Keep this leg's evidence", "success"), ranStep("Judge this leg", verdict), ranStep("Keep the failed targets", "success")}
 }
 
-const aTestFile = `{"version":1,"complete":true,"global_names":["MODULE.bazel","go.mod"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","docs"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go",".github/workflows/ci.yaml"]}]}`
+const aTestFile = `{"version":2,"complete":true,"global_names":["MODULE.bazel","go.mod"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","docs"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go",".github/workflows/ci.yaml"]}]}`
 
 func untouchedFixture() untouchedRecord {
 	return untouchedRecord{
@@ -85,6 +85,10 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`, `"complete":false`, 1))
 		}, 1, "incomplete"},
 		{"the verdict timed out", func(r *untouchedRecord) { r.Jobs[1].Steps = legSteps("timed_out") }, 1, "unknown"},
+		{"a target failed to build for a cause of infrastructure", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
+				`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1))
+		}, 1, "//a:a_test (FAILED_TO_BUILD): it names no member: it failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"},
 		{"a job is still running", func(r *untouchedRecord) {
 			r.Jobs = append(r.Jobs, runJob{Name: "pr-title", Status: "in_progress", CheckRunURL: checkRunURL("15")})
 		}, 1, "unknown"},
@@ -108,11 +112,12 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
+// The bot's staging push run carries ci.yaml's plain verdict name, ci-ok, and keeps the staging
+// verdict's rule.
 func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	t.Parallel()
 	r := untouchedFixture()
 	r.Staging = true
-	r.Jobs[3].Name = "ci-ok (dispatch)"
 	if code, text := runUntouched(t, r); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, text)
 	}

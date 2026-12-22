@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir>
-#                [--select] [--cache <name>] [--cache-read-only] [--reuse-test-results]
-#                [--lane full|pull-request] [--build <labels>] [--via job|local] [--dry-run]
+#                [--select] [--cache <name>] [--cache-read-only]
+#                [--build <labels>] [--via job|local] [--dry-run]
 #
 # Runs `bazel test --config=ci <labels>` of cybermonklabs/legion at <sha> in one build Job, in the
 # image that .github/workflows/ci.yaml's &browser-image anchor names at that commit (with the patch
@@ -15,16 +15,8 @@
 #                        the build bucket between Jobs, or in BROWSER_JOB_LOCAL_CACHE for --via
 #                        local; a name that does not exist yet starts empty
 #   --cache-read-only    read the cache, add nothing to it, and refuse a cache that does not exist
-#   --reuse-test-results let Bazel take a test result from the cache, as CI's remote cache does,
-#                        and keep each result the run makes in it: selection-replay.ts's runs,
-#                        which count each result as reused or executed. Without it every target
-#                        runs (--cache_test_results=no; Bazel 8.9.0 then keeps none of the run's
-#                        test results in the cache), so a repeat of a run measures the targets
-#                        again, and a BEP that still names a result a cache served is refused
 #   --select             run CI's own pull_request selection between <sha> and the patched tree
 #                        and test only the selected test-browser targets among tests(<labels>)
-#   --lane <lane>        the lane `runtime-inputs browser` keys the targets under (default full,
-#                        as on every route but pull_request)
 #   --build <labels>     also build these labels and copy their outputs to <dir>/build/
 #   --via local          run the same pod script in a local container of the image, for a
 #                        single spec target; the default, job, is a build Job
@@ -35,9 +27,8 @@
 # pod's log), and for --select selection/, universe-base.txt, universe.txt, select-exit,
 # select-cause (where the selection failed) and selected.txt (job/pod.sh says what each holds).
 # Exit 0 when the Job ran and the outputs came back, whatever Bazel's exit code (read bazel-exit,
-# bep.json and test.xml); 2 on a bad command line, when the Job, its setup or the copy back
-# failed, or when a run without --reuse-test-results got a test result from a cache (its outputs
-# stay in <dir>), with the cause on stderr.
+# bep.json and test.xml); 2 on a bad command line, or when the Job, its setup or the copy back
+# failed, with the cause on stderr.
 #
 # The catalog (job/catalog.sh, which needs AGENT_INFRA_CATALOG_REPO) gives the build namespace of
 # BROWSER_JOB_PROJECT (default INFRA), the label domain, the compute classes and the bucket;
@@ -61,14 +52,14 @@
 # signal met is deleted too.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--reuse-test-results] [--lane full|pull-request] [--build <labels>] [--via job|local] [--dry-run]"
+usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--build <labels>] [--via job|local] [--dry-run]"
 refuse() { echo "browser-job.sh: $*" >&2; exit 2; }
 
-commit='' targets='' patch='' out='' no_cache=0 cache='' read_only=0 reuse=0 selecting=0 lane=full build='' via=job dry_run=0
+commit='' targets='' patch='' out='' no_cache=0 cache='' read_only=0 selecting=0 build='' via=job dry_run=0
 [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   case $1 in
-    --commit | --targets | --patch | --out | --cache | --lane | --build | --via)
+    --commit | --targets | --patch | --out | --cache | --build | --via)
       [ "$#" -ge 2 ] || refuse "$1 takes a value"
       case $1 in
         --commit) commit=$2 ;;
@@ -76,7 +67,6 @@ while [ "$#" -gt 0 ]; do
         --patch) patch=$2 ;;
         --out) out=$2 ;;
         --cache) cache=$2 ;;
-        --lane) lane=$2 ;;
         --build) build=$2 ;;
         --via) via=$2 ;;
       esac
@@ -84,7 +74,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-cache) no_cache=1; shift ;;
     --cache-read-only) read_only=1; shift ;;
-    --reuse-test-results) reuse=1; shift ;;
     --select) selecting=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     *) refuse "unknown argument $1"$'\n'"$usage" ;;
@@ -102,7 +91,6 @@ read -ra build_list <<< "${build//,/ }"
 for target in "${build_list[@]}"; do [[ $target =~ $label ]] || refuse "--build '$build' is not a Bazel label"; done
 if [ -n "$patch" ] && { [ ! -f "$patch" ] || [ ! -r "$patch" ]; }; then refuse "--patch $patch is no readable file"; fi
 case $via in job | local) ;; *) refuse "--via is job or local, not $via" ;; esac
-case $lane in full | pull-request) ;; *) refuse "--lane is full or pull-request, not $lane" ;; esac
 if [ "$no_cache" = 1 ]; then
   [ -z "$cache" ] && [ "$read_only" = 0 ] || refuse "--no-cache reads no cache, so it takes no --cache or --cache-read-only"
 else
@@ -121,6 +109,13 @@ tries=${BROWSER_JOB_STATE_TRIES:-20}
 root=$(git -C "$here" rev-parse --show-toplevel) || refuse "$here is in no git checkout"
 git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
   || refuse "$commit is not a commit of this clone ($root): fetch it, and push it, since the pod fetches it from GitHub"
+runtime_inputs_path=.github/scripts/dispatch-browser-runtime-inputs.sh
+if ! git -C "$root" cat-file -e "$commit:$runtime_inputs_path" 2>/dev/null &&
+   [[ $(git -C "$root" show "$commit:tools/bazelci/cmd/runtime-inputs/main.go" 2>/dev/null) != *'func browser()'* ]]; then
+  refuse "$commit does not support runtime-inputs browser without a lane. Choose 688f1614 or a later main commit."
+fi
+runtime_inputs_script=$root/$runtime_inputs_path
+[ -r "$runtime_inputs_script" ] || refuse "cannot read $runtime_inputs_script"
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-job.XXXXXX")
 exec 3>&2
 note() { printf 'browser-job.sh %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&3; }
@@ -226,9 +221,10 @@ if [ "$via" = job ] || [ "$dry_run" = 1 ]; then
   BJ_IMAGE=$image BJ_OPTIONS=$options BJ_NAMESPACE=$namespace BJ_LABEL_DOMAIN=$label_domain BJ_CLASS=$class \
   BJ_RUNTIME_CLASS=$runtime_class BJ_BUCKET=$bucket BJ_OWNER=$owner BJ_PROJECT=$project BJ_SESSION=$session \
   BJ_TITLE=$title BJ_DEADLINE=$deadline BJ_CPU=$cpu BJ_MEM=$mem BJ_DISK=$disk BJ_COMMIT=$commit \
-  BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_LANE=$lane BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
+  BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
   BJ_SELECT=$selecting BJ_CACHE_SAVE=$cache_save BJ_CACHE=$cache BJ_CACHE_OBJECT=$cache_object \
-  BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object BJ_RUN=$run BJ_REUSE_TEST_RESULTS=$reuse \
+  BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object BJ_RUN=$run \
+  BJ_RUNTIME_INPUTS_SCRIPT=$runtime_inputs_script \
     bash "$here/job/render.sh" > "$work/job.yaml" 2> "$work/render.err" || refuse "$(cat "$work/render.err")"
   if [ "$dry_run" = 1 ]; then
     cat "$work/job.yaml"
@@ -257,25 +253,6 @@ finish() {
   elif [ ! -f "$out/bep.json" ] || [ ! -f "$out/bazel-exit" ]; then
     note "the run wrote no bep.json or bazel-exit"; exit 2
   fi
-  # A result a cache served carries a stored run's duration and outputs. Without
-  # --reuse-test-results the pod asked Bazel to run every target, so such a result is refused by
-  # name rather than read as this run's.
-  if [ "$reuse" = 0 ] && [ -f "$out/bep.json" ]; then
-    local cached labels count where="the cache '$cache'"
-    [ -n "$cache" ] || where="a cache"
-    cached=$(jq -r 'select(.id.testResult) | select(.testResult.cachedLocally == true or .testResult.executionInfo.cachedRemotely == true) | .id.testResult.label' "$out/bep.json" 2> "$work/cached.err") \
-      || { note "cannot read $out/bep.json, so whether a test result came from a cache is unknown: $(head -c 300 "$work/cached.err")"; exit 2; }
-    if [ -n "$cached" ]; then
-      labels=$(sort -u <<< "$cached")
-      count=$(wc -l <<< "$labels")
-      if [ "$count" = 1 ]; then
-        note "refused: 1 test result came from $where, not from this run, so its time and outputs are a stored run's: $labels; pass --reuse-test-results to take a cached result"
-      else
-        note "refused: $count test results came from $where, not from this run, so their times and outputs are a stored run's: $(paste -sd ' ' <<< "$labels"); pass --reuse-test-results to take a cached result"
-      fi
-      exit 2
-    fi
-  fi
   note "outputs in $out ($(grep -m1 '^BJ-RESULT' "$log" || echo 'no BJ-RESULT line'))"
   succeeded=1
   exit 0
@@ -284,7 +261,7 @@ finish() {
 pod_env=(
   "HOME=/work/home" "TMPDIR=/work/tmp" "PATH=/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin"
   "BJ_COMMIT=$commit" "BJ_TARGETS=${target_list[*]}" "BJ_BUILD=${build_list[*]}" "BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0)"
-  "BJ_SELECT=$selecting" "BJ_LANE=$lane" "BJ_CACHE=$cache" "BJ_CACHE_SAVE=$cache_save" "BJ_REUSE_TEST_RESULTS=$reuse" "BJ_BUCKET="
+  "BJ_SELECT=$selecting" "BJ_CACHE=$cache" "BJ_CACHE_SAVE=$cache_save" "BJ_BUCKET="
   "BJ_CACHE_OBJECT=" "BJ_PATCH_OBJECT=" "BJ_OUT_OBJECT=" "BROWSER_IMAGE=$image" "BROWSER_CONTAINER_OPTIONS=$options"
 )
 if [ "$via" = local ]; then
@@ -299,7 +276,8 @@ if [ "$via" = local ]; then
   set +e
   docker run --rm --name "legion-$run" --user 1001 --init --shm-size=4g --security-opt seccomp=unconfined \
     --cpus "$cpu" --memory "${mem%i}" -v "$w:/work" -v "$store:/store" "${env_args[@]}" "$image" \
-    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion 2>&1 | tee "$log" >&3
+    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion \
+    "$(cat "$runtime_inputs_script")" 2>&1 | tee "$log" >&3
   set -e
   # Hand what the container wrote back to this user, then remove the run's directory.
   docker run --rm --user 0 -v "$w:/work" "$image" chown -R "$(id -u):$(id -g)" /work > /dev/null 2>&1 || note "could not take back $w"

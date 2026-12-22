@@ -1,11 +1,9 @@
 package githubapp
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 )
 
 func TestCommitTreeReadsTheRootTree(t *testing.T) {
@@ -33,46 +31,16 @@ func TestCommitTreeRefusesMissingOrWrongCommitAndTree(t *testing.T) {
 	}
 }
 
-func TestRepositoryActionsWriteTokenAsksForActionsWriteAlone(t *testing.T) {
+// A committer date GitHub answers in a form the read cannot parse leaves the commit with no date,
+// and the read of its tree and parents still answers: before the date was read, no date could fail
+// it.
+func TestGitCommitReadsACommitterDateItCannotParseAsNone(t *testing.T) {
+	tree := "abcdef0123456789abcdef0123456789abcdef01"
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/acme/web/installation":
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","metadata":"read"}}`)
-		case "/repos/acme/web":
-			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
-		case "/app/installations/7/access_tokens":
-			permissions, scoped := scopedMintRequest(t, w, r)
-			if !scoped {
-				return
-			}
-			if len(permissions) != 1 || permissions["actions"] != "write" {
-				t.Errorf("permissions = %v", permissions)
-			}
-			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, `{"token":"actions-token","expires_at":%q,"permissions":{"actions":"write"},"repositories":[{"id":11,"full_name":"acme/web"}]}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-		default:
-			t.Errorf("unexpected path %s", r.URL)
-			w.WriteHeader(404)
-		}
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"date":"Sun Dec 20 10:00:05 2026"}}`, checkRunCommit, tree, tree)
 	})
-	token, _, err := client.RepositoryActionsWriteToken(t.Context(), "acme", "web")
-	if err != nil || token != "actions-token" {
-		t.Fatalf("token = %q, %v", token, err)
-	}
-}
-
-func TestRepositoryActionsWriteTokenRefusesAnInstallationWithoutActionsWrite(t *testing.T) {
-	mints := 0
-	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/acme/web/installation" {
-			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read"}}`)
-			return
-		}
-		mints++
-		w.WriteHeader(500)
-	})
-	_, _, err := client.RepositoryActionsWriteToken(t.Context(), "acme", "web")
-	if !errors.Is(err, ErrNoActionsWrite) || mints != 0 {
-		t.Fatalf("err = %v, mints = %d", err, mints)
+	got, err := client.GitCommit(t.Context(), "token", "acme", "web", checkRunCommit)
+	if err != nil || got.Tree != tree || len(got.Parents) != 1 || !got.CommittedAt.IsZero() {
+		t.Fatalf("commit = %+v, %v; want its tree and parent, and no date", got, err)
 	}
 }

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    A daemon that configures `dispatch_url` needs `dispatch_token_broker: true`: its boot, and
+    `legion config check` and `legion probe-image`, refuse `dispatch_url` on the shared
+    `dispatch_token_file` bearer, naming the setting. Dispatch takes a step's handoff record only
+    from the issue project's own daemon, proven by the token it trades at the secrets broker, so a
+    daemon on the shared bearer could finish no step. Under `runtime: kubernetes` the setting needs
+    `runtime.kubernetes.agent_secrets.exchange_audience` and replaces `dispatch_token_file`; under
+    `runtime: tmux` it sits beside `dispatch_token_file`, the panes' bearer. The shipped
+    `deploy/kubernetes/daemon/legion.yaml.example` configures the broker. Rollback: a release
+    before this one boots on the shared bearer again; keep the broker setting, which it takes
+    under kubernetes, or put `dispatch_token_file` back.
+time: 2026-12-16T22:55:23Z
+custom:
+    Issue: INFRA-3570

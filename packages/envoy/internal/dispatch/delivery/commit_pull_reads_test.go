@@ -284,7 +284,11 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 		if !reads.Claim("acme/widgets", "abc", again) {
 			t.Fatal("the claim once the first one's span had passed was refused, want it granted")
 		}
-		for _, end := range []func(repoFull, sha string, claimed time.Time){reads.Complete, reads.Settle, reads.Fail, reads.Release} {
+		for _, end := range []func(repoFull, sha string, claimed time.Time){
+			func(repoFull, sha string, claimed time.Time) { reads.Complete(repoFull, sha, claimed) },
+			func(repoFull, sha string, claimed time.Time) { reads.Settle(repoFull, sha, claimed) },
+			reads.Fail, reads.Release,
+		} {
 			end("acme/widgets", "abc", start)
 			if held := reads.Held("acme/widgets", "abc", again); held != CommitPullInFlight {
 				t.Fatalf("the first holder's late terminal call left the second claim held %v, want %v", held, CommitPullInFlight)
@@ -361,4 +365,127 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 	reads.Complete("acme/widgets", "before", start)
 	reads.Settle("acme/widgets", "before", start)
 	counted("the late terminal calls", 3)
+}
+
+// A late settle belongs to its original claim even after the replacement claim ended. It neither
+// replaces the newer hold nor counts another completion.
+func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []struct {
+		name string
+		end  func(*CommitPullReads, string, string, time.Time)
+	}{
+		{"completed", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Complete(repo, sha, claimed) }},
+		{"failed", (*CommitPullReads).Fail},
+		{"settled", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Settle(repo, sha, claimed) }},
+	} {
+		t.Run(finish.name, func(t *testing.T) {
+			t.Parallel()
+			var reads CommitPullReads
+			start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+			again := start.Add(CommitPullReadStaleAfter)
+			if !reads.Claim("acme/widgets", "abc", start) || !reads.Claim("acme/widgets", "abc", again) {
+				t.Fatal("the initial and replacement claims were not both granted")
+			}
+			finish.end(&reads, "acme/widgets", "abc", again)
+			held, completions := reads.Held("acme/widgets", "abc", again), reads.Completions()
+			reads.Settle("acme/widgets", "abc", start)
+			if got := reads.Held("acme/widgets", "abc", again); got != held {
+				t.Errorf("the late settle changed the newer hold from %v to %v", held, got)
+			}
+			if got := reads.Completions(); got != completions {
+				t.Errorf("the late settle changed the completion count from %d to %d", completions, got)
+			}
+		})
+	}
+}
+
+// A completed read cannot shorten a longer settle, and repository case does not change which
+// answer stands. A pair two spellings of its repository hold is a held answer only where the
+// earlier of their moments is. The caller's clock decides both expiration and which rows the
+// sweep drops.
+func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	later := now.Add(CommitPullSettledFor)
+	for _, bound := range []time.Time{later, now.Add(CommitPullReadStaleAfter)} {
+		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answered, err := AnsweredCommitPulls(ctx, pool, []string{"abc"}, later.Add(-time.Nanosecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, found := answered[[2]string{"acme/widgets", "abc"}]; !found || held {
+		t.Errorf("the pair is answered %v and held %v a nanosecond before its settle ends, want a settle that stands: "+
+			"the shorter recording or repository case lost it", found, held)
+	}
+	answered, err = AnsweredCommitPulls(ctx, pool, []string{"abc"}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the answer still stands at its expiration: %v", answered)
+	}
+
+	if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "def", now.Add(CommitPullHeldMost), now, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "def", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []struct {
+		at   time.Time
+		held bool
+	}{{now, false}, {now.Add(CommitPullReadStaleAfter), true}} {
+		answered, err := AnsweredCommitPulls(ctx, pool, []string{"def"}, read.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held, found := answered[[2]string{"acme/widgets", "def"}]; !found || held != read.held {
+			t.Errorf("at %s the pair two spellings hold is answered %v and held %v, want answered and held %v: "+
+				"the earlier spelling's moment decides", read.at, found, held, read.held)
+		}
+	}
+}
+
+// Only an accepted completion supplies the bound a caller records for other processes. A stale
+// holder supplies no bound after a replacement failure, and no completion is counted for it.
+func TestOnlyAnAcceptedCompletionSuppliesAnAnsweredReadBound(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []struct {
+		name string
+		end  func(*CommitPullReads, string, string, time.Time) (time.Time, bool)
+		span time.Duration
+	}{
+		{"complete", (*CommitPullReads).Complete, CommitPullReadStaleAfter},
+		{"settle", (*CommitPullReads).Settle, CommitPullSettledFor},
+	} {
+		t.Run(finish.name, func(t *testing.T) {
+			t.Parallel()
+			var reads CommitPullReads
+			start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+			if !reads.Claim("acme/widgets", "accepted", start) {
+				t.Fatal("the accepted claim was refused")
+			}
+			until, accepted := finish.end(&reads, "acme/widgets", "accepted", start)
+			if !accepted || !until.Equal(start.Add(finish.span)) {
+				t.Fatalf("the accepted completion returned (%v, %t), want its hold's bound", until, accepted)
+			}
+			again := start.Add(CommitPullReadStaleAfter)
+			if !reads.Claim("acme/widgets", "replaced", start) || !reads.Claim("acme/widgets", "replaced", again) {
+				t.Fatal("the initial and replacement claims were not both granted")
+			}
+			reads.Fail("acme/widgets", "replaced", again)
+			until, accepted = finish.end(&reads, "acme/widgets", "replaced", start)
+			if accepted || !until.IsZero() {
+				t.Errorf("the rejected stale completion returned (%v, %t), want no recordable bound", until, accepted)
+			}
+			if got := reads.Completions(); got != 1 {
+				t.Errorf("the rejected stale completion changed the completion count to %d, want 1", got)
+			}
+		})
+	}
 }

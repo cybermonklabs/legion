@@ -27,8 +27,8 @@ import (
 )
 
 // The tree a linger hands a child of over in these tests (dispatch://INFRA-3320, R2 and R8): the
-// old root LEGION-208, done and lingering, whose spec step rests on the approval of LEGION-100,
-// the ancestor, and LEGION-209, the child the hand-over makes a root of its own.
+// old root LEGION-208, done with its linger ended, whose spec step rests on the approval of
+// LEGION-100, the ancestor, and LEGION-209, the child the hand-over makes a root of its own.
 const (
 	carryRoot     = "LEGION-208"
 	carryChild    = "LEGION-209"
@@ -57,12 +57,13 @@ func carriedOnBasis() record.DesignGate {
 		ApprovedVersion: new(2), ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)}}, carryBasis())
 }
 
-// seedCarry records the old root done and lingering, with the view fact its own spec registration
-// wrote, its child mid-merge in its tree with the hand-over fence that the linger's expiry wrote,
-// each of gates as a row of the old root, and the ancestor as seed records it.
+// seedCarry records the old root done with its linger ended, with the view fact its own spec
+// registration wrote, its child mid-merge in its tree with the hand-over fence that the linger's
+// expiry wrote, each of gates as a row of the old root, and the ancestor as seed records it.
 func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, pgx.Tx, *record.Postgres) error, gates ...record.DesignGate) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := carryRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()

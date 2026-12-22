@@ -1,8 +1,10 @@
 # shellcheck shell=bash
-# pod.sh <repository URL>: one browser-job.sh run inside the image ci.yaml's test-browser job runs
-# in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at BJ_COMMIT, with the tools, the
-# preparation and the runtime identities a test-browser leg gives its targets (setup-bazel,
-# ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service), then the targets' records.
+# pod.sh <repository URL> <browser runtime script>: one browser-job.sh run inside the image
+# ci.yaml's test-browser job runs in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at
+# BJ_COMMIT, with the tools, the preparation and the runtime identities a test-browser leg gives
+# its targets (setup-bazel, ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service),
+# then the targets' records. Argument 2 is the text of the launcher's
+# dispatch-browser-runtime-inputs.sh, which the pod runs only for a tree that has none.
 # render.sh puts this file into a Job's args; browser-job.sh --via local runs it in a container of
 # the same image. Its inputs are the environment:
 #   BJ_COMMIT       the 40-hex commit, fetched from the repository URL
@@ -14,13 +16,8 @@
 #                   ci.yaml's targets job runs them) and test only the targets it selects, in any
 #                   leg, among tests(BJ_TARGETS)
 #   BJ_BUILD        labels to build as well, their output files copied to build/
-#   BJ_LANE         full or pull-request: the lane `runtime-inputs browser` keys the targets under
 #   BJ_CACHE        the cache's name, empty for no disk cache; BJ_CACHE_SAVE 1 keeps what the run
 #                   added to it (BJ_CACHE_OBJECT in the bucket, or /store/<name> for a local run)
-#   BJ_REUSE_TEST_RESULTS  1: Bazel takes a test result from the disk cache where it holds one,
-#                   and keeps each result it makes there; 0: every target runs
-#                   (--cache_test_results=no), and Bazel 8.9.0 keeps none of the run's test results
-#                   in the cache, since the flag marks each test spawn no-cache
 #   BJ_BUCKET       the build bucket, empty for a local run; BJ_OUT_OBJECT the outputs' archive
 #   BROWSER_IMAGE, BROWSER_CONTAINER_OPTIONS   what runtime-inputs keys as the browser container
 # It writes, under /work/out: bep.json and bazel-exit of the test run; testlogs/<package>/<name>/
@@ -39,24 +36,40 @@ set -uo pipefail
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
-# Sourced, as browser-job.test.ts sources it, the file defines selected_labels and runs nothing.
+# browser_runtime_inputs <launcher's script text> <rc>: from the tree's root, write the browser
+# identities to <rc> with the tree's own dispatch-browser-runtime-inputs.sh, or with the
+# launcher's copy where the tree predates the script, as a compatible commit can.
+browser_runtime_inputs() {
+  local own=.github/scripts/dispatch-browser-runtime-inputs.sh
+  if [ -f "$own" ]; then
+    bash "$own" --bazelrc "$2"
+  else
+    bash -c "$1" dispatch-browser-runtime-inputs.sh --bazelrc "$2"
+  fi
+}
+# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and
+# browser_runtime_inputs and runs nothing.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
+browser_inputs_from_launcher=${2:-}
 W=/work
 OUT=$W/out
 tree=$W/repo
 say() { printf 'browser-job %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 fail_setup() { say "setup failed: $*"; echo "BJ-SETUP-FAILED $*"; echo BJ-DONE; exit 0; }
+[ -n "$browser_inputs_from_launcher" ] || fail_setup "the launcher supplied no browser runtime script"
 mkdir -p "$W/bin" "$W/home" "$W/tmp" "$W/rt" "$W/cache/disk" "$W/cache/repo" "$OUT" || fail_setup "cannot make the directories under $W"
 space() { say "disk $1: $(df -h "$W" | awk 'NR == 2 {print $3 " used, " $4 " free"}')"; }
 
-say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, lane $BJ_LANE, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, reuse test results $BJ_REUSE_TEST_RESULTS, targets $BJ_TARGETS"
+say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, targets $BJ_TARGETS"
 [ "$(uname -m)" = x86_64 ] || fail_setup "the machine is $(uname -m), and the tools are fetched for x86_64"
 for tool in git curl jq python3 zstd tar sha256sum; do
   command -v "$tool" > /dev/null || fail_setup "the image holds no $tool"
 done
 
-# The bucket, read and written with the pod's own Google identity from the metadata server.
+# The bucket, read and written with the pod's own Google identity from the metadata server. Each
+# call gives curl the token on standard input (-H @-), not as an argument, which every process of
+# the pod can read.
 gcs_token() {
   curl -fsS --retry 5 -H 'Metadata-Flavor: Google' \
     'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' | jq -er .access_token
@@ -67,7 +80,7 @@ gcs_name() { jq -rn --arg s "$1" '$s | @uri'; }
 gcs_get() {
   local token code
   token=$(gcs_token) || return 2
-  code=$(curl -sS --retry 5 -o "$2" -w '%{http_code}' -H "Authorization: Bearer $token" \
+  code=$(printf 'Authorization: Bearer %s' "$token" | curl -sS --retry 5 -o "$2" -w '%{http_code}' -H @- \
     "https://storage.googleapis.com/storage/v1/b/$BJ_BUCKET/o/$(gcs_name "$1")?alt=media") || { rm -f "$2"; return 2; }
   case $code in
     200) return 0 ;;
@@ -78,7 +91,7 @@ gcs_get() {
 gcs_put() {
   local token code
   token=$(gcs_token) || return 1
-  code=$(curl -sS --retry 5 -o "$W/put.out" -w '%{http_code}' -X POST -T "$1" -H "Authorization: Bearer $token" \
+  code=$(printf 'Authorization: Bearer %s' "$token" | curl -sS --retry 5 -o "$W/put.out" -w '%{http_code}' -X POST -T "$1" -H @- \
     -H 'Content-Type: application/octet-stream' \
     "https://storage.googleapis.com/upload/storage/v1/b/$BJ_BUCKET/o?uploadType=media&name=$(gcs_name "$2")") || return 1
   [ "$code" = 200 ] || { say "writing gs://$BJ_BUCKET/$2 answered $code: $(head -c 300 "$W/put.out")"; return 1; }
@@ -239,21 +252,13 @@ if [ -s "$labels" ]; then
     && bun packages/contracts/scripts/gen-api.ts >> "$W/prepare.log" 2>&1 \
     && (cd packages/contracts && bun run build:dispatch) >> "$W/prepare.log" 2>&1 \
     || { tail -n 60 "$W/prepare.log"; fail_setup "the browser preparation failed"; }
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs > "$W/runtime.log" 2>&1 \
-    && root=$(bazel info --config=ci execution_root 2> /dev/null) \
-    && program=$root/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs 2> /dev/null) \
-    && identities=$("$program" browser "$BJ_LANE" 2>> "$W/runtime.log") \
-    || { tail -n 40 "$W/runtime.log"; fail_setup "runtime-inputs browser $BJ_LANE failed"; }
-  want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $identities =~ $want ]] || fail_setup "runtime-inputs browser $BJ_LANE printed '$identities', not the two identities"
-  sed 's/^/test:ci --test_env=/' <<< "$identities" > "$W/runtime.bazelrc"
+  browser_runtime_inputs "$browser_inputs_from_launcher" "$W/runtime.bazelrc" > "$W/runtime.log" 2>&1 \
+    || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"
 
   t=$(date +%s)
-  test_results=no
-  [ "$BJ_REUSE_TEST_RESULTS" != 1 ] || test_results=auto
-  bazel --bazelrc="$W/runtime.bazelrc" test --config=ci --test_output=summary --cache_test_results="$test_results" \
+  bazel --bazelrc="$W/runtime.bazelrc" test --config=ci --test_output=summary \
     --build_event_json_file="$OUT/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$labels"
   echo "$?" > "$OUT/bazel-exit"

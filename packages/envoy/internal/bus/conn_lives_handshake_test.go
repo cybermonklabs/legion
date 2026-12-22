@@ -290,7 +290,7 @@ func (s *modelState) take(capacity int, race string) string {
 		s.send(race, capacity)
 	}
 	queued := len(s.queued)
-	ends := s.reading.take(report.status, queued, capacity)
+	ends, _ := s.reading.take(report.status, queued, capacity)
 	s.path = append(s.path, fmt.Sprintf("take %s ends=%t", report.status, ends))
 	if queued >= capacity-1 {
 		s.marked = true
