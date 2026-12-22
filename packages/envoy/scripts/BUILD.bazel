@@ -978,9 +978,8 @@ bun_script_test(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The historical web builder //packages/dispatch:e2e_data reads build-dispatch-build.sh, and the
-# browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run the
-# database URL helper.
+# The historical web builder reads build-dispatch-build.sh. The Dispatch browser legs, the
+# docs site build and the Stage 1 proof run the PostgreSQL URL helper.
 # keep
 exports_files(
     [
@@ -990,6 +989,7 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
