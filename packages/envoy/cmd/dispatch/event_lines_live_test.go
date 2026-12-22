@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,9 +31,9 @@ import (
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
 // and makes it answer a message on each of its three service durables, hand one back and give one
 // up at the head-write cap; its outbox works out twelve role routes, each staged by a subtest; and
-// its held durables' first lookups on the fresh server get 10014. Then it checks the lines (check),
-// runs the docs' query files over them, and shows that each control of the check fails the lines
-// or the queries.
+// its held durables' first lookups and its CI durable's first read on the fresh server get 10014.
+// Then it checks the lines (check), runs the docs' query files over them, and shows that each
+// control of the check fails the lines or the queries.
 // Each route's subtest runs alone too (-run '<name>/<route>'), but for deleted, which deletes the
 // row route's comment, and controls, which reads what every subtest caused.
 func TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute(t *testing.T) {
@@ -375,16 +376,23 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	}
 }
 
-// notFoundLines checks the 10014 answers of the held durables' first lookups, on the server the
-// test started for Dispatch: one line for each, naming the request's family, the code and its
-// caller.
+// notFoundLines checks the 10014 answers of the held durables' first lookups and of the CI
+// durable's first read, on the server the test started for Dispatch: one line for each, naming the
+// request's family, the code and its caller.
 func (r *eventLinesRig) notFoundLines(t *testing.T) {
-	if want := heldLookups * 3; r.run.notFound != want {
-		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the three durables' %d: lookupDurable's and readDurable's",
-			r.run.notFound, heldLookups)
+	callers := map[string]int{}
+	for _, request := range r.run.held {
+		callers[request.caller]++
 	}
-	if r.run.createNotFound != 3 {
-		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the three durables' one", r.run.createNotFound)
+	if want := heldLookups * 3; callers[heldLookupCaller] != want {
+		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the three durables' %d: lookupDurable's and readDurable's",
+			callers[heldLookupCaller], heldLookups)
+	}
+	if callers[heldCreateCaller] != 3 {
+		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the three durables' one", callers[heldCreateCaller])
+	}
+	if callers[ciReadCaller] != 1 {
+		t.Fatalf("%d of the CI durable's reads got 10014 on a fresh server, want its first, before the CI intake creates it", callers[ciReadCaller])
 	}
 	if failures := r.run.checkNotFound(r.keptLines(t)); len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "\n"))
@@ -532,6 +540,9 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 		}
 		before := func(mark string) (int, bool) {
 			at, ok := marks[mark]
+			if !ok {
+				failures = append(failures, fmt.Sprintf("the %s route's check reads the moment %q, which the run did not mark", name, mark))
+			}
 			return at, ok
 		}
 		switch name {
@@ -586,37 +597,144 @@ func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 }
 
 // checkNotFoundLocked: the lines kept by the moment the held durables were bound, at marks, hold
-// one 10014 line of CONSUMER.INFO from heldDurable.consumerInfo for each 10014 answer the wire
-// carried to their lookups, one from refusalReads.AddConsumer for each the wire carried to the read
-// their create makes before it creates the durable, and no other 10014 line.
+// one 10014 line of CONSUMER.INFO for each request the wire carried a 10014 answer to, from
+// heldDurable.consumerInfo for a held durable's lookup, from refusalReads.AddConsumer for the read
+// its create makes before it creates the durable, and from Client.CIConsumerInfo for the CI
+// durable's read, each stamped in its request's window (matchHeldLines), and no other 10014 line.
 func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]int) []string {
 	at, ok := marks["10014"]
 	if !ok {
-		return nil
+		return []string{"the 10014 check reads the moment the held durables were bound, which the run did not mark"}
 	}
-	lookups, creates := 0, 0
+	callers := []string{heldLookupCaller, heldCreateCaller, ciReadCaller}
 	var failures []string
-	for _, line := range lines[:min(at, len(lines))] {
-		f := line.fields
-		if f["event"] != "envoy.jetstream_api_error" || f["code"] != float64(10014) {
+	byCaller := map[string][]keptLine{}
+	for _, line := range notFoundOf(lines[:min(at, len(lines))]) {
+		caller, _ := line.fields["caller"].(string)
+		if line.fields["family"] != "CONSUMER.INFO" || !slices.Contains(callers, caller) {
+			failures = append(failures, "a 10014 line of neither a held durable's lookup or its create's read nor the CI durable's read: "+line.raw)
 			continue
 		}
-		switch {
-		case f["family"] == "CONSUMER.INFO" && f["caller"] == "heldDurable.consumerInfo":
-			lookups++
-		case f["family"] == "CONSUMER.INFO" && f["caller"] == "refusalReads.AddConsumer":
-			creates++
-		default:
-			failures = append(failures, "a 10014 line of neither a held durable's lookup nor its create's read: "+line.raw)
+		byCaller[caller] = append(byCaller[caller], line)
+	}
+	for _, caller := range callers {
+		var requests []heldRequest
+		for _, request := range r.held {
+			if request.caller == caller {
+				requests = append(requests, request)
+			}
+		}
+		matched := matchHeldLines(requests, byCaller[caller])
+		used := make([]bool, len(byCaller[caller]))
+		for i, line := range matched {
+			if line < 0 {
+				failures = append(failures, noHeldLine(requests[i]))
+			} else {
+				used[line] = true
+			}
+		}
+		for i, line := range byCaller[caller] {
+			if !used[i] {
+				failures = append(failures, "a 10014 line of "+caller+" answers no request of a held durable in its window: "+line.raw)
+			}
 		}
 	}
-	if lookups != r.notFound {
-		failures = append(failures, fmt.Sprintf("%d lines of CONSUMER.INFO 10014 from heldDurable.consumerInfo, want one for each of the %d 10014 answers the held durables' lookups got", lookups, r.notFound))
-	}
-	if creates != r.createNotFound {
-		failures = append(failures, fmt.Sprintf("%d lines of CONSUMER.INFO 10014 from refusalReads.AddConsumer, want one for each of the %d 10014 answers the held durables' creates read", creates, r.createNotFound))
-	}
 	return failures
+}
+
+// notFoundOf is each line of lines that is a JetStream API error line of code 10014, in order.
+func notFoundOf(lines []keptLine) []keptLine {
+	var notFound []keptLine
+	for _, line := range lines {
+		if line.fields["event"] == "envoy.jetstream_api_error" && line.fields["code"] == float64(10014) {
+			notFound = append(notFound, line)
+		}
+	}
+	return notFound
+}
+
+// noHeldLine is checkNotFoundLocked's failure for a held durable's request that no line answers.
+func noHeldLine(request heldRequest) string {
+	return fmt.Sprintf("the 10014 answer to %s's CONSUMER.INFO request %d has no line of %s in its window", request.durable, request.index+1, request.caller)
+}
+
+// matchHeldLines matches each request to one line of lines, all of the requests' caller, stamped in
+// its window, no line to two requests, and answers each request's line, -1 for none. Taking the
+// requests by the end of their windows and giving each the earliest line left in its window
+// matches as many requests as any matching can, so a request left with none has no line that a
+// one-by-one matching could give it.
+func matchHeldLines(requests []heldRequest, lines []keptLine) []int {
+	stamps := make([]time.Time, len(lines))
+	for i, line := range lines {
+		stamps[i], _ = time.Parse(time.RFC3339Nano, fmt.Sprint(line.fields["time"]))
+	}
+	order := make([]int, len(requests))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		x, y := requests[a].before, requests[b].before
+		switch {
+		case x.IsZero() || y.IsZero():
+			return cmp.Compare(boolOrder(x.IsZero()), boolOrder(y.IsZero()))
+		default:
+			return x.Compare(y)
+		}
+	})
+	matched := slices.Repeat([]int{-1}, len(requests))
+	used := make([]bool, len(lines))
+	for _, i := range order {
+		best := -1
+		for j, stamp := range stamps {
+			if !used[j] && requests[i].holds(stamp) && (best < 0 || stamp.Before(stamps[best])) {
+				best = j
+			}
+		}
+		if best >= 0 {
+			used[best], matched[i] = true, best
+		}
+	}
+	return matched
+}
+
+// boolOrder sorts false before true.
+func boolOrder(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// A 10014 line answers one request, within its window: a copy that writes no line at a held
+// durable's lookup and two at its read leaves the lookup with no line, though the caller's count of
+// lines is right, and so does a copy that moves the lookup's line past the read's request. A line
+// names no durable and no request, so where two durables' windows overlap, a line of one can stand
+// in for the other's, and only the windows tell them apart.
+func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
+	t.Parallel()
+	at := func(seconds int) time.Time { return time.Date(2026, 12, 22, 12, 0, seconds, 0, time.UTC) }
+	line := func(seconds int) keptLine {
+		return keptLine{fields: map[string]any{"time": at(seconds).Format(time.RFC3339Nano)}}
+	}
+	lookup := heldRequest{durable: "delivery-events", index: 0, caller: heldLookupCaller, before: at(10)}
+	read := heldRequest{durable: "delivery-events", index: 1, caller: heldLookupCaller, after: at(0), before: at(20)}
+	for _, row := range []struct {
+		name  string
+		lines []keptLine
+		want  []int
+	}{
+		{"a line at each request", []keptLine{line(5), line(15)}, []int{0, 1}},
+		{"no line at the lookup and two at the read", []keptLine{line(15), line(15)}, []int{-1, 0}},
+		{"the lookup's line past the read's request", []keptLine{line(12), line(15)}, []int{-1, 0}},
+		{"one line for both", []keptLine{line(5)}, []int{0, -1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := matchHeldLines([]heldRequest{lookup, read}, row.lines); !slices.Equal(got, row.want) {
+				t.Fatalf("matchHeldLines = %v, want %v", got, row.want)
+			}
+		})
+	}
 }
 
 // queries runs the docs' query files for R9's acknowledgements and for role sends over the kept

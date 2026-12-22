@@ -99,17 +99,16 @@ type ackFact struct {
 }
 
 // eventLinesRun is what the test caused, which the lines it kept must show (check): the routes,
-// the moments it marked as the number of lines kept by then, the answers to the durables, and the
-// 10014 answers the wire carried to the held durables' lookups (notFound) and to the reads of
-// their creates (createNotFound).
+// the moments it marked as the number of lines kept by then, the answers to the durables, and each
+// request of the held durables' first lookups and creates' reads that the wire carried a 10014
+// answer to (held).
 type eventLinesRun struct {
-	mu             sync.Mutex
-	replica        string
-	routes         map[string]routeFact
-	marks          map[string]int
-	acks           []ackFact
-	notFound       int
-	createNotFound int
+	mu      sync.Mutex
+	replica string
+	routes  map[string]routeFact
+	marks   map[string]int
+	acks    []ackFact
+	held    []heldRequest
 }
 
 func (r *eventLinesRun) route(fact routeFact) {
@@ -189,7 +188,7 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	rig.run.notFound, rig.run.createNotFound = watch.notFound()
+	rig.run.held = watch.answered()
 	rig.run.mark("10014", len(rig.keptLines(t)))
 
 	rig.publisher = bustest.Client(t, natsURL)
@@ -581,10 +580,12 @@ func (l *eventLinesListener) takes(session string) {
 
 // consumerInfoAnswers is what a test's connection saw of the CONSUMER.INFO requests of the held
 // durables and their answers: the reply subject of each request, in the order the requests of each
-// durable came, and each answer that carries 10014, by its subject.
+// durable came, when each request reached the connection, and each answer that carries 10014, by
+// its subject.
 type consumerInfoAnswers struct {
 	mu       sync.Mutex
 	requests map[string][]string
+	seen     map[string]time.Time
 	answers  map[string]int
 }
 
@@ -594,18 +595,30 @@ type consumerInfoAnswers struct {
 // (bus.refusalReads.AddConsumer), which answers 10014 too and has its line there.
 const heldLookups = 2
 
+// The callers whose 10014 lines answer a held durable's lookups and its create's read, and the CI
+// intake's read of its durable (bus.DispatchCIDurable), which on a fresh server finds none once
+// before the intake creates it.
+const (
+	heldLookupCaller = "heldDurable.consumerInfo"
+	heldCreateCaller = "refusalReads.AddConsumer"
+	ciReadCaller     = "Client.CIConsumerInfo"
+)
+
 // watchConsumerInfoAnswers watches, on the server at url, every CONSUMER.INFO request of the three
-// held durables of Dispatch's and every answer that carries the error code 10014.
+// held durables of Dispatch's and of its CI durable, and every answer that carries the error code
+// 10014.
 func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	t.Helper()
-	watch := &consumerInfoAnswers{requests: map[string][]string{}, answers: map[string]int{}}
+	watch := &consumerInfoAnswers{requests: map[string][]string{}, seen: map[string]time.Time{}, answers: map[string]int{}}
 	conn := testnats.Connect(t, url)
-	held := map[string]bool{bus.DispatchDeliveryDurable: true, bus.DispatchJobDurable: true, bus.DispatchLegionStateDurable: true}
+	held := map[string]bool{bus.DispatchDeliveryDurable: true, bus.DispatchJobDurable: true, bus.DispatchLegionStateDurable: true, bus.DispatchCIDurable: true}
 	if _, err := conn.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+".*", func(msg *natsgo.Msg) {
+		seen := time.Now()
 		durable := msg.Subject[strings.LastIndex(msg.Subject, ".")+1:]
 		if held[durable] && msg.Reply != "" {
 			watch.mu.Lock()
 			watch.requests[durable] = append(watch.requests[durable], msg.Reply)
+			watch.seen[msg.Reply] = seen
 			watch.mu.Unlock()
 		}
 	}); err != nil {
@@ -626,19 +639,53 @@ func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	return watch
 }
 
-// notFound is how many of the first heldLookups CONSUMER.INFO requests of each held durable got
-// an answer carrying 10014, and how many of the request after them, its create's read, did.
-func (w *consumerInfoAnswers) notFound() (lookups, creates int) {
+// heldRequest is one of a held durable's first heldLookups+1 CONSUMER.INFO requests that the wire
+// carried a 10014 answer to: its durable, its place among that durable's requests, the caller whose
+// line answers it, and the window its line falls in. Dispatch writes the line once the answer came
+// and before it sends the durable's next request, so the line is stamped before that next request
+// reached the test's connection, and after the durable's request before it did: not after the
+// request itself, which the test's connection can see after Dispatch has its answer. A zero bound
+// is none.
+type heldRequest struct {
+	durable       string
+	index         int
+	caller        string
+	after, before time.Time
+}
+
+// holds reports whether a line stamped at stamp falls in the request's window.
+func (h heldRequest) holds(stamp time.Time) bool {
+	return (h.after.IsZero() || stamp.After(h.after)) && (h.before.IsZero() || stamp.Before(h.before))
+}
+
+// answered is each held durable's first heldLookups+1 CONSUMER.INFO requests, and the CI durable's,
+// that got an answer carrying 10014, in the order of the durables' names and then of their
+// requests.
+func (w *consumerInfoAnswers) answered() []heldRequest {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, replies := range w.requests {
+	var held []heldRequest
+	for _, durable := range slices.Sorted(maps.Keys(w.requests)) {
+		replies := w.requests[durable]
 		for i, reply := range replies[:min(heldLookups+1, len(replies))] {
-			if i < heldLookups {
-				lookups += w.answers[reply]
-			} else {
-				creates += w.answers[reply]
+			if w.answers[reply] == 0 {
+				continue
 			}
+			request := heldRequest{durable: durable, index: i, caller: heldLookupCaller}
+			switch {
+			case durable == bus.DispatchCIDurable:
+				request.caller = ciReadCaller
+			case i == heldLookups:
+				request.caller = heldCreateCaller
+			}
+			if i > 0 {
+				request.after = w.seen[replies[i-1]]
+			}
+			if i+1 < len(replies) {
+				request.before = w.seen[replies[i+1]]
+			}
+			held = append(held, request)
 		}
 	}
-	return lookups, creates
+	return held
 }
