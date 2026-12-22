@@ -386,7 +386,7 @@ func TestTheRulesReReadAfterANotModifiedIsUnconditional(t *testing.T) {
 		t.Fatalf("read the first page of the rules: status %d, %v; want 200", status, err)
 	}
 	discarded := false
-	result, err := client.BranchRuleChecks(t.Context(), token, "acme", "widgets", "main", 10, etag, func() { discarded = true })
+	result, err := client.BranchRuleChecks(t.Context(), token, "acme", "widgets", "main", 10, etag, nil, func() { discarded = true })
 	if err != nil {
 		t.Fatalf("BranchRuleChecks: %v", err)
 	}
