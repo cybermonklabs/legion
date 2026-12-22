@@ -3,45 +3,42 @@ package record_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The task that merges is one rule (StoredPlan.MergingTask): the one task no task needs, whatever
-// the plan's count of tasks, and none where no task, or more than one, is such a task, or where
-// that task has no work (StoredPlan.NoWork: it implements nothing and needs no task). A plan read
-// without its steps holds no steps of the task, which reads as work. A task is read by its id
-// through one lookup (StoredPlan.TaskOf), which a plan that is not there answers with no task.
-func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
+// The tasks that merge are one rule (StoredPlan.MergingTasks): of the tasks that implement, each
+// task no task needs, and a needed task only where it says it merges, in id order, whatever the
+// plan's count of tasks, and none where the plan holds no task. A task is read by its id through
+// one lookup (StoredPlan.TaskOf), which a plan that is not there answers with no task.
+func TestTheTasksThatMergeAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
-	accept := []PlanStep{{Position: 1, Role: "acceptance", AgentKey: "owner", Type: "review"}}
-	implement := []PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, accept[0]}
 	for _, tc := range []struct {
 		name  string
 		tasks []PlanTask
-		steps map[string][]PlanStep
-		want  string
-		ok    bool
+		want  []string
 	}{
-		{"a plan of one task", []PlanTask{task("a")}, nil, "a", true},
-		{"a plan of one task that needs a task it does not hold", []PlanTask{task("a", "z")}, nil, "a", true},
-		{"b needs a", []PlanTask{task("a"), task("b", "a")}, nil, "b", true},
-		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, nil, "c", true},
-		{"two tasks no task needs", []PlanTask{task("a"), task("b")}, nil, "", false},
-		{"no task", nil, nil, "", false},
-		{"one task, the owner's acceptance alone", []PlanTask{task("a")}, map[string][]PlanStep{"a": accept}, "", false},
-		{"one task that implements", []PlanTask{task("a")}, map[string][]PlanStep{"a": implement}, "a", true},
-		{"the owner's acceptance alone, needing a task that implements", []PlanTask{task("a"), task("b", "a")},
-			map[string][]PlanStep{"a": implement, "b": accept}, "b", true},
+		{"a plan of one task", []PlanTask{task("a")}, []string{"a"}},
+		{"a plan of one task that needs a task it does not hold", []PlanTask{task("a", "z")}, []string{"a"}},
+		{"b needs a", []PlanTask{task("a"), task("b", "a")}, []string{"b"}},
+		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, []string{"c"}},
+		{"b needs a, which says it merges", []PlanTask{{Task: "a", Merges: true}, task("b", "a")}, []string{"a", "b"}},
+		{"two tasks no task needs", []PlanTask{task("b"), task("a")}, []string{"a", "b"}},
+		{"no task", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := (&StoredPlan{Tasks: tc.tasks, Steps: tc.steps}).MergingTask()
-			if got != tc.want || ok != tc.ok {
-				t.Fatalf("MergingTask = %q, %v, want %q, %v", got, ok, tc.want, tc.ok)
+			steps := map[string][]PlanStep{}
+			for _, each := range tc.tasks {
+				steps[each.Task] = []PlanStep{{Task: each.Task, Position: 1, Role: "implementer", Type: plan.TypeImplementation}}
+			}
+			if got := (&StoredPlan{Tasks: tc.tasks, Steps: steps}).MergingTasks(); !slices.Equal(got, tc.want) {
+				t.Fatalf("MergingTasks = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -55,6 +52,40 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	var none *StoredPlan
 	if got, ok := none.TaskOf("a"); ok || !reflect.DeepEqual(got, PlanTask{}) {
 		t.Fatalf("TaskOf(a) of no plan = %+v, %v, want none", got, ok)
+	}
+}
+
+// A task with no work (StoredPlan.NoWork: it implements nothing and needs no task, as the owner's
+// acceptance alone) merges nowhere: MergingTasks leaves it out. A plan read without its steps holds
+// no steps of the task, which reads as work. Its control: the same task with an implementation step
+// merges, and a task with no work that another task needs leaves that task the one that merges.
+func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
+	t.Parallel()
+	accept := []PlanStep{{Task: "a", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}}
+	implement := []PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}}
+	for _, tc := range []struct {
+		name   string
+		stored StoredPlan
+		noWork bool
+		want   []string
+	}{
+		{"the owner's acceptance alone", StoredPlan{Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": accept}}, true, nil},
+		{"control: a task that implements", StoredPlan{Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": implement}}, false, []string{"a"}},
+		{"a plan read without its steps", StoredPlan{Tasks: []PlanTask{{Task: "a"}}}, false, []string{"a"}},
+		{"the owner's acceptance alone, needing a task that implements",
+			StoredPlan{Tasks: []PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}}},
+				Steps: map[string][]PlanStep{"a": implement, "b": {{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}}}},
+			false, []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.stored.NoWork(tc.stored.Tasks[0]); got != tc.noWork {
+				t.Fatalf("NoWork(%s) = %t, want %t", tc.stored.Tasks[0].Task, got, tc.noWork)
+			}
+			if got := tc.stored.MergingTasks(); !slices.Equal(got, tc.want) {
+				t.Fatalf("MergingTasks = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -191,7 +222,7 @@ func TestStartHeldByChildren(t *testing.T) {
 // A plan whose tasks hold no one task that merges (two tasks no task needs, which plan.Supported
 // refuses at register_plan) has no pull request of its merge: each read of it answers none, and
 // the read of the merges of several issues answers the others' and none of its, rather than
-// failing for every issue it was asked with (the one rule, StoredPlan.MergingTask).
+// failing for every issue it was asked with (the one rule, StoredPlan.MergingTasks).
 func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -218,11 +249,11 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		if got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || got == nil || got.Number != a.Number {
 			t.Fatalf("the pull request of task a of %s = %+v, %v, want #%d", planIssue, got, err, a.Number)
 		}
-		got, err := records.MergePullRequest(ctx, tx, planIssue)
+		got, err := records.MergePullRequest(ctx, tx, planIssue, "")
 		if err != nil || got != nil {
 			t.Fatalf("the merge pull request of %s, whose plan has two tasks no task needs = %+v, %v, want none", planIssue, got, err)
 		}
-		row, err := records.MergePullRequestRow(ctx, tx, planIssue)
+		row, err := records.MergePullRequestRow(ctx, tx, planIssue, "")
 		if err != nil || row != nil {
 			t.Fatalf("the row of the merge pull request of %s, whose plan has two tasks no task needs = %+v, %v, want none", planIssue, row, err)
 		}

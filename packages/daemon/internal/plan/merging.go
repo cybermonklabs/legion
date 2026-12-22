@@ -16,6 +16,13 @@ func Merging(tasks []Task, implements func(Task) bool) []string {
 	return merging
 }
 
+// MergingOf is Merging of p's tasks, each typed by the steps it will run under d (RolesOf): the
+// tasks of a version that merge by themselves, as intake reads them.
+func MergingOf(p Plan, d Deployment) []string {
+	roles := RolesOf(p, d)
+	return Merging(p.Tasks, func(task Task) bool { return taskImplements(task, roles) })
+}
+
 // TaskMerges classifies one task from its own work and whether another task needs it.
 func TaskMerges(task Task, needed, implements bool) bool {
 	return (implements || len(task.Needs) != 0) && (task.Merges || task.PartOf == "" && !needed)

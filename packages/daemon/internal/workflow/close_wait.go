@@ -1626,7 +1626,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // closingScope is the scope the close of issue on its checks moves (closeOnChecks): the task that
-// merges (mergingScope), and for an issue whose plan has none, as where its work ended with no
+// merges (mergingScopeOn), and for an issue whose plan has none, as where its work ended with no
 // merge, its plan's one task no task needs, done and standing in verifying over that done
 // (record.StandingOfTask).
 func (e *Engine) closingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
@@ -1634,7 +1634,7 @@ func (e *Engine) closingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
 	}
-	if _, merges := stored.MergingTask(); merges {
+	if len(stored.MergingTasks()) != 0 {
 		s, err := mergingScopeOn(issue, stored)
 		return scopeWithRunResult(ctx, e.store, tx, s, err)
 	}
@@ -2126,7 +2126,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
 // each). All but the last write nothing.
 func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 	if err != nil {
 		return nil, "", err
 	}

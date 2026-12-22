@@ -233,7 +233,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	for _, task := range stored.Tasks {
 		if stored.TaskMerges(task) && (len(stored.Tasks) == 1 || task.Place.Started()) {
-			if err := add(scopeOfTask(stood, stored, task, task.Task)); err != nil {
+			if err := add(scopeOfTask(stood, stored, task)); err != nil {
 				return nil, err
 			}
 		}
@@ -555,7 +555,14 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue, 
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read retro scope of task %q of %s run %d: the plan holds no such task", task, stood.Key, stood.Generation)
 	}
-	return scopeOfTask(stood, stored, row, task), nil
+	// The retro is of a task that merged, so its walk ends with the retro and the merge even where
+	// a later version made the task merge no more.
+	s := scopeOfTask(stood, stored, row)
+	if !s.walk.Merges {
+		s.walk.Merges = true
+		s.walk.walkLine(stored.RetroBesideMerge)
+	}
+	return s, nil
 }
 
 func retroKeyOf(s TaskScope) record.TaskRetroKey {
@@ -700,8 +707,8 @@ func (e *Engine) retroHoldsCheck(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // retroReported takes the report of a retro of no phase, after a close or beside the merge
 // (intake.RetroReport, which the completion route applies for the claim that serves it): the
-// retro's step row ends passed, the rating of the plan is written onto that run's own record
-// (rateReportedRetro), the run's record ends passed by the report, and nothing
+// retro's step row ends passed, the rating of the plan, where the report gives one, is written onto
+// that run's own record (rateReportedRetro), the run's record ends passed by the report, and nothing
 // writes a status, so the issue stays where it stands. It is taken whatever the tree's linger,
 // since the retro runs beside the merge or after the close (refusedLingering is a running issue's).
 // A report of a retro that is not open is refused RETRO_NOT_OPEN, naming how it ended, and one from
@@ -756,15 +763,19 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.rateReportedRetro(ctx, tx, *issue, *run, fact.PlanRating); err != nil {
-		return intake.Result{}, err
+	rated := 0
+	if fact.PlanRating != nil {
+		if err := e.rateReportedRetro(ctx, tx, *issue, *run, *fact.PlanRating); err != nil {
+			return intake.Result{}, err
+		}
+		rated = fact.PlanRating.Rating
 	}
 	// The report is a completion, which marks the issue moved as handoff's does.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: the "+name+" reported", "issue", issue.Key, "run", run.Generation, "agent", run.Agent,
-		"rating", fact.PlanRating.Rating)
+		"rating", rated)
 	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
 }
 

@@ -370,8 +370,7 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 	if !found || task.StepWait != record.StepWaitNone {
 		return record.StepPlace{}, false
 	}
-	merging, _ := r.plan.MergingTask()
-	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], task.Task == merging))
+	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], r.plan.MergesTask(task.Task)))
 	return task.Place.StepPlace(task.Task), at == phase.Implementing
 }
 
@@ -381,8 +380,8 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 // (issuesInWorkflow), none where the plan holds no such task; else the task of the runs the issue's
 // implementer runs or ran at the issue's generation (implementerTask), where they are of one task
 // and the plan holds it; else, for an implementer that ran no step at the issue's generation, one
-// that ran steps of two tasks, or one of a task a later version took off the plan, the task that
-// merges (record.StoredPlan.MergingTask), none where no one task merges. So the one task of a plan
+// that ran steps of two tasks, or one of a task a later version took off the plan, the plan's one
+// task that merges by itself (oneMerging), none where no one task merges. So the one task of a plan
 // of one is judged whatever the run names, as the issue's own pull request was. An issue with no
 // plan rows judges its own work, the zero task, on the issue's branch.
 func judgedTask(stored *record.StoredPlan, implementer, named string) (record.PlanTask, bool) {
@@ -395,8 +394,16 @@ func judgedTask(stored *record.StoredPlan, implementer, named string) (record.Pl
 	if task, ok := stored.TaskOf(implementer); ok {
 		return task, true
 	}
-	merging, _ := stored.MergingTask()
-	return stored.TaskOf(merging)
+	return stored.TaskOf(oneMerging(stored))
+}
+
+// oneMerging is the one task of stored that merges by itself (record.StoredPlan.MergingTasks), ""
+// where none does or several do.
+func oneMerging(stored *record.StoredPlan) string {
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return merging[0]
+	}
+	return ""
 }
 
 // implementerTask is the task of the runs of issue the implementer works or worked at the issue's
@@ -422,16 +429,16 @@ func implementerTask(issue record.Issue, runs []record.Run) string {
 // stored and named, so that issueRecord reads the runs only where it can. judgedTask answers before
 // it reads the run's task where stored is nil (the zero task) and where a task is named
 // (TaskOf(named)). Otherwise it answers TaskOf(the implementer's task), "" where it ran none, where
-// the plan holds that task, and else TaskOf(merging), merging being the task that merges ("" where
-// no one task does). Where every task of the plan is merging - a plan of one task that merges, or a
-// plan of none - TaskOf finds a task only for merging, so each run, and no run, is answered
-// TaskOf(merging). So the run decides only where the plan holds a task other than the one that
-// merges, as a plan of several tasks does.
+// the plan holds that task, and else TaskOf(merging), merging being the plan's one task that merges
+// (oneMerging; "" where no one task does). Where every task of the plan is merging - a plan of one
+// task that merges, or a plan of none - TaskOf finds a task only for merging, so each run, and no
+// run, is answered TaskOf(merging). So the run decides only where the plan holds a task other than
+// the one that merges, as a plan of several tasks does.
 func implementerDecides(stored *record.StoredPlan, named string) bool {
 	if stored == nil || named != "" {
 		return false
 	}
-	merging, _ := stored.MergingTask()
+	merging := oneMerging(stored)
 	return slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task != merging })
 }
 

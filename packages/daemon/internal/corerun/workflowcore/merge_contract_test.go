@@ -273,27 +273,28 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
-// A plan of two tasks, a and b, each with an empty stored needs array (record.NeedsUnrecorded),
-// each at its review step, is refused at the load of its issue with the hold's words naming its
-// version (corerun.HeldSubject), and what the load wrote stands: the issue held for the plan from
-// reviewing (record.HoldPlanSinks), so the core steps no state of a plan none of whose tasks
-// merges (linesOf). No writer of this release stores such a plan, since intake holds a plan of two
-// or more tasks to one task that no task needs, so the case writes its rows directly. With every
-// task then done, and no merge of the issue taken, the issue's record still shows its change
-// unmerged (record.ChangeMerged), so the load is refused still, the hold now from merging: tasks
-// done with nothing merged are the defect the hold stops. An issue whose record stands at done, as
-// the release before left an issue it finished, loads at done: the hold leaves a done issue as it
-// stands. With TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded it is the Go test that backs the Lean
-// copy's loader contract (Progress.OneSink): the load holds a stored plan of this shape, and intake
-// holds every plan of two or more tasks to one task that no task needs. The case "two merging tasks
-// at the merge" of TestTheLoaderKeepsTheMergeContract loads the same two tasks with no needs, a
-// done and b at its merge, which the hold leaves unheld since b takes the issue's merge.
+// A plan of two tasks, a and b, each with an empty stored needs array, stored before intake
+// recorded needs (the version marked record.PlanVersion.NeedsUnrecorded, as store migration
+// 20261222060122_plan_needs_recorded marks it), each at its review step, is refused at the load of
+// its issue with the hold's words naming its version (corerun.HeldSubject), and what the load wrote
+// stands: the issue held for the plan from reviewing (record.HoldPlanSinks), so the core steps no
+// state of a plan whose merging tasks the record cannot tell. The case marks the version directly,
+// as only the migration does. With every task then done, and no merge of the issue taken, the
+// issue's record still shows its change unmerged (record.ChangeMerged), so the load is refused
+// still, the hold now from merging: tasks done with nothing merged are the defect the hold stops.
+// An issue whose record stands at done, as the release before left an issue it finished, loads at
+// done: the hold leaves a done issue as it stands. The same plan unmarked, a version intake took, is
+// loaded (TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded). The case "two merging tasks at the merge"
+// of TestTheLoaderKeepsTheMergeContract loads two tasks with no needs, a done and b at its merge.
 func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}
 	r := newRig(t, phase.Admitted, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair})
+		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair}); err != nil {
+			return err
+		}
+		return markNeedsUnrecorded(ctx, tx)
 	})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskRunning); err != nil {
@@ -333,14 +334,13 @@ func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
 	}
 }
 
-// A plan with a stored need is loaded, never held, whatever number of its tasks no task needs: the
-// hold reads only two or more tasks with every stored needs array empty (record.NeedsUnrecorded).
-// The red case is a plan of three tasks, a needing c, b needing nothing, and c done, so a and b are
-// two tasks that no task needs; intake refuses it today (plan.Supported), so it is written to its
-// rows directly, as the work that makes several such tasks legal will store one. Before, the load
-// held it for its two such tasks. A plan of one task, which needs none, is loaded too: the
-// control. The held control, a plan of two tasks with no needs, is
-// TestTheLoaderRefusesAPlanOfTwoSinks.
+// A plan intake took is loaded, never held, whatever number of its tasks no task needs: the hold
+// reads only a version stored before intake recorded needs (record.StoredPlan.NeedsUnrecorded, a
+// mark no writer sets). The red case is a plan of two tasks, a and b, that need nothing, so each
+// merges by itself, a version taken after the upgrade and so unmarked: before, the load held every
+// stored plan of two or more tasks with every needs array empty. A plan of three tasks, a needing
+// c, b needing nothing, and c done, is loaded too, and so is a plan of one task: the controls. The
+// held control, the same two tasks with the version marked, is TestTheLoaderRefusesAPlanOfTwoSinks.
 func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}
@@ -349,6 +349,9 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 		tasks []contractTask
 		stand map[string]record.TaskState
 	}{
+		{name: "two tasks that need nothing, a version intake took",
+			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", roles: pair}},
+			stand: map[string]record.TaskState{"a": record.TaskRunning, "b": record.TaskRunning}},
 		{name: "two tasks that no task needs, with the plan's needs recorded",
 			tasks: []contractTask{{id: "a", needs: []string{"c"}, roles: pair}, {id: "b", roles: pair}, {id: "c", roles: pair}},
 			stand: map[string]record.TaskState{"c": record.TaskDone, "a": record.TaskRunning, "b": record.TaskRunning}},
@@ -468,8 +471,8 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 // later start of that task at that place, role and claim would be answered "already owed" and lost.
 //
 // The case owes the implementer's start on a plan of one task that no task needs, then writes a
-// second such task to its rows directly, as no writer of a plan does, so no task of the plan
-// merges and the issue is held, and then delivers the owe. Controls: the owe is open before the
+// second such task to its rows directly and marks the version as stored before needs were recorded,
+// as only the upgrade does, so the issue is held, and then delivers the owe. Controls: the owe is open before the
 // hold, and the hold refuses the issue's other events at the delivery (a report of it is refused
 // with the hold's own words).
 func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
@@ -487,9 +490,11 @@ func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
 			where issue = $1 and generation = 7 and task = 'default'`, issueKey); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type)
-			values ($1, 7, 'z', 1, 'implementer', 'implementation')`, issueKey)
-		return err
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type)
+			values ($1, 7, 'z', 1, 'implementer', 'implementation')`, issueKey); err != nil {
+			return err
+		}
+		return markNeedsUnrecorded(ctx, tx)
 	})
 	issue, refused := r.loadRefused(workflow.NewReport(0, report))
 	var held *corerun.HeldSubject
@@ -507,4 +512,12 @@ func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
 	if owed := r.load(workflow.NewDelivered(0, owe.ID)).Owed; owed != nil {
 		t.Fatalf("after the delivery the issue owes %+v, want nothing", owed)
 	}
+}
+
+// markNeedsUnrecorded marks each version of the plan of the rig's issue as stored before intake
+// recorded needs (issue_plans.needs_unrecorded), as store migration 20261222060122_plan_needs_recorded
+// marks it.
+func markNeedsUnrecorded(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update issue_plans set needs_unrecorded = true where issue = $1`, issueKey)
+	return err
 }

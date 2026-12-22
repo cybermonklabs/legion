@@ -185,12 +185,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
 	}
 	endsRetro := current && stands == Retro
-	if endsRetro && r.Rating == 0 && r.MustRate {
-		return st.refuse(400, "PLAN_RATING_REQUIRED", ratingRequiredWords(completionOfWords(reported, s.Issue)))
-	}
-	if !endsRetro && r.Rating != 0 {
-		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
-	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row)
@@ -574,13 +568,16 @@ func takesMergeAtMove(s State, t Task) bool {
 	return onMainByOwnPullRequest(t) && !s.CloseHeld
 }
 
-// takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
-// no merger is owed, the merger's completion is owed for t's merge alone and only where a run of the
-// merger given its task stands there (the engine's mergedEntry), and the runner takes the merge after
-// the owner is told of the step the move ended. t stands done at its merge, and the issue goes on
-// with its other tasks; the take that leaves no other task unfinished (lastToFinish) stands t in
-// verifying, the issue's final phase.
+// takeMerge takes, at t's move into its merge, or at the hand-off of the start of the merger of t
+// already at its merge (awaitAgent), the merge GitHub already made of t's own pull request: no
+// merger is owed, the merger's completion is owed for t's merge alone and only where a run of the
+// merger given its task stands there (the engine's mergedEntry), and the runner takes the merge
+// after the owner is told of the step the move ended. t's running agent is forgotten: no merger
+// starts, and the record reads the occupant of a task at its merge from no step. t stands done at
+// its merge, and the issue goes on with its other tasks; the take that leaves no other task
+// unfinished (lastToFinish) stands t in verifying, the issue's final phase.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
+	st.forgetRunningAgent(t.ID)
 	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
 	if len(st.s.MergerOwed) == 0 {
 		st.s.MergerOwed = nil

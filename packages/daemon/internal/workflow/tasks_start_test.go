@@ -481,7 +481,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								}
 								mustTake(t, "the report of the retro beside c's merge", apply("retro-c", intake.RetroReport{Issue: root.Key,
 									Claim: open[0].Claim, Generation: root.Generation,
-									PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
+									PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
 								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation+1 || issue.NextChange != root.Generation+1 {
 									t.Fatalf("%s after the retro's report stands at generation %d with next change %d, want the change %d started",
 										root.Key, issue.Generation, issue.NextChange, root.Generation+1)
