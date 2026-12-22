@@ -275,8 +275,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec
-# tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
+# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec and
+# chain tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
 # and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
 # renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
 # keep
