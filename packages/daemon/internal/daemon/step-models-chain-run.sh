@@ -56,12 +56,12 @@ if [ ! -f "$legiond" ] || [ ! -x "$legiond" ]; then
   echo "step-models-chain-run.sh: no executable legiond runfile at $legiond" >&2
   exit 2
 fi
-# Bazel puts the runfiles in separate directories. Put the actual files next to each other so
-# buildProofLegion can copy the pair into each proof's own directory.
+# buildProofLegion reads both names from this directory and copies them into each proof's own
+# directory before executing either binary.
 bin=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/bin
 mkdir -p "$bin"
-cp -L -- "$legion" "$bin/legion"
-cp -L -- "$legiond" "$bin/legiond"
+ln -sfn -- "$legion" "$bin/legion"
+ln -sfn -- "$legiond" "$bin/legiond"
 export LEGION_E2E_LEGION_BINARY=$bin/legion
 export LEGION_E2E_CHECKOUT_ROOT=${LEGION_TEST_CHECKOUT:?the source_tree tool sets LEGION_TEST_CHECKOUT}
 # testbin.OMPHome extracts natives from the declared omp into this cache, then links them into

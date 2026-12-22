@@ -5,7 +5,7 @@
 #                     its arguments, LEGION_E2E_STEP_MODELS_EVIDENCE naming a new, empty directory
 #                     step-models-evidence of the undeclared outputs, and LEGION_E2E_DAEMON_LOG
 #                     daemon.log in it, where the pass file stays;
-#                     and it gets the declared checkout, paired executable copies, and a private HOME;
+#                     and it gets the declared checkout, paired executable links, and a private HOME;
 #   missing binary    either missing runfile fails before the inner can run;
 #   missing           the inner passes and writes no passed.txt: the target fails, naming the file;
 #   empty             the inner passes and writes an empty passed.txt: the target fails, naming the
@@ -103,10 +103,14 @@ check "the checkout is the declared source tree" "$(is "$(env_of checkout)" "$LE
 legion=$(env_of legion)
 legiond=$(dirname "$legion")/legiond
 check "the inner gets the staged legion, not the runfile" "$(is "$legion" "$TEST_TMPDIR/bin/legion")"
-check "legion is an executable copy of the declared operator runfile" \
-  "$( [ -x "$legion" ] && [ ! -L "$legion" ] && cmp -s "$legion" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION" && echo true || echo false)"
-check "legiond is an executable copy of the declared daemon runfile beside legion" \
-  "$( [ -x "$legiond" ] && [ ! -L "$legiond" ] && cmp -s "$legiond" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGIOND" && echo true || echo false)"
+runfile_link() {
+  [ -L "$1" ] && [ -r "$1" ] && [ -x "$1" ] && [ "$(readlink "$1")" = "$2" ] &&
+    echo true || echo false
+}
+check "legion links to the declared executable operator runfile" \
+  "$(runfile_link "$legion" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION")"
+check "legiond links to the declared executable daemon runfile beside legion" \
+  "$(runfile_link "$legiond" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGIOND")"
 check "HOME is under TEST_TMPDIR" "$(is "$(env_of home)" "$TEST_TMPDIR/home")"
 check "the cache is under that HOME, not the caller's cache" "$(is "$(env_of cache)" "$TEST_TMPDIR/home/.cache")"
 check "it says the chain passed" "$(contains "$(cat "$work/passed.out")" 'the step-models chain passed: TestStepModelsLive passed every check')"
