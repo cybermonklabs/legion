@@ -421,13 +421,6 @@ func owesItsMerger(task record.PlanTask, run record.Run, ran bool) bool {
 		run.Ref.Place().Task == task.Task && run.Entry.Entry == task.MergerOwedEntry
 }
 
-// lateMerger says whether p's completion is the merger's completion of the run its task's merge
-// still owes (owesItsMerger), which the close of the issue's last merge did not wait for.
-func (p completionPosition) lateMerger() bool {
-	task, ok := p.plan.TaskOf(p.task)
-	return ok && !p.noStep && owesItsMerger(task, p.run, true)
-}
-
 // readCompletionRetro reads only the retro named by the claim or an unambiguous legacy entry.
 // A marker can select the retro route even if the retro is gone; the route refuses it there.
 func (s *server) readCompletionRetro(ctx context.Context, tx pgx.Tx, p *completionPosition, c supervise.Claim) error {
