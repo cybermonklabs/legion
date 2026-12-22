@@ -279,3 +279,71 @@ func TestSubWorkflowBindingCreatesOneViewOnReplay(t *testing.T) {
 		t.Errorf("new generation receipt = %+v; want a fresh revision for the same view", next)
 	}
 }
+
+// Applying the ordinary create's scope to the view request prevents the view from
+// being filed. Only the daemon on the bind route is exempt; the architect's own
+// creates still require issue-create at either API version.
+func TestInlineViewCreateKeepsTheOrdinaryIssueCreateScope(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	parent := createTestIssue(t, rig.handler, "LEG", "Parent of a scoped view")
+	artifact := subWorkflowTestSource(t, rig.handler, parent)
+	view := subWorkflowTestViewInput(parent, artifact)
+	caller := newBrokerCaller(t)
+	const daemonToken = "view-create-scope-daemon"
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(caller.jkt, "LEG"))
+	const architectToken = "view-create-scope-architect"
+	architect := liveNamedToken(caller.jkt)
+	architect.Session, architect.Scope, architect.Projects = "ses_architect_without_issue_create", "", []string{"LEG"}
+	rig.broker.Says(architectToken, architect)
+	publishRoleHolders(t, rig.handler, parent, []issueRoleHolder{{Role: "architect", Session: architect.Session}})
+
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		rig.requireCreateRefused(t, func() *http.Request {
+			return caller.presenting(t, http.MethodPost, path, architectToken, map[string]any{
+				"project": "LEG", "parent": parent, "title": "An architect's own create", "force": true,
+			})
+		})
+	}
+
+	path := "/api/v2/issues/" + parent + "/sub-workflow-bindings"
+	requestView := func() *http.Request {
+		request := caller.presenting(t, http.MethodPost, path, daemonToken, view)
+		request.Header.Set("Idempotency-Key", uuid.NewString())
+		return request
+	}
+	pattern := "POST /api/v2" + subWorkflowBindingPattern
+	route := introspectionRoute(t, rig.served.routes(), pattern)
+	// Only the mount seen by the create changes. Authentication, the decoded view
+	// request and the database are those of the bind route.
+	route.Handler = withMountedRoute(tableRoute(t, "POST /api/v2/issues"), loneCRWarner{}, route.Handler)
+	control := http.NewServeMux()
+	control.HandleFunc(pattern, rig.served.routeHandler(route))
+	awaitBackgroundWrites(t, rig.served)
+	before := issueCreateRowCounts(t, rig.database)
+	asArchitect := caller.presenting(t, http.MethodPost, path, architectToken, view)
+	asArchitect.Header.Set("Idempotency-Key", uuid.NewString())
+	expectRefusal(t, "an architect tries to bind a view", rig.serve(asArchitect),
+		http.StatusForbidden, apicode.RoleHolderForbidden.Name(), "project daemon")
+	refused := httptest.NewRecorder()
+	control.ServeHTTP(refused, requestView())
+	awaitBackgroundWrites(t, rig.served)
+	requireIssueCreateRefused(t, rig.database, refused, before)
+	if b, err := workflowstore.ReadBinding(t.Context(), rig.database.Pool, parent, view["block_id"].(string)); err != nil || b.Revision != 0 {
+		t.Fatalf("the control left a binding: %+v (error %v)", b, err)
+	}
+
+	receipt := decodeBody[subWorkflowTestReceipt](t, wantStatus(t, "the daemon creates the view", rig.serve(requestView()), http.StatusOK))
+	if receipt.Child == "" || receipt.Revision <= 0 || !receipt.View {
+		t.Fatalf("bind receipt = %+v; want a created view", receipt)
+	}
+	if got := issueCreateRowCounts(t, rig.database)["issues"]; got != before["issues"]+1 {
+		t.Fatalf("the successful bind left %d issues; want %d", got, before["issues"]+1)
+	}
+	created := decodeBody[model.Issue](t, wantStatus(t, "read the view", dispatchRequest(t, rig.handler, http.MethodGet,
+		"/api/v1/issues/"+receipt.Child, nil, "alice"), http.StatusOK))
+	if created.Parent == nil || *created.Parent != parent || created.CreatedBy == nil ||
+		created.CreatedBy.Kind != "session" || created.CreatedBy.ID != "legion-daemon:LEG" || !created.CreatedBy.Proven {
+		t.Errorf("created view %s has parent %v and actor %+v; want a child of %s filed by the proven daemon", created.Key, created.Parent, created.CreatedBy, parent)
+	}
+}

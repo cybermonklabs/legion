@@ -1,9 +1,10 @@
 package api
 
-// issue_create_scope.go keeps the issue-creation permission common to both API versions and
-// external imports. The request's authenticated credential, retained by requestWriter, decides
-// permission; a body's actor, role or session grants nothing. With enforcement off, this check
-// changes no create behavior. Existing access, P0 and parent checks still judge an allowed create.
+// Both versions of caller-initiated issue creation and external imports use the
+// authenticated credential. A body's actor, role or session grants nothing.
+// The inline-view route checks its daemon's authority separately because a view
+// shows work already selected for its parent. With enforcement off, ordinary
+// creates still use the same access, P0 and parent checks.
 //
 // refuseIssueCreateWithoutScope is the check. With enforcement on, a credential that holds
 // person always passes. A credential that holds issue-create passes only when it names no project

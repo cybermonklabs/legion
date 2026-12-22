@@ -114,7 +114,12 @@ func (s *server) createIssueWithBinding(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage == nil && binding == nil {
+	// A view records work the daemon already selected for the parent. It is not a
+	// request to file independent work, but the exemption belongs to that route and actor.
+	inlineView := binding != nil && binding.View &&
+		routeName(r.Context()) == http.MethodPost+" /api/v2"+subWorkflowBindingPattern &&
+		caller.provesProjectDaemon(input.Project)
+	if outage == nil && !inlineView {
 		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
