@@ -201,6 +201,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
 		"POST /legion/v1/tasks/stop":                             reads("task"),
 		"POST /legion/v1/waves/release":                          {map[string]any{"issues": []string{nulText}}, nulError("issues[0]", 2)},
+		"POST /legion/v1/children/take-in":                       reads("task"),
 		"POST /legion/v1/phase/backward":                         reads("reason"),
 		"POST /legion/v1/phase/retry":                            reads("issue"),
 		"POST /legion/v1/escalations":                            reads("reason"),

@@ -180,9 +180,10 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/project/p0-bound/clear":       {none: controller},
 		"POST /legion/v1/waves/release": {none: "its own status writes name children not in the workflow yet, which no run is on, so they wait for nothing; " +
 			"its adoption of children recorded in other trees names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
-		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
-		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
-		"POST /legion/v1/reviews/assign": {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
+		"POST /legion/v1/children/take-in": {none: "intake.TakeIn reserves work across trees and names no single issue for the stream check, so apply checks RunsAStep"},
+		"POST /legion/v1/roots/close":      {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
+		"POST /legion/v1/children/rerun":   {none: "its child is out of the workflow, at phase done, which runs no step"},
+		"POST /legion/v1/reviews/assign":   {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
 		"POST /legion/v1/reviews/submit": {none: "its fact, intake.PullRequestReview, names no one issue (intake.IssueOf), so apply asks RunsAStep, the read " +
 			"TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds; a submitted review ends no step: the reviewer's completion ends it"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
