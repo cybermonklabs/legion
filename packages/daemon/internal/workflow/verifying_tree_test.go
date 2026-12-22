@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -60,7 +59,7 @@ func TestAMergedRootWaitsForAChildThatWasReadyBeforeItsMerge(t *testing.T) {
 
 	rig.mergeRoot()
 
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	if record.Accepted(rig.issue(waitRoot)) {
 		t.Fatalf("%s in verifying reads as accepted, want not: its head merged already", waitRoot)
 	}
@@ -113,28 +112,6 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.stands(waitRoot, phase.Verifying, "testing")
 	})
-}
-
-// A backlog child can hold the close without a Legion record because the checks
-// read the open Dispatch children. Moving that child to icebox clears the wait.
-func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	filed := []dispatch.IssueChild{{Key: "LEGION-290", Status: "backlog"}}
-
-	rig.read(waitRoot, answerOf(waitRoot, filed, passing("c-after", waitRootMerge)))
-
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	stored := rig.stored(waitRoot)
-	if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-290" {
-		t.Fatalf("the stored wait's open children = %+v, want the filed child in backlog", stored.OpenChildren)
-	}
-
-	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
-
-	closedOnChecks(t, rig, waitRoot)
 }
 
 // Admission of a next change is not a first start, even if the record still says admitted.

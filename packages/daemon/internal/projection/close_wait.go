@@ -57,10 +57,19 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 			view.PullRequests[i] = api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since}
 		}
 	}
-	if n := len(stored.Checks); n > 0 {
-		view.Checks = make([]api.CloseWaitCheckView, n)
-		for i, check := range stored.Checks {
-			view.Checks[i] = api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since}
+	n := len(stored.Checks)
+	if stored.Unlisted != nil {
+		n += len(stored.Unlisted.Checks)
+	}
+	if n > 0 {
+		view.Checks = make([]api.CloseWaitCheckView, 0, n)
+		for _, check := range stored.Checks {
+			view.Checks = append(view.Checks, api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since})
+		}
+		if unlisted := stored.Unlisted; unlisted != nil {
+			for _, id := range unlisted.Checks {
+				view.Checks = append(view.Checks, api.CloseWaitCheckView{ID: id, Reason: "Dispatch did not list this approved check", Since: unlisted.Since})
+			}
 		}
 	}
 	if production := stored.Production; production != nil {
@@ -128,6 +137,9 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 	case len(wait.Beneath) > 0:
 		return closeWaitItem(fmt.Sprintf("%s beneath it", wait.Beneath[0].Key), ", which is ", wait.Beneath[0].Status)
 	case len(wait.OpenChildren) > 0:
+		if wait.OpenChildren[0].Status == record.DoneStatus {
+			return fmt.Sprintf("an open descendant of %s.", wait.OpenChildren[0].Key)
+		}
 		return closeWaitItem(fmt.Sprintf("its open child %s", wait.OpenChildren[0].Key), ", which is ", wait.OpenChildren[0].Status)
 	case len(wait.PullRequests) > 0:
 		held := wait.PullRequests[0]

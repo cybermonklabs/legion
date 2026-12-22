@@ -82,10 +82,70 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	}
 }
 
+func TestDispatchDescendantCuesReachTheParentsProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		typ, status, changed string
+		cues                 bool
+	}{
+		{"issue.created", "triage", `[]`, true},
+		{"issue.updated", "icebox", `["status"]`, true},
+		{"issue.closed", "done", `[]`, true},
+		{"issue.updated", "in_progress", `["parent"]`, true},
+		{"issue.updated", "in_progress", `["title"]`, false},
+	} {
+		t.Run(tc.typ+" "+tc.changed, func(t *testing.T) {
+			const foreign = "OTHER-7"
+			raw := fmt.Sprintf(`{"id":301,"issue_key":"OTHER-7","seq":31,"type":%q,"payload":{"status":%q,"ancestors":["OTHER-3","CAPTURE-4","UNRELATED-1","CAPTURE-2"],"changed":%s}}`, tc.typ, tc.status, tc.changed)
+			got, err := decodeForeignIssueEvent(foreign, "CAPTURE", []byte(raw), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.cues {
+				if got.fact != nil {
+					t.Fatalf("unrelated event yielded %#v, want no cue", got.fact)
+				}
+				return
+			}
+			want := ForeignIssue{Key: foreign, Seq: 31, Status: tc.status, CloseAncestors: []string{"CAPTURE-4", "CAPTURE-2"}}
+			if !reflect.DeepEqual(got.fact, want) {
+				t.Fatalf("foreign issue event yielded %#v, want %#v", got.fact, want)
+			}
+		})
+	}
+}
+
+func TestAChildRemovalDecodesAsAnOldParentCloseRead(t *testing.T) {
+	t.Parallel()
+	const raw = `{"id":303,"issue_key":"CAPTURE-7","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9"}}`
+	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-7.child.removed"
+	data := envelopeJSON(t, "dispatch-303", "dispatch", raw)
+	got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
+	if err != nil || got.Fact == nil {
+		t.Fatalf("decode child.removed = %#v, %v, want a close-read cue", got.Fact, err)
+	}
+	if key, ok := IssueOf(got.Fact); !ok || key != "CAPTURE-7" {
+		t.Fatalf("close-read cue names %q, %t, want the old parent CAPTURE-7", key, ok)
+	}
+	stored, _, err := DecodeDispatchEvent("CAPTURE", "CAPTURE-7", []byte(raw))
+	if err != nil || !reflect.DeepEqual(stored, got.Fact) {
+		t.Fatalf("stored event = %#v, %v, want the delivered cue %#v", stored, err, got.Fact)
+	}
+	foreign, err := decodeMessage(subject, "OTHER", nil, nil, data, func(string, []string) bool { return true })
+	if err != nil || foreign.Fact != nil {
+		t.Fatalf("child.removed in the child's project = %#v, %v, want no cue", foreign.Fact, err)
+	}
+	const missingChild = `{"id":303,"issue_key":"CAPTURE-7","seq":32,"notify":true,"type":"child.removed","payload":{}}`
+	invalid, err := decodeMessage(subject, "CAPTURE", nil, nil, envelopeJSON(t, "dispatch-303", "dispatch", missingChild), nil)
+	if err == nil || invalid.Fact != nil {
+		t.Fatalf("child.removed without child_key = %#v, %v, want an error and no cue", invalid.Fact, err)
+	}
+}
+
 func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":[],"rank_revision":4}}`)
-	decoded, err := decodeForeignIssueEvent("OTHER-7", raw, func(string, []string) bool { return true })
+	decoded, err := decodeForeignIssueEvent("OTHER-7", "CAPTURE", raw, func(string, []string) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

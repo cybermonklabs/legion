@@ -85,8 +85,8 @@ func TestAChangeEndsWithNoCheckWhileALinkedPullRequestHoldsTheClose(t *testing.T
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
+	rig.stands(waitRoot, phase.Verifying, "retro")
+	rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
 	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
 	if pr := storedPullRequest(t, rig.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen || !pr.Linked {
 		t.Fatalf("premise: %s is %+v, want it open and linked by %s", linkedPR, pr, waitRoot)

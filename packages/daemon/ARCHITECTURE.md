@@ -77,6 +77,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy), on its stored phase: a first start only while the child stands admitted, its run kept for the managing architect's signal seen again on a started child, and a new run for a person's or the controller's `todo`. So a replayed, relisted or redelivered `todo` starts no second worker.
   This needs Dispatch to judge the project's child status writes: a session's `todo` on a child that Dispatch did not mark authorized starts nothing.
   A committed parent change moves a parked member and its descendants into a live tree without resuming them or replacing their records.
+  A controller can park merged verification and resume it without dropping checks.
+  Dispatch can accept a manual child close independently of verification; such a close records no check pass.
 
 - A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.
 

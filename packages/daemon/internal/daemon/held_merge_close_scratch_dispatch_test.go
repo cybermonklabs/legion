@@ -38,8 +38,18 @@ func TestAHeldChildsMergeWritesTestingAfterACommentOvertakesItsRead(t *testing.T
 		MergeSHA: "5555555555555555555555555555555555555555", HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
 		t.Fatalf("apply the merge: %v", err)
 	}
-	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying {
-		t.Fatalf("after the merge %s stands in %s, want verifying", child, got.Phase)
+	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying || got.Status != "todo" {
+		t.Fatalf("after the merge %s stands in %s at %s, want verifying at todo before the read", child, got.Phase, got.Status)
+	}
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: "5555555555555555555555555555555555555555"}},
+		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+	}}}}
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", "counted-child-read", intake.CloseChecksRead{
+		Issue: child, Generation: 1, ReadAt: time.Now().Add(time.Second), Answer: &answer,
+	}, engine); err != nil {
+		t.Fatalf("apply the counted read of %s: %v", child, err)
 	}
 
 	// A comment lands on the child while the first status row is between its read and its request.
@@ -86,7 +96,7 @@ func TestAHeldChildsMergeWritesTestingAfterACommentOvertakesItsRead(t *testing.T
 		}
 	}
 	if ran == 0 {
-		t.Fatalf("the merge queued no status write of %s", child)
+		t.Fatalf("the counted read queued no status write of %s", child)
 	}
 	if !client.done {
 		t.Fatal("the comment was never made, so nothing overtook the row's read")

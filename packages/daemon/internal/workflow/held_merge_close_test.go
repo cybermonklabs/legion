@@ -134,7 +134,7 @@ func TestAHeldChildsOwnMergeEndsItsNextChangeAndEntersVerifying(t *testing.T) {
 		return err
 	})
 	rig.mergeChild()
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "todo")
 	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
 		t.Fatalf("%s stands at generation %d with change %d open, want %d with none: its merge ended the change", waitChild, got.Generation,
 			got.NextChange, waitGeneration)
@@ -183,7 +183,13 @@ func TestAHeldMergedChildClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-	closedOnChecks(t, rig, waitChild)
+	rig.stands(waitChild, phase.Done, "done")
+	if got := rig.issue(waitChild).ClosedOnChecksAt; got == nil {
+		t.Fatal("the child was not marked closed on its checks")
+	}
+	if got := rig.statusWrites(waitChild, "done"); got != 1 {
+		t.Fatalf("%s's done status writes = %d, want one after the passing read", waitChild, got)
+	}
 }
 
 func TestAHeldMergedChildWaitsForACheckWithNoPass(t *testing.T) {
@@ -209,6 +215,7 @@ func TestAHeldMergedChildWaitsForACheckWithNoPass(t *testing.T) {
 func TestTheDaemonStatusEchoDoesNotReenterAHeldMergedChild(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 	shown := echoStatusWrites(rig, "todo", 1)
 	if got := rig.issue(waitChild); got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != waitGeneration {
 		t.Fatalf("after Dispatch's echoes of the daemon's status writes %s stands in %s at status %s and generation %d, want verifying at testing and generation %d",
@@ -280,8 +287,8 @@ func staysHeld(rig *waitRig, from phase.Phase, status, after string) {
 func TestAHeldChildEntersVerificationWhenItsOwnPullRequestMerges(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
-	want := []record.StatusWrite{record.OrdinaryStatusWrite("testing", "todo", "")}
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "todo")
+	var want []record.StatusWrite
 	if got := statusWrites(t, rig.pool, waitChild); !slices.Equal(got, want) {
 		t.Fatalf("%s's status writes = %+v, want only %+v", waitChild, got, want)
 	}
@@ -393,7 +400,7 @@ func TestAHeldChildsMergeEntersVerifyingBesideAnAlreadyMergedTask(t *testing.T) 
 	rig := heldChildAwaitingAttestation(t, true)
 	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
 	rig.mergeChild()
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, PhaseStatus(phase.Implementing))
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
@@ -406,7 +413,7 @@ func TestAHeldChildsMergeEntersVerifyingOnceItsOtherTaskMerges(t *testing.T) {
 	rig.mergeChild()
 	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "a's merge")
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 45, MergeSHA: waitLaterMerge, HeadSHA: "head-b", MergedAt: rig.now})
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, PhaseStatus(phase.Implementing))
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
@@ -425,7 +432,7 @@ func TestAChildStoppedAfterItsMergeEntersVerifying(t *testing.T) {
 	mergeInRun(rig)
 	rig.stands(waitChild, phase.Implementing, PhaseStatus(phase.Implementing))
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, PhaseStatus(phase.Implementing))
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
 }
 

@@ -131,7 +131,7 @@
     "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/OpenDefects",
     "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/ProductionChecksOf",
     "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/TreeIssues",
-    "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/external_child_Issue",
+    "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J23_refresh_errors/PullRequestLinksOf",
     "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J24_join_errors",
     "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J24_join_errors/CarryDefects",
     "TestANewFailedCheckJoinsTheOpenChangeInTheSameRead/J24_join_errors/join_notice",

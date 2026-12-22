@@ -371,6 +371,10 @@ func sameReadUnread(t *testing.T) {
 			case "failed", "nil_answer":
 				// workflow/close_wait.go's failedRead: the first failed read in a row after a counted
 				// read keeps that read's terms in place of Unread, and a later failed read shows Unread.
+				// The read that started the change is of the generation before it, which no longer
+				// counts (CL-20), so the change's own read of its generation comes first.
+				rig.now = rig.now.Add(time.Minute)
+				rig.runQueuedRead(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 				before := rig.issue(waitRoot)
 				counted := rig.stored(waitRoot)
 				if counted.Unread != nil || len(counted.Checks) == 0 {
@@ -509,7 +513,7 @@ const sameReadEndLine = "workflow: a next change that opened no pull request end
 
 func sameReadEnded(t *testing.T, rig *waitRig) {
 	t.Helper()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	got := rig.issue(waitRoot)
 	if got.Generation != changeGeneration || got.NextChange != 0 || got.NextChanges != 1 || got.Merge.SHA != waitRootMerge {
 		t.Errorf("the ended change = generation %d, next change %d of %d at %s; want generation %d, none open, one started at %s",
@@ -656,7 +660,7 @@ func sameReadOwnPullRequest(t *testing.T) {
 			if own {
 				sameReadOpen(t, rig, before)
 			} else {
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, before.Status)
 				if got := rig.issue(waitRoot); got.NextChange != 0 || got.Generation != changeGeneration || got.NextChanges != 1 {
 					t.Errorf("the merging task with no PR left the change %+v, want its no-PR ending", got)
 				}

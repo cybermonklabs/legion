@@ -13,6 +13,8 @@ lean_object* cores_workflow_step_fault_moved_at(lean_object* state, lean_object*
 lean_object* cores_workflow_step_fault_moved_back(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_read_answer(uint32_t kind, lean_object* bytes);
 lean_object* cores_workflow_child_todo(uint32_t kind, lean_object* bytes);
+lean_object* cores_workflow_parent_status(uint32_t kind, lean_object* bytes);
+lean_object* cores_workflow_incomplete_subtree(uint32_t kind, lean_object* bytes);
 
 static void* lc_init(void) { return (void*)initialize_cores_Cores_Workflow_Link; }
 static void* lc_load(void) { return (void*)cores_workflow_load; }
@@ -22,6 +24,8 @@ static void* lc_moved_at(void) { return (void*)cores_workflow_step_fault_moved_a
 static void* lc_moved_back(void) { return (void*)cores_workflow_step_fault_moved_back; }
 static void* lc_read_answer(void) { return (void*)cores_workflow_read_answer; }
 static void* lc_child_todo(void) { return (void*)cores_workflow_child_todo; }
+static void* lc_parent_status(void) { return (void*)cores_workflow_parent_status; }
+static void* lc_incomplete_subtree(void) { return (void*)cores_workflow_incomplete_subtree; }
 */
 import "C"
 
@@ -40,4 +44,8 @@ var (
 		RoundTripFn: C.lc_read_answer()}
 	ChildTodo = leanlink.Module{Name: "Cores.Workflow.Link child todo", InitFn: C.lc_init(),
 		RoundTripFn: C.lc_child_todo()}
+	parentStatusCopy = leanlink.Module{Name: "Cores.Workflow.Link parent status", InitFn: C.lc_init(),
+		RoundTripFn: C.lc_parent_status()}
+	incompleteSubtreeCopy = leanlink.Module{Name: "Cores.Workflow.Link incomplete subtree", InitFn: C.lc_init(),
+		RoundTripFn: C.lc_incomplete_subtree()}
 )

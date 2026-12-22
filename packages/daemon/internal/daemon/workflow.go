@@ -1004,6 +1004,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			}
 			if change != nil {
 				fact.TakeStatusSource(*change)
+				fact.ParentReopened = change.Actor.ParentStatusReopen()
 			}
 		}
 		if unrecordedChildTodo {

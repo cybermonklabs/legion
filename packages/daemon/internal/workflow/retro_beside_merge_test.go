@@ -300,9 +300,10 @@ func TestRetroBesideTheMerge(t *testing.T) {
 			}
 
 			merge := lastOutboxID(t, r.pool)
+			shown := issueRecord(t, r.pool, "LEGION-209").Status
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-			if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-				t.Fatalf("the child after its merge stands in %s, %s; want verifying, testing, at the merge, its retro still open", issue.Phase, issue.Status)
+			if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != shown {
+				t.Fatalf("the child after its merge stands in %s, %s; want verifying without a status change from %s", issue.Phase, issue.Status, shown)
 			}
 			if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); !row.open() {
 				t.Fatalf("the run_retros row after the merge = %+v, want the retro still open", row)
@@ -339,8 +340,8 @@ func TestRetroBesideTheMerge(t *testing.T) {
 			}
 			if tc.closes {
 				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
-			} else if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-				t.Fatalf("the child after the report stands in %s, %s; want it in verifying, testing, as its merge left it", issue.Phase, issue.Status)
+			} else if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != shown {
+				t.Fatalf("the child after the report stands in %s, %s; want verifying without a status change from %s", issue.Phase, issue.Status, shown)
 			}
 			if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), report); len(got) != 0 {
 				t.Fatalf("the report queued %d status writes, want none: it moves nothing", len(got))
@@ -860,8 +861,8 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		if !started {
 			t.Fatalf("the release of %s once Dispatch shows %s done started nothing, want its merge and its retro", key, heldParentNeverReleased)
 		}
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" {
-			t.Fatalf("%s after the release stands in %s, status %s; want it in verifying, testing, on the merge already made", key, after.Phase, after.Status)
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "retro" {
+			t.Fatalf("%s after the release stands in %s, status %s; want verifying with the release's retro status", key, after.Phase, after.Status)
 		}
 		supervises := supervisesSince(t, pool, key, mark)
 		if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
@@ -1063,12 +1064,10 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		}
 		return mark
 	}
-	// takesTheMerge fails unless key's merge of #42 was taken, standing it in verifying, status
-	// testing, for its close on its checks, and the rows since mark start no merger.
 	takesTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) {
 		t.Helper()
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" {
-			t.Fatalf("%s stands in %s, status %s; want it in verifying, testing, on the merge of #42", key, after.Phase, after.Status)
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status == "testing" {
+			t.Fatalf("%s stands in %s, status %s; want verifying on the merge of #42 without testing before the read", key, after.Phase, after.Status)
 		}
 		if mergers := phaseStartsOf(supervisesSince(t, pool, key, mark), phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger since the release = %+v, want none: #42 merged already", mergers)

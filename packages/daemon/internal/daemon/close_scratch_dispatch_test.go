@@ -35,19 +35,20 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		close func(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string)
+		shown string
+		close func(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, shown string)
 	}{
-		{name: "the merge's close", close: mergeClosesTheIssue},
-		{name: "an architect's close_root", close: architectClosesTheRoot},
+		{name: "the merge's close while the retro write's echo is outstanding", shown: "retro", close: mergeClosesTheIssue},
+		{name: "an architect's close_root", shown: "in_progress", close: architectClosesTheRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseURL, token := startScratchDispatch(t)
 			issue := createScratchDispatchIssue(t, baseURL)
-			setDispatchStatus(t, baseURL, issue, "in_progress")
+			setDispatchStatus(t, baseURL, issue, tc.shown)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-			tc.close(t, pool, records, engine, issue, baseURL)
+			tc.close(t, pool, records, engine, issue, tc.shown)
 
 			// A person leaves a comment while the row is between its read and its write: the
 			// status is untouched, and Dispatch has moved the issue's sequence on. The merge's
@@ -87,7 +88,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
+	mergeClosesTheIssue(t, pool, records, engine, issue, "in_progress")
 
 	reopenTheIssue(t, pool, records, issue)
 	setDispatchStatus(t, baseURL, issue, "in_progress")
@@ -147,7 +148,7 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
+	mergeClosesTheIssue(t, pool, records, engine, issue, "in_progress")
 
 	// The attempt that failed: Dispatch answered 5xx, so the row wrote nothing and waits. The run
 	// itself answers no error — a row whose attempt failed is recorded and backed off, which is
@@ -165,8 +166,8 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	if rows := statusRowsOf(t, pool, issue); rows != 1 {
 		t.Fatalf("status rows after the failed attempt = %d, want the close still waiting for a fresh attempt", rows)
 	}
-	if got := dispatchStatusOf(t, baseURL, token, issue); got != "testing" {
-		t.Fatalf("Dispatch shows %s at %q after the failed attempt, want testing: nothing was written", issue, got)
+	if got := dispatchStatusOf(t, baseURL, token, issue); got != "in_progress" {
+		t.Fatalf("Dispatch shows %s at %q after the failed attempt, want in_progress: nothing was written", issue, got)
 	}
 
 	// The person's reopen, as a re-admission leaves it, and the row's backoff let go: the daemon
@@ -206,18 +207,15 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	}
 }
 
-// mergeClosesTheIssue drives the close the daemon makes of a merged issue: the merge of its pull
-// request stands it in verifying, and the read of its checks after the merge, which finds nothing
-// to wait for, closes it. Every row the merge queued is taken as run, its status write testing
-// among them, which Dispatch then shows. The close's rows of the checks' read and of close-wait.md
-// are taken as run too, so the one status row left is the close's, writing done over testing.
-func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string) {
+// The first counted read closes the merged issue without an intermediate testing write.
+// Where the prior retro write has no echo yet, DispatchStatus still holds in_progress.
+func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, shown string) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: issue, Phase: phase.Merging, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
+			Status: shown, DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
@@ -230,7 +228,6 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 		t.Fatalf("apply the merge: %v", err)
 	}
 	finishRowsOf(t, pool, issue)
-	setDispatchStatus(t, baseURL, issue, "testing")
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "read", intake.CloseChecksRead{Issue: issue, Generation: 1, ReadAt: time.Now().Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}}, engine); err != nil {
 		t.Fatalf("apply the read of the checks: %v", err)
@@ -238,7 +235,7 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 	if _, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind in ('close_read', 'close_wait_publish')", issue); err != nil {
 		t.Fatalf("finish the close's other rows: %v", err)
 	}
-	wantsOneCloseRow(t, pool, issue, "testing")
+	wantsOneCloseRow(t, pool, issue, shown)
 }
 
 // finishRowsOf deletes every outbox row of issue, as their executors finishing them does.

@@ -229,13 +229,14 @@ func (r *heldMergeCloseLive) mergeStandsItInVerifying() {
 	r.openWhileHeld("a-held-before-merge", c)
 	mergedAt := r.merge(c)
 	got := r.issue(c.key)
-	if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {
-		r.fails("a-verifying", "after its own pull request merged %s, want verifying at status testing and generation 1", describeChild(c, got))
+	if got.Phase != phase.Verifying || got.Generation != 1 {
+		r.fails("a-verifying", "after its own pull request merged %s, want verifying at generation 1", describeChild(c, got))
 	}
 	if got.CloseWait == nil || got.CloseWait.Since == nil || !got.CloseWait.Since.Equal(mergedAt) {
 		r.fails("a-close-wait", "%s: close wait = %+v, want it to start at the merge (%s)", c.key, got.CloseWait, mergedAt.Format(time.RFC3339))
 	}
 	r.note("read back after its merge: %s, waiting since %s", describeChild(c, got), got.CloseWait.Since.UTC().Format(time.RFC3339))
+	testwait.Eventually(r.t, "testing written after the child's counted read", func() bool { return r.board.wrote(c.key, "testing") })
 	r.echo(c)
 }
 
@@ -250,7 +251,8 @@ func (r *heldMergeCloseLive) passingCheckClosesIt() {
 	var written []string
 	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		got, written = r.issue(c.key), r.board.statusWritesOf(c.key)
-		return got.Phase == phase.Done && got.Status == record.DoneStatus && len(written) > 0 && written[len(written)-1] == record.DoneStatus
+		return got.Phase == phase.Done && got.Status == record.DoneStatus &&
+			readIssue(r.t, r.st.Pool(), c.key).ClosedOnChecksAt != nil && len(written) == 1 && written[0] == record.DoneStatus
 	}) {
 		r.fails("b-closed-on-its-checks", "within %s after its own pull request merged, %s and the board took its status writes %v; want done at the status done, the daemon's done the last write",
 			heldMergeCloseWait, describeChild(c, got), written)
@@ -311,8 +313,9 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
 		r.fails("e-verifying", "after its own pull request merged %s, want verifying", describeChild(c, got))
 	}
+	testwait.Eventually(r.t, "testing written after the child's counted read", func() bool { return r.board.wrote(c.key, "testing") })
 	if echoed := r.echo(c); len(echoed) == 0 {
-		r.fails("e-status-written", "the daemon posted no status for %s after its merge, want testing", c.key)
+		r.fails("e-status-written", "the daemon posted no status for %s after its counted read, want testing", c.key)
 	}
 	verifying := func(got api.Issue) string {
 		if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {

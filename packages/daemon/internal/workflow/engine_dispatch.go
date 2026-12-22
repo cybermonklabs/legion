@@ -113,6 +113,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
+	if fact.ParentReopened && fact.Status == "in_progress" && issue.Phase == phase.Done {
+		return intake.Result{}, e.reopenParentClose(ctx, tx, *issue, fact)
+	}
 	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
 	// points that write that mark, and the rule every one of them follows is written here.
 	//
@@ -238,7 +241,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// observation is recorded with the status kept (keepStatus), which stops admission at its
 	// sequence fence, and the fact decides the close, taken or with the route writing the status
 	// back.
-	if closeRootWriteAhead(issue, fact) {
+	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
@@ -247,7 +250,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
+	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
+		return intake.Result{}, err
+	}
 	if reasserted, err := e.foreignRootStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
+		return intake.Result{}, err
+	}
+	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
@@ -369,20 +378,64 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// foreignRootStatusWrite protects a running root, including one waiting for a person
-// outside its linger, from a session with no status authority. A lifecycle, not a slot,
-// determines whether the tree runs: every member can be waiting without the tree ending.
-// TreeLive also counts roots still waiting for their first slot; those have no running
-// tree to protect. Dispatch authorizes managed child writes and the controller's own writes, and
-// a person's write through a bearer is a person's (intake.DispatchIssue.StatusSession), not a
-// session's.
-// A session that holds a claim in the tree is one of the tree's own agents: a phase ends only by
-// its completion and a tree only by the architect's sign-off, so its write is set back with no
-// notice. Any other session has no part in the tree it would end or park, so the tree's
-// architect is told who wrote what.
+// A merged run still needs its checks. Dispatch's status authority does not record a check pass.
+// Only Dispatch decides a marked child close. Its reopen gate does not let the daemon undo it.
+func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	controller := controllerStatusWrite(fact)
+	if fact.Status == record.DoneStatus && fact.Parent != "" && fact.StatusRights {
+		return false, nil
+	}
+	if !record.OutOfWorkflow(fact.Status) || fact.PersonsOwnStatus() ||
+		(controller && fact.Status != record.DoneStatus) || (!controller && fact.StatusSession() == "") {
+		return false, nil
+	}
+	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
+	if !waits && fact.Status == record.DoneStatus && (controller || !claim.IsTreeRoot(issue.Key, issue.Tree)) {
+		var err error
+		waits, err = e.mergedThisGeneration(ctx, tx, issue)
+		if err != nil {
+			return false, err
+		}
+	}
+	if !waits {
+		return false, nil
+	}
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+		return false, err
+	}
+	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
+}
+
+func controllerStatusWrite(fact intake.DispatchIssue) bool {
+	return fact.Requester == claim.RoleController
+}
+
+// A verification park must not discard the evidence for the merged run.
+func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if issue.Phase != phase.Verifying {
+		return false, nil
+	}
+	controller := controllerStatusWrite(fact)
+	switch {
+	case controller && (fact.Status == "backlog" || fact.Status == "icebox"):
+		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+			return false, err
+		}
+		issue.Status = fact.Status
+		return true, e.keepStatus(ctx, tx, issue, fact)
+	case record.VerificationParked(issue) && fact.Status == "todo" && (controller || fact.StatusSession() == ""):
+		if _, err := e.observeVerifyingStatus(ctx, tx, issue, fact); err != nil {
+			return false, err
+		}
+		return true, e.askCloseRead(ctx, tx, issue)
+	}
+	return false, nil
+}
+
+// A running tree may have no occupied slot; a root still awaiting its first slot is not running.
 func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	session := fact.StatusSession()
-	if session == "" || fact.StatusRights || fact.Requester == claim.RoleController || fact.Parent != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if session == "" || fact.StatusRights || controllerStatusWrite(fact) || fact.Parent != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	running, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps)
@@ -393,8 +446,17 @@ func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil {
 		return false, err
 	}
+	if issue.Phase == phase.Verifying {
+		issue.Status, err = e.verifyingSetBack(ctx, tx, issue)
+		if err != nil {
+			return true, err
+		}
+	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
+	}
+	if issue.Phase == phase.Verifying && issue.Status == fact.Status {
+		return true, nil
 	}
 	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status on a running root; the daemon re-asserts its own", "issue", issue.Key,
 		"session", session, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
@@ -406,6 +468,25 @@ func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue re
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", session, issue.Key, fact.Status, issue.Status)})
+}
+
+func (e *Engine) observeVerifyingStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (string, error) {
+	status, err := e.storedVerifyingStatus(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	// Only the newer status event, not the cached DispatchStatus, can replace the workflow status.
+	issue.Status = fact.Status
+	if status != "" {
+		issue.Status = status
+	}
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+		return "", err
+	}
+	if status == "" || status == fact.Status {
+		return "", nil
+	}
+	return status, e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(status, fact.Status, fact.Seq))
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
@@ -480,9 +561,19 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 		recordedParent = *issue.Parent
 	}
 	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
-		return e.askAncestorsRead(ctx, tx, issue)
+		return e.askAncestorsRead(ctx, tx, issue, dispatchCloseAncestors(fact))
 	}
 	return nil
+}
+
+func dispatchCloseAncestors(fact intake.DispatchIssue) []string {
+	if !intake.CuesAncestorsRead(fact.Type, fact.StatusChanged, fact.ParentChanged) {
+		return nil
+	}
+	if len(fact.CloseAncestors) == 0 && fact.Parent != "" {
+		return []string{fact.Parent}
+	}
+	return fact.CloseAncestors
 }
 
 // rejectStaleHandover consumes a daemon-authored todo that was written for a closed tree but

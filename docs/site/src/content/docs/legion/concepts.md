@@ -113,8 +113,8 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The only statuses the controller sets are `todo`, `backlog` and `icebox` (`triage` is set by
-whoever files an issue). It reads pull requests as the review App.
+The controller uses Dispatch to park and resume verification without discarding checks.
+Only the checks or a person can close a merged root. The controller reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -214,7 +214,7 @@ after origin rewrote or deleted its branch may not be kept.
 | `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
 | `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
-| `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
+| `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for its checks, production check, descendants, defects or next changes. It holds no admission slot. A retro beside the merge may continue without holding the close. | none |
 
 A failed test, a request for changes on a pull request in the review round or the fail of a step of a role of the deployment or of the issue's plan sends the issue back to the first step of the type implementation before the step that failed (the implementer's `implementing`, unless a role of the deployment or of the plan of that type stands before it), or to the earlier step a fail names with `return_to`.
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
@@ -929,25 +929,51 @@ for.
 
 ## The close
 
-After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.
+After its merge, the issue stands in `verifying`.
+Its board status stays as Dispatch showed it at the merge until the first read of its checks and
+descendants. That read, or a later one, writes `testing` once no descendant is open.
+While a descendant is open and no task of its plan is ready or running, the daemon does not advance
+the issue's status. If a session or the controller writes a status the workflow does not accept,
+the daemon restores the status it kept before that write.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
+- each check of the approved version that the current version still holds has a check in
+  Dispatch's answer: one the answer leaves out holds the close, and the owning architect is told of
+  it once while it stays missing;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
-- no issue beneath it is in the workflow, and no open child beneath it;
+- every Dispatch descendant is `done`, including descendants in backlog or icebox;
+- each task's passed commit is held by a merged pull request of the issue's set.
+  Legion gives any missing commit to the architect as an input to the next change.
+  A cherry-pick or a rebase makes another commit and does not count.
+  Each new change carries the missing commit until a fresh read confirms a merge contains it, or a person closes the issue manually.
+  A later change does not have to prove the same commit again, even if it starts from a squash merge;
 - no defect waits, and no next change is open.
+
+An open row of a check's fail stops holding the close once the answer lists that check and every
+check of its id counts and passes. An open row of a production check's fail stops holding it once
+production checking is on and its production check passes. Every other open row holds it.
+
+A read of the checks counts only where it is of the issue's own generation and began after the
+issue's newest entry into `verifying` or into that generation, the start of a next change among
+them. A read whose answer is empty, does not decode, or is JSON `null` does not count. The
+upgrade to this release stamps, once, each issue in `verifying` or on a next change with no entry
+of its generation, such as one an earlier release stored, as entered then, so a read from before
+the upgrade does not close it.
 
 The daemon then closes it and writes `done`.
 The retro beside the merge holds no close, so the close on the checks does not wait for it.
-Where all of that already holds when the merge lands, the issue closes at the first read of its
-checks after it.
+The merge itself closes nothing, even where all of that already holds when it lands: the issue
+enters `verifying`, and the next read of its checks closes it.
 A merged issue that waits only for an issue beneath it stands in `verifying` too, so a root whose
 tree still runs waits there for the rest of its tree.
 A child held at `admitted` under its root starts at the root's merge, and the root's close waits
 for it.
-Each read of the checks also reads the issue's children from Dispatch, so a child that the
-architect files holds the close as soon as Dispatch holds it.
+Each read of the checks also reads Dispatch's counts for the entire subtree.
+A descendant's status change asks for a new read without waiting for a controller tick.
+If Dispatch reopened a previously closed parent because it had an open descendant, the daemon applies the same tests before writing `done` again, without restarting the parent's tasks.
+The controller's periodic report lists idle parents that have waited at least 24 hours for an open descendant.
 A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
 A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
 When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.
@@ -1146,8 +1172,11 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-Legion closes a merged child after its checks pass. If a person or the project's controller
-needs to close a child by hand, they do so in Dispatch.
+The controller can pause verification with `backlog` or `icebox`. The pause keeps the agreed
+checks, and `todo` resumes the wait. Dispatch decides who can close a child by hand. A manual
+close is not a check pass.
+A child whose task was stopped enters `verifying` at its own merge once its other tasks settle
+and no linked pull request holds the merge. It does not need a status write from its architect.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
@@ -1166,14 +1195,14 @@ A request for new work on a closed issue whose work merged starts one next chang
 new run of its tree.
 A request is a person's or the project's controller's `todo` in Dispatch, or a person's approval
 of a parked root's spec.
-A `todo` on an issue in `verifying` is a request too.
+A `todo` on an issue in `verifying` resumes a controller's verification park; otherwise it is a request for new work.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
 that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-Another person's `done`, or a session's, closes the issue and leaves that request open.
+Another person's `done`, or a child's close that Dispatch authorizes for its controller, closes the issue and leaves the person's request open.
 Legion's message on the issue names each request left open and who ends it: that person sets the
 issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.

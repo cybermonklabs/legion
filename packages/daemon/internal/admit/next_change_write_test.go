@@ -357,8 +357,8 @@ func TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing(t *testing.T
 
 			r.movedNothing(tc.key, before, 2, 2, mark)
 			rcRead(t, r.pool, r.admission, tc.key, 2, 2*time.Second, rcCheck(tc.key, tc.number, ""))
-			if got := issue(t, r.pool, tc.key); got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 2 || got.NextChange != 0 {
-				t.Fatalf("%s after a passing read of its change's checks stands at generation %d in %s with %s and change %d open, want its change 2 ended in verifying with testing",
+			if got := issue(t, r.pool, tc.key); got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != 2 || got.NextChange != 0 {
+				t.Fatalf("%s after a passing read of its change's checks stands at generation %d in %s with %s and change %d open, want its change 2 ended in verifying at in_progress",
 					tc.key, got.Generation, got.Phase, got.Status, got.NextChange)
 			}
 		})
@@ -671,11 +671,12 @@ func TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing(t *testing.T) {
 }
 
 // A root's next change ended with no pull request before admission promoted it: a passing read of
-// its checks stood it in verifying with testing again. The todo the change started at was written,
-// marked, at 20, and a comment after it took the issue's log to 30. A listing at 30 whose
-// preparation named that write at 20, as the retry after the boot prepares one, reaches admission
-// only after the write's own event at 20 has applied and matched the identity there. The listing is
-// of the write at its matched sequence, and newer than the record: its observation is recorded at
+// its checks stood it in verifying without a phase status write. The todo the change started at
+// was written, marked, at 20, and a comment after it took the issue's log to 30. A listing at 30
+// whose preparation named that write at 20, as the retry after the boot prepares one, reaches
+// admission only after the write's own event at 20 has applied and matched the identity there, and
+// a counted read has authorized testing. The listing is of the write at its matched sequence, and
+// newer than the record: its observation is recorded at
 // 30 with the record's status kept, so the root stays in verifying with testing, nothing is queued,
 // and the match stays at 20. Consumed with nothing recorded, the listing left the record at 20,
 // behind it, and admission's observation wrote the listing's todo over the root's testing.
@@ -684,13 +685,24 @@ func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(
 	r := newNCWRig(t, true)
 	r.rootOnChange()
 	rcRead(t, r.pool, r.admission, ncwRoot, 2, 2*time.Second, rcCheck(ncwRoot, 21, ""))
-	if got := issue(t, r.pool, ncwRoot); got.Phase != phase.Verifying || got.Status != "testing" || got.NextChange != 0 || got.LastDispatchSeq >= 20 {
-		t.Fatalf("%s after a passing read of its change's checks stands in %s with %s, change %d open, at sequence %d; want its change ended in verifying with testing, below 20",
+	if got := issue(t, r.pool, ncwRoot); got.Phase != phase.Verifying || got.Status != "todo" || got.NextChange != 0 || got.LastDispatchSeq >= 20 {
+		t.Fatalf("%s after a passing read of its change's checks stands in %s with %s, change %d open, at sequence %d; want its change ended in verifying at todo, below 20",
 			ncwRoot, got.Phase, got.Status, got.NextChange, got.LastDispatchSeq)
 	}
 	r.apply("dispatch", markedEvent(ncwRoot, r.write, 20))
 	if got := r.matchedAt(r.write); got != 20 {
 		t.Fatalf("the identity %s is matched at %d after the write's event, want 20", r.write, got)
+	}
+	pending := rcCheck(ncwRoot, 21, "")
+	pending.PassStands = dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}
+	rcApply(t, r.pool, r.admission, ncwRoot+"-verify-after-end", intake.CloseChecksRead{
+		Issue: ncwRoot, Generation: 2, ReadAt: fixedNow.Add(3 * time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{
+			Issue: ncwRoot, VerificationArtifactID: pending.ArtifactID, Checks: []dispatch.CheckBlock{pending},
+		}},
+	})
+	if got := issue(t, r.pool, ncwRoot); got.Phase != phase.Verifying || got.Status != "testing" {
+		t.Fatalf("%s after its counted read stands in %s with %s, want verifying with testing before the listing", ncwRoot, got.Phase, got.Status)
 	}
 	before, mark := r.standing(ncwRoot), r.lastRow()
 

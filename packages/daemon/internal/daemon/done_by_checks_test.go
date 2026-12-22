@@ -761,6 +761,7 @@ func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.walkRetro(doneByChecksSprocketHead)
 	merged := r.mergeOf(third, doneByChecksSprocketPull, doneByChecksSprocketMerge)
 	r.awaitCloseRead(third, "the third issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksSprocketMerge))
+	awaitParentBoardStatus(r, "testing")
 	r.awaitIssue(third, "its merge", inVerifying)
 }
 
@@ -944,28 +945,13 @@ func TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits(t *testing.T) {
 	}})
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	merged := r.mergeOf(r.key, doneByChecksPull, doneByChecksMergeCommit)
-	r.mergeStatusShown()
+	r.awaitCloseRead(r.key, "the merge", merged, namesMerge(doneByChecksOpenItemsCheck, doneByChecksMergeCommit))
+	awaitParentBoardStatus(r, "testing")
 	implementer := r.worker(claim.RoleImplementer)
 	editOpenItems(r, implementer)
-	r.awaitCloseRead(r.key, "the merge", merged, namesMerge(doneByChecksOpenItemsCheck, doneByChecksMergeCommit))
 	r.awaitIssue(r.key, "the merge", inVerifying)
 	closesOnPassOf(r, doneByChecksOpenItemsCheck, doneByChecksMergeCommit)
 	openItemsRefused(r, implementer)
-}
-
-// mergeStatusShown waits for Dispatch to show the status the daemon wrote for the walk's issue at
-// its merge, whatever that status is: the barrier after which a role's edit lands on the issue as
-// the merge left it.
-func (r *doneByChecksRig) mergeStatusShown() {
-	t := r.t
-	t.Helper()
-	var shown string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" after its merge", func() bool {
-		var err error
-		shown, err = r.dispatchStatus(r.key)
-		return err == nil && shown != "" && shown != "retro"
-	})
-	t.Logf("Dispatch shows %s %s after its merge", r.key, shown)
 }
 
 // editOpenItems is c's edit of the issue's open items, which Dispatch must take while the issue
@@ -1080,19 +1066,23 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
 // the architect files a child of the merged root in backlog in Dispatch. The root's check passes,
-// and the root stays in verifying, close-wait.md naming the child, until the child moves to
-// icebox: the controller's tick reads the root's children from Dispatch again, and the root
-// closes at that read.
+// and the root stays in verifying. The child's move to icebox still holds the close; only its
+// close prompts the read that lets the root close.
 func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{controllerWake: 2 * time.Second, issues: []doneByChecksIssueSpec{
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	root := r.key
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	awaitParentBoardStatus(r, "retro")
+	beforeMerge := r.newestSeq()
 	merged := r.mergeOf(root, doneByChecksPull, doneByChecksMergeCommit)
 	r.awaitCloseRead(root, "the merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	r.awaitIssue(root, "the merge", inVerifying)
+	r.awaitApplied("the testing status from the counted read", root, func(event doneByChecksEvent) bool {
+		return event.Seq > beforeMerge && treeStatusChange(event) == "testing"
+	})
 	architect := r.worker(claim.RoleArchitect)
 	child := r.fileChild(architect, "Bolts tighten after the merge")
 	passed := r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
@@ -1122,13 +1112,16 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	// write names the child in backlog and does not hold, and close_reads keeps only the newest
 	// read, so the read that holds read the children after the move.
 	r.sessionStatus(child, architect, "icebox")
-	r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
-		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
+	iceboxed := r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
+		if filed, listed := read.child(child); !listed || filed.Status != "icebox" {
 			return fmt.Errorf("the read's children name %s as %+v, want it in icebox", child, filed)
 		}
 		return nil
 	})
-	r.awaitIssue(root, "the child's move to icebox", inPhase(phase.Done))
+	r.awaitIssue(root, "the child still open in icebox", inVerifying)
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
+	r.awaitCloseRead(root, "the child's close", iceboxed.readAt, parentSubtree(child, 1, 1))
+	r.awaitIssue(root, "the child's close", inPhase(phase.Done))
 }
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch

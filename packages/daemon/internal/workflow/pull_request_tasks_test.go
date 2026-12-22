@@ -268,10 +268,11 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 		a, b := aMerges, bReviews
 		a.state, a.place, b.state = record.TaskStopped, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone
 		pool, engine, apply := seed(t, a, b, phase.Merging)
+		shown := issueOf(t, pool, engine, "LEGION-208").Status
 		mustTake(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
-		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want verifying at status testing: the merge of the task that merges is the issue's merge though the task was stopped at its merge, and its close waits",
-				issue.Phase, issue.Status)
+		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Verifying || issue.Status != shown {
+			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want verifying with status unchanged at %s",
+				issue.Phase, issue.Status, shown)
 		}
 		if got := tasksOf(t, pool, engine, "LEGION-208")["a"]; got.State != record.TaskDone {
 			t.Fatalf("after the merge of #42 task a is %s at %+v, want done", got.State, got.Place)

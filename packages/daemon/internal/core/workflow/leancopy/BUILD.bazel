@@ -32,6 +32,7 @@ go_test(
         "core_fixes_lean_test.go",
         "done_kept_lean_test.go",
         "lean_test.go",
+        "parent_status_lean_test.go",
         "progress_lean_test.go",
         "r9_inputs_lean_test.go",
         "read_answer_lean_test.go",
