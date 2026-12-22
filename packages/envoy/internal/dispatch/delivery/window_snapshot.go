@@ -30,7 +30,7 @@ var windowIssueFactsQuery = `
 	where i.key = any($1)`
 
 // windowClaimedHeads reads the open heads the gate places for an issue through the one rule the
-// bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221130629): $1 the
+// bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
 // repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
 // request.
 const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at
