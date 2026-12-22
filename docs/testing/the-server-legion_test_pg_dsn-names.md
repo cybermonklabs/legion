@@ -10,21 +10,21 @@ The rows of `daemon_nats_grant_servers_test` and the session-database rows of `t
 On GitHub Actions (`GITHUB_ACTIONS=true`) a daemon test that would skip with the skip message fails with it instead (`testdb.ServerDSN`):
 every CI target that runs it starts its server, so a skip there would be a pass that tested nothing, and the remote cache would keep it.
 
-In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` and `pg_textsearch` 1.5.1
-([A test database in the pod](../kubernetes.md#a-test-database-in-the-pod)).
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1
+([A test database in the pod](../kubernetes/a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
 The launcher preloads `pg_textsearch` and installs both extensions in `template1`, so new test databases already have them.
 
 A server of another major is not the same test: it can plan a statement another way.
 `internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on 18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads `claim_sessions` whole at the test's size.
 Of the daemon's four other tests that read a plan, three pass on all three servers, and `internal/store`'s `TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224500`, which reads each scan's shared blocks from `explain (analyze, buffers)`, has run on 18.6 in CI and 18.7 in a Legion pod, and on no other major.
 
-The session client's owned-server proofs start the PostgreSQL 16.16 row and the mirrored PostgreSQL 18.6 pgvector row of `.github/ci-images.yaml`.
-The complete `TestTheClientHoldsUnderEveryLeftSetting` matrix runs on both rows, directly and behind PgBouncer 1.25.2.
-The cross-major reopen and real-psql tests use both rows, directly.
-The opening-order test uses the 18.6 row alone, directly, and the pooled-timer test uses it alone, behind PgBouncer.
-Each fixture also starts a PgBouncer, which only the matrix and the pooled-timer test use.
+The session client's owned-server proofs start the pinned PostgreSQL 16.16 and PostgreSQL 18.7 of `//bazel/postgres` as child processes of the test ([Running tests with Bazel](running-tests-with-bazel.md)).
+The complete `TestTheClientHoldsUnderEveryLeftSetting` matrix runs on both servers, directly and behind PgBouncer 1.25.2.
+The cross-major reopen and real-psql tests use both servers, directly.
+The opening-order test uses 18.7 alone, directly, and the pooled-timer test uses it alone, behind PgBouncer.
+Only the matrix's pooled runs and the pooled-timer test start a PgBouncer in front of their server (`startLeftPool`).
 None reads its server through `LEGION_TEST_PG_DSN`.
-Each fixture owns its superuser, a private same-uid socket directory and a mounted JSON log with `logging_collector=on`, `log_min_duration_statement=0` and `log_min_error_statement=error`.
+Each fixture owns its superuser, a private same-uid socket directory and a JSON log in that directory with `logging_collector=on`, `log_min_duration_statement=0` and `log_min_error_statement=error`.
 No test enables logging on the shared server that `LEGION_TEST_PG_DSN` names or reads a CI service's stderr as JSON log output.
 
 The retained `pg16-opening-status.txt` and `pg18-opening-status.txt` files in `internal/ompsessions/testdata` record real startup `ParameterStatus("server_version")` values that agreed with `SHOW server_version` on PostgreSQL 16.16 and 18.6.

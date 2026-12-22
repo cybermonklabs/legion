@@ -54,6 +54,16 @@ has replied to you and you have not read it.
 3. **Open its issue.** Choose the issue name at the top of the ask, or press `o` on a focused row.
    Read the Spec tab, then press `?` to see every keyboard shortcut on that page.
 
+## Install Dispatch
+
+On Android, open Dispatch in Chrome and choose the install option in the browser menu.
+On a computer, open Dispatch in Chrome or Edge and choose the install option in the browser menu.
+On an iPhone running iOS 16.4 or later, open Dispatch in Safari and choose **Share**, then **Add to Home Screen**.
+The Dispatch icon opens the same pages in a separate window.
+
+If you open a link while signed out, Dispatch returns to that page after you sign in.
+If you cannot sign in again from the Home Screen app, sign in to Dispatch in Safari, then remove and add the Home Screen icon again.
+
 ## Where to go next
 
 - [The Inbox and asks](/legion/dispatch/inbox-and-asks/): answering, asking back, snoozing, and

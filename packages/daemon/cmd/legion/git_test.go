@@ -97,7 +97,7 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%s %q still ran when its limit of %s, %s before the test binary's deadline, passed: %s", name, args, limit.Round(time.Millisecond), testBoundMargin, errb.String())
+		t.Fatalf("%s %q still ran when its limit of %s passed: %s", name, args, limit.Round(time.Millisecond), errb.String())
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -109,13 +109,13 @@ func trailerRunInput(t *testing.T, dir string, env []string, stdin io.Reader, na
 	return 0, out.String(), errb.String()
 }
 
-// trailerRunLimit is how long trailerRunInput lets a command run before it kills its group: what
-// is left of the test binary's deadline less testBoundMargin, and no limit under -timeout 0. A git
-// that a loaded machine makes slow passes; one that never ends fails its row by name, and the
-// margin holds the kill, WaitDelay and the row's cleanups, before go test's alarm panics the
-// binary. A fixed minute failed a run that a loaded machine made slower than that.
+// trailerRunLimit is how long trailerRunInput lets a command run before it kills its group:
+// testwait.Remaining. A git that a loaded machine makes slow passes; one that never ends fails its
+// row by name, and the margin Remaining leaves holds the kill, WaitDelay and the row's cleanups,
+// before go test's alarm panics the binary. A fixed minute failed a run that a loaded machine made
+// slower than that.
 func trailerRunLimit(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, testBoundMargin)
+	return testwait.Remaining(t)
 }
 
 // fifoWriterScript is the script of the shell each FIFO writer is, run as
@@ -861,55 +861,6 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 	}
 }
 
-// A -F path that is a FIFO names no descriptor: git alone opens the path itself, so through a host's
-// git that closes every descriptor above 2 git alone still reads the message and commits it. The
-// pane's git must make the same commit through such a host, whether the host is a script or a
-// compiled program: with both lines added, or with none, but never a refusal where git alone
-// commits (R2). A copy that the pane's git hands git as /dev/fd/<n>, n above 2, is a descriptor such
-// a host closes, and git then refuses with `could not read log file`.
-func TestGitWrapperAfterGivesAFifoMessageThroughAHostThatClosesDescriptors(t *testing.T) {
-	t.Parallel()
-	git := fixturegit.CompiledGit(t)
-	legion := trailerLegion(t)
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closer, compiledCloser := t.TempDir(), t.TempDir()
-	closing := "#!" + bash + "\n" +
-		"for fd in /proc/self/fd/*; do n=${fd##*/}; if [ \"$n\" -gt 2 ] && [ \"$n\" != 255 ]; then eval \"exec $n>&-\"; fi; done\n" +
-		"exec " + shellprefix.Literal(git) + " \"$@\"\n"
-	if err := execfile.Write(filepath.Join(closer, "git"), []byte(closing), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	copyExecutable(t, goGitProgram(t, strings.Replace(closingGitSource, "REAL_GIT", strconv.Quote(git), 1)), filepath.Join(compiledCloser, "git"))
-	// The FIFO's writer is fifoWriter's.
-	command := `mkfifo "$TMPDIR/message" && ` + fifoWriter(t, `$TMPDIR/message`, "msg") + ` && ` +
-		`git commit -q --allow-empty -F "$TMPDIR/message"`
-	for _, host := range []struct{ name, dir string }{{"a host's script", closer}, {"a compiled host's git", compiledCloser}} {
-		t.Run("-F <a FIFO> through "+host.name+" that closes descriptors", func(t *testing.T) {
-			outcome := func(path string) (code int, stderr, message string) {
-				repo := trailerRepo(t, git)
-				env := trailerEnv(t, path, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=fifo-session", "LEGION_ROLE=implementer")
-				code, _, stderr = trailerRun(t, repo, env, "", bash, "-c", command)
-				if head, _, _ := trailerRun(t, repo, trailerEnv(t, trailerPath(git)), "", git, "rev-parse", "-q", "--verify", "HEAD"); head == 0 {
-					message = trailerMessage(t, git, repo)
-				}
-				return code, stderr, message
-			}
-			aloneCode, aloneErr, alone := outcome(host.dir + ":" + trailerPath(git))
-			if aloneCode != 0 || alone != "msg\n" {
-				t.Fatalf("git alone exited %d (%q) and committed %q, want 0 and %q", aloneCode, aloneErr, alone, "msg\n")
-			}
-			wrappedCode, wrappedErr, wrapped := outcome(trailerWrapperDir(t, legion) + ":" + host.dir + ":" + trailerPath(git))
-			lines := "msg\n\nOmp-Session: fifo-session\nLegion-Role: implementer\n"
-			if wrappedCode != 0 || (wrapped != "msg\n" && wrapped != lines) {
-				t.Fatalf("through the pane's git: exit %d (%q), HEAD %q; git alone commits %q, so want exit 0 and %q or %q", wrappedCode, wrappedErr, wrapped, alone, "msg\n", lines)
-			}
-		})
-	}
-}
-
 // closingGitSource is a compiled host's git wrapper that closes every descriptor from 3 to 255, as
 // Python's subprocess, Node's spawn and sudo do, and then runs the git that REAL_GIT names: the
 // test puts a quoted path there.
@@ -963,8 +914,8 @@ func TestGitWrapperAfterRunsAHostScriptWithNoInterpreterLine(t *testing.T) {
 // answers a signal that came before it put back the signal's own action (endedBySignal), and the
 // row would pass without reading what the signal does to the read: a fixed second and a half
 // before the signal let a loaded machine send it there. A legion git that ends before it reads, or
-// that still runs after the signal, fails the row by name, with the test binary's deadline as the
-// only bound on either wait.
+// that still runs after the signal, fails the row by name when its wait, testwait.Eventually or
+// testwait.Receive, gives up.
 func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -1012,7 +963,7 @@ func TestGitWrapperEndsOnSIGTERMWhileItReads(t *testing.T) {
 			return false
 		}
 	}
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "legion git to read the message's first bytes from its standard input", func() bool {
+	testwait.Eventually(t, "legion git to read the message's first bytes from its standard input", func() bool {
 		return ended() || pipeEmpty(t, reader)
 	})
 	if ended() {

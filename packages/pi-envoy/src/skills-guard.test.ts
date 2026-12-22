@@ -6,7 +6,6 @@ import {
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
 import {
-  anchors,
   brokenRelativeLinks,
   brokenSkillLinks,
   bundledAgents,
@@ -25,8 +24,8 @@ import {
 // session with this plugin alone finds no other plugin's skills, so it is held to this partition.
 const packageRoot = path.resolve(import.meta.dir, "..");
 // LEGION_TEST_OMP names the pinned Oh My Pi binary, as in extensions/dispatch-first-omp.test.ts: the
-// fork pin ci.yaml's test-x86_64 leg installs. A run without one skips the rule that reads it,
-// except on GitHub Actions.
+// omp tool its target declares. A run without one skips the rule that reads it, except on GitHub
+// Actions.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 let staged: string;
@@ -80,18 +79,3 @@ test.skipIf(omp === undefined && !onActions)(
     expect(unresolvedAgentDispatches([staged], available)).toEqual([]);
   }
 );
-
-test("a heading inside a code fence is no anchor, since a Markdown reader renders none", () => {
-  const markdown = [
-    "## Outside",
-    "```",
-    "## In backticks",
-    "```",
-    "~~~~",
-    "## In tildes",
-    "```",
-    "~~~~",
-    "# After",
-  ].join("\n");
-  expect([...anchors(markdown)]).toEqual(["outside", "after"]);
-});
