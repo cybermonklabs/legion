@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A checkbox at the start of a heading stays literal text instead of becoming a task.
+  A checkbox followed only by trailing spaces at the end of input also stays text,
+  without making the task-marker parser panic. Stored issue task progress is
+  counted again when this reading rule changes, including after an older process
+  writes a late count during a rolling release. Reference excerpt trees omit the
+  empty comment of a task's first paragraph only where the excerpt or its proven
+  original text establishes that context. Search responses identify the empty
+  comments that display clients can hide without changing snippet text or trees.
+  Markdown and stored source bytes stay unchanged.
+time: 2026-12-09T19:33:47Z
+custom:
+  Issue: pr8471

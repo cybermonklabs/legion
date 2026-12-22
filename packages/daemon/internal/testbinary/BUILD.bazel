@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testbinary",
+    srcs = ["testbinary.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testbinary",
+    visibility = ["//packages/daemon:__subpackages__"],
+)

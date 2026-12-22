@@ -1,0 +1,26 @@
+{
+  "answer": "413-forward-relay-room",
+  "listener": "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf",
+  "base": "4d8c4c68189d957672fbe8c80f2a6ea643ecbb8e",
+  "command": "capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body_gzip": "413-forward-relay-room.request.json.gz",
+    "body_sha256": "ec73340a71faefdbacce09d2fe6063e76046641e266d75586d75c05cca005f3f"
+  },
+  "response": {
+    "status": 413,
+    "headers": {
+      "Content-Length": "202",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"too large to publish whole: a message of 1048275 bytes, which reaches a session in a relay frame of 1048577 bytes with the relay's headers, against the server's max payload of 1048576 bytes\"}\n"
+  }
+}

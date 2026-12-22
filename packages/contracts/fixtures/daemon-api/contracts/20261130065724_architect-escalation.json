@@ -1,0 +1,24 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/escalations",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "reason",
+        "requestId"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/escalations"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

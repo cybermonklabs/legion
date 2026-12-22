@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The priorities read (`GET /api/v1/priorities`, full and `?summary=true`) reads `issues` once
+  in each of its terms under the generic plan a prepared statement settles on, as it does under
+  the plan made for its values. The generic plan cannot know that the read's ids are every live
+  priority, sized its walk at about 17 issues, and probed `issues` for each row of the walk and
+  each member issue: on production of 2026-11-30 the full read read 67,676 shared buffers on that
+  plan against 12,827 on the other. The walk now steps through a list of the (parent, child) pairs
+  of `issues`, read once, and the member issues are joined from their distinct keys, so the full
+  read reads 20,986 there and the summary 9,461 (38,480 before). The answers are unchanged.
+time: 2026-11-30T15:52:37Z
+custom:
+    Issue: INFRA-5791

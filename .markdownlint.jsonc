@@ -1,0 +1,13 @@
+// markdownlint's rules for the quality report (tools/quality). Each change from the defaults
+// says why.
+{
+  "default": true,
+  // Guides keep one sentence per line (AGENTS.md, "Conventions"), so no width applies.
+  "MD013": false,
+  // A line may start with a pull request number such as #1234, which CommonMark reads as no heading.
+  "MD018": false,
+  // Table pipe spacing is the formatter's work.
+  "MD060": false,
+  // Starlight pages repeat the front-matter title as the first heading.
+  "MD025": { "front_matter_title": "" }
+}

@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "hours_by_phase": {
+      "additionalProperties": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "slot_hours": {
+      "format": "double",
+      "type": "number"
+    },
+    "work_hours": {
+      "format": "double",
+      "type": "number"
+    },
+    "work_last_at": {
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "hours_by_phase",
+    "work_hours",
+    "slot_hours",
+    "work_last_at"
+  ],
+  "type": "object"
+}

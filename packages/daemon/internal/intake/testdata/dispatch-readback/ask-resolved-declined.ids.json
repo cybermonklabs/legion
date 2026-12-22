@@ -1,0 +1,55 @@
+[
+  {
+    "id": 37,
+    "issue_key": "ACME-11",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 8,
+    "type": "ask.resolved",
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2026-12-01T11:19:07.910331Z",
+    "payload": {
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "00000000-0000-7000-8000-000000000001",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "2026-12-01T11:18:57.919499Z",
+      "edited_at": null,
+      "id": "1741ac0b-408a-44e4-b057-b27f80f4de3d",
+      "issue_key": "ACME-11",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 33,
+      "options": [],
+      "question": "Which team owns the rollout?",
+      "referenced_by_count": 0,
+      "resolution": {
+        "actor": {
+          "id": "smoke",
+          "kind": "user",
+          "proven": true
+        },
+        "at": "2026-12-01T11:19:07.913901607Z",
+        "dispatch_words": "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.",
+        "kind": "declined",
+        "reason": "Not mine to decide; ask the platform team."
+      },
+      "revision": 1,
+      "state": "resolved",
+      "thread_logins": [],
+      "urgency": "med"
+    }
+  }
+]

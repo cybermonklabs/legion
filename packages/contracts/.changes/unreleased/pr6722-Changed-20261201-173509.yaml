@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The descriptions of `POST` and `GET /api/v1/projects/{key}/results` in the Dispatch OpenAPI
+  document say that Dispatch's own read of a CI-results run writes results too, and that the GET
+  lists them beside the results CI jobs write.
+time: 2026-12-01T17:35:09Z
+custom:
+    Issue: pr6722

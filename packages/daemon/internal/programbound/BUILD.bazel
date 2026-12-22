@@ -1,0 +1,21 @@
+# gazelle:exclude prepush_fixture.go
+
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "programbound",
+    srcs = [
+        "prepush_fixture.go",  # keep
+        "programbound.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/programbound",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "programbound_test",
+    srcs = ["programbound_test.go"],
+    deadline = 900,  # keep
+    embed = [":programbound"],
+    tags = ["x86_64"],
+)

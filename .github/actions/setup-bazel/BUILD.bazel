@@ -1,0 +1,157 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+# Job test-arm64: the remote cache's decision, the real start of a stand-in
+# bazel-remote over owned sockets, its prefix, credentials and HTTPS path, the failed starts that
+# leave Bazel unconfigured, the drain's wait for queued uploads and its count of the job's remote
+# hits, and the stop of the owned process alone. The harness runs the host go's go test on one file
+# that imports the standard library alone.
+harness_test(
+    name = "remote_cache_test",
+    src = "remote-cache.test.sh",
+    data = [
+        "remote-cache.sh",
+        "testdata/remote-cache_test.go",
+    ],
+)
+
+# Job test-arm64: the test Docker of a requires-docker test (test-docker.sh), started and stopped as
+# this sandboxed test runs it, with stand-ins for sudo, iptables, ip, unshare, mount, docker and the
+# daemons alone on PATH beside the plain tools the script runs: the rules of the closed network, by
+# their exact arguments over this machine's cgroup and local port range, the containers' own cgroup
+# among them; the daemons' own configuration, sockets and cgroup, in one mount namespace that
+# covers the job Docker's socket and /run/containerd; a second start that adds nothing; the stop
+# that undoes it all, of a dockerd that ends at once and of one that runs on after its TERM; and a
+# runner without dockerd. The stand-ins run the host's python3.
+harness_test(
+    name = "test_docker_test",
+    src = "test-docker.test.sh",
+    data = [
+        "test-docker.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: setup-bazel's host go, from a stand-in bazel and a stand-in Go SDK that exists
+# only once fetched, with no command that analyses a target and no startup option of its own on
+# any, GOROOT as the SDK repository's path also where it links into a repository contents cache,
+# and each broken copy (a repository map that fails or lacks a repository, a failed fetch or info, a
+# missing defs.bzl or one naming no SDK, a missing SDK, another version, a GOROOT of another go, a
+# go.work with no version) failing by name; and the Go version the jobs' cache keys read from
+# go.work, which refuses one with no patch number.
+harness_test(
+    name = "host_go_test",
+    src = "host-go.test.sh",
+    data = [
+        "go-version.sh",
+        "host-go.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: the downloader config home-rc.sh writes, read by the pinned bazelisk and Bazel in a
+# fixture checkout and in its detached base worktree, each choosing its Bazel from .bazelversion
+# through bazelisk's cache as setup-bazel lays it out. A local stand-in proxy serves the fixture
+# archives, and the pinned registry supplies Bazel's own module graph, so the test reaches no
+# network.
+harness_test(
+    name = "downloader_config_test",
+    src = "downloader-config.test.sh",
+    data = [
+        "home-rc.sh",
+        "testdata/downloader-config_test.go",
+        "//bazel/tools:bazel",
+        "//bazel/tools:bazelisk",
+        "//bazel/tools:go",
+        "@downloader_config_registry//:registry",
+        "@downloader_config_registry//:registry.json",
+    ],
+    deadline = 900,
+    env = {
+        "DOWNLOADER_BAZEL": "$(rlocationpath //bazel/tools:bazel)",
+        "DOWNLOADER_BAZELISK": "$(rlocationpath //bazel/tools:bazelisk)",
+        "DOWNLOADER_GO": "$(rlocationpath //bazel/tools:go)",
+        "DOWNLOADER_REGISTRY_ANCHOR": "$(rlocationpath @downloader_config_registry//:registry.json)",
+    },
+    tags = ["block-network"],
+)
+
+# Run the SDK's gofmt over the action's two standalone Go test files in the sandbox.
+# keep
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
+    data = [
+        "testdata/downloader-config_test.go",
+        "testdata/remote-cache_test.go",
+        "//:bazel_pins",
+        "//:go_work",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "gofmt",
+    args = [
+        ".github/actions/setup-bazel/testdata/downloader-config_test.go",
+        ".github/actions/setup-bazel/testdata/remote-cache_test.go",
+    ],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
+    ],
+)
+
+# The scripts that write a job's ~/.bazelrc, read by the selector's base-worktree control.
+filegroup(
+    name = "home_rc",
+    srcs = [
+        "home-rc.sh",
+        "sandbox.bazelrc",
+        "sandbox-rc.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The setup of the Docker a requires-docker test gets and of the rules that close the network
+# around it: with_tools_test (bazel/tools/defs.bzl) puts it in the data of every test that names
+# images, so a change to the rules or the daemon's settings is a new key for each such test and
+# reruns the canary of that contract (//packages/envoy/internal/dockercanary).
+exports_files(
+    ["test-docker.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    data = [
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
+        "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# all_files but this BUILD file, for targets that key on what the action runs
+# (//:dispatch_browser_runtime_inputs): a change to this file alone changes no such key.
+filegroup(
+    name = "non_build_files",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+    data = [
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
+        "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# This package's context_files and go_files, and its aggregates (bazel/go/defs.bzl, all_files).
+all_files()

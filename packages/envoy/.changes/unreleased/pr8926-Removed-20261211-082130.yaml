@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Listener and webhook-listener grants no longer permit reads of the Legion task bucket
+  `legion_tasks`. This includes their listener-host variants and changes both the hub's rendered
+  users and the broker's NATS auth grants. The edge grant stays unchanged. The topology table
+  keeps the bucket and its provisioning grant. A `gcp:NatsHub` with a `listener` or
+  `listenerMachineId` user replaces its VM once, with NATS down. A clustered hub reloads its users.
+time: 2026-12-11T08:21:30Z
+custom:
+  Issue: pr8926

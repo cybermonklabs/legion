@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The listener's checks settlement names the App that posted each check run (`check_runs[].app_id`),
+  from the App the CI record holds for the run. The snapshot leaves it out, so an App alone settles
+  nothing.
+time: 2026-12-15T03:19:44Z
+custom:
+    Issue: INFRA-4192

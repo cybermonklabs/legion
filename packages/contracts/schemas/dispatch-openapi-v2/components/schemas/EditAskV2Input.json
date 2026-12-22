@@ -1,0 +1,48 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "asked_of": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "multiple": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "question": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "urgency": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

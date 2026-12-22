@@ -1,0 +1,130 @@
+package ompsessions
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+// shown is statement as a failure names it: a whole opening by its name, since each runs to
+// many lines, and any other statement quoted, to its first line.
+func shown(statement string) string {
+	if name := openingName(statement); name != "" {
+		return name
+	}
+	if first, _, more := strings.Cut(statement, "\n"); more {
+		return fmt.Sprintf("%q…", first)
+	}
+	return fmt.Sprintf("%q", statement)
+}
+
+// orderFailure is what is wrong with the order of sent, the statements of one or more calls on a
+// connection, "" for nothing. Every statement belongs to a transaction, whose first message is
+// one of the four whole openings, then, in a write, the read-only check (readOnlyCheck), then the
+// work, at least one statement of it, and which ends with commit or rollback. A call sends at least
+// one transaction.
+func orderFailure(sent []string) string {
+	if len(sent) == 0 {
+		return "the call sent no statement"
+	}
+	opens := func(statement string) bool {
+		return isOpening(statement) || strings.HasPrefix(strings.ToLower(statement), "begin")
+	}
+	for i := 0; i < len(sent); {
+		opening := sent[i]
+		if !isOpening(opening) {
+			return fmt.Sprintf("statement %d, %s, is not a whole version-selected opening: the transaction opens another way, "+
+				"or the statement runs outside one", i+1, shown(opening))
+		}
+		end := i + 1
+		if isWriteOpening(opening) {
+			if end >= len(sent) || sent[end] != readOnlyCheck {
+				got := "nothing"
+				if end < len(sent) {
+					got = shown(sent[end])
+				}
+				return fmt.Sprintf("statement %d, after %s, is %s, want the read-only check %q", end+1, shown(opening), got, readOnlyCheck)
+			}
+			end++
+		}
+		work := 0
+		for end < len(sent) && sent[end] != "commit" && sent[end] != "rollback" {
+			if opens(sent[end]) {
+				return fmt.Sprintf("statement %d, %s, opens a transaction inside another", end+1, shown(sent[end]))
+			}
+			end++
+			work++
+		}
+		if end == len(sent) {
+			return fmt.Sprintf("the transaction %s opened never ends with commit or rollback", shown(opening))
+		}
+		if work == 0 {
+			return fmt.Sprintf("the transaction %s opened runs no work", shown(opening))
+		}
+		i = end + 1
+	}
+	return ""
+}
+
+// Every call of the package sends its statements in transactions whose first message is a whole
+// version-selected opening, one simple-protocol message that pins each setting the transaction depends
+// on, then, in a write, the read-only check, and only then their work, ending with commit or
+// rollback: a statement before the opening, or an opening sent as several messages, would run under
+// what another client left on the connection, and a left idle_in_transaction_session_timeout could
+// end the connection between two of them, which TestEveryPoolPinsItsSearchPath, reading inside the
+// work, cannot see. The order is read from the tracer of the package's own kind of connection, a
+// Conn around one pgx connection as ConnectURL builds one (tracedConn), for each exported call that
+// runs a statement.
+func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
+	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
+	traced := &tracer{}
+	sessions := tracedConn(t, dsn, traced)
+	content := []byte("{\"n\":1}\n")
+	for _, call := range []struct {
+		name string
+		run  func() error
+	}{
+		{"CreateTables", func() error { return CreateTables(ctx, sessions) }},
+		{"Import", func() error {
+			_, err := Import(ctx, sessions, podSessionFile, content, time.UnixMilli(podSessionWritten))
+			return err
+		}},
+		{"Written", func() error {
+			_, _, err := Written(ctx, sessions, podSessionFile)
+			return err
+		}},
+		{"FindByID", func() error {
+			_, _, err := FindByID(ctx, sessions, podSessionID)
+			return err
+		}},
+		{"Read", func() error {
+			_, _, err := Read(ctx, sessions, podSessionFile)
+			return err
+		}},
+		{"Titles", func() error {
+			_, err := Titles(ctx, sessions)
+			return err
+		}},
+		{"Replace", func() error { return Replace(ctx, sessions, claudeTranscript, Absent, content, time.Now()) }},
+		{"Append", func() error { return Append(ctx, sessions, claudeTranscript, int64(len(content)), content, time.Now()) }},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			traced.take()
+			if err := call.run(); err != nil {
+				t.Fatal(err)
+			}
+			sent, _ := traced.take()
+			statements := texts(sent)
+			if failure := orderFailure(statements); failure != "" {
+				t.Errorf("%s: %s; it sent %q", call.name, failure, statements)
+			}
+		})
+	}
+}

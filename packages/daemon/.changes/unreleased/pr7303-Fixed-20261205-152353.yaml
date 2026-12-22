@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The admission pass logs an issue's blockers once, then logs them again only when the set changes.
+  It logs `admission no longer waits for what this issue waited on` when the issue no longer waits, with its previous blockers.
+  This includes an issue that is promoted, skipped for another reason, or removed from the admission line.
+  A pass writes the log and its remembered blockers only when it commits.
+  A restart logs each standing wait once more.
+time: 2026-12-05T15:23:53Z
+custom:
+  Issue: pr7303
