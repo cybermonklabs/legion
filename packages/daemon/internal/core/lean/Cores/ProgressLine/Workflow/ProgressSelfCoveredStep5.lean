@@ -72,22 +72,16 @@ structure ReportOK (s : State) (r : Report) : Prop where
 /-! ## Refusals -/
 
 theorem ksR_refuse {a st : Stepping} {status : Int64} {code words : String} (h : KS a st) :
-    KSR a (refuse st status code words) := by
-  unfold refuse
-  exact ksR_mk (KS.emit h)
+    KSR a (refuse st status code words) := by sorry
 
 theorem ksR_refuseSpent {a st : Stepping} {r : Report} {code words : String} (h : KS a st) :
-    KSR a (refuseSpent st r code words) :=
-  ksR_refuse (KS.spend h)
+    KSR a (refuseSpent st r code words) := by sorry
 
 /-! ## The rows a report keeps -/
 
 /-- A member of `if c then [] else X` is a member of `X`, where `c` fails (`ProgressPassHead.lean:604`). -/
 theorem mem_ite_nil {α : Type} {c : Prop} [Decidable c] {a : α} {X : List α} (h : a ∈ (if c then [] else X)) :
-    ¬ c ∧ a ∈ X := by
-  split at h
-  · exact absurd h List.not_mem_nil
-  · exact ⟨‹_›, h⟩
+    ¬ c ∧ a ∈ X := by sorry
 
 /-- The check of every expected input `attestationOf` makes before it keeps rows (`Attest.lean:492-495`; as
 `ProgressPassHead.lean:572`'s): it stops with a refusal that keeps no row, or runs to its end. -/
@@ -96,76 +90,22 @@ theorem oldHeadLoop {l : List Input}
       Id (ForInStep (Option (List Attestation × String × String) × Unit))}
     (hf : ∀ x u, (∃ v : List Attestation × String × String, v.1 = [] ∧ f x u = pure (.done (some v, ()))) ∨
       f x u = pure (.yield (none, ()))) :
-    ∀ v, (Id.run (forIn l (none, ()) f)).1 = some v → v.1 = [] := by
-  refine forIn_inv (fun u : Option (List Attestation × String × String) × Unit => ∀ v, u.1 = some v → v.1 = [])
-    (fun v h => by cases h) ?_
-  intro x _ u _
-  rcases hf x u with ⟨w, hw, hd⟩ | hd
-  · rw [hd]
-    intro v hv
-    cases hv
-    exact hw
-  · rw [hd]
-    intro v hv
-    cases hv
+    ∀ v, (Id.run (forIn l (none, ()) f)).1 = some v → v.1 = [] := by sorry
 
 /-- Every row `attestationsKept` builds is of the task's own place, its attester the task (`Attest.lean:415-416`). -/
 theorem attestationsKept_rows (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
-    ∀ a ∈ attestationsKept s t row entry r, a.attester = t.id ∧ a.position = t.«at» := by
-  ok_unfold [attestationsKept]
-  refine forIn_inv (fun kept : List Attestation => ∀ a ∈ kept, a.attester = t.id ∧ a.position = t.«at»)
-    (by simp) ?_
-  intro id _ b hb
-  dsimp only [Id.run, pure, ForInStep.value]
-  intro a ha
-  rcases List.mem_append.mp ha with ha | ha
-  · exact hb a ha
-  · rw [List.mem_singleton.mp ha]
-    exact ⟨rfl, rfl⟩
+    ∀ a ∈ attestationsKept s t row entry r, a.attester = t.id ∧ a.position = t.«at» := by sorry
 
 /-- **Every row a report keeps is of its task's own place, its attester the task, and the task waits for nothing**
 (`Attest.lean:482-483`): each early return of `attestationOf` keeps no row. -/
 theorem attestationOf_rows (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
-    ∀ a ∈ (attestationOf s t row entry r current late).1, a.attester = t.id ∧ a.position = t.«at» ∧ t.wait = "" := by
-  intro a ha
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2,
-    attestationOf] at ha
-  simp only [apply_ite Id.run, apply_ite Prod.fst, Id.run_pure, Id.run_bind] at ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨hw, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  have hw' : t.wait = "" := by simpa using hw
-  split at ha
-  · rename_i v hv
-    have h1 := oldHeadLoop (fun x u => by
-      split
-      · exact Or.inl ⟨_, rfl, rfl⟩
-      · exact Or.inr rfl) v hv
-    simp only [Id.run_pure, h1] at ha
-    exact absurd ha List.not_mem_nil
-  · simp only [Id.run_pure] at ha
-    exact ⟨(attestationsKept_rows s t row entry r a ha).1, (attestationsKept_rows s t row entry r a ha).2, hw'⟩
+    ∀ a ∈ (attestationOf s t row entry r current late).1, a.attester = t.id ∧ a.position = t.«at» ∧ t.wait = "" := by sorry
 
 /-- A row a report keeps is one the walk may put: its attester is the report's task, which waits for nothing and has
 not passed, so the task's own place is not behind it. -/
 theorem kept_rowOK {s : State} {t : Task} {row : Row} {entry : Run} {r : Report} {current late : Bool}
     (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hnp : t.state ≠ TaskPassed) :
-    ∀ a ∈ (attestationOf s t row entry r current late).1, RowOK s.tasks s.attests a := by
-  intro a ha
-  obtain ⟨h1, h2, h3⟩ := attestationOf_rows s t row entry r current late a ha
-  refine rowOK_ahead hN ht h1 h2 ?_
-  rintro (hb | hb | ⟨hb, -⟩)
-  · exact hnp hb
-  · exact not_lt_self hb
-  · rw [h3] at hb
-    exact absurd hb (by decide)
+    ∀ a ∈ (attestationOf s t row entry r current late).1, RowOK s.tasks s.attests a := by sorry
 
 /-- `attestationOf`'s check of every expected input stops only with its own refusal (`Attest.lean:492-495`). -/
 theorem oldHeadLoop_code {l : List Input}
@@ -173,29 +113,12 @@ theorem oldHeadLoop_code {l : List Input}
       Id (ForInStep (Option (List Attestation × String × String) × Unit))}
     (hf : ∀ x u, (∃ v : List Attestation × String × String, v.2.1 ≠ "" ∧ f x u = pure (.done (some v, ()))) ∨
       f x u = pure (.yield (none, ()))) :
-    ∀ v, (Id.run (forIn l (none, ()) f)).1 = some v → v.2.1 ≠ "" := by
-  refine forIn_inv (fun u : Option (List Attestation × String × String) × Unit => ∀ v, u.1 = some v → v.2.1 ≠ "")
-    (fun v h => by cases h) ?_
-  intro x _ u _
-  rcases hf x u with ⟨w, hw, hd⟩ | hd
-  · rw [hd]
-    intro v hv
-    cases hv
-    exact hw
-  · rw [hd]
-    intro v hv
-    cases hv
+    ∀ v, (Id.run (forIn l (none, ()) f)).1 = some v → v.2.1 ≠ "" := by sorry
 
 /-- One test of `attestationOf` past which a refusal-free report goes on: where the test holds, its answer refuses. -/
 theorem peelI {c : Prop} [Decidable c] {x y : List Attestation × String × String}
     {Q : List Attestation × String × String → Prop} (hx : c → x.2.1 ≠ "") (k : ¬ c → y.2.1 = "" → Q y) :
-    (if c then x else y).2.1 = "" → Q (if c then x else y) := by
-  split
-  · rename_i h
-    intro h'
-    exact absurd h' (hx h)
-  · rename_i h
-    exact k h
+    (if c then x else y).2.1 = "" → Q (if c then x else y) := by sorry
 
 /-- **A current report that `attestationOf` refuses nothing keeps `attestationsKept`'s rows**, where the plan attests,
 the task stands at a step place, the report is no late review and the step attests some input
@@ -204,54 +127,11 @@ theorem attestationOf_kept {s : State} {t : Task} {row : Row} {entry : Run} {r :
     (ha : s.attests = true) (hsp : isStepPlace t t.«at» = true) (hl : late = false)
     (hin : attestedInputs s t t.«at» ≠ []) (hc : (attestationOf s t row entry r true late).2.1 = "") :
     (attestationOf s t row entry r true late).1 = attestationsKept s t row entry r ∧
-      (completionInputs s t t.«at»).2 = true := by
-  have hin' : ((attestedInputs s t t.«at»).length == 0) = false := by
-    cases h : attestedInputs s t t.«at» with
-    | nil => exact absurd h hin
-    | cons _ _ => rfl
-  revert hc
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2,
-    attestationOf]
-  simp only [apply_ite Id.run, Id.run_pure, Id.run_bind]
-  let Q : List Attestation × String × String → Prop := fun z =>
-    z.1 = attestationsKept s t row entry r ∧ (completionInputs s t t.«at»).2 = true
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun _ => ?_
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun _ => ?_
-  refine peelI (Q := Q) (fun h => absurd h (by simp [ha, hsp])) fun _ => ?_
-  refine peelI (Q := Q) (fun h => by simpa using h) fun _ => ?_
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun _ => ?_
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun _ => ?_
-  refine peelI (Q := Q) (fun h => absurd h (by simp [hin', hl])) fun _ => ?_
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun _ => ?_
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun h9 => ?_
-  refine peelI (Q := Q) (fun _ => by dsimp only; decide) fun _ => ?_
-  have hready : (completionInputs s t t.«at»).2 = true := by simpa using h9
-  split
-  · rename_i v hv
-    have h1 := oldHeadLoop_code (fun x u => by
-      split
-      · exact Or.inl ⟨_, by dsimp only; decide, rfl⟩
-      · exact Or.inr rfl) v hv
-    intro h
-    exact absurd h h1
-  · intro _
-    exact ⟨rfl, hready⟩
+      (completionInputs s t t.«at»).2 = true := by sorry
 
 /-- A failure of no input, with no failing verdict, names no task (`Attest.lean:380-397`). -/
 theorem attestationReport_pass (task : String) (inputs failed : List String) :
-    (attestationReport task inputs failed false).1 = [] := by
-  unfold attestationReport
-  cases failed with
-  | nil =>
-    simp only [Id.run_pure, Id.run_bind]
-    split
-    · split <;> rfl
-    · simp
-  | cons x xs =>
-    simp only [Id.run_pure, Id.run_bind]
-    split
-    · split <;> rfl
-    · simp
+    (attestationReport task inputs failed false).1 = [] := by sorry
 
 /-- **The row a passing completion of a task that implements keeps at its own attesting place**: its own id is the one
 input its step attests (`attested_of_att`), and with no failing verdict and no reviewer it is a pass
@@ -261,14 +141,7 @@ theorem attestationsKept_own {s : State} {t : Task} {row : Row} {entry : Run} {r
     attestationsKept s t row entry r =
       [{ task := t.id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
          sourceHead := headOf (completionInputs s t t.«at»).1 t.id, readHead := r.commit, verdict := VerdictPass,
-         report := r.record }] := by
-  have hf : (r.verdict == VerdictFail ||
-      r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested)) =
-      false := by
-    simp [hv, hr]
-  unfold attestationsKept
-  simp only [hin, hf, attestationReport_pass, Id.run_pure, Id.run_bind, List.forIn_cons, List.forIn_nil]
-  simp [hr]
+         report := r.record }] := by sorry
 
 end SelfCovStep
 

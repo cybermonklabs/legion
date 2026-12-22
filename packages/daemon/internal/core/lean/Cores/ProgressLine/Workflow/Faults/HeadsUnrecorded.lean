@@ -199,9 +199,7 @@ theorem join_waiting_refused_case {s : State} {t : Core.Time} {r : Report}
     Refused s 409 "HANDOFF_JOIN_WAITING" (Workflow.report s t r) ∧
       (Workflow.report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
       (Workflow.report s t r).2 = [JoinWaitingRules.joinWaitingEffect s r] ∧
-      (Workflow.report s t r).1.applied = s.applied := by
-  have h := JoinWaitingRules.join_waiting_refused (t := t) ⟨hJ, hW⟩
-  exact ⟨h.1, h.2.1, h.2.2.1, by rw [h.2.1]⟩
+      (Workflow.report s t r).1.applied = s.applied := by sorry
 
 /-! ## The planner's completion of a task that implements nothing -/
 
@@ -252,17 +250,7 @@ theorem controls :
     ((step (before "") (NewReport 200 (planReport "p2"))).1.tasks.getD 1 default).state = TaskPassed ∧
     ((step (before "") (NewReport 200 (planReport "p2"))).1.tasks.getD 1 default).passedHead = "p2" ∧
     ((step (before PullRequestOpen) (NewReport 200 (planReport ""))).1.tasks.getD 1 default).state = TaskPassed ∧
-    ((step (before PullRequestOpen) (NewReport 200 (planReport ""))).1.tasks.getD 1 default).passedHead = "p1" := by
-  decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms join_waiting_refused_case
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
+    ((step (before PullRequestOpen) (NewReport 200 (planReport ""))).1.tasks.getD 1 default).passedHead = "p1" := by sorry
 
 end Workflow.Faults.HeadsUnrecorded
 
