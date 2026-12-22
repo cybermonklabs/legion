@@ -162,7 +162,7 @@ func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 		if _, carried := listed["created_at"]; !carried {
 			start := w.now
 			if text, ok := run["started_at"].(string); ok {
-				if at, err := time.Parse(time.RFC3339, text); err == nil && at.Before(start) {
+				if at, err := time.Parse(time.RFC3339, text); err == nil {
 					start = at
 				}
 			}
