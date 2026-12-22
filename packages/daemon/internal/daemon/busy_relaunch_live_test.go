@@ -609,7 +609,7 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	taken := r.firstTaskAfter(pane, killed, ready)
 	r.holdsTheSentence(taken, relaunchDiedWords, relaunchSubagentWords)
 	r.note("the first task the relaunched process took, %s after the death, reads:\n%s",
-		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(taken.last))
+		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(strings.Join(taken.prompt, "\n\n")))
 	ended := r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && !e.Turn && e.Reported
 	})
@@ -636,7 +636,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	taken := r.firstTaskAfter(pane, killed, ready)
 	r.holdsTheSentence(taken, relaunchDiedWords, relaunchSubagentWords)
 	r.note("holding no task: the first task the relaunched process took, %s after the death, reads:\n%s",
-		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(taken.last))
+		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(strings.Join(taken.prompt, "\n\n")))
 	r.catchUpOpensWithTheSentence(pane, told)
 	ended := r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && !e.TaskTurn && e.Reported
@@ -656,7 +656,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	r.holdsTheSentence(taken, relaunchCutTaskWords, relaunchDiedWords, relaunchSubagentWords,
 		relaunchNoTurnReportWords, relaunchTurnGoneWords, held)
 	r.note("holding a task in its turn: the first task the relaunched process took, %s after the death, reads:\n%s",
-		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(taken.last))
+		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(strings.Join(taken.prompt, "\n\n")))
 	r.catchUpOpensWithTheSentence(pane, told)
 	ended = r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && e.Turn && e.TaskTurn && !e.Reported
@@ -684,7 +684,7 @@ func (r *busyRelaunchLive) relaunchTask() {
 	taken := r.firstTaskAfter(pane, killed, ready)
 	r.holdsTheSentence(taken, relaunchCutTaskWords, relaunchDiedWords, relaunchJobWords, marker)
 	r.note("the first task the relaunched process took, %s after the death, is the task behind the sentence:\n%s",
-		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(taken.last))
+		taken.at.Sub(killed).Round(100*time.Millisecond), indentOutput(strings.Join(taken.prompt, "\n\n")))
 }
 
 // ---- what a step drives --------------------------------------------------------------------------
@@ -833,10 +833,7 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 	return killed, ready
 }
 
-// firstTaskAfter is the first task the relaunched process took after killed, as its stand-in
-// received it: the first role turn's request after killed whose last message is that task's card,
-// waited for from ready for relaunchFirstTaskWithin. A relaunched process that takes no task in
-// that time fails the step's sentence assertion: the sentence is what the first task was to carry.
+// firstTaskAfter reads the first role prompt the relaunched process sent to the stand-in after killed.
 func (r *busyRelaunchLive) firstTaskAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
 	deadline := ready.Add(relaunchFirstTaskWithin)
@@ -855,8 +852,8 @@ func (r *busyRelaunchLive) firstTaskAfter(pane *busyPane, killed, ready time.Tim
 func (r *busyRelaunchLive) holdsTheSentence(taken seenRequest, words ...string) {
 	r.t.Helper()
 	for _, said := range words {
-		if !strings.Contains(taken.last, said) {
-			r.fails("sentence", "the first task the relaunched process took does not say %q; it reads:\n%s", said, indentOutput(taken.last))
+		if !taken.prompt.carries(said) {
+			r.fails("sentence", "the first task the relaunched process took does not say %q; it reads:\n%s", said, indentOutput(strings.Join(taken.prompt, "\n\n")))
 		}
 	}
 }
@@ -1108,22 +1105,6 @@ type toolCall struct {
 	input map[string]any
 }
 
-// seenRequest is one Messages request as a step reads it back.
-type seenRequest struct {
-	at time.Time
-	// last is the text of the request's last message, a tool result's included, and prompt
-	// whether that message is a user's text — the prompt of a turn, or what a turn of Oh My Pi's
-	// own was started on — rather than a tool's result alone.
-	last   string
-	prompt bool
-	// conversation is the text of every message of the request. Only the rules read it, as the
-	// request arrives (ruleFor), so the request kept in seen drops it.
-	conversation string
-	// side is the plugin's own side question (isSideQuestion), and subagent a `task` subagent's
-	// own request (deepWorkerSystemLine): neither is a turn of the role's.
-	side, subagent bool
-}
-
 func newScriptedStandin(t *testing.T, name, subagentMark string) *scriptedStandin {
 	t.Helper()
 	s := &scriptedStandin{paneStandin: &paneStandin{modelStandin: &modelStandin{name: name}}, subagentMark: subagentMark, stopped: make(chan struct{})}
@@ -1198,15 +1179,14 @@ func (s *scriptedStandin) hold(match func(seenRequest) bool) *heldRequest {
 	return held
 }
 
-// promptsCarrying is every request whose prompt carries marker: each one a turn the prompt began,
-// since a later request of the same turn ends in a tool's result and one of a later turn ends in
-// that turn's own prompt.
+// promptsCarrying is every role turn whose prompt carries marker, excluding tool continuations.
 func (s *scriptedStandin) promptsCarrying(marker string) []seenRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var carrying []seenRequest
+	matches := promptCarrying(marker)
 	for _, seen := range s.seen {
-		if promptCarrying(marker)(seen) {
+		if matches(seen) {
 			carrying = append(carrying, seen)
 		}
 	}
@@ -1218,26 +1198,11 @@ func (s *scriptedStandin) firstPromptAfter(at time.Time) (seenRequest, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, seen := range s.seen {
-		if seen.at.After(at) && seen.prompt && !seen.side && !seen.subagent {
+		if seen.at.After(at) && len(seen.prompt) > 0 && !seen.side && !seen.subagent {
 			return seen, true
 		}
 	}
 	return seenRequest{}, false
-}
-
-// promptCarrying takes a role turn's request whose prompt carries marker.
-func promptCarrying(marker string) func(seenRequest) bool {
-	return func(seen seenRequest) bool {
-		return seen.prompt && !seen.side && !seen.subagent && strings.Contains(seen.last, marker)
-	}
-}
-
-// turnContinuing takes a role turn's request that goes on with the turn a prompt carrying marker
-// began: its last message is a tool's result.
-func turnContinuing(marker string) func(seenRequest) bool {
-	return func(seen seenRequest) bool {
-		return !seen.prompt && !seen.side && !seen.subagent && strings.Contains(seen.conversation, marker)
-	}
 }
 
 // heldRequest is the one request a hold takes: arrived closes when the stand-in takes it, and let
@@ -1280,69 +1245,4 @@ func (h *heldRequest) await(r *busyRelaunchLive, what string, within time.Durati
 // let lets the held request go, or the one the hold will take answer at once.
 func (h *heldRequest) let() {
 	h.once.Do(func() { close(h.release) })
-}
-
-// readStandinRequest reads a Messages request's body as a step reads it back: a request whose
-// system prompt holds subagentMark is a `task` subagent's own.
-func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequest {
-	seen := seenRequest{at: at, side: isSideQuestion(string(body))}
-	var request struct {
-		System   json.RawMessage `json:"system"`
-		Messages []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if json.Unmarshal(body, &request) != nil || len(request.Messages) == 0 {
-		return seen
-	}
-	system, _ := contentText(request.System)
-	seen.subagent = strings.Contains(system, subagentMark)
-	var conversation strings.Builder
-	for _, message := range request.Messages {
-		text, _ := contentText(message.Content)
-		conversation.WriteString(text)
-	}
-	seen.conversation = conversation.String()
-	// The newest message the session sent: past any date/cwd reminder the host sends after it
-	// (isDateCwdReminder), which on a run that crosses midnight would read as a prompt.
-	newest := len(request.Messages) - 1
-	for newest > 0 && isDateCwdReminder(request.Messages[newest].Content) {
-		newest--
-	}
-	last := request.Messages[newest]
-	text, prompted := contentText(last.Content)
-	seen.last, seen.prompt = text, prompted && last.Role == "user"
-	return seen
-}
-
-// contentText is a message's text — its text blocks and its tools' results, each on a line — and
-// whether any of it is a text block rather than a tool's result.
-func contentText(content json.RawMessage) (string, bool) {
-	var plain string
-	if json.Unmarshal(content, &plain) == nil {
-		return plain, true
-	}
-	var blocks []struct {
-		Type    string          `json:"type"`
-		Text    string          `json:"text"`
-		Content json.RawMessage `json:"content"`
-	}
-	if json.Unmarshal(content, &blocks) != nil {
-		return "", false
-	}
-	var text strings.Builder
-	prompted := false
-	for _, block := range blocks {
-		switch block.Type {
-		case "text":
-			text.WriteString(block.Text)
-			prompted = true
-		case "tool_result":
-			result, _ := contentText(block.Content)
-			text.WriteString(result)
-		}
-		text.WriteString("\n")
-	}
-	return text.String(), prompted
 }

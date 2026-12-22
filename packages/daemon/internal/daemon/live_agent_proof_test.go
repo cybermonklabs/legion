@@ -611,21 +611,22 @@ func (s *modelStandin) serve(t *testing.T, handler http.Handler) {
 	s.url = server.URL
 }
 
-// take is what a stand-in's handler does with a request before it answers it: a request that is
-// no model call at all — Oh My Pi lists a provider's models with a GET — is answered an empty
-// listing here and take says there is nothing to answer; every other request has its body read
-// and recorded, and the handler answers that body.
+// take answers model listings and returns the body of each POST to its handler. The request log
+// keeps only model calls, because a token-count request can carry the same prompt as a turn.
 func (s *modelStandin) take(w http.ResponseWriter, req *http.Request) (string, bool) {
 	if req.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"data":[]}`)
 		return "", false
 	}
-	body, _ := io.ReadAll(req.Body)
-	s.mu.Lock()
-	s.requests = append(s.requests, string(body))
-	s.mu.Unlock()
-	return string(body), true
+	raw, _ := io.ReadAll(req.Body)
+	body := string(raw)
+	if strings.HasSuffix(req.URL.Path, "/v1/messages") || strings.HasSuffix(req.URL.Path, "/v1/chat/completions") {
+		s.mu.Lock()
+		s.requests = append(s.requests, body)
+		s.mu.Unlock()
+	}
+	return body, true
 }
 
 // count is how many model requests the stand-in has answered.
@@ -635,14 +636,13 @@ func (s *modelStandin) count() int {
 	return len(s.requests)
 }
 
-// requestsHolding is how many of them carried marker, which is how many of them are a turn of the
-// task rather than one of Oh My Pi's own side requests.
+// requestsHolding counts model turns whose prompt carries marker.
 func (s *modelStandin) requestsHolding(marker string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	held := 0
 	for _, body := range s.requests {
-		if strings.Contains(body, marker) {
+		if requestCarriesPrompt(body, marker) {
 			held++
 		}
 	}

@@ -115,7 +115,7 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 
 	suffix := randomSuffix(t)
 	first, newer := "FIRST-"+suffix, "NEWER-"+suffix
-	stand.callTool(func(req seenRequest) bool { return req.prompt && strings.Contains(req.last, first) }, midTurnTool, nil)
+	stand.callTool(promptCarrying(first), midTurnTool, nil)
 	readNewer := false
 	nextAnswer := stand.hold(func(req seenRequest) bool {
 		if !strings.Contains(req.conversation, midTurnResult) {
@@ -135,7 +135,8 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 		if status, body := deliver(first); status != http.StatusOK {
 			t.Fatalf("start task: operator deliver returned %d %s", status, body)
 		}
-		r.await("the real pane's tool to start and the daemon to confirm its first task", time.Minute, func() bool {
+		// The pane can report ready before its plugin has claimed the Envoy role.
+		r.await("the real pane's tool to start and the daemon to confirm its first task", 90*time.Second, func() bool {
 			id, err := os.ReadFile(toolStarted)
 			if err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
