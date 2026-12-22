@@ -522,11 +522,60 @@ const deleteBravo: WitnessStep = {
   writer: "B",
 };
 
+/** What `main` reads in every order of an item it brings a deleted paragraph back into, and why
+ *  this release leaves it so (`keepsMainResult`): beside an ordered list, the item reads BRAVO
+ *  with its box and the ordered list; as the only item beside a rule, it reads ALPHA with its
+ *  box. Every other item names neither. */
+function itemAsAtMain(
+  kind: ItemKind,
+  block: ListBlock,
+  place: ItemPlace
+): Pick<WitnessCase, "atMergeBase" | "keepsMainResult"> {
+  if (block === "ordered-list") {
+    const nested: ListShape = { items: [item("CHARLIE DELTA")], type: "ordered_list" };
+    const kept = item("BRAVO", kind === "plain" ? null : kind === "checked", nested);
+    const list: ListShape = {
+      items: place === "siblings" ? [item("SIBBEFORE"), kept, item("SIBAFTER")] : [kept],
+      type: "bullet_list",
+    };
+    const placement: ItemPlacement = {
+      document: ["Intro", list],
+      item: "CHARLIE",
+      list,
+      words: [placed("CHARLIE"), placed("DELTA", "strong")],
+    };
+    return {
+      atMergeBase: inEveryOrder(pageOrders, { lost: [], placement }),
+      keepsMainResult:
+        "as at main under R6: page A's edit is a paragraph delete, no edit of R1, R3 or R4; " +
+        "LINUX-3418 makes the deleted paragraph stay deleted",
+    };
+  }
+  if (block === "rule" && place === "only") {
+    // A placement's item holds no block after its paragraph but a list, so the item holding the
+    // rule is read as a top-level block of text ALPHA, and the judge alone holds its box.
+    const placement: PlacementExpectation = {
+      blocks: ["Intro", "ALPHA"],
+      paragraph: "Intro",
+      words: [placed("Intro")],
+    };
+    return {
+      atMergeBase: inEveryOrder(pageOrders, { lost: [], placement }),
+      keepsMainResult:
+        "as at main under R6: page A's edit is a paragraph delete, no edit of R1, R3 or R4; " +
+        "the item is left without its leading paragraph, out of scope (the repair child); " +
+        "LINUX-3418 makes the deleted paragraph stay deleted",
+    };
+  }
+  return {};
+}
+
 const listItemCases: WitnessCase[] = itemKinds.flatMap((kind) =>
   listBlocks.flatMap((block) =>
     itemPlaces.map((place): WitnessCase => {
       const id = `L-${kind}-${block}-${place}`;
       return {
+        ...itemAsAtMain(kind, block, place),
         block,
         className: "list-items",
         expected: "no loss",
