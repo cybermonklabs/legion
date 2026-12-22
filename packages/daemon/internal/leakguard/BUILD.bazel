@@ -208,9 +208,11 @@ go_test_part(
     ],
     deadline = 900,
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
-    # It runs in the sandbox and reads no network: its git, recorder and Legion are declared inputs,
-    # and its destinations are servers on 127.0.0.1 that it starts itself.
-    tags = ["x86_64"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
     # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
     # in place of a value the runner's environment had to supply.
     tools = [
