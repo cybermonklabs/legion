@@ -760,7 +760,7 @@ func updateShapes() []countedShape {
 
 // Update readings (Go 1.27.3, ygo v1.55.1-legion.20). The rows but "replacing every other block"
 // were read again on .20 with the writer's shared buffers, from five clean runs (b their median).
-// Schema 20 stages attributes, so refuseUncreatableIn walks the blocks. The
+// Schema 22 stages attributes, so refuseUncreatableIn walks the blocks. The
 // 128- and 1,024-block readings give a slope of 890 statements per block; the maximum is 892.46875.
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 865.875, most: 864.57421875, pastMost: 1107.47420625, bytesPastMost: 2934.9083946428577, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
