@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -90,7 +89,7 @@ func priorityIDRefusal(id string) string {
 // cut to priorityIDMax apart (priorityIDFromTitle), so a title this allows never fails a create
 // for the length of the id it derives.
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
-	length := itemblocks.Units16(title)
+	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
 		return false
 	}
@@ -147,7 +146,11 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 // draws that title from the read it already makes, with no read of its own. Every row's
 // references are resolved together, the distinct ones once, in one call of the resolver, which
 // costs a statement per kind of target however many rows and references the listing holds. The
-// call takes at most one batch of the batched read (referenceTargetsMax), the first distinct
+// resolver is handed a display-tree reader of its own, as that read's caller is, so each member
+// carries the trees that read answers under the header: a block's whole text as its text_tree,
+// and the name of a node of nameTreeKinds as its name_tree. The reader is resolved before the
+// members are copied into the rows, since it fills each tree where the resolver registered it.
+// The call takes at most one batch of the batched read (referenceTargetsMax), the first distinct
 // references the rows cite in the order the listing holds them; a reference past it is left out
 // of its row, and the page reads it as it reads any reference the listing does not name. A
 // failure to read the references costs the listing nothing but them: the rows keep no member, the
@@ -182,7 +185,10 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	var answers []displaymodel.ReferenceTarget
 	actor, _, err := s.optionalActor(r)
 	if err == nil {
-		answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, nil)
+		trees := s.readDisplayTrees(r.Context(), true)
+		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
+			trees.resolve()
+		}
 	}
 	if err != nil {
 		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
@@ -795,28 +801,45 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapePriorityActs(reader, acts)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, acts)
 }
 
 // priorityActsOf is every act stated about the priority id, newest first (prioritystore.Timeline),
 // as both versions' history of one priority answers it.
-func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
+func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
-	acts := make([]model.PriorityAct, 0, len(tuples))
+	acts := make([]displaymodel.PriorityAct, 0, len(tuples))
 	for _, tuple := range tuples {
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
 	return acts, nil
 }
 
+// shapePriorityActs registers the description each `description` act states with reader, which
+// fills that act's own ValueTree. It is the one act whose value is a stored text - the
+// description a write of the priority stored the tree of (displaymodel.Priority.DescriptionTree) - so it
+// goes through the request's own reader, which copies the stored bytes where the table holds
+// them. Every other act states a title, an owner, a rank, a state, a visibility or an issue, none
+// of which any writer stores a tree of.
+func shapePriorityActs(reader *displayTreeReader, acts []displaymodel.PriorityAct) {
+	for index := range acts {
+		if acts[index].Field == prioritystore.AttributeDescription {
+			reader.text(&acts[index].ValueTree, acts[index].Value)
+		}
+	}
+}
+
 // priorityActFrom is one tuple of the log as the history answers it. An attribute tuple holds its
 // value in the far end itself (ToKind KindValue), and a relation names the node at the end that
 // is not this priority, which for `advances` is the issue that states it.
-func priorityActFrom(tuple prioritystore.Tuple, id string) model.PriorityAct {
-	act := model.PriorityAct{
+func priorityActFrom(tuple prioritystore.Tuple, id string) displaymodel.PriorityAct {
+	act := displaymodel.PriorityAct{
 		Field:    tuple.Kind,
 		Asserted: tuple.Asserted,
 		Actor:    tuple.Who,
