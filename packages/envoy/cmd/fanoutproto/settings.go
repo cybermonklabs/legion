@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
@@ -57,6 +58,10 @@ const (
 	// decisionTraceSetting is whether the replica logs each source its owners decide
 	// (decisionTrace) from its start.
 	decisionTraceSetting = "ENVOY_FANOUT_DECISION_TRACE"
+	// fenceRefreshEverySetting is how often each owner the arm runs, its router among them, stores a
+	// new version of its fences (store.Config.FenceRefreshEvery): only the benchmark sets it, for its
+	// full-store phase.
+	fenceRefreshEverySetting = "ENVOY_FANOUT_FENCE_REFRESH_EVERY"
 	// drainLimitSetting is how long a stop may take.
 	drainLimitSetting = "ENVOY_FANOUT_DRAIN_LIMIT"
 )
@@ -75,8 +80,9 @@ const (
 
 // The defaults and bounds of the table's rows.
 const (
-	defaultDrainLimit = 30 * time.Second
-	minDrainLimit     = time.Second
+	defaultDrainLimit    = 30 * time.Second
+	minDrainLimit        = time.Second
+	minFenceRefreshEvery = time.Second
 )
 
 // settings is the program's settings table: every setting it reads, each with its type, default,
@@ -97,6 +103,7 @@ func settings() []serviceboot.Setting {
 		{Name: agentInputAfterSetting, Type: "position", Default: "unset, no agent-input source is routed", RuleText: "<source stream id>:<sequence>", Description: "the agent-input cut, above which the daemon's agent-input family is routed"},
 		{Name: batchSetting, Type: "integer", Default: strconv.Itoa(scan.DefaultBatch), RuleText: "whole number, at least 1", Description: "the most decided sources each partition holds above its committed checkpoint at once"},
 		{Name: decisionTraceSetting, Type: "word", Default: traceOff, RuleText: traceOff + " or " + traceOn, Description: "whether the replica logs each source its owners decide from its start; SIGUSR1 turns that on and SIGUSR2 off while it runs"},
+		{Name: fenceRefreshEverySetting, Type: "duration", Default: store.FenceRefreshEvery.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minFenceRefreshEvery), Description: "benchmark only, for its full-store phase: how often each owner the replica runs, its router among them, stores a new version of its fences"},
 		{Name: drainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minDrainLimit), Description: "how long a stop may take"},
 	}
 }
@@ -116,6 +123,7 @@ type values struct {
 	agentInputAfter            *protocol.Position
 	batch                      int
 	decisionTrace              bool
+	fenceRefreshEvery          time.Duration
 	drainLimit                 time.Duration
 }
 
@@ -142,7 +150,7 @@ func readSettings(environ []string) (values, error) {
 		}
 		return raw, nil
 	}
-	v := values{batch: scan.DefaultBatch, drainLimit: defaultDrainLimit}
+	v := values{batch: scan.DefaultBatch, fenceRefreshEvery: store.FenceRefreshEvery, drainLimit: defaultDrainLimit}
 	var err error
 	if v.layout, err = required(layoutSetting, "the arm to run, "+layoutScan+" or "+layoutRouter); err != nil {
 		return values{}, err
@@ -208,6 +216,11 @@ func readSettings(environ []string) (values, error) {
 		case traceOff:
 		default:
 			return values{}, fmt.Errorf("invalid %s %q: want %s or %s", decisionTraceSetting, raw, traceOff, traceOn)
+		}
+	}
+	if raw, ok := set[fenceRefreshEverySetting]; ok {
+		if v.fenceRefreshEvery, err = serviceboot.ParseDuration(fenceRefreshEverySetting, raw, minFenceRefreshEvery); err != nil {
+			return values{}, err
 		}
 	}
 	if raw, ok := set[drainLimitSetting]; ok {

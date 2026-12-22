@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -87,6 +88,8 @@ type Router struct {
 	window []routedSource
 	last   map[uint32]uint64
 	copied uint64
+	// aboveCheckpoint is len(window), and the most it held in the current timed window.
+	aboveCheckpoint scan.WindowMax
 	// mu guards window while lanes run, and pending and the lanes' copy steps. lanes are Run's lanes
 	// while it runs, nil otherwise, and pending the sources Run routed that some owner they concern
 	// has not confirmed yet, in stream order, each with how many have not (advance).
@@ -271,6 +274,7 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 			r.seen = r.incoming[n-1].Seq
 		}
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		r.aboveCheckpoint.Set(len(r.window))
 		r.viewChanges = slices.DeleteFunc(r.viewChanges, func(change routingChange) bool { return mapPosition(change.seq) != change.seq })
 		for p, seq := range r.last {
 			r.last[p] = mapPosition(seq)
@@ -330,6 +334,7 @@ func (r *Router) rewind(ctx context.Context) error {
 	r.incoming = append(sources, r.incoming...)
 	r.committed, r.copied, r.once = checkpoint.SourceSeq, checkpoint.SourceSeq, false
 	r.window, r.last = nil, map[uint32]uint64{}
+	r.aboveCheckpoint.Set(len(r.window))
 	return nil
 }
 
@@ -352,6 +357,7 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 	}
 	r.seen, r.copied = r.committed, r.committed
 	r.window, r.last = nil, map[uint32]uint64{}
+	r.aboveCheckpoint.Set(len(r.window))
 	status, err := r.cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
 	if err != nil {
 		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
@@ -366,6 +372,7 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 			r.last[uint32(p)] = floor
 		}
 		r.window = []routedSource{{seq: floor, partitions: all}}
+		r.aboveCheckpoint.Set(len(r.window))
 	}
 	states, err := r.owner.RecoveredState()
 	if err != nil {
@@ -432,6 +439,10 @@ func (r *Router) Term() uint64 { return r.owner.Term() }
 func (r *Router) Counts() Counts {
 	return Counts{Stored: r.stored.Load(), Routes: r.routes.Load()}
 }
+
+// TakeWindowMaxAboveCheckpoint ends the router's current timed window and answers the most sources
+// it held above its committed checkpoint at once in it (window, scan.WindowMax.Take).
+func (r *Router) TakeWindowMaxAboveCheckpoint() int { return r.aboveCheckpoint.Take() }
 
 // CopyStep is the first of a source's two steps. It takes the router's next source (receive) and
 // routes it to the owner of each partition it concerns, which takes it after every source routed
@@ -535,6 +546,7 @@ func (r *Router) CommitStep(ctx context.Context) error {
 		}
 		r.mu.Lock()
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= through })
+		r.aboveCheckpoint.Set(len(r.window))
 		r.mu.Unlock()
 	}
 	for len(r.deliveries) > 0 {
@@ -868,6 +880,7 @@ func (r *Router) routed(seq uint64, partitions []uint32) {
 	}
 	if len(partitions) > 0 {
 		r.window = append(r.window, routedSource{seq: seq, partitions: partitions})
+		r.aboveCheckpoint.Set(len(r.window))
 	}
 }
 

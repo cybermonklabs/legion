@@ -1167,8 +1167,9 @@ func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
 // With ENVOY_MAILBOXES full and a Batch of 4, twelve direct mails of a session of the partition
 // each wait unsettled: the owner holds at most four decided sources unsettled at once, pulls no
 // further source while it holds four, so its durable delivers nothing past the fourth mail, and its
-// counts name four as the partition's most. Once the stream accepts again, every copy is stored
-// once, in source order, and the checkpoint passes the last mail.
+// counts name four as the partition's most. Its timed window reads four, and so does the next, which
+// it holds four through. Once the stream accepts again, every copy is stored once, in source order,
+// the checkpoint passes the last mail, and a window reads no source above it.
 func TestAPartitionHoldsAtMostBatchSourcesUnsettled(t *testing.T) {
 	const batch, mails = 4, 12
 	w, p := startFull(t, func(_ *world, cfg *scan.Config) {
@@ -1203,10 +1204,20 @@ func TestAPartitionHoldsAtMostBatchSourcesUnsettled(t *testing.T) {
 	}
 	w.requireCopies(t, "with ENVOY_MAILBOXES full", a, ctxN(1))
 	w.requireCheckpointBelow(t, "with ENVOY_MAILBOXES full", sent[0])
+	if got := p.TakeWindowMaxAboveCheckpoint(); got != batch {
+		t.Fatalf("partition 0's window read %d decided sources above its committed checkpoint with ENVOY_MAILBOXES full, want %d, its Batch", got, batch)
+	}
+	if got := p.TakeWindowMaxAboveCheckpoint(); got != batch {
+		t.Fatalf("partition 0's next window, which it held %d decided sources above its checkpoint through, read %d", batch, got)
+	}
 
 	w.purgeFiller(t, native.MailboxStream)
 	w.awaitCheckpoint(t, 0, sent[mails-1])
 	w.requireCopies(t, "once the stream accepts again", a, ctxN(1), sent...)
+	testwait.Until(t, "a window of partition 0's that reads no decided source above its committed checkpoint", func() (int, bool) {
+		n := p.TakeWindowMaxAboveCheckpoint()
+		return n, n == 0
+	})
 	if got := p.Counts().MaxUnsettled[0]; got > batch {
 		t.Fatalf("partition 0 held %d sources unsettled at once, past its Batch of %d", got, batch)
 	}

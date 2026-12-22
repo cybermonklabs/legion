@@ -427,6 +427,20 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
+// TakeWindowMaxAboveCheckpoint ends the current timed window of each partition the arm runs, and
+// answers, by partition, the most decided sources above its committed checkpoint at once in that
+// window (Partition.TakeWindowMaxAboveCheckpoint), none where the arm runs no partition.
+func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// An owner that ended inside the window contributes nothing to it.
+	taken := make(map[uint32]int, len(a.owned))
+	for partition, p := range a.owned {
+		taken[partition] = p.TakeWindowMaxAboveCheckpoint()
+	}
+	return taken
+}
+
 // Run starts an acquisition of each eligible partition with none under way each round,
 // concurrently and without an initial delay. A round waits for no acquisition, so the next one
 // reads the liveness keys one read interval after it, and a partition whose key ages out a read

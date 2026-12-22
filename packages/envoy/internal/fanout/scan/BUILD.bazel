@@ -9,6 +9,7 @@ go_library(
         "routed.go",
         "scan.go",
         "state.go",
+        "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/scan",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -43,8 +44,10 @@ go_test(
         "sender_notice_live_test.go",
         "skew_live_test.go",
         "takeover_requests_live_test.go",
+        "window_test.go",
     ],
     deadline = 600,  # keep
+    embed = [":scan"],
     # The tests run about 970 s one after another and the kill test alone about 210 s; ten
     # shards, which take every tenth test in order, keep each shard under 240 s.
     shard_count = 10,  # keep
@@ -54,7 +57,6 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
-        ":scan",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/clock",

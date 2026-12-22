@@ -4,7 +4,8 @@
 // for partitions, or the read-once router arm (internal/fanout/router), which contends for the
 // router and for partitions. It reads its settings from one table (settings) and nothing else of
 // its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
-// logs its counts, the gauge of its clock's skew against the servers'
+// logs its counts, each partition's most decided sources above its committed checkpoint in each
+// timed window (windowCounts), the gauge of its clock's skew against the servers'
 // (envoy_fanout_clock_skew_seconds), the count of the expect-empty guard's unreadable subjects
 // of each stream it guards (envoy_unreadable_subject_total), which it exports at 0 from its start,
 // and, while its decision trace is on, each source each of its owners decides (decisionTrace).
@@ -49,10 +50,15 @@ const name = "envoy-fanoutproto"
 type layoutArm interface {
 	Run(ctx context.Context) error
 	Drain(ctx context.Context) error
+	TakeWindowMaxAboveCheckpoint() map[uint32]int
 }
 
-// countsEvery is how often the program logs its arm's counts.
-const countsEvery = 30 * time.Second
+// countsEvery is how often the program logs its arm's counts, and windowEvery how long each of its
+// timed windows lasts.
+const (
+	countsEvery = 30 * time.Second
+	windowEvery = time.Second
+)
 
 func main() {
 	// Register before the settings or a NATS connection can hold the start.
@@ -130,10 +136,13 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	done := make(chan error, 1)
+	windows := &windowCounts{logger: logger, arm: arm, start: time.Now()}
 	go func() { done <- arm.Run(ctx) }()
 	failed := false
 	counts := time.NewTicker(countsEvery)
 	defer counts.Stop()
+	window := time.NewTicker(windowEvery)
+	defer window.Stop()
 wait:
 	for {
 		select {
@@ -147,6 +156,8 @@ wait:
 			break wait
 		case <-counts.C:
 			logCounts(logger, arm, registry)
+		case <-window.C:
+			windows.log()
 		case sig := <-switches:
 			trace.set(sig == syscall.SIGUSR1)
 		}
@@ -159,6 +170,9 @@ wait:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+		// The run's last window ends once the arm's loops have ended, and before any owner it runs
+		// ends: a window line after the drain would read none of them.
+		windows.log()
 		return arm.Drain(ctx)
 	}); err != nil {
 		logger.Error("fan-out prototype stop failed", "setting", drainLimitSetting, "drain_limit", v.drainLimit.String(), "error", err)
@@ -212,6 +226,30 @@ func logCounts(logger *slog.Logger, a layoutArm, registry *metrics.Registry) {
 			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
 			maxima(c.Maxima), clockSkew(a.ClockSkew()), unreadableSeries(registry))
 	}
+}
+
+// windowCounts logs the arm's timed windows (log), each beginning where the one before it ended,
+// the first at start, so they tile the run with no gap and no overlap.
+type windowCounts struct {
+	logger *slog.Logger
+	arm    layoutArm
+	start  time.Time
+}
+
+// log ends the current window, and begins the next, as one line, "fan-out prototype window
+// counts", whose time is the window's end: window_start, when the window began, and
+// window_max_above_checkpoint, a JSON object from each partition the arm runs, and in the read-once
+// arm the router's slot (store.RouterSlot), to the most decided sources above its committed
+// checkpoint at once in the window, {} where the replica runs none (TakeWindowMaxAboveCheckpoint).
+func (w *windowCounts) log() {
+	taken := w.arm.TakeWindowMaxAboveCheckpoint()
+	end := time.Now()
+	// The line's own time is end, which the next line's window_start repeats: logger.Info would
+	// read the clock again.
+	line := slog.NewRecord(end, slog.LevelInfo, "fan-out prototype window counts", 0)
+	line.AddAttrs(slog.Time("window_start", w.start), byPartition("window_max_above_checkpoint", taken))
+	_ = w.logger.Handler().Handle(context.Background(), line)
+	w.start = end
 }
 
 // maxima are the attributes of m, inline, each a JSON object from partition to the largest
@@ -297,19 +335,20 @@ func credentials(v values) (string, error) {
 // partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
 // authority writer reading v's projects from Cipher, and each project's visibility from Dispatch's
 // project records, as the projected token each token file holds, and the contracts' scope predicate
-// with the private projects bucket's visibility; every interval the store's and the arm's own
-// constant. Each owner reads envoy_context_records through the store's head-record adapter, from
-// the first epoch of the bucket's source, counts the guard's unreadable subjects on unreadable, logs
-// on logger, and hands each source it decides to trace.
+// with the private projects bucket's visibility; its fence refresh interval; every other interval
+// the store's and the arm's own constant. Each owner reads envoy_context_records through the
+// store's head-record adapter, from the first epoch of the bucket's source, counts the guard's
+// unreadable subjects on unreadable, logs on logger, and hands each source it decides to trace.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
 	return scan.Config{
-		Partitions:      v.partitions,
-		Holder:          v.holder,
-		ContextCap:      v.contextCap,
-		Batch:           v.batch,
-		ScopePermits:    native.ScopePermits,
-		Visibility:      &privateProjects{js: js},
-		AgentInputAfter: v.agentInputAfter,
+		Partitions:        v.partitions,
+		Holder:            v.holder,
+		ContextCap:        v.contextCap,
+		Batch:             v.batch,
+		ScopePermits:      native.ScopePermits,
+		Visibility:        &privateProjects{js: js},
+		AgentInputAfter:   v.agentInputAfter,
+		FenceRefreshEvery: v.fenceRefreshEvery,
 		Authority: store.AuthorityConfig{
 			Projects:      v.projects,
 			CipherURL:     v.cipherURL,

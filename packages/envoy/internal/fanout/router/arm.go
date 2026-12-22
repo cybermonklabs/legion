@@ -91,6 +91,25 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
+// TakeWindowMaxAboveCheckpoint ends the current timed window of each partition the arm runs and of
+// its router, and answers, by partition, the most decided sources above the partition's committed
+// checkpoint at once in that window (scan.Partition.TakeWindowMaxAboveCheckpoint), and under the
+// router's slot (store.RouterSlot) the most sources the router held above its own at once
+// (Router.TakeWindowMaxAboveCheckpoint); none where the arm runs nothing.
+func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// An owner that ended inside the window, a router among them, contributes nothing to it.
+	taken := make(map[uint32]int, len(a.owned)+1)
+	for partition, o := range a.owned {
+		taken[partition] = o.p.TakeWindowMaxAboveCheckpoint()
+	}
+	if a.router != nil {
+		taken[store.RouterSlot] = a.router.TakeWindowMaxAboveCheckpoint()
+	}
+	return taken
+}
+
 // Run starts an acquisition of each eligible slot with none under way each round, concurrently
 // and without an initial delay. A round waits for no acquisition, so the next one reads the
 // liveness keys one read interval after it, and a slot whose key ages out a read after another's

@@ -98,6 +98,8 @@ type Partition struct {
 	// until then (noteSettled).
 	window       []uint64
 	lowSettledAt time.Time
+	// aboveCheckpoint is len(window), and the most it held in the current timed window.
+	aboveCheckpoint WindowMax
 	// retryAt is the earliest an unsettled source's writes are stored again.
 	retryAt time.Time
 	// controlHeld is whether partition 0 holds a control write it could not store, the write of an
@@ -569,6 +571,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	}
 	waiting = append(waiting, p.incoming...)
 	p.held, p.queue, p.window, p.lowSettledAt = nil, nil, nil, time.Time{}
+	p.aboveCheckpoint.Set(len(p.window))
 	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
 	next.Applied = rec.After
@@ -744,6 +747,10 @@ func (p *Partition) Counts() Counts {
 	return c
 }
 
+// TakeWindowMaxAboveCheckpoint ends the owner's current timed window and answers the most decided
+// sources it held above its committed checkpoint at once in it (window, WindowMax.Take).
+func (p *Partition) TakeWindowMaxAboveCheckpoint() int { return p.aboveCheckpoint.Take() }
+
 // State is the core's state as of the last source it decided (store.RebuildArm).
 func (p *Partition) State() protocol.State { return p.core.State() }
 
@@ -917,6 +924,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		passed++
 	}
 	p.window, p.lowSettledAt = p.window[passed:], time.Time{}
+	p.aboveCheckpoint.Set(len(p.window))
 	return nil
 }
 
@@ -1250,6 +1258,7 @@ func (p *Partition) decideNext(ctx context.Context) error {
 	src := p.incoming[0]
 	p.incoming = p.incoming[1:]
 	p.window = append(p.window, src.Seq)
+	p.aboveCheckpoint.Set(len(p.window))
 	if n := int64(len(p.window)); n > p.maxAboveCheckpoint.Load() {
 		p.maxAboveCheckpoint.Store(n)
 	}
