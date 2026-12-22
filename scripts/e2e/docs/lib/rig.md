@@ -127,6 +127,7 @@ Each item below names a function, then what it does.
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
+  [`host_tools`](./host-tools.md#libhost-toolssh) links a directory of the same kind by another rule.
   A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
   Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
   the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory

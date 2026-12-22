@@ -129,7 +129,7 @@ async function runHook(
   options: { readonly preload?: string | readonly string[] } = {},
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
   const preloading = [options.preload ?? []].flat().flatMap((file) => ["--preload", file])
-  const run = Bun.spawn(["bun", ...preloading, hookEntry, "open-asks"], {
+  const run = Bun.spawn([process.execPath, ...preloading, hookEntry, "open-asks"], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(JSON.stringify({ cwd: env.HOME, ...input })),
     stdout: "pipe",
@@ -265,7 +265,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
     })
     try {
       const result = await hookOutcome(
-        Bun.spawn(["bun", ...args], {
+        Bun.spawn([process.execPath, ...args], {
           env: {
             PATH: process.env["PATH"] ?? "",
             ...NO_TRANSPILER_CACHE,
@@ -543,7 +543,7 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
       }),
   })
   try {
-    const run = Bun.spawn(["bun", hookEntry, "open-asks"], {
+    const run = Bun.spawn([process.execPath, hookEntry, "open-asks"], {
       env: {
         PATH: process.env["PATH"] ?? "",
         ...NO_TRANSPILER_CACHE,
@@ -1984,7 +1984,7 @@ test("the census sees each child a script starts through node:child_process", as
   )
   const record = join(scratch, "census.json")
   try {
-    const run = Bun.spawn(["bun", "--preload", timedWaitsPreload, script], {
+    const run = Bun.spawn([process.execPath, "--preload", timedWaitsPreload, script], {
       env: {
         PATH: process.env["PATH"] ?? "",
         HOME: scratch,
@@ -2440,34 +2440,34 @@ const REVIEWED_WAIT_SITES: readonly {
     text: "for await (const status of statuses)",
     count: 2,
     bound:
-      "two loops over a NATS connection's statuses: the one at :625 runs in a `void` task no " +
-      "caller awaits; the one at :711 is awaited (:735) only in a race with `late`, which " +
-      "AbortSignal.timeout(reconnectMs) (:707) rejects. The open-asks hook opens no NATS connection",
+      "two loops over a NATS connection's statuses: the one at :743 runs in a `void` task no " +
+      "caller awaits; the one at :829 is awaited (:853) only in a race with `late`, which " +
+      "AbortSignal.timeout(reconnectMs) (:825) rejects. The open-asks hook opens no NATS connection",
   },
   {
     file: "packages/cipher-client/src/broker-request.ts",
-    text: "proved.fetch(url, requestInit(options, signal, headers))",
+    text: "proved.fetch(url, requestInit(options, signal, headers, proved.progress?.sent))",
     count: 1,
     bound:
-      "requestInit merges openid-client's own signal and `signal` into the request's (:112); its " +
+      "requestInit merges openid-client's own signal and `signal` into the request's (:152); its " +
       "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts, brokerConfiguration) and the trade's " +
-      "AbortSignal.any([closed, attempt]) (token-client.ts:560), attempt being " +
-      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:557)",
+      "AbortSignal.any([closed, attempt]) (token-client.ts:730), attempt being " +
+      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:725)",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
     text: "fetchImpl(url, requestInit(options, deadline, options.headers))",
     count: 1,
     bound:
-      "requestInit (broker-request.ts:112) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
+      "requestInit (broker-request.ts:152) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
   },
   {
     file: "packages/cipher-client/src/person-identity.ts",
     text: "send(url, requestInit(init, signal, init.headers))",
     count: 1,
     bound:
-      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :117), " +
-      "which requestInit merges with the caller's (broker-request.ts:112)",
+      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :122), " +
+      "which requestInit merges with the caller's (broker-request.ts:152)",
   },
   {
     file: "packages/claude-envoy/hooks/detached-reader.ts",
@@ -2556,8 +2556,8 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the broker client's default fetch (:360), handed to each trade's request (:807) and called at " +
-      "broker-request.ts:149 under the trade's signal",
+      "the broker client's default fetch (:463), handed to each trade's request (:1151) and called at " +
+      "broker-request.ts:253 under the trade's signal",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
@@ -2573,7 +2573,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "a person sign-in's default fetch (:118), called only at :128 under openid-client's timeout",
+      "a person sign-in's default fetch (:100), called only at :110 under openid-client's timeout",
   },
   {
     file: "packages/cipher-client/src/pool-identity.ts",
@@ -2581,7 +2581,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the pool identity's default fetch (:171), called only at :197 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
+      "the pool identity's default fetch (:151), called only at :177 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
   },
   {
     file: "packages/cipher-client/src/signin-pass-over.ts",

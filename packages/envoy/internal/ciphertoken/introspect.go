@@ -103,7 +103,8 @@ const ScopeApprove = oauthwire.ScopeApprove
 // included, is no session's credential (shapeOf).
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
-// ScopeIssueCreate is the OAuth scope the broker grants a marked project controller's own token,
+// ScopeIssueCreate is the OAuth scope the broker grants the token of the one pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod,
 // in the answer's space-separated Scope: the broker's own wire name, carried here for the reason
 // ScopeRead is. callerOf reads it into Caller.IssueCreate for non-consented tokens (a Dispatch
 // sign-in's consented token carries its scopes in Caller.Consented). A named answer that names no

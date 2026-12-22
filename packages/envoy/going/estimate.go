@@ -31,12 +31,10 @@ func PromptChars(system string, messages []agentloop.Message, tools []agentloop.
 	return chars
 }
 
-// LeastCallChars is the least byte-count prompt estimate the answerer's pacer uses: the actual system
-// prompt and mandatory search tool, including its argument schema. Optional reads, the question,
-// search results and structured-output instructions add to it. Boot rejects a quota no greater
-// than modelpace.Charge of this size because no complete call would fit.
+// LeastCallChars is the system prompt's size, which every call sends. The question, seed and
+// structured-output instructions add to it.
 func LeastCallChars() int {
-	return PromptChars(answerRules, nil, []agentloop.Tool{(&answerRun{}).searchTool()})
+	return PromptChars(answerRules, nil, nil)
 }
 
 // compactLen is the length of the JSON value raw without the whitespace between its tokens, as a
@@ -115,7 +113,7 @@ func (a *Answerer) paced(run *answerRun) agentloop.Model {
 // is made (modelpace.Charge, Answerer.paced). It counts the request alone, which is what a call can
 // be charged for before its reply exists.
 func (r *answerRun) promptChars() int {
-	return r.prompt + int(r.toolChars.Load())
+	return r.prompt
 }
 
 // held joins the pacer's wait for an HTTP attempt of the model call in flight (Answerer.paced) to
@@ -167,6 +165,10 @@ func (r *answerRun) settle(usage agentloop.Usage) {
 	}
 	r.reservation, r.drawn = nil, 0
 	r.used = agentloop.SumUsage(r.used, usage)
+	if r.settled == 0 {
+		r.firstCall = usage
+	}
+	r.settled++
 	r.pace.Unlock()
 	r.steps.settled(charged)
 }

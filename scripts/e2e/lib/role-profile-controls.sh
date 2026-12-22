@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The negative controls of role-profile-tmux.sh whose driver is built from a changed copy of the
 # checkout: the one change each makes (control_mutation) and the build of its driver
-# (build_control_driver), which role-profile-tmux.sh and scripts/e2e/README.md's bundle recipe
+# (build_control_driver), which role-profile-tmux.sh and scripts/e2e/docs/role-profile-tmux.md's bundle recipe
 # both run. Sourced, never run. The caller defines `note MESSAGE` and `fail MESSAGE` (ends the
 # run) before it calls copy_control_tree or build_control_driver.
 
@@ -65,9 +65,17 @@ control_mutation() {
       mutation_count=1
       ;;
     guidance-in-generic-prompt)
+      # The last line of its own (a letter or a digit, no heading or fence) of this checkout's role
+      # file for the implementer that names no skill:// and no agent="…": a name there would join
+      # the role prompts' references, which the boot gate asks the load probe for.
+      local roles line
+      roles=$(dirname "${BASH_SOURCE[0]}")/../../../.legion/roles/implementer.md
+      line=$(awk '{ t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t) }
+        t ~ /[[:alnum:]]/ && t !~ /^(#|```|~~~)/ && !index(t, "skill://") && !index(t, "agent=\"") { last = t }
+        END { print last }' "$roles")
       mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **Package checks (the negative control).** Run `go -C packages/daemon test ./internal/<package>` for each package that you touch.#'
-      mutation_mark='- **Package checks (the negative control).**'
+      mutation_sed='$s#$#\n\n'$(printf '%s\n' "$line" | sed 's/[\\&#]/\\&/g')'#'
+      mutation_mark=$line
       mutation_count=1
       ;;
     *) return 1 ;;

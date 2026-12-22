@@ -1316,13 +1316,6 @@ func isJSONObject(raw json.RawMessage) bool {
 // githubSubjectPrefix is what every GitHub subject Envoy and cipher publish begins with.
 const githubSubjectPrefix = "notifications.github."
 
-// streamKind is the fifth token of every subject cipher's GitHub Event Streams subscriber publishes
-// on, notifications.github.<owner>.<name>.stream.<number>.<type>. No webhook kind is spelled so
-// (Envoy's contracts normalize.go names each kind the listener publishes), so the token alone tells
-// a stream message from a webhook event, and a webhook event's payload on a stream subject is never
-// read as a webhook's.
-const streamKind = "stream"
-
 // streamTypeSources is the envelope source of each type cipher publishes on a stream subject: GitHub's
 // five event types, which cipher relays with source github and GitHub's CloudEvent as the payload,
 // and cipher's own read of the pull request and its notice that it stopped watching it, with source
@@ -1336,8 +1329,8 @@ var streamTypeSources = map[string]string{
 // with no leading zero, so it reads as an int on every platform (pullRequestURL's rule).
 var streamNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
 
-// isStreamSubject says whether subject is a GitHub subject whose fifth token is streamKind, read with
-// no allocation, since every GitHub message the daemon hears passes here.
+// isStreamSubject separates cipher's Event Streams from webhooks without allocating on the
+// daemon's GitHub intake path.
 func isStreamSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, githubSubjectPrefix)
 	if !ok {
@@ -1349,7 +1342,7 @@ func isStreamSubject(subject string) bool {
 		}
 	}
 	kind, _, _ := strings.Cut(rest, ".")
-	return kind == streamKind
+	return kind == subjectforms.GithubEventStreamsKind
 }
 
 // decodeStream decodes one message on a stream subject (isStreamSubject) into its fact, with each

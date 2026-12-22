@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"os"
@@ -30,9 +31,39 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// TestLoadIgnoresTheOldIssueCreateSettingWithAWarning: BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, which
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS replaced, is ignored with a WARN line naming both, and not
+// refused (ignoredVars), so a broker of this build starts under a deployment's old configuration
+// as under its new one, in either order of the release and the deployment change. The control is
+// the same load with the setting unset, which logs no such line. That the old setting marks no
+// pod is kubernetes' TestLoadMarksIssueCreatePods.
+//
+//nolint:paralleltest // it captures the process's default logger (logtest.SetDefault).
+func TestLoadIgnoresTheOldIssueCreateSettingWithAWarning(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	e := validEnv()
+	if _, err := Load(env(e)); err != nil {
+		t.Fatalf("CONTROL: Load(validEnv()) = %v", err)
+	}
+	if line := logged.Lines("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"); line != "" {
+		t.Fatalf("CONTROL: with the setting unset, Load logged %q", line)
+	}
+	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-controller"
+	if _, err := Load(env(e)); err != nil {
+		t.Fatalf("Load with BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS set = %v, want a start that ignores it", err)
+	}
+	if line := logged.Lines("BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"); strings.Count(line, "level=WARN") != 1 ||
+		!strings.Contains(line, "BROKER_EXCHANGE_ISSUE_CREATE_PODS") {
+		t.Errorf("Load logged %q, want one WARN line naming BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS and BROKER_EXCHANGE_ISSUE_CREATE_PODS", logged.String())
+	}
+}
 
 func env(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
@@ -63,7 +94,7 @@ func runWithASignInSecretFile(m *testing.M) int {
 	if err := os.WriteFile(signInSecretFile, []byte("\n  "+signInSecret+"  \n"), 0o600); err != nil {
 		panic(err)
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // validEnv is a complete, minimal valid environment: every test starts from a copy of this and

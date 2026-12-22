@@ -131,7 +131,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	for n := 1; n <= open; n++ {
 		head := fmt.Sprintf("%040x", n)
 		worker.head(head, n)
-		r.h.Open(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
+		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
 		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Mergeable = mergewindow.MergeableYes

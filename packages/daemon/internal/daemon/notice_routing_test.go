@@ -169,7 +169,7 @@ func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise
 func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, source supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
 		State: state, SuspendedBy: source,
 	}, ""); err != nil {

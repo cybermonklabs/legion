@@ -77,7 +77,7 @@ Meaning search, where an embedder is configured (below), ranks by the embedding 
 
 **A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows.**
 Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`).
-A comment or document meaning arm would read every vector of its kind or walk `embeddings_cosine`, which holds every kind's vectors; on a production-sized corpus that read alone outlasts the meaning statement's 15 s bound (`api.SearchStatementBound`).
+A comment or document meaning arm would read every vector of its kind in the search's scope, every project's for a search that names none, since no index of `embeddings` that this build keeps holds those kinds' vectors: `embeddings_cosine`, the graph over every kind's vectors, is one a process of this build drops (`store.RetiredIndexes`, below), and no search statement reads `meaning_vectors`' per-project graphs; on a production-sized corpus the read of every project's alone outlasts the meaning statement's 15 s bound (`api.SearchStatementBound`).
 Until those kinds have their own indexes, present-time search and the related-item check leave their meaning arms out (`searchMeaningUnindexedKinds` in `internal/dispatch/api/search.go`).
 They find issues, asks and messages by meaning and words, but comments and documents by words alone: one that shares no word with the query is not found until those kinds have an index of their own.
 Each comment and document its kind's keyword arm keeps takes its meaning term from its own windows (`searchOwnWindowLegs`): the cosine of its nearest window at or above the floor, weighted as a meaning hit's, and that window's best block as `block_id`, which a document hit's `href` links as `#b-<block>`.
@@ -354,8 +354,10 @@ a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
 The named kinds are written into the statement as literal SQL from the server's own list of five, never bound, so the statement's parameters are the ones the related-item check's own statements number on from.
 A kind the index does not hold is `400 INVALID_QUERY`: a party and a component are read from their own routes, not from this index.
-A ranking or latency change is measured on a restored copy of the production corpus:
-`packages/envoy/scripts/corpus-copy.sh` restores one, `search-smoke.sh` prints what a searcher sees for a list of queries from any build, and `search-latency-compare.sh` runs `TestSearchLatencyOnCorpus` from a base checkout and this one alternately and gates on the difference (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
+Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
+`packages/envoy/scripts/corpus-copy.sh` restores a search corpus in that Job; for its own tests it restores a local directory that holds a dump of a seeded database.
+The nightly evaluation-export path is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then the copy's `search_items` is empty, so the keyword arm measures nothing.
+In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks, and `search-latency-compare.sh`, named in the `head` build's scripts with `{main_tree}` as its argument, alternates `TestSearchLatencyOnCorpus` between `main` and `head` on the same copy (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
 
 ### Search records
 

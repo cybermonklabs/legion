@@ -98,7 +98,7 @@ fi
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
 fi
@@ -112,7 +112,7 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  go -C "$work/base/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")
 fi

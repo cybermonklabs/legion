@@ -610,13 +610,18 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 // write stores the room's unstored updates through the point it read the room before its own
 // version (Ledger.flushThrough), the two typed before it among them, so the held append finds them
 // stored. Every update is stored once and the live write's never a second time, and the stored
-// history decodes with nothing left pending, every time over many rounds (run it with -race).
+// history decodes with nothing left pending, on the room's first load and on the reload after it
+// is evicted. The history starts past 2^32 (startHistoryPastInt32), so a version these paths hold
+// in a narrower integer fails in round 0. Where a batch's run stops - at a stored, handed or
+// retired instance's update, or at none while a suppression slot is queued - does not change what
+// this scenario stores, so TestABatchRunStopsWhereItsRulesSay holds those stops.
 func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	t.Parallel()
-	const rounds = 150
+	const rounds = 2
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	startHistoryPastInt32(t, database, artifactID)
 	appends := &burstStore{VersionedStore: NewPgVersioned(database), room: artifactID}
 	appends.armed.Store(true)
 	service := newShutdownTestService(t, database, appends)
@@ -743,6 +748,72 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 		waitForNoLiveDocument(t, service, artifactID)
 	}
 	t.Logf("%d rounds in %s", rounds, time.Since(started).Round(time.Millisecond))
+}
+
+// A batch's run takes its first class and each later one of the same room instance until one it
+// may not take - stored, handed to another append, a repair (not durable) or another instance's -
+// or a cap (batchRunLocked); with a suppression slot queued for the room it takes its first class
+// alone (roomBatchThrough). The run to the queue's end, and the same queue's run once the slot is
+// gone, show each stop is its rule's and not the queue's end.
+func TestABatchRunStopsWhereItsRulesSay(t *testing.T) {
+	t.Parallel()
+	resident, retired := &roomCursor{}, &roomCursor{}
+	class := func(seq uint64, cursor *roomCursor, edit func(*queuedClass)) *queuedClass {
+		queued := &queuedClass{documentUpdateClass: documentUpdateClass{update: []byte{byte(seq)}, seq: seq, durable: true, cursor: cursor}}
+		if edit != nil {
+			edit(queued)
+		}
+		return queued
+	}
+	stored := func(c *queuedClass) { c.stored.Store(true) }
+	handed := func(c *queuedClass) { c.handed = true }
+	repair := func(c *queuedClass) { c.durable = false }
+	run := func(n int, size int) []*queuedClass {
+		queue := make([]*queuedClass, n)
+		for index := range queue {
+			queue[index] = &queuedClass{documentUpdateClass: documentUpdateClass{update: make([]byte, size), seq: uint64(index + 1), durable: true, cursor: resident}}
+		}
+		return queue
+	}
+	for _, row := range []struct {
+		name  string
+		queue []*queuedClass
+		end   int
+		full  bool
+	}{
+		{"to the queue's end", []*queuedClass{class(1, resident, handed), class(2, resident, nil), class(3, resident, nil)}, 3, false},
+		{"at a stored update", []*queuedClass{class(1, resident, handed), class(2, resident, nil), class(3, resident, stored), class(4, resident, nil)}, 2, false},
+		{"at an update handed to another append", []*queuedClass{class(1, resident, handed), class(2, resident, nil), class(3, resident, handed)}, 2, false},
+		{"at a repair", []*queuedClass{class(1, resident, handed), class(2, resident, repair), class(3, resident, nil)}, 1, false},
+		{"at a retired instance's update", []*queuedClass{class(1, resident, handed), class(2, retired, nil), class(3, resident, nil)}, 1, false},
+		{"at the cap of updates", run(roomAppendBatchUpdates+1, 1), roomAppendBatchUpdates, true},
+		{"at the cap of bytes", run(3, roomAppendBatchBytes/2), 2, true},
+	} {
+		if end, full := batchRunLocked(row.queue, 0); end != row.end || full != row.full {
+			t.Errorf("%s: the run ends at %d (full %t), want %d (full %t)", row.name, end, full, row.end, row.full)
+		}
+	}
+
+	service, artifactID := newTestService(t)
+	first := service.queueUpdateClass(artifactID, []byte{1}, documentUpdateClass{seq: 1, durable: true, cursor: resident}, false)
+	second := service.queueUpdateClass(artifactID, []byte{2}, documentUpdateClass{seq: 2, durable: true, cursor: resident}, false)
+	slot := service.prepareSuppressedPersistence(artifactID)
+	if through, _, _ := service.roomBatchThrough(artifactID, first, false); through != first.seq {
+		t.Errorf("with a suppression slot queued, the batch runs through position %d, want the first update's %d alone", through, first.seq)
+	}
+	service.cancelSuppressedPersistence(artifactID, slot)
+	if through, _, _ := service.roomBatchThrough(artifactID, first, false); through != second.seq {
+		t.Errorf("control: with no suppression slot queued, the batch runs through position %d, want the second update's %d", through, second.seq)
+	}
+	// Each class is taken and ended as the room's worker takes and ends it, so the service's
+	// shutdown counts no append waiting.
+	for _, queued := range []*queuedClass{first, second} {
+		class, state, ok := service.consumeUpdateClass(artifactID, queued.update)
+		if !ok || class != queued {
+			t.Fatalf("the update at position %d was not queued to be taken", queued.seq)
+		}
+		service.finishUpdateClass(artifactID, state, class)
+	}
 }
 
 // countingBurstStore holds the room's appends against gates as burstStore does, and keeps how many

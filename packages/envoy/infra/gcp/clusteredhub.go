@@ -139,6 +139,13 @@ type ClusteredNatsHubArgs struct {
 	// least 1. Unset, the variable is unset. Set, it sizes maxFileStoreGb, diskSizeGb and
 	// natsMemory: their defaults and the least maxFileStoreGb and natsMemory may be (hubSizing).
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
+	// The retention of the session listener's notification stream, ENVOY_NOTIFICATIONS_RETENTION:
+	// "limits", which leaves the stream's deployed retention as it is, or "interest", which has the
+	// listener switch the stream to interest retention once its retention durable exists. Refused
+	// without a session listener (listener or tailnet.listener), which alone takes it, and as any
+	// other value (core.CheckNotificationsRetention). Unset, the variable is unset and the listener
+	// runs limits.
+	NotificationsRetention *string `pulumi:"notificationsRetention,optional"`
 	// JetStream's max_file_store in whole GiB, below diskSizeGb. With streamMaxBytes, at least S,
 	// the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10% of the limit, in GiB,
 	// and ⌈S⌉ by default; without it, ⌊0.9 × diskSizeGb⌋ (at least 1) by default.
@@ -373,6 +380,7 @@ type clusteredHubSettings struct {
 	serviceURL                   string
 	images                       struct{ nats, reloader, exporter string }
 	natsReplicas, streamMaxBytes int
+	notificationsRetention       string
 	size                         clusteredHubSize
 	storageClassName             string
 	priorityClassName            string
@@ -449,6 +457,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	opt("natsCpu", args.NatsCpu)
 	opt("natsMemory", args.NatsMemory)
 	opt("priorityClassName", args.PriorityClassName)
+	opt("notificationsRetention", args.NotificationsRetention)
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
@@ -562,6 +571,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf("streamMaxBytes", "streamMaxBytes %d must be at least 1; leave it unset for the listener's default", *args.StreamMaxBytes)
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
+	}
+	if args.NotificationsRetention != nil {
+		if err := core.CheckNotificationsRetention("notificationsRetention", *args.NotificationsRetention); err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.notificationsRetention = *args.NotificationsRetention
 	}
 	var err error
 	if s.size, err = hubSizing(args); err != nil {

@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -17,6 +18,7 @@ _PACKAGE = glob(
     exclude = [
         "**/*.test.ts",
         "dist/**",
+        "dist-cli/**",
     ],
 )
 
@@ -24,7 +26,6 @@ _PACKAGE = glob(
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [
-    "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
     "//packages/contracts:reads_envoy_client",
     "//packages/contracts:srcs",
@@ -33,6 +34,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/ciphertoken:introspect.go",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
+    "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]
@@ -348,6 +350,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The Dispatch CLI bundled as the plugins ship it (`bun run build:dispatch-cli`, which runs
+# build-dispatch-cli.sh into dist-cli/), as a build output: the remote cache holds it, and the
+# daemon's tests run that dispatch.js with the pinned Bun (testbin.DispatchJS, which reads this
+# directory's rlocationpath in LEGION_TEST_DISPATCH_JS).
+bun_build(
+    name = "dispatch_js",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    out_dir = "dist-cli",
+    script = "build:dispatch-cli",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
 # This tree's `dispatch` command bundle, dispatch_cli_bundle/dispatch.js: build-dispatch-cli.sh on
 # the pinned Bun, from the command's entry, the sources it imports and the workspace's install. The
 # cacheable two-build targets of //packages/envoy/cmd/dispatch run it as this tree's CLI, and hold it
@@ -396,21 +413,5 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

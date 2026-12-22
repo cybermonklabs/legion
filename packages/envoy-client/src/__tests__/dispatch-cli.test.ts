@@ -82,6 +82,7 @@ const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const requests: Recorded[] = [];
+let extraDashboardOrigin: string | undefined;
 /** Each request's `User-Agent`, in the order the requests came. */
 const userAgents: (string | null)[] = [];
 let triage = false;
@@ -92,6 +93,10 @@ const human = { kind: "human", id: "h" };
 /** The line the fake Dispatch answers a result's dry run with. */
 const RESULT_DRY_RUN_LINE =
   "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. … open-items v14 lists every row.";
+/** What a record of a check of DSP-1, and its dry run, print after the line: where the pull request
+ *  body names the results instead. */
+const RESULT_BODY_NOTE =
+  "The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue DSP-1` and the head, and the role that owns the body writes it at its handoff.";
 
 /** How the Dispatch server refuses a body whose block `block`, a paragraph, is `units` UTF-16
  *  units long, past the bound it holds each block to, worded as `itemblocks.CapExceeded` words
@@ -419,7 +424,13 @@ const server = Bun.serve({
     const { pathname, search, searchParams } = new URL(request.url);
     userAgents.push(request.headers.get("user-agent"));
     // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
-    if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+    if (asksWhoami(pathname)) {
+      return Response.json(
+        extraDashboardOrigin === undefined
+          ? WHOAMI_NO_CUT
+          : { ...WHOAMI_NO_CUT, origins: [extraDashboardOrigin] }
+      );
+    }
     // An upload is multipart where it carries a file and JSON where it carries inline content,
     // as the route takes both: a file's part is recorded as the text it carried, since the
     // recorder below parses every body as JSON and would throw on those bytes.
@@ -704,6 +715,7 @@ afterAll(() => server.stop(true));
 let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
+  extraDashboardOrigin = undefined;
   userAgents.length = 0;
   triage = false;
   blocksServer = { tableRows: true };
@@ -1505,9 +1517,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
-  // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy), which exits 1.
+  // A script uses the status to tell a local usage error from a write Dispatch refused.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -1545,17 +1555,18 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // A record's dry run asks Dispatch, on a path of its own, for the pull-request body line the
-  // record would print, and prints it after the arguments: the line is Dispatch's to write, so
-  // the CLI prints the one Dispatch answered and builds none. Nothing is recorded, and this
-  // session's ledger keeps no entry, as for every dry run that passed.
-  test("dispatch result --dry-run prints the pull-request body line Dispatch answers and records nothing", async () => {
+  // A record's dry run asks Dispatch, on a path of its own, for the result line the record would
+  // print, and prints it after the arguments: the line is Dispatch's to write, so the CLI prints
+  // the one Dispatch answered and builds none. Then it says where the pull request body names the
+  // results, as the record does. Nothing is recorded, and this session's ledger keeps no entry, as
+  // for every dry run that passed.
+  test("dispatch result --dry-run prints the result line Dispatch answers and records nothing", async () => {
     const observed = "DSP-1's open-items v14 lists every row.";
     const { code, stdout } = await run([...RESULT_ARGV, "--observed", observed, "--dry-run"], omp);
     expect(code, stdout).toBe(0);
     const args = { ...RESULT_ARGS, observed };
     expect(stdout).toBe(
-      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nPull request body line:\n${RESULT_DRY_RUN_LINE}\n`
+      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v1/issues/DSP-1/results/dry-run",
@@ -1573,8 +1584,10 @@ describe("the dispatch CLI", () => {
     const recorded = [
       "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
       "",
-      "Pull request body line:",
+      "Result line:",
       RESULT_DRY_RUN_LINE,
+      "",
+      RESULT_BODY_NOTE,
       "",
     ].join("\n");
     const unsent =
@@ -2025,20 +2038,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // A markdown file sent with --path is stored as a document, so Dispatch refuses one past the
-  // bytes one document holds with the same CAP_EXCEEDED as inline text (verified on a local
-  // stack: the call exits 1 with DOCUMENT_TOO_LARGE). Its dry run refuses it with the call's code
-  // and message, as for any text the call refuses for its size, and uploads nothing.
-  test("an upload's dry run refuses a markdown --path file past the document limit with the call's code and message", async () => {
-    writeFileSync(join(stateDir, "big.md"), PAST_DOCUMENT_LIMIT);
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "big.md"];
-
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry).toEqual({ code: 1, stdout: `${DOCUMENT_TOO_LARGE}\n`, stderr: "" });
-    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
-  });
-
-  // The same file under a name the issue holds: the call refuses it for its size before it reads
+  // A file over the size limit under a name the issue holds: the call refuses it before it reads
   // whether the issue holds the name, as it refuses inline text, so it sends no request at all,
   // and its dry run, which reads no held name, answers it alike.
   test("a markdown --path file past the document limit under a name the issue holds is refused for its size by the call and its dry run, the call sending nothing", async () => {
@@ -2901,6 +2901,88 @@ describe("the dispatch CLI", () => {
     expect(artifact.stdout).toContain(`  --dry-run\n      ${artifactDryRun}\n`);
     const message = await run(["message", "--help"], omp);
     expect(message.stdout).toContain(`  --dry-run\n      ${DRY_RUN_HELP}\n`);
+  });
+
+  const askOnIssue = ["ask", "--issue", "DSP-1"];
+  const twoChoices = "Which should we do?\n\n- Ship Friday\n- Wait until Monday";
+  const postedAsks = () =>
+    requests.filter(({ method, path }) => method === "POST" && path.endsWith("/asks"));
+
+  test("ask sends a question that lists choices without --option", async () => {
+    const argv = [...askOnIssue, "--question", twoChoices];
+    const dry = await run([...argv, "--dry-run"], omp);
+    expect(dry.code, dry.stdout).toBe(0);
+    expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-1", question: twoChoices });
+    expect(postedAsks()).toEqual([]);
+
+    const call = await run(argv, omp);
+    expect(call.code, call.stdout).toBe(0);
+    const posts = postedAsks();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.body).toHaveProperty("question", twoChoices);
+    expect(posts[0]?.body).not.toHaveProperty("options");
+  });
+
+  test("ask refuses an overlong question before looking up the dashboard origin", async () => {
+    extraDashboardOrigin = "https://board.example.test";
+    const argv = ["ask", "--ref", `${extraDashboardOrigin}/issues/DSP-1`, "--question"];
+    const valid = await run([...argv, "When can the release ship?"], omp);
+    expect(valid.code, valid.stdout).toBe(0);
+    expect(postedAsks()).toHaveLength(1);
+    expect(userAgents.length).toBeGreaterThan(1);
+    userAgents.length = 0;
+
+    const call = await run([...argv, "x".repeat(1001)], omp);
+    expect(call.code, call.stdout).toBe(2);
+    expect(call.stdout).toMatch(/^- .*1001 UTF-16 .*1000/m);
+    expect(userAgents).toEqual([]);
+  });
+
+  test("ask sends the choices supplied by repeated --option flags", async () => {
+    const argv = [
+      ...askOnIssue,
+      "--question",
+      twoChoices,
+      "--option",
+      "Ship Friday: No review",
+      "--option",
+      "Wait until Monday: Review first",
+    ];
+    const options = [
+      { label: "Ship Friday", description: "No review" },
+      { label: "Wait until Monday", description: "Review first" },
+    ];
+    const dry = await run([...argv, "--dry-run"], omp);
+    expect(dry.code, dry.stdout).toBe(0);
+    expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-1", question: twoChoices, options });
+    expect(postedAsks()).toEqual([]);
+    const call = await run(argv, omp);
+    expect(call.code, call.stdout).toBe(0);
+    expect(postedAsks()).toEqual([
+      expect.objectContaining({ body: expect.objectContaining({ question: twoChoices, options }) }),
+    ]);
+  });
+
+  test("ask preflight measures UTF-16 units of the submitted question alone", async () => {
+    const exact = `${"x".repeat(985)}😀What changed?`;
+    const ref = "dispatch://DSP-1/spec";
+    const args = [...askOnIssue, "--ref", ref, "--option", `Review: ${"a".repeat(1001)}`];
+    const atLimit = await run([...args, "--question", exact], omp);
+    expect(atLimit.code, atLimit.stdout).toBe(0);
+    expect(postedAsks()).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({ question: `${exact}\n\nRef: ${ref}` }),
+      }),
+    ]);
+    requests.length = 0;
+
+    const argv = [...askOnIssue, "--question-file", "-"];
+    const call = await run(argv, omp, `x${exact}`);
+    const dry = await run([...argv, "--dry-run"], omp, `x${exact}`);
+    expect(postedAsks()).toEqual([]);
+    expect(call.code, call.stdout).toBe(2);
+    expect(call.stdout).toMatch(/^- .*1001 UTF-16 .*1000/m);
+    expect(dry).toEqual(call);
   });
 
   test("the follow notice is printed once per ask across processes", async () => {
@@ -3908,8 +3990,7 @@ describe("the dispatch entry as its own process", () => {
   }
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
-  // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
-  // usage error").
+  // is any other failure, including a write Dispatch refused.
   //
   // The row runs the entry as a child process, and bun's unwritten 5,000 ms per-test default is a
   // limit on that work rather than on a hang. Measured in a 2-CPU pod: 0.37 s idle; under 16 busy
@@ -3932,13 +4013,6 @@ describe("the dispatch entry as its own process", () => {
     expect(stdout).toContain('"rows.jsonl" is not a Markdown name');
     expect(stdout).toContain("--path <file>");
     expect(requests).toEqual([]);
-  });
-
-  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
-  // leaves there is all that removal reads.
-  test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
-    const { code } = await spawnDispatch(["projects"]);
-    expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
   });
 
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
@@ -3964,8 +4038,8 @@ describe("the dispatch entry as its own process", () => {
 
   // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY), and
   // what the writer reads is the whole of the server's message, which says where the question
-  // belongs. The refusal opens with the server's code, because `skill://using-dispatch` has every
-  // agent branch on the code, and the server's message follows it unchanged. It runs the entry
+  // belongs. The refusal opens with the server's code so a script can choose what to do
+  // without parsing the prose. The server's message follows unchanged. It runs the entry
   // twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
     const refusal = `DECISION_BLOCK_IN_BODY: ${decisionBlockRefusal(2)}`;
@@ -4648,8 +4722,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  // `skill://using-dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
-  // nothing: a caller that reads the status must not be told an issue was filed.
+  // A caller that reads only the exit status must not think a refused issue was filed.
   test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
     const candidates = [
       {

@@ -763,13 +763,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     A fill workflow's own restores of a family it saves under the commit are what the fill builds
     on, and have one shape: no lookup-only at all (an expression can evaluate to true), so the
     newest entry downloads, and exactly its key followed by `-` as restore-keys, which no entry of
-    another Go version starts with. Every other restore of a fill workflow is a lookup, which must
-    be `lookup-only: true` with no
-    restore-keys: the question it asks is whether that exact key is already there, the entry it
-    would download is read by nothing in that workflow, and a prefix hit would answer for an older
-    key and skip the build that fills this one. A fill workflow that is not in the repository saves
-    nothing, and so has nothing to hold. Every refusal of a save or of a fill's restore names the
-    fill workflow it is in.
+    another Go version starts with. Other restores are exact-key lookups, except the worker tar
+    restore after its lookup misses. The tar producer imports the previous archive as BuildKit
+    input and saves its new export under the exact lookup key. A prefix match there does not
+    skip the producer. Every refusal names the fill workflow it is in.
 
     The restores are collected from every document of the set, ci.yaml and each workflow its
     jobs call, since a job that gives its steps to a called file takes its restore there with
@@ -1064,13 +1061,17 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
 
 
 def check_fill_restores(where: str, caches: dict, refilled: set, problems: list) -> None:
-    """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
-    a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
-    is a lookup."""
+    """Check a fill's exact lookups and the restores that it reads as build inputs."""
     for job_id, family, given in cache_steps(caches, "restore", where):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")
+        if (where == CACHE_WORKFLOW and job_id == "worker-tar-cache"
+                and given.get("key") == "${{ steps.lookup.outputs.cache-primary-key }}"
+                and given.get("path") == "${{ runner.temp }}/worker-tar-cache"
+                and given_lookup is None and restore_keys == "worker-tar-v1-${{ runner.arch }}-"):
+            # This restore runs after the lookup and supplies BuildKit input, not a hit verdict.
+            continue
         if family in refilled:
             prefix = str(given.get("key", "")).rstrip() + "-"
             # The fill's restore of such a family has one shape: no lookup-only at all (an
