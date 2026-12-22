@@ -254,7 +254,7 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	slot := &freezeSlotPoll{issue: issue}
 	for _, c := range claims {
 		c.read(t, r)
-		c.runningAtMove = c.last.Locator != nil && !c.last.RunsNothing()
+		c.reading = freezeClaimReading{Token: string(c.token), Role: string(c.role), RunningAtMove: c.last.Locator != nil && !c.last.RunsNothing()}
 	}
 	slot.read(t, r)
 	slot.reading.HeldAtMove = slot.held
@@ -268,12 +268,19 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 			firstMessagePullRequest, standin.entryOf(firstMessagePullRequest))
 	}
 
-	// Every poll until 30 s after the move, then the reads.
+	// Every poll until 30 s after the move, then the reads. Each poll takes one moment, before its
+	// reads, and records every observation of that poll under it: two clock reads, one per
+	// observation, would stamp a claim seen ended in the same poll as the slot seen gone later than
+	// the slot, and the judge would read a slot that returned before the claim ended.
 	until := move.Add(freezeReadAfter)
 	testwait.Holds(time.Until(until), freezePoll, func() bool {
-		slot.poll(t, r, move)
+		now := time.Now()
+		if now.Before(move) {
+			return false
+		}
+		slot.poll(t, r, now)
 		for _, c := range claims {
-			c.poll(t, r, move)
+			c.poll(t, r, now)
 		}
 		return false
 	})
@@ -297,8 +304,8 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	}
 	for _, c := range claims {
 		c.read(t, r)
-		readings.Claims = append(readings.Claims, freezeClaimReading{Token: string(c.token), Role: string(c.role),
-			RunningAtMove: c.runningAtMove, Found: c.found, State: string(c.last.State), EndedAt: c.endedAt})
+		c.reading.Found, c.reading.State = c.found, string(c.last.State)
+		readings.Claims = append(readings.Claims, c.reading)
 	}
 	readings.Slot = slot.reading
 	readings.Saved = readFreezeSaved(t, r, issue, move, readings.Read)
@@ -839,14 +846,14 @@ func (w *freezePodWatch) ending() time.Time {
 
 // ---- the claims, the slot and the saved work ----------------------------------------------------
 
-// freezeClaimPoll is one claim of the issue as the polls read it.
+// freezeClaimPoll is one claim of the issue as the polls read it: its last read, and what the
+// polls after the move recorded of it (reading).
 type freezeClaimPoll struct {
-	token         claim.Token
-	role          claim.Role
-	runningAtMove bool
-	found         bool
-	last          supervise.Claim
-	endedAt       time.Time
+	token   claim.Token
+	role    claim.Role
+	found   bool
+	last    supervise.Claim
+	reading freezeClaimReading
 }
 
 // read reads the claim from the daemon's store now.
@@ -859,12 +866,10 @@ func (c *freezeClaimPoll) read(t *testing.T, r *rig) {
 	c.last, c.found = held, found
 }
 
-// poll reads the claim and keeps the first moment after move it ran nothing.
-func (c *freezeClaimPoll) poll(t *testing.T, r *rig, move time.Time) {
+// poll reads the claim and records it under now, the one moment of the poll it is part of.
+func (c *freezeClaimPoll) poll(t *testing.T, r *rig, now time.Time) {
 	c.read(t, r)
-	if now := time.Now(); c.found && c.last.RunsNothing() && c.endedAt.IsZero() && !now.Before(move) {
-		c.endedAt = now
-	}
+	c.reading.observe(now, c.found && c.last.RunsNothing())
 }
 
 // freezeSlotPoll is the issue's admission slot as the polls read it.
@@ -890,14 +895,11 @@ func (s *freezeSlotPoll) read(t *testing.T, r *rig) {
 }
 
 // poll reads the slot before the claims of the same poll, so a slot that left after its claims
-// ended is never read as gone beside a claim still read running, and keeps the first moment
-// after move it was gone.
-func (s *freezeSlotPoll) poll(t *testing.T, r *rig, move time.Time) {
+// ended is never read as gone beside a claim still read running, and records it under now, the
+// one moment of that poll, which its claims are recorded under too.
+func (s *freezeSlotPoll) poll(t *testing.T, r *rig, now time.Time) {
 	s.read(t, r)
-	s.reading.Polls++
-	if now := time.Now(); !s.held && s.reading.GoneAt.IsZero() && !now.Before(move) {
-		s.reading.GoneAt = now
-	}
+	s.reading.observe(now, s.held)
 }
 
 // installFreezeLedger records each row the daemon puts on its outbox, with the moment it was put,

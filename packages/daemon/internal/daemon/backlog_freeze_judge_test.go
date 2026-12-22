@@ -124,6 +124,26 @@ type freezeSlotReading struct {
 	Polls int `json:"polls"`
 }
 
+// observe records one poll of the claim taken at now, the poll's one moment, which every
+// observation of that poll is recorded under: ended is whether the poll found the claim running
+// nothing. The first such poll is when it ended.
+func (c *freezeClaimReading) observe(now time.Time, ended bool) {
+	if ended && c.EndedAt.IsZero() {
+		c.EndedAt = now
+	}
+}
+
+// observe records one poll of the slot taken at now, the poll's one moment: held is whether the
+// poll found the issue's slot. The first poll that found none is when it returned. A slot and a
+// claim first seen gone and ended by one poll so carry one moment, and the judge reads them as
+// one poll, not as a slot that returned before the claim ended.
+func (s *freezeSlotReading) observe(now time.Time, held bool) {
+	s.Polls++
+	if !held && s.GoneAt.IsZero() {
+		s.GoneAt = now
+	}
+}
+
 // freezeSavedReading is what the store held of the issue's saved work.
 type freezeSavedReading struct {
 	// ReadErr is why the store could not be read, "" where it was.
@@ -519,6 +539,45 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 			}
 		})
 	}
+	// The polls after the move, recorded as the driver records them: each poll one moment, every
+	// observation of the poll under it. A poll is its moment, whether the slot read found the
+	// issue's slot, and, for each claim, whether the claim read found it running nothing; polled
+	// runs the polls and answers the readings with what they recorded.
+	type poll struct {
+		at    float64
+		held  bool
+		ended []bool
+	}
+	polled := func(polls ...poll) freezeReadings {
+		r := passing()
+		r.Slot = freezeSlotReading{HeldAtMove: true, Index: 4}
+		for i := range r.Claims {
+			r.Claims[i].EndedAt = time.Time{}
+		}
+		for _, p := range polls {
+			now := at(p.at)
+			r.Slot.observe(now, p.held)
+			for i := range r.Claims {
+				r.Claims[i].observe(now, p.ended[i])
+			}
+		}
+		return r
+	}
+	t.Run("a slot gone and the claims ended, first seen by one poll", func(t *testing.T) {
+		r := polled(poll{1.0, true, []bool{false, false}}, poll{1.2, false, []bool{true, true}}, poll{1.4, false, []bool{true, true}})
+		if !r.Slot.GoneAt.Equal(r.Claims[1].EndedAt) {
+			t.Fatalf("one poll recorded the slot gone at %s and a claim ended at %s, want one moment", freezeStamp(r.Slot.GoneAt), freezeStamp(r.Claims[1].EndedAt))
+		}
+		if got := judgeBacklogFreeze(r).of(freezeSlotReturns); got.Outcome != freezePass {
+			t.Fatalf("a slot and its claims first seen gone and ended by one poll answer %s (%s), want PASS", got.Outcome, got.Why)
+		}
+	})
+	t.Run("a slot seen gone a poll before a claim was seen ended", func(t *testing.T) {
+		r := polled(poll{1.0, true, []bool{false, false}}, poll{1.2, false, []bool{true, false}}, poll{1.4, false, []bool{true, true}})
+		if got := judgeBacklogFreeze(r).of(freezeSlotReturns); got.Outcome != freezeFail {
+			t.Fatalf("a slot seen gone while a claim was still read running answers %s (%s), want FAIL", got.Outcome, got.Why)
+		}
+	})
 	t.Run("still queued at the same head", func(t *testing.T) {
 		r := passing()
 		if got := judgeBacklogFreeze(r).of(freezeQueuePlace); got.Outcome != freezePass || !strings.Contains(got.Why, "at head b3cbd5bb at place 2") {
