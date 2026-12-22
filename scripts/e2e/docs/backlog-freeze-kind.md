@@ -1,12 +1,12 @@
 # backlog-freeze-kind.sh
 
 ```sh
-bash scripts/e2e/backlog-freeze-kind.sh                       # the control, then the positive -> "backlog freeze kind e2e (control positive): PASS in <n>s", exit 0
+bash scripts/e2e/backlog-freeze-kind.sh                       # control, positive, then the merge fault -> "backlog freeze kind e2e (control positive queue-fault-merge): PASS in <n>s", exit 0
 bash scripts/e2e/backlog-freeze-kind.sh --positive            # the positive alone
 bash scripts/e2e/backlog-freeze-kind.sh --control             # the control alone
 bash scripts/e2e/backlog-freeze-kind.sh --candidate <rev>     # the candidate daemon of another commit
-bash scripts/e2e/backlog-freeze-kind.sh --queue-fault merge   # the queue stand-in merges the pull request after the move: the run must be INCONCLUSIVE
-bash scripts/e2e/backlog-freeze-kind.sh --queue-fault head    # the queue stand-in moves the pull request to another head after the move: the same
+bash scripts/e2e/backlog-freeze-kind.sh --queue-fault merge   # the merge fault alone: the queue stand-in merges the pull request after the move, and the run must be INCONCLUSIVE
+bash scripts/e2e/backlog-freeze-kind.sh --queue-fault head    # the head fault alone: the queue stand-in moves the pull request to another head after the move, and the same
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=backlog-freeze-kind
 ```
 
@@ -21,21 +21,22 @@ Its judge, `judgeBacklogFreeze`, is in `backlog_freeze_judge_test.go` beside it,
 ## The runs
 
 The script makes one private kind cluster with Agent Sandbox and gVisor ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)) and one PostgreSQL container.
-It then runs the driver twice, each time through [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s `live_rig_proof` in a container of the candidate's worker image on the kind network, as [`first-message-pod-kind.sh`](./first-message-pod-kind.md) runs its driver.
+It then runs the driver three times, each time through [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s `live_rig_proof` in a container of the candidate's worker image on the kind network, as [`first-message-pod-kind.sh`](./first-message-pod-kind.md) runs its driver.
 
 | run | tree | what it must read |
 | :--- | :--- | :--- |
 | `control` | the candidate with the freeze taken out by `scripts/e2e/testdata/backlog-freeze-kind-no-freeze.patch`: an end of a claim cuts no turn, and the issue's pod is suspended only once no claim runs, so only the end of each session stops its writers | a verdict line that says `background-writer=FAIL` and not `verdict=INCONCLUSIVE`, which is no valid control |
 | `positive` | the candidate itself | a verdict line that says `verdict=PASS`; `verdict=INCONCLUSIVE` is no pass |
+| `queue-fault-merge` | the candidate itself, with the queue stand-in merging the task's pull request right after the move (`BACKLOG_FREEZE_QUEUE_FAULT=merge`) | a verdict line that says `verdict=INCONCLUSIVE` and `queue-place=INCONCLUSIVE` |
 
-The control runs first.
-Between the two runs the script deletes every Sandbox, pod and volume claim of the `legion` namespace.
-`--control` and `--positive` run one alone.
+The runs go in that order, and the script passes only where all three end as each must.
+It then prints the three verdict lines together.
+Before each run the script deletes every Sandbox, pod and volume claim of the `legion` namespace.
+`--control`, `--positive` and `--queue-fault merge` or `--queue-fault head` run one alone; the head fault moves the pull request to another head instead.
 
 A run is `INCONCLUSIVE` when the task's pull request merged, left the merge queue or stood at another head by the read 30 seconds after the move.
 A merge queue whose minimum is one entry, as staging's sandbox repository's is, merges a lone pull request as soon as its required check passes, so the read then shows nothing of the move.
-`--queue-fault merge` and `--queue-fault head` run the candidate once with the queue stand-in making that happen right after the move (`BACKLOG_FREEZE_QUEUE_FAULT`), and pass only where the verdict line says `verdict=INCONCLUSIVE` and `queue-place=INCONCLUSIVE`.
-The hosted row runs neither: each is one more run of about half an hour, made by hand on a docker host.
+The `queue-fault-merge` run drives that branch end to end in every dispatch of the row.
 
 The candidate is `--candidate <rev>`, `HEAD` by default.
 Each run's tree is that commit's, taken with `git archive`, with this checkout's two driver files laid over it, so a candidate from before the driver runs the same check.
@@ -123,11 +124,11 @@ That seam answers `writesAfter` false, since GitHub keeps no ledger of queue wri
 
 ## Evidence
 
-`BACKLOG_FREEZE_KIND_EVIDENCE_DIR` (default a fresh directory, kept and printed) holds `control/` and `positive/`, each a `live_rig_proof` evidence directory.
+`BACKLOG_FREEZE_KIND_EVIDENCE_DIR` (default a fresh directory, kept and printed) holds `control/`, `positive/` and `queue-fault-merge/`, each a `live_rig_proof` evidence directory.
 Each holds `transcript.log`, `proof.log`, `daemon.log`, `backlog-freeze-verdict.txt`, `backlog-freeze-verdict.json`, `backlog-freeze-readings.json` (every reading the judge took), `backlog-freeze-agents.json` (what the stand-in saw of each agent), `in-turn-stream.log` and `background-stream.log` (each line the file reads took, with the moment it arrived), `dispatch-events.json`, and every model request under `model/`.
 The directory also holds each tree's `bun install` and patch logs, the pods' logs and, on a failure, `cluster-at-failure.txt`.
 
 ## Needs
 
 An amd64 Linux host with `docker`, `git`, `tar`, `bun`, `patch`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
-On a GitHub-hosted runner the row takes 180 minutes at most: the `head-worker-image` job builds the head's image first, then kind, the two trees and two runs.
+On a GitHub-hosted runner the row takes 240 minutes at most: the `head-worker-image` job builds the head's image first, then kind, the two trees and the three runs.
