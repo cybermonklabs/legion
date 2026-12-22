@@ -5,7 +5,7 @@
 
 Stop every daemon that uses the database.
 Run the complete transaction in the header of `packages/daemon/internal/store/migrations/20261206214137_task_attestations.up.sql` with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, then pin the earlier image.
-Run it in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), only where recorded and absent from the destination release.
+Run it in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), only where recorded and absent from the destination release.
 It clears attestation waits before the join-wait way back narrows their check.
 
 The transaction converts passed tasks to done and ends waits for attestation at their existing places.

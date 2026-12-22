@@ -102,7 +102,7 @@ func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, 
 	// bound allows no skew: the Inbox's presets are its own to keep clear of it, and the one that
 	// can land near midnight keeps a few seconds of today in hand rather than naming a moment this
 	// could refuse. A past moment is refused first, whatever ask it names; then an unknown ask
-	// reads as absent, a 404.
+	// reads as absent, a 404, and so does an ask the request's caller does not read (hidesID).
 	//
 	// The same statement reads the ask's project (askProjectRead), and the project's owner lock is
 	// taken before the row is written, as writeUserIssueStateIn takes its issue's: it is the lock
@@ -118,7 +118,7 @@ func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, 
 	if !future {
 		return time.Time{}, nil, errorf(apicode.SnoozeInput, "snoozed_until must be in the future")
 	}
-	if project == nil {
+	if project == nil || hidesID(ctx, askID) {
 		return time.Time{}, nil, errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
@@ -186,7 +186,11 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 // is the state the caller asked for, so it is no refusal, and it announces nothing.
 func (s *server) unsnoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, askID string) (*model.Event, error) {
 	// The ask's project's owner lock before the row, as snoozeAskIn takes it. An ask that does not
-	// exist holds no snooze to end.
+	// exist holds no snooze to end, and an ask the request's caller does not read (hidesID) is
+	// answered so, its snooze left as it is.
+	if hidesID(ctx, askID) {
+		return nil, nil
+	}
 	var project *string
 	if err := tx.QueryRow(ctx, `select (`+askProjectRead+`)`, askID).Scan(&project); err != nil || project == nil {
 		return nil, err

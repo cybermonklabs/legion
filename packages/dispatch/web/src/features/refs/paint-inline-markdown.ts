@@ -21,7 +21,7 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
 export const paintInlineMarkdown: PaintMarkdown = (
   element,
   parsed,
-  serializer,
+  { serializer },
   taskComments,
   beforeAttach
 ) => {

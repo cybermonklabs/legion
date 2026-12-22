@@ -14,6 +14,11 @@ import (
 	"testing"
 )
 
+func runOwnedOmpProof(t *testing.T, proof func(string)) {
+	t.Helper()
+	proof("")
+}
+
 func takeDownOmpHome(t *testing.T, home string) {
 	t.Helper()
 	if err := os.RemoveAll(home); err != nil {

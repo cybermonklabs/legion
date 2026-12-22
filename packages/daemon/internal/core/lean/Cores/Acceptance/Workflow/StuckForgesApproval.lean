@@ -4,10 +4,10 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance: a valid report at a stuck review round that forges the reviewer's approval is refused
 
-doc.go rule 17 says the row "takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session and
-FailedTasks"; a report never writes the row's review `Decision` (that is GitHub's review, read in by other facts), and
-a stuck round's settle only marks a decision told or drops its Deferred (doc.go lines 736-746). `StuckOutcome`, clause 19
-of `ValidReportAdvances`, states that frame (`RowsMarked`, `StuckMarked`).
+doc.go rule 17 says the row "takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session and FailedTasks";
+a report never writes the row's review `Decision` (that is GitHub's review, read in by other facts), and a stuck round's
+settle only marks a decision told or drops its Deferred (doc.go "The review round", settled by the reviewer's
+completion). `StuckOutcome`, clause 19 of `ValidReportAdvances`, states that frame (`RowsMarked`, `StuckMarked`).
 
 `broken` is `Workflow.step` except on one input: the reviewer's valid report at the undecided round of
 `Witness.reviewing default` (stuck undecided, no plan attestation). It takes the report as the copy does and then writes

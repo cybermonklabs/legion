@@ -58,9 +58,9 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 // A Sever that only closed the connection would wait for nats.go's lock behind the held write, and
 // the guard on Sever's answer fails it; one that reset no socket would let the first marker go out
 // once the link moves.
+//
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing.T) {
-	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
-	// which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.marker"
 	start := func(t *testing.T) (*Client, *testnats.HandshakeHold, *nats.Conn, chan *nats.Msg, chan error, func()) {

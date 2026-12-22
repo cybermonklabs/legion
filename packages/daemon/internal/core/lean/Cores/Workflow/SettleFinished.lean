@@ -791,20 +791,20 @@ theorem TellsIn.rejoin {s s' : State} {told told' : List Told} {input source ver
 
 /-- Where no task verifies, `rejoinedFrom` rejoins task `k` in place: it writes the tasks, the owed starts, the last
 effect, the rows and the linked pull requests, and only adds effects. -/
-theorem rejoinedFrom_quiet (X : Stepping) (k : Nat) (hv : aTaskVerifies X.s.tasks = false) :
-    (rejoinedFrom X k).s =
+theorem rejoinedFrom_quiet (X : Stepping) (k : Nat) {carried : Bool} (hv : aTaskVerifies X.s.tasks = false) :
+    (rejoinedFrom X k carried).s =
       { X.s with
-        tasks := X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)), owed := (rejoinedFrom X k).s.owed,
-        lastEffect := (rejoinedFrom X k).s.lastEffect, rows := (rejoinedFrom X k).s.rows,
-        linked := (rejoinedFrom X k).s.linked } ∧
-    ∃ l, (rejoinedFrom X k).effects = X.effects ++ l := by
+        tasks := X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)), owed := (rejoinedFrom X k carried).s.owed,
+        lastEffect := (rejoinedFrom X k carried).s.lastEffect, rows := (rejoinedFrom X k carried).s.rows,
+        linked := (rejoinedFrom X k carried).s.linked } ∧
+    ∃ l, (rejoinedFrom X k carried).effects = X.effects ++ l := by
   unfold rejoinedFrom
   rw [if_neg (by rw [hv]; exact Bool.false_ne_true)]
   exact ⟨rfl, _, List.append_assoc _ _ _⟩
 
-theorem rejoinedFrom_tasks {X : Stepping} {k : Nat} (hv : aTaskVerifies X.s.tasks = false) :
-    (rejoinedFrom X k).s.tasks = X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)) := by
-  rw [(rejoinedFrom_quiet X k hv).1]
+theorem rejoinedFrom_tasks {X : Stepping} {k : Nat} {carried : Bool} (hv : aTaskVerifies X.s.tasks = false) :
+    (rejoinedFrom X k carried).s.tasks = X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)) := by
+  rw [(rejoinedFrom_quiet X k (carried := carried) hv).1]
 
 /-- The hold of a holdable task that implements nothing, waiting for a verifying (`waitVerifying`), keeps a state
 finished: it changes only that task's wait, which no reader reads. -/
@@ -847,15 +847,15 @@ theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
 
 /-- A rejoin of a task that implements nothing and is not done keeps a state finished, including when it only holds
 the task while another task verifies. -/
-theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.tasks.length)
+theorem finished_rejoin {c : Stepping} {k : Nat} {carried : Bool} (h : Finished c) (hk : k < c.s.tasks.length)
     (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false) :
-    Finished (rejoinedFrom c k) := by
+    Finished (rejoinedFrom c k carried) := by
   cases hv : aTaskVerifies c.s.tasks
   case true =>
     rw [rejoinedFrom_verifying c k hv]
     exact finished_waitVerifying h hi
-  obtain ⟨hS, l, hl⟩ := rejoinedFrom_quiet c k hv
-  have hR : RejoinI c.s.tasks (rejoinedFrom c k).s.tasks := by
+  obtain ⟨hS, l, hl⟩ := rejoinedFrom_quiet c k (carried := carried) hv
+  have hR : RejoinI c.s.tasks (rejoinedFrom c k carried).s.tasks := by
     rw [rejoinedFrom_tasks hv]
     refine ⟨by simp, fun i => ?_⟩
     by_cases hik : i = k
@@ -864,14 +864,14 @@ theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.
       exact ⟨hi, hd, by simp [List.getD_eq_getElem?_getD, hk]⟩
     · left
       simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-  have hrej : Rej c.s (rejoinedFrom c k).s := ⟨hR.le, by rw [hS], by rw [hS]⟩
-  have himp : ∀ j, (rejoinedFrom c k).s.tasks.getD j default ≠ c.s.tasks.getD j default →
+  have hrej : Rej c.s (rejoinedFrom c k carried).s := ⟨hR.le, by rw [hS], by rw [hS]⟩
+  have himp : ∀ j, (rejoinedFrom c k carried).s.tasks.getD j default ≠ c.s.tasks.getD j default →
       implements (c.s.tasks.getD j default) = false := fun j hne => by
     by_cases hjk : j = k
     · subst hjk; exact hi
     · exact absurd (by rw [rejoinedFrom_tasks hv]; simp [List.getD_eq_getElem?_getD,
         List.getElem?_set_ne (Ne.symm hjk)]) hne
-  have hev : (rejoinedFrom c k).s.evidence = c.s.evidence := by rw [hS]
+  have hev : (rejoinedFrom c k carried).s.evidence = c.s.evidence := by rw [hS]
   refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
   · obtain ⟨i, hi', hv'⟩ := hR.mem ht
     rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨hni, -, rfl⟩
@@ -886,7 +886,7 @@ theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.
     · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
         (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
-    · have hA : ReadAsked (rejoinedFrom c k).effects (rejoinedFrom c k).s (c.s.tasks.getD i default) :=
+    · have hA : ReadAsked (rejoinedFrom c k carried).effects (rejoinedFrom c k carried).s (c.s.tasks.getD i default) :=
         (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
         (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
       exact hA

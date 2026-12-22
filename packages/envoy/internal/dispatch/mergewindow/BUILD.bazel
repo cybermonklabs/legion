@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "mergewindow",
     srcs = [
+        "approval_carry.go",
         "approvalcheck.go",
         "bot_view.go",
         "check_write_budget.go",
@@ -48,10 +49,12 @@ CHECK_STATES_TESTS = [
 go_test(
     name = "mergewindow_test",
     srcs = [
+        "approval_carry_test.go",
         "approval_source_test.go",
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
         "carry_test.go",
+        "check_producers_test.go",
         "check_writes_test.go",
         "codeowners_test.go",
         "cold_passes_test.go",
@@ -108,6 +111,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",

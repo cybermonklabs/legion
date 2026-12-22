@@ -13,7 +13,7 @@ The same row breaks one more reader of that set: `releaseWaiting` (`daemon/notic
 Delivery itself is not held, since `earlierNoticeFor` passes over a row it cannot decode, and the delete below ends both effects.
 
 The way back in the header of `20261111090000_volume_trim_notices.up.sql` deletes these notices and their pods' count rows.
-Run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+Run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 The statement deletes those rows and, in the same statement, every row of `pod_volume_notices` for each pod one of them was of: the counts the daemon's bounds on this notice read (`store/volume_notices.go`), which a daemon of the earlier release never reads or deletes.
 A pod the rollback leaves running keeps its trimmer and the identifier that trimmer minted, so without the second half that pod's next report, once the newer release is pinned again, would be counted against a notice that never reached its architect, and the three-notice bound or the hour could hold it back.

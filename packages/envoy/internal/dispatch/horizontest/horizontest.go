@@ -15,7 +15,7 @@
 // awaited it (firstRelayCursor, internal/dispatch/api/event_stream_relay.go), an event the feed
 // sends live, a horizon persisted above the log's newest event - is therefore as late as the
 // longest such write, which a loaded machine can keep open for seconds. No fixed deadline bounds
-// that (docs/testing.md, "A test that waits for the event feed's first frame"): a deadline raised
+// that (docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md, "A test that waits for the event feed's first frame"): a deadline raised
 // to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 //
 // So a wait on a Dispatch process (Wait, NewWatch) keys on the horizon's own account of itself, the
@@ -30,8 +30,8 @@
 // A wait on a server of the test's own process (WaitInProcess, PollInProcess, AwaitPersisted and
 // NewWatchInProcess) reads no warning, and silence never ends it. Such a server's horizon logs to
 // slog.Default, which every test of the process shares, and a test that changes the default logger
-// cannot run beside the others (docs/testing.md, "A test in internal/dispatch/api runs beside the
-// others"). And beside seven other tests a correct server can be slower than Base with nothing
+// cannot run beside the others (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md).
+// And beside seven other tests a correct server can be slower than Base with nothing
 // holding its horizon, so a bound on silence fails a row for the machine's speed.
 // Such a wait reads the database's oldest event writer itself, through the server's own
 // pool, and ends only when its result arrives, on a hold of the test's own database past
@@ -89,8 +89,8 @@ const (
 	// long a wait in the test's own process goes before its first read of the holder. Three times
 	// the worst of U and W is 1.38 s, but the floor is the soonest a held horizon can have said
 	// so: its stallAfter (StallWarning) plus its warnEvery (StallWarning) plus
-	// horizonDiagnosisTimeout (2 s), the bound on the pg_stat_activity diagnosis warnStall runs
-	// before it logs, which is 2.5 s. Rounded up to a whole second.
+	// horizonDiagnosisTimeout (2 s), the bound on the event-writer diagnosis warnStall runs
+	// before it logs (events.StallHolderSQL), which is 2.5 s. Rounded up to a whole second.
 	Base = 3 * time.Second
 	// Extension is how long a wait on a Dispatch process gives a horizon that has said it is held,
 	// since its newest warning, and how long any wait goes from a holder it read itself to its
@@ -99,7 +99,7 @@ const (
 	// after its diagnosis, on a goroutine of its own (the go h.warnStall(...) call in horizon.go's
 	// observation loop), and that diagnosis is bounded by horizonDiagnosisTimeout (2 s), so two
 	// logged warnings can stand warnEvery (StallWarning) plus horizonBackoffMax (250 ms) plus
-	// horizonDiagnosisTimeout apart - 2.5 s - on a server whose pg_stat_activity is slow, which
+	// horizonDiagnosisTimeout apart - 2.5 s - on a server whose lock table is slow to read, which
 	// is the server a test meets in CI. Rounded up to a whole second.
 	Extension = 3 * time.Second
 	// Poll is how often Wait reads the warnings, and the most often a wait in the test's own

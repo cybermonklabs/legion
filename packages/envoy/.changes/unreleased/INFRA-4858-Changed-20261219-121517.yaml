@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The pull-request body line Dispatch answers for a recorded result, and the line it writes for a
+  check proved by CI, now keep a word that holds a host below or ending in `.internal`, such as
+  `dispatch.internal.example` or `vm-1.c.proj-1.internal`: a host name is not private. Every
+  other rule of the line stays: it still leaves out a word holding a link (`://`), this
+  Dispatch's own host or an issue key of a project this Dispatch holds, and every word with a rune
+  outside plain words.
+time: 2026-12-19T12:15:17Z
+custom:
+    Issue: INFRA-4858
