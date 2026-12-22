@@ -357,14 +357,9 @@ quiet_heads as not materialized (
 	return nil
 }
 
-// dueArgs are the step query's arguments at at, with route D's seventh, cutoff less the copies'
-// 12 hours, where the query takes it.
+// dueArgs are the step query's arguments at at (stepArgs: route D's seventh where it binds one).
 func (b *d7Bench) dueArgs(at time.Time) []any {
-	args := stepArgs(at, at)
-	if b.binds >= 7 {
-		args = append(args, at.Add(-12*time.Hour))
-	}
-	return args
+	return stepArgs(b.viewDue, at, at)
 }
 
 // The plants. Each picks its own head, the newest first: an open pull request's head that is no
