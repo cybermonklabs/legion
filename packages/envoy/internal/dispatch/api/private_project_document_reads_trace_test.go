@@ -310,14 +310,16 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 // /api/v1/comments/{id} of an anchored comment on the private project's document, with a reply,
 // sent by every credential that does not read the project (deniedCallers, credentialCallers),
 // answers as it answers a comment id no row holds (answerDifferences), and before that answer
-// sends no statement naming the document, by its id in any spelling or by its address, but the read
-// of its project the refusal is made of (artifactProject), and none of the statements that read the
-// thread's side tables (hydrateCommentSideTables: its comments' mentions and delivery attempts, and
-// the blocks its replies answer). Only the comment's row, read by its id, comes before the refusal
-// (loadComment); its replies, the side tables, the cut and the anchor's block come after it. The
-// route names no document, so each request is marked with it (heardDocumentKey) for the trace to
-// hear. The control: the owner's read of the same comment, marked the same way, is heard reading
-// the side tables.
+// sends no statement naming the document, by its id in any spelling or by its address, and none of
+// the statements that read the thread's side tables (hydrateCommentSideTables: its comments'
+// mentions and delivery attempts, and the blocks its replies answer). The refusal is the sight
+// gate's (sightPath): its read of the comment's row by its id, and of whether the caller sees the
+// comment's owner (sightCommentStatement), comes before it; the thread read, the side tables, the
+// cut and the anchor's block come after it, in the handler. The route names no document, so each
+// request is marked with it (heardDocumentKey) before the gate, for the trace to hear the gate's
+// read too. The controls: the owner's read of the same comment, marked the same way, is heard
+// reading the side tables; and the route mounted without the gate answers the hidden comment, so
+// the refusal the walk hears is the gate's.
 func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTablesAreRead(t *testing.T) {
 	t.Parallel()
 	trace := &hiddenDocumentStatements{}
@@ -352,13 +354,6 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	if len(sideTables) == 0 {
 		t.Fatal("the read of the thread's side tables was heard sending nothing")
 	}
-	if _, _, err := artifactProject(heardContext, rig.database.Pool, rig.private.document); err != nil {
-		t.Fatalf("read the private document's project: %v", err)
-	}
-	_, projectRead := trace.take()
-	if len(projectRead) == 0 {
-		t.Fatal("the read of the private document's project was heard naming nothing of it")
-	}
 
 	// tableRoute's handlers are bound to an empty server; this one must read the rig's.
 	var route apiRoute
@@ -370,32 +365,32 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	if route.Handler == nil {
 		t.Fatal("the rig's server mounts no GET /api/v1/comments/{id}")
 	}
-	handler := route.Handler
-	route.Handler = func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(context.WithValue(r.Context(), heardDocumentKey{}, rig.private.document)))
+	marked := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heardDocumentKey{}, rig.private.document)))
+		})
 	}
-	mux := http.NewServeMux()
-	mux.Handle(route.Method+" "+route.Pattern, rig.served.routeHandler(route))
-	read := func(caller documentCaller, id string) (answer *httptest.ResponseRecorder, sent, naming []string) {
+	gated := http.NewServeMux()
+	gated.Handle(route.Method+" "+route.Pattern, marked(rig.served.routeHandler(route)))
+	readOn := func(mux *http.ServeMux, caller documentCaller, id string) (answer *httptest.ResponseRecorder, sent, naming []string) {
 		trace.take()
 		answer = rig.answerOn(mux, caller, http.MethodGet, "/api/v1/comments/"+id, "", "")
 		sent, naming = trace.take()
 		return answer, sent, naming
 	}
+	read := func(caller documentCaller, id string) (*httptest.ResponseRecorder, []string, []string) {
+		return readOn(gated, caller, id)
+	}
+	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
 	heard := 0
-	for _, caller := range append(rig.deniedCallers(t), rig.credentialCallers(t)...) {
+	for _, caller := range callers {
 		hidden, sent, naming := read(caller, comment.ID)
 		missing, _, _ := read(caller, missingComment)
 		heard += len(sent)
 		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(comment.ID)) {
 			t.Errorf("GET /api/v1/comments/{id} of the private project's document's comment, %s: %s", caller.name, difference)
 		}
-		var early []string
-		for _, statement := range naming {
-			if !slices.Contains(projectRead, statement) {
-				early = append(early, statement)
-			}
-		}
+		early := naming
 		for _, statement := range sent {
 			if sideTables[statement] {
 				early = append(early, strings.Join(strings.Fields(statement), " "))
@@ -407,8 +402,20 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 		}
 	}
 	if heard == 0 {
-		t.Fatal("no request of the private project's document's comment was heard sending a statement, so the walk heard nothing of its handler")
+		t.Fatal("no request of the private project's document's comment was heard sending a statement, so the walk heard nothing of its refusal")
 	}
+
+	t.Run("control: the route mounted without the gate answers the hidden comment", func(t *testing.T) {
+		ungated := route
+		ungated.Sight = sightUnset
+		mux := http.NewServeMux()
+		mux.Handle(route.Method+" "+route.Pattern, marked(rig.served.routeHandler(ungated)))
+		hidden, _, _ := readOn(mux, callers[0], comment.ID)
+		missing, _, _ := readOn(mux, callers[0], missingComment)
+		if len(answerDifferences(hidden, missing, rig.private.missingAs(comment.ID))) == 0 {
+			t.Errorf("without the gate, %s's read of the hidden comment (%d) answered as a missing one", callers[0].name, hidden.Code)
+		}
+	})
 
 	t.Run("control: the owner's read of the comment is heard reading the thread's side tables", func(t *testing.T) {
 		owner := documentCaller{name: "the owner at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
