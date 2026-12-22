@@ -241,7 +241,7 @@ Built from the pull request's base commit, `cd99d1b266d7`, which serves no `POST
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/verification-results.sh
 # → FAIL the-results-route-is-served: the record route answers 404 NOT_FOUND, no other case run,
 #   exit 1
@@ -285,7 +285,7 @@ For `live-subject`, the input is a binary built from `2326c5d65772`, which reads
 ```sh
 mkdir -p "$TMPDIR/schema6-src"
 git --git-dir=<the checkout's git directory> archive 2326c5d65772 packages/envoy | tar -x -C "$TMPDIR/schema6-src"
-go -C "$TMPDIR/schema6-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-schema6" ./cmd/dispatch
+go -C "$TMPDIR/schema6-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-schema6" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-schema6" VERIFICATION_RESULTS_E2E_CASES=live-subject \
   bash scripts/e2e/verification-results.sh
 # → FAIL live-subject: step 2: dispatch artifact … exited 1, want 0: the check's
@@ -423,7 +423,7 @@ Build each server from a separate isolated source copy off-pod; do not mutate th
 For example, after preparing each source copy under `TMPDIR`, build its binary with:
 
 ```sh
-go -C "$TMPDIR/<control-source>/packages/envoy" build \
+go -C "$TMPDIR/<control-source>/packages/envoy" build -tags testhooks \
   -o "$TMPDIR/<control-name>" ./cmd/dispatch
 ```
 
