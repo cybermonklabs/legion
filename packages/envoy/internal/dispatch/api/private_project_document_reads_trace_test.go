@@ -3,8 +3,8 @@
 // the project: each statement the server sends on the context of a request the document check
 // marked is traced, and none names the document; and a hidden document whose id the mark cannot
 // read never reaches the handler at all. It holds a read of such a document's comment by the
-// comment's own id to the same: nothing of the document or of the thread's side tables is sent
-// before its refusal. The rig, the callers and the route helpers are
+// comment's own id to the same: nothing of the document but its project, and nothing of the
+// thread's side tables, is sent before its refusal. The rig, the callers and the route helpers are
 // private_project_documents_test.go's.
 package api
 

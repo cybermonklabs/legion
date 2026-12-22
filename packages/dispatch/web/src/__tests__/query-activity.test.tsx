@@ -39,7 +39,7 @@ const UPDATED = {
   type: "issue.updated",
 } as DispatchEvent;
 
-test("an event's refresh is counted held, then owed, until its read starts", async () => {
+test("an event's refresh is counted held, then owed, until a later read answers", async () => {
   jest.useFakeTimers();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The feed first, so the scheduler records when the read's first fetch began.
