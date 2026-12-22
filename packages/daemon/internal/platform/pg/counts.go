@@ -74,6 +74,12 @@ func (c *classCounter) snapshot() ClassCount {
 // classCounters holds one counter for each class of ClassTable.
 type classCounters [len(ClassTable)]classCounter
 
+// Counts is the pool's connection accounting, which a connection dialled outside the pool shares.
+type Counts = classCounters
+
+// Counts returns the accounting that Dial and DialSessionStore count into.
+func (p *Pool) Counts() *Counts { return &p.counts }
+
 // of returns class's counter and the class it actually counts under.
 func (c *classCounters) of(class Class) (*classCounter, Class) {
 	for i, spec := range ClassTable {
