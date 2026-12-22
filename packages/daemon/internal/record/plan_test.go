@@ -424,8 +424,7 @@ func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
 // giver is no architect of the issue's tree now (ArchitectOfTree), with its version and its giver,
 // in the order they were given: a plan of the tree root's architect is not among them, nor a plan
 // of a sub-architect, nor a plan of the default steps, which nobody gave. Once the issue stands in
-// a tree of its own, each of those owners' plans is an earlier owner's. (A first step in a group
-// that takes no plan passes its owner's plans over too, which workflow's passOverOwners reads.)
+// a tree of its own, each of those owners' plans is an earlier owner's.
 func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -447,17 +446,20 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 		putPlan(t, tx, defaults, defaultTasks, nil)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := PlansOfEarlierOwners(ctx, NewStore(), tx, issue)
+		plans, err := FirstStepPlansOf(ctx, NewStore(), tx, issue, false)
 		must(t, err)
-		if want := []PlanVersion{earlier}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the plans of earlier owners of %s in the tree %s = %#v, want the other tree's alone: %#v", key, planIssue, got, want)
+		if want := []PlanVersion{earlier}; !reflect.DeepEqual(plans.EarlierOwners, want) {
+			t.Fatalf("the plans of earlier owners of %s in the tree %s = %#v, want the other tree's alone: %#v", key, planIssue, plans.EarlierOwners, want)
+		}
+		if want := []PlanVersion{bySub, own}; !reflect.DeepEqual(plans.Owners, want) {
+			t.Fatalf("the plans of present owners = %#v, want %#v", plans.Owners, want)
 		}
 		alone := issue
 		alone.Tree = key
-		got, err = PlansOfEarlierOwners(ctx, NewStore(), tx, alone)
+		plans, err = FirstStepPlansOf(ctx, NewStore(), tx, alone, false)
 		must(t, err)
-		if want := []PlanVersion{earlier, bySub, own}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the plans of earlier owners of %s in a tree of its own = %#v, want every owner's: %#v", key, got, want)
+		if want := []PlanVersion{earlier, bySub, own}; !reflect.DeepEqual(plans.EarlierOwners, want) {
+			t.Fatalf("the plans of earlier owners of %s in a tree of its own = %#v, want every owner's: %#v", key, plans.EarlierOwners, want)
 		}
 	})
 }

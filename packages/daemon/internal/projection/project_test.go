@@ -119,7 +119,7 @@ func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, er
 	return nil, nil
 }
 
-// CurrentPlanVersions, PlansInForceOf, AssignmentsFor, TreeIssuesOf and PullRequestsOf are the
+// CurrentPlanVersions, PlansInForceOf, AssignmentsFor, TreeIssuesOf and CurrentTaskPullRequestRows are the
 // reads of the children judgements of the line's facts (record.ReadLineFacts): these fixtures give
 // no plan version, so every parent runs the default plan and its open children are its inputs.
 func (projectionStore) CurrentPlanVersions(context.Context, pgx.Tx, []string) (map[string]record.PlanVersion, error) {
@@ -150,14 +150,14 @@ func (s projectionStore) TreeIssuesOf(_ context.Context, _ pgx.Tx, trees []strin
 	return members, nil
 }
 
-func (s projectionStore) PullRequestsOf(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.PullRequest, error) {
-	merges := make(map[string]record.PullRequest, len(issues))
-	for _, key := range issues {
+func (s projectionStore) CurrentTaskPullRequestRows(_ context.Context, _ pgx.Tx, tasks map[string]string) (map[string]*record.PullRequest, error) {
+	pulls := make(map[string]*record.PullRequest, len(tasks))
+	for key := range tasks {
 		if pr := s.pullRequests[key]; pr != nil {
-			merges[key] = *pr
+			pulls[key] = pr
 		}
 	}
-	return merges, nil
+	return pulls, nil
 }
 
 func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {

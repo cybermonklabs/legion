@@ -338,6 +338,11 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// CurrentTaskPullRequestRows reads one task per issue, from issue key to task name, in one
+	// statement. The latest run of the task's current place wins, including a run that names
+	// no pull request. With no run it ranks the task's own rows; with no plan it reads the
+	// issue's merge pull request. Results are row-only and omit issues with no selected row.
+	CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
@@ -1157,7 +1162,7 @@ type Store interface {
 	KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
-	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
+	// judges no giver: FirstStepPlansOf and OwnersNewestPlan judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
 	// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement.

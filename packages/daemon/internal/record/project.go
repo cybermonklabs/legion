@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -985,9 +986,8 @@ type LineFacts struct {
 	// readChildWaits: the admission pass asks childwait whether its children are still inputs of
 	// its saved start by it (admit's childrenWaits).
 	OwnerPlans map[string]bool
-	// OwnPullsMerged is each parent whose saved retro or merge start waits on its children whose
-	// merge pull request merged to main (IssueMerged over Store.PullRequestsOf), by key, read in one
-	// statement for all of them, and in none where no such parent waits.
+	// OwnPullsMerged names each parent whose saved retro or merge start waits and whose
+	// waiting task's selected pull request has merged to main.
 	OwnPullsMerged map[string]bool
 	// childrenFirst is the children-first judgement ReadLineFacts made from the read of the
 	// children it judged StartedParentWaits from (readChildWaits), which ChildWaitsOf hands the
@@ -1207,10 +1207,9 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // with the plans those judgements need (readChildWaits: no read where no issue can wait on its
 // children, and a fixed number where any can), after the children, where any parent is held before
 // its retro or merge, the roots resting on them (RestingRootsOn: two reads, and none where no
-// parent is held so), and the merge pull requests of the parents whose saved retro or merge start
-// waits (ownPullsMerged: one read, and none where none waits), whatever the number of trees, gates
-// and issues involved. project is the Dispatch project key and steps the design-gate steps the
-// deployment gates.
+// parent is held so), and the selected pull requests for accepting parents and saved terminal
+// starts in one statement (childHoldPullRequests). project is the Dispatch project key and
+// steps are the deployment's gated design steps.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -1273,16 +1272,19 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		return LineFacts{}, err
 	}
 	facts.RetroHolds = retroHoldsOf(pass, held, children, resting)
-	if facts.OwnPullsMerged, err = ownPullsMerged(ctx, tx, store, pass.own(), held); err != nil {
+	accepting := signOffChildCandidates(pass, facts.StartedParentWaits)
+	pulls, err := childHoldPullRequests(ctx, tx, store, pass.own(), held, accepting)
+	if err != nil {
 		return LineFacts{}, err
 	}
-	if facts.SignOffChildWaits, err = readSignOffChildWaits(ctx, tx, store, facts, pass); err != nil {
+	facts.OwnPullsMerged = ownPullsMerged(pass.own(), held, pulls)
+	if facts.SignOffChildWaits, err = readSignOffChildWaits(ctx, tx, store, facts.StartedParentWaits, accepting, pulls); err != nil {
 		return LineFacts{}, err
 	}
 	return facts, nil
 }
 
-func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts LineFacts, pass *passChain) (map[string][]string, error) {
+func signOffChildCandidates(pass *passChain, started map[string]ChildWait) map[string][]string {
 	var parents map[string]struct{}
 	var candidates map[string][]string
 	for _, issue := range pass.issues {
@@ -1301,7 +1303,7 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 		if _, hasRecordedChild := parents[issue.Key]; hasRecordedChild {
 			beneath = openBeneathIn(issue, pass.chain())
 		}
-		if len(beneath) == 0 && len(facts.StartedParentWaits[issue.Key].Open) == 0 {
+		if len(beneath) == 0 && len(started[issue.Key].Open) == 0 {
 			continue
 		}
 		if candidates == nil {
@@ -1309,6 +1311,10 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 		}
 		candidates[issue.Key] = beneath
 	}
+	return candidates
+}
+
+func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, started map[string]ChildWait, candidates map[string][]string, pulls map[string]*PullRequest) (map[string][]string, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -1317,17 +1323,13 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 	if err != nil {
 		return nil, err
 	}
-	pulls, err := store.PullRequestsOf(ctx, tx, keys)
-	if err != nil {
-		return nil, err
-	}
 	resting, err := RestingRootsOn(ctx, tx, store, keys)
 	if err != nil {
 		return nil, err
 	}
 	for _, key := range keys {
-		pr, open := pulls[key], facts.StartedParentWaits[key]
-		switch childwait.HoldAcceptance(plans[key].Source == PlanSourceOwner, IssueMerged(&pr),
+		open := started[key]
+		switch childwait.HoldAcceptance(plans[key].Source == PlanSourceOwner, IssueMerged(pulls[key]),
 			len(candidates[key]) != 0, len(resting[key]) != 0, len(open.Open) != 0) {
 		case childwait.AcceptanceBeneath:
 			// The candidate already holds the work beneath the parent.
@@ -1340,24 +1342,36 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 	return candidates, nil
 }
 
-// ownPullsMerged is LineFacts.OwnPullsMerged over the parents of held whose saved retro or merge
-// start waits on their children, own holding their records.
-func ownPullsMerged(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, held []string) (map[string]bool, error) {
-	waiting := slices.DeleteFunc(slices.Clone(held), func(key string) bool { return !own[key].WaitsOnChildren() })
-	if len(waiting) == 0 {
+func childHoldPullRequests(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, held []string, accepting map[string][]string) (map[string]*PullRequest, error) {
+	if len(accepting) == 0 && len(held) == 0 {
 		return nil, nil
 	}
-	merges, err := store.PullRequestsOf(ctx, tx, waiting)
-	if err != nil {
-		return nil, err
+	tasks := make(map[string]string, len(accepting)+len(held))
+	for key := range accepting {
+		tasks[key] = plan.DefaultTask
 	}
-	merged := make(map[string]bool)
-	for key, pr := range merges {
-		if IssueMerged(&pr) {
+	for _, key := range held {
+		if wait := own[key].ChildrenWait; wait != nil {
+			tasks[key] = wait.Owner.String()
+		}
+	}
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+	return store.CurrentTaskPullRequestRows(ctx, tx, tasks)
+}
+
+func ownPullsMerged(own map[string]Issue, held []string, pulls map[string]*PullRequest) map[string]bool {
+	var merged map[string]bool
+	for _, key := range held {
+		if own[key].WaitsOnChildren() && IssueMerged(pulls[key]) {
+			if merged == nil {
+				merged = make(map[string]bool)
+			}
 			merged[key] = true
 		}
 	}
-	return merged, nil
+	return merged
 }
 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the

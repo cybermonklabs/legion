@@ -697,18 +697,11 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 // latest run of the task's place names, where that place has a run (none where the run names
 // none), else the task's own; the issue's merge pull request for a run with no plan rows.
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
-	row, ok := stored.TaskOf(task)
-	switch {
-	case stored == nil:
-		return c.store.MergePullRequestRow(ctx, tx, issue)
-	case !ok:
+	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil, nil
 	}
-	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
-	if err == nil && !ran {
-		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
-	}
-	return pr, err
+	pulls, err := c.store.CurrentTaskPullRequestRows(ctx, tx, map[string]string{issue: task})
+	return pulls[issue], err
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and

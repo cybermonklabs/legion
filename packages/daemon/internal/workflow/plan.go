@@ -49,24 +49,30 @@ func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
 	return node
 }
 
-// passOverEarlierOwners deletes each plan of issue that only earlier owners gave, before its first
-// step reads its plan, so the walk never takes one, and answers the versions it passed over: the
-// version in force of each generation of which no giver is an architect of the issue's tree now
-// (record.PlansOfEarlierOwners, record.GivenByEarlierOwners), judged through the engine's store,
+// passOverPlans deletes the versions passed over. The rows go in this transaction, so the next
+// first step finds none.
+//
+// planFirstStep deletes each plan of issue that only earlier owners gave, before its first
+// step reads its stored plan, so the walk never takes one. It passes over the version in force
+// of each generation of which no giver is an architect of the issue's tree now
+// (record.FirstStepPlansOf, record.GivenByOwner), judged through the engine's store,
 // the one a give of a plan before this step judges through too (versionRefusal), so the two read
-// one tree. The rows go in this transaction, so the next first step finds none. An issue with no
-// plan rows, or only its owners', is read and nothing is written.
-func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.PlanVersion, error) {
-	earlier, err := record.PlansOfEarlierOwners(ctx, e.store, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	for _, version := range earlier {
+// one tree. An issue with no plan rows, or only its owners', has no earlier owner's plan to delete.
+//
+// For an issue whose group runs the project's default steps, planFirstStep deletes every plan of
+// issue's owner that its first step could take, in the order they were given: the owner's plan in
+// force at each generation (record.FirstStepPlansOf), the run's own, generation 0, which holds a
+// plan given before the daemon recorded and drew the issue, and each copy a carry wrote to a later
+// generation. A run that passed over the newest alone would leave the copies before it to the next
+// run's first step, which would tell the same version again. A plan of the run's generation
+// that no owner gave, a hand-over's carried default, stands (record.FirstPlanVersion takes it).
+func (e *Engine) passOverPlans(ctx context.Context, tx pgx.Tx, issue record.Issue, versions []record.PlanVersion) error {
+	for _, version := range versions {
 		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return earlier, nil
+	return nil
 }
 
 func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.Assignment, error) {
@@ -80,7 +86,7 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first
-// (passOverEarlierOwners), so nothing below carries one. The plan the run then takes is the one
+// (passOverPlans), so nothing below carries one. The plan the run takes is the one
 // record.FirstPlanVersion selects, the selection the admission pass reads too (record's
 // readChildWaits): a run whose generation holds plan rows, the owner's own or a hand-over's
 // carried plan, keeps them; except on a next change, one whose generation holds none takes the
@@ -93,40 +99,41 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // its first step (startReady, startTaskCopy), whatever the plan's count of tasks.
 //
 // An issue whose plan group runs the project's default steps takes the default steps: the owner's
-// plans are passed over too (passOverOwners), and the one notice that tells what it passed over
+// plans are passed over too (passOverPlans), and the one notice that tells what it passed over
 // names the group (tellNotTaken).
+//
+// record.FirstStepPlansOf reads the current version and the plans in force once, and judges the
+// givers of each in-force owner plan once, so selection, deletion and notices use the same ownership facts.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	group, err := e.groupOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	earlier, err := e.passOverEarlierOwners(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
 	usesDefault := group.UsesDefaultPlan()
-	stored, err := e.storedPlanForFirstStep(ctx, tx, issue, usesDefault)
+	plans, err := record.FirstStepPlansOf(ctx, e.store, tx, issue, usesDefault)
 	if err != nil {
 		return err
 	}
-	if usesDefault {
-		owners, err := e.passOverOwners(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
-		// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
-		if err := e.takeFirstPlan(ctx, tx, issue, stored, nil); err != nil {
-			return err
-		}
-		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
+	if err := e.passOverPlans(ctx, tx, issue, plans.EarlierOwners); err != nil {
+		return err
 	}
-	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
+	if !usesDefault {
+		return e.takeFirstPlan(ctx, tx, issue, plans.Selected, plans.EarlierOwners)
+	}
+	if err := e.passOverPlans(ctx, tx, issue, plans.Owners); err != nil {
+		return err
+	}
+	// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
+	// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
+	if err := e.takeFirstPlan(ctx, tx, issue, plans.Selected, nil); err != nil {
+		return err
+	}
+	return e.tellNotTaken(ctx, tx, issue, group, append(plans.EarlierOwners, plans.Owners...))
 }
 
 // storedPlanForFirstStep is the stored plan record.FirstPlanVersion selects for issue's first step,
-// and nil where it selects none and the step writes the project's default steps. planFirstStep and
-// the stop of a task before that step (taskStopped) read it.
+// and nil where it selects none and the step writes the project's default steps. The stop of a
+// task before that step (taskStopped) reads it.
 func (e *Engine) storedPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue, usesDefault bool) (*record.StoredPlan, error) {
 	version, err := record.FirstPlanOf(ctx, e.store, tx, issue, usesDefault)
 	if err != nil || version.Source == "" {
@@ -135,15 +142,15 @@ func (e *Engine) storedPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 	return e.store.Plan(ctx, tx, issue.Key, version.Generation)
 }
 
-// takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
+// takeFirstPlan writes selected, the plan the first step of issue's run walks, at the run's
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
-// none (defaultRows), a plan of another generation carried from its start (CarryPlan without
+// a zero version (defaultRows), a plan of another generation carried from its start (CarryPlan without
 // carried), and the generation's own rows kept as they are. It gives no task its branch: each task
-// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
-func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
+// takes its own at its start (startTaskCopy). planFirstStep and a close that owes a retro
+// (openRetroAfterClose) take the first plan through it.
+func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, selected record.PlanVersion, earlier []record.PlanVersion) error {
 	switch {
-	case stored == nil:
+	case selected.Source == "":
 		earlierSteps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
 		if err != nil {
 			return err
@@ -160,38 +167,17 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		stored = &record.StoredPlan{Version: version, Tasks: tasks}
-	case stored.Version.Generation != issue.Generation:
-		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
+		selected = version
+	case selected.Generation != issue.Generation:
+		if err := e.store.CarryPlan(ctx, tx, issue.Key, selected.Generation, issue.Generation, false); err != nil {
 			return err
 		}
 	}
-	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
-}
-
-// passOverOwners deletes every plan of issue's owner that its first step could take, for an issue
-// whose group runs the project's default steps, and answers the versions it passed over, in the
-// order they were given: the owner's plan in force at each generation (record.PlansOfOwners), the
-// run's own, generation 0, which holds a plan given before the daemon recorded and drew the issue,
-// and each copy a carry wrote to a later generation. A run that passed over the newest alone would
-// leave the copies before it to the next run's first step, which would tell the same version again.
-// A plan of the run's generation that no owner gave, a hand-over's carried default, stands
-// (record.FirstPlanVersion takes it). The rows go in this transaction.
-func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.PlanVersion, error) {
-	passed, err := record.PlansOfOwners(ctx, e.store, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	for _, version := range passed {
-		if err := e.store.DeletePlan(ctx, tx, issue.Key, version.Generation); err != nil {
-			return nil, err
-		}
-	}
-	return passed, nil
+	return e.tellPassedOver(ctx, tx, issue, earlier, selected)
 }
 
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
-// no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
+// no plan from its owner (planFirstStep): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, whose block names no steps and so runs the
 // project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
 // earlier plan steps, held key names and claim sessions (record.NameAgents). A retained key keeps
@@ -222,7 +208,7 @@ func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, t
 }
 
 // tellPassedOver says what the first step of issue passed over, the plans of earlier owners
-// (passOverEarlierOwners): one log line for each copy it deleted, with its generation, naming the
+// (planFirstStep): one log line for each copy it deleted, with its generation, naming the
 // plan the first step runs (runs, the version in force of its generation: the owner's, or the
 // default steps), and one plan-not-taken notice to the issue's architect, which names each version
 // once (namedOnce). Nothing passed over tells nothing.
@@ -245,8 +231,8 @@ func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // tellNotTaken says what the first step of issue, whose group runs the project's default steps
-// (group), passed over: every plan of an earlier owner (passOverEarlierOwners) and of its owner
-// (passOverOwners), in that order. One log line for each copy it deleted, with its generation, and
+// (group), passed over: every plan of an earlier owner and of its owner
+// (record.FirstStepPlansOf), in that order. One log line for each copy it deleted, with its generation, and
 // one plan-not-taken notice to the issue's architect, which names each version once (namedOnce)
 // and the group, so the owner learns why no plan of its own is taken. Unlike the notice of an
 // earlier owner's plan alone (tellPassedOver), it offers no register_plan: no plan given for this

@@ -419,6 +419,108 @@ func TestAnAcceptingDefaultParentGivesItsSlotBackWhileItsChildHoldsSignOff(t *te
 	assertRowHolders(t, pool, parent)
 }
 
+func TestSignOffAndAdmissionUseTheAcceptingRunsPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		pull *int
+		wait bool
+	}{
+		{name: "the run names a different open pull request", pull: new(43), wait: true},
+		{name: "the run names no pull request", wait: true},
+		{name: "the run names the merged pull request", pull: new(42)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := pwAdmission(t, 1)
+			const parent, child = "LEGION-200", "LEGION-201"
+			kept := reviewedRoot(t, pool, parent, 0)
+			approve(t, pool, admission, parent)
+			assertSlots(t, pool, []record.Slot{kept})
+			by, generation, entry := rootArchitectsRead(t, pool, parent)
+			pwPullRequest(t, pool, parent, record.PullRequestMerged)
+			pwPullRequestNumbered(t, pool, parent, 43, record.PullRequestOpen)
+			seedMirrorChild(t, pool, child, "backlog", parent)
+			spNameRunPullRequest(t, pool, parent, generation, entry, tc.pull)
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx := t.Context()
+				pr, err := record.NewStore().MergePullRequestRow(ctx, tx, parent)
+				if err != nil || !record.IssueMerged(pr) || pr.Number != 42 {
+					t.Fatalf("the issue-level pull request = %+v, %v, want merged #42", pr, err)
+				}
+				refusal, _, err := admission.engine.SignOffRefusal(ctx, tx,
+					intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry})
+				if err != nil || (tc.wait && (refusal == nil || refusal.Code != "SIGNOFF_CHILD_OPEN")) || (!tc.wait && refusal != nil) {
+					t.Fatalf("sign-off refusal = %+v, %v, want a child refusal: %t", refusal, err, tc.wait)
+				}
+			})
+
+			tick(t, pool, admission, "judge-accepting-parent")
+
+			got := issue(t, pool, parent)
+			if slotted := holdsSlot(t, pool, parent); slotted == tc.wait || (got.ReleasedForWaitAt != nil) != tc.wait {
+				t.Errorf("%s holds a slot: %v, release mark %v; want released for the child: %t", parent, slotted, got.ReleasedForWaitAt, tc.wait)
+			}
+			if blocked, found := pnBlocked(pnState(t, pool, admission), parent); found != tc.wait || (found && !slices.Equal(blocked, []string{child})) {
+				t.Errorf("%s has a blocked row: %v, naming %v; want a wait on %s: %t", parent, found, blocked, child, tc.wait)
+			}
+		})
+	}
+}
+
+func TestAdmissionReleasesASavedRetroWhenItsRunPullRequestMerged(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	const parent, child = "LEGION-830", "LEGION-831"
+	spSeedParent(t, pool, parent, phase.Retro, false, nil)
+	spSeedRunBeforeAttestations(t, pool, parent)
+	pwPullRequest(t, pool, parent, record.PullRequestOpen)
+	entry := openStepOf(t, pool, parent)
+	waiting := issue(t, pool, parent)
+	waiting.Phase, waiting.Status = phase.AwaitingChildren, "in_progress"
+	waiting.SetChildrenWait(&record.ChildrenWait{Start: phase.Retro, Since: fixedNow.Add(-time.Minute), Children: []string{child}})
+	putIssue(t, pool, waiting)
+	seedMirrorChild(t, pool, child, "backlog", parent)
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: parent, Repo: "acme/widgets", Number: 43, Branch: "earlier-work", Base: "main",
+			Generation: int64(waiting.Generation), State: record.PullRequestMerged, HeadSHA: "head-43",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pr, err := records.MergePullRequestRow(ctx, tx, parent)
+		if err != nil || pr == nil || pr.Number != 42 || pr.State != record.PullRequestOpen {
+			t.Fatalf("the issue-level pull request = %+v, %v, want open #42", pr, err)
+		}
+	})
+	spNameRunPullRequest(t, pool, parent, waiting.Generation, entry, new(43))
+
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, parent); got.Phase != phase.Retro || got.ChildrenWait != nil {
+		t.Fatalf("the parent = %s, wait %+v; want the saved retro released with %s still open", got.Phase, got.ChildrenWait, child)
+	}
+	assertRetroStarted(t, pool, parent, "with its latest retro run's pull request merged")
+}
+
+func spNameRunPullRequest(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, entry record.StepEntry, number *int) {
+	t.Helper()
+	var repo *string
+	if number != nil {
+		repo = new("acme/widgets")
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		tag, err := tx.Exec(t.Context(), `update step_starts set pr_repo = $7, pr_number = $8
+			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+			key, int64(generation), entry.Place.Task, entry.Place.Kind, entry.Place.Place, entry.Starts, repo, number)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("name the run's pull request at %+v: %v (%d rows)", entry, err, tag.RowsAffected())
+		}
+	})
+}
+
 func TestAnAcceptingParentCanReleaseItsOwnUnreleasedChild(t *testing.T) {
 	t.Parallel()
 	const parent, child, other = "LEGION-200", "LEGION-201", "OTHR-9"
