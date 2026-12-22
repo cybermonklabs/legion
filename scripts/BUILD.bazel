@@ -50,7 +50,12 @@ tool_harness_test(
     env = {"AIRLOCK_COMMANDS": " ".join(["$(rlocationpath %s)" % command for command in _AIRLOCK_COMMANDS])},
     services = ["postgres"],
     tags = ["x86_64"],
-    tools = ["gh", "jq", "postgresql"],
+    tools = [
+        "gh",
+        "git",
+        "jq",
+        "postgresql",
+    ],
 )
 
 # Job test-arm64: the daemon contract order script's test. Its cases read scratch git repositories
