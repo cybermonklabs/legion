@@ -78,24 +78,30 @@ def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data =
     )
 
 # The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
-# fake runtime, with GitHub and every agent the driver's own stand-ins.
-DAEMON_PROOFS = [
-    "behind-entry-fence.sh",
-    "child-adoption.sh",
-    "conflict-accepting.sh",
-    "conflict-merger.sh",
-    "conflict-no-takeover.sh",
-    "conflict-retro.sh",
-    "held-merge-close.sh",
-    "left-issue-reads.sh",
-    "merge-wait-readable.sh",
-    "parent-waits.sh",
-    "phase-entry-converge.sh",
-    "production-check-look-id.sh",
-    "retro-after-close.sh",
-    "sub-architect.sh",
-    "task-copies.sh",
-]
+# fake runtime, with GitHub and every agent the driver's own stand-ins. Each is medium, under a
+# 280 s deadline, but for the four whose single uncached run on the build cluster's 7-CPU pod took
+# over 150 s (parent-waits 181 s, retro-after-close 159 s, left-issue-reads 213 s,
+# production-check-look-id 257 s), which are large, under an 840 s deadline.
+DAEMON_PROOFS = {
+    "behind-entry-fence.sh": "medium",
+    "child-adoption.sh": "medium",
+    "conflict-accepting.sh": "medium",
+    "conflict-merger.sh": "medium",
+    "conflict-no-takeover.sh": "medium",
+    "conflict-retro.sh": "medium",
+    "held-merge-close.sh": "medium",
+    "left-issue-reads.sh": "large",
+    "merge-wait-readable.sh": "medium",
+    "parent-waits.sh": "large",
+    "phase-entry-converge.sh": "medium",
+    "production-check-look-id.sh": "large",
+    "retro-after-close.sh": "large",
+    "sub-architect.sh": "medium",
+    "task-copies.sh": "medium",
+}
+
+# The hard deadline of each size a proof takes, within its Bazel timeout.
+_DEADLINES = {"large": 840, "medium": 280}
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -118,8 +124,8 @@ def fixture_proof_test(script, judges, fixtures, size, deadline):
 
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
-    for script in DAEMON_PROOFS:
-        daemon_proof_test(script = script)
+    for script, size in DAEMON_PROOFS.items():
+        daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size])
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
