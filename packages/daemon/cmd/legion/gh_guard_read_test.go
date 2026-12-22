@@ -127,8 +127,9 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := "#!/bin/sh\n" +
 		"for last; do :; done\n" +
-		"if [ \"$1\" = api ] && [ \"$last\" != --help ]; then exit 1; fi\n" +
-		"exec " + shellWord(ghHelpStandIn(t)) + " \"$@\"\n"
+		"if [ \"$last\" = --help ]; then exec " + shellWord(ghHelpStandIn(t)) + " \"$@\"; fi\n" +
+		"if [ \"$1\" = api ]; then exit 1; fi\n" +
+		"printf '%s\\000' \"$@\" >>\"$GH_STANDIN_RECORD\"\n"
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +141,7 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 		dir     string
 	}{
 		{name: "close", args: []string{"close", "17", "--delete-branch", "--comment", comment}},
-		{name: "explicit close", args: []string{"close", "17", "--repo", "acme/widgets", "--delete-branch", "--comment", comment}},
+		{name: "explicit close", args: []string{"close", "17", "--repo", "acme/widgets", "--delete-branch", "--comment", comment}, dir: noRemote},
 		{name: "view", args: []string{"view", "17"}},
 		{name: "comment", args: []string{"comment", "17", "--body", comment}},
 		{name: "merge", args: []string{"merge", "17", "--squash", "--body", comment}},
@@ -166,8 +167,9 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 				}
 				return
 			}
-			if want := "gh " + strings.Join(args, " ") + "\n"; code != 0 || readRecord(t, record) != want {
-				t.Fatalf("gh %q = %d, stdout %q, stderr %q; want the unchanged call to reach real gh", args, code, stdout, stderr)
+			want := strings.Join(args, "\x00") + "\x00"
+			if got := readRecord(t, record); code != 0 || got != want {
+				t.Fatalf("gh %q = %d, stdout %q, stderr %q; recorded arguments %q, want %q", args, code, stdout, stderr, got, want)
 			}
 		})
 	}
