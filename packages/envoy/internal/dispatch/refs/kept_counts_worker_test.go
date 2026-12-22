@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,97 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// A transaction the worker opens runs under keptCountBegin's two bounds from its first statement.
+// Control: a begin that sets neither leaves the session's own values.
+func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	tx, err := w.workers[0].begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var transaction, statement int64
+	if err := tx.QueryRow(w.ctx, `select
+		(select setting::bigint from pg_settings where name = 'transaction_timeout'),
+		(select setting::bigint from pg_settings where name = 'statement_timeout')`).Scan(&transaction, &statement); err != nil {
+		t.Fatal(err)
+	}
+	if transaction != keptCountTransactionBound.Milliseconds() || statement != keptCountStatementBound.Milliseconds() {
+		t.Fatalf("the worker's transaction runs under transaction_timeout %d ms and statement_timeout %d ms, want %d and %d",
+			transaction, statement, keptCountTransactionBound.Milliseconds(), keptCountStatementBound.Milliseconds())
+	}
+}
+
+// A unit that a bound ends switches the worker to one-ask units, and a one-ask recount that a
+// bound ends leaves its ask marked and goes on with the marked asks after it, so one ask that
+// cannot be counted within the bounds holds back no other. Each row holds the slower of two marked
+// asks past one bound: its count's statement past the statement_timeout (57014), or the unit's
+// client stalled before its commit past the transaction_timeout (25P04). Controls: with every unit
+// counting a whole batch, the worker fails on the slow ask's batch on each pass and never counts
+// the quick one; with keptCountTimedOut blind to a row's code, that row does the same.
+func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		code string
+		hold func(w *keptWorld, worker *KeptCounts, slow string)
+	}{
+		{"a statement past its statement_timeout", "57014", func(w *keptWorld, _ *KeptCounts, slow string) {
+			w.asWorker(`
+				create table slow_kept_ask (id text);
+				insert into slow_kept_ask values ($1);
+				create function delay_kept_ask() returns trigger language plpgsql as $$
+				begin
+					if exists (select from slow_kept_ask where id = new.target_id) then
+						perform pg_sleep(30);
+					end if;
+					return new;
+				end $$;
+				create trigger delay_kept_ask before insert on backlink_counts
+					for each row execute function delay_kept_ask();
+			`, slow)
+		}},
+		{"a client stall past its transaction_timeout", "25P04", func(w *keptWorld, worker *KeptCounts, slow string) {
+			worker.BeforeCommit = func(asks []string) {
+				if !slices.Contains(asks, slow) {
+					return
+				}
+				// The unit holds the slow ask's advisory lock, so this returns once its transaction ends.
+				ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
+				defer cancel()
+				if _, err := w.pools[1].Exec(ctx, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, slow); err != nil {
+					w.t.Errorf("the unit's transaction held the slow ask's advisory lock through its client's stall: %v", err)
+				}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newKeptWorld(t)
+			slow, quick := min(w.ids.ask, w.ids.other), max(w.ids.ask, w.ids.other)
+			w.asWorker(`insert into backlink_marks (target_kind, target_id) values ('ask', $1), ('ask', $2)`, slow, quick)
+			worker := w.workers[0]
+			row.hold(w, worker, slow)
+			for _, unit := range []string{"the unit of both asks", "the one-ask unit of the slow ask"} {
+				if _, err := worker.Pass(w.ctx); !store.ReadSQLState(err).Is(row.code) {
+					t.Fatalf("%s answered %v, want its bound's %s", unit, err, row.code)
+				}
+			}
+			if worked, err := worker.Pass(w.ctx); err != nil || !worked {
+				t.Fatalf("the worker did not go on to the quick ask: worked=%t, error=%v", worked, err)
+			}
+			w.requireStored(quick, "after the slow ask's units ended at a bound")
+			var owed bool
+			if err := w.pools[0].QueryRow(w.ctx, `select exists (
+				select from backlink_marks where target_kind = 'ask' and target_id = $1
+			)`, slow).Scan(&owed); err != nil || !owed {
+				t.Fatalf("the slow ask's mark was lost: owed=%t, error=%v", owed, err)
+			}
+		})
+	}
+}
 
 // A worker that stores nothing, because the triggers are not the ones it trusts, while a mark
 // stands and its next read of what is left to fill is already due, waits keptCountRetry after each
