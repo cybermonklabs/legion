@@ -55,6 +55,9 @@ prints no other part of the DSN, because the user name and the password are in i
 
 This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
 refused and the refusal names libpq: there is no second, weaker check to fall back on.
+
+Stage 1 also imports host_and_keywords and connection_string to construct its wrong-password
+and proxied connections to the run's own database.
 """
 
 import ctypes
