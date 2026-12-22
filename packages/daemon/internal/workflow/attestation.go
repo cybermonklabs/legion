@@ -163,7 +163,7 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if len(inputs) == 0 {
 		return true, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, s.issue); err != nil || lingers {
 		return false, err
 	}
 	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {

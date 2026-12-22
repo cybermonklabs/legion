@@ -441,7 +441,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
 		return err
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
 	}
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")

@@ -61,10 +61,7 @@ func (e *Engine) ClaimTasks(ctx context.Context, tx pgx.Tx, f intake.TakeIn, ear
 		return refuse("TAKE_IN_TASK_NOT_FOUND", fmt.Sprintf("the source issue %s has no selected task %q", r.Issue, f.Tasks[0]))
 	}
 	r.Done = r.Done || source.Status == record.DoneStatus
-	r.Within, err = record.ReadManagingTree(ctx, e.store, tx, *source)
-	if err != nil {
-		return record.TaskClaim{}, nil, err
-	}
+	r.Within = source.ManagingTree()
 	r.Pending, err = treelifecycle.TakingIn(ctx, tx, []string{r.Issue})
 	if err != nil {
 		return record.TaskClaim{}, nil, err

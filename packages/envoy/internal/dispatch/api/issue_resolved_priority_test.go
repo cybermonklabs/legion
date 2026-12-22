@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,13 +183,13 @@ func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 
 // listResolved is GET /api/v1/issues?<query> as it answers a person at a browser. A query that
 // names no status lists the issues of every status.
-func listResolved(t *testing.T, handler http.Handler, query string) []model.IssueSummary {
+func listResolved(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.IssueSummary](t, response)
+	return decodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
 // requireReadsResolved fails unless the single read and the listing of the issue's project each
@@ -1302,7 +1303,7 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 			rig.requireResolvedStatesKept(t, seed.issueNames, before)
 		})
 	},
-	"POST /api/v2/issues/{key}/take-in": func(t *testing.T, rig *legionStatusRig) {
+	"POST /api/v2/issues/{key}/take-ins": func(t *testing.T, rig *legionStatusRig) {
 		t.Helper()
 		root := rig.issue(t, []string{"legion"}, "", "in_progress")
 		requireTaken(t, "make the receiving tree P0", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root,
@@ -1311,7 +1312,7 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 		issue := rig.issue(t, nil, "", "triage")
 		before := childStatusSnapshotOf(t, rig, issue, root)
 		send := issueTakeInKeyedDaemon(t, rig)
-		requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, nil, root, childStatusArchitect, false)))
+		requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/take-ins", issueTakeInTestBody(root, nil, root, childStatusArchitect, false)))
 		requireChildStatusUnchanged(t, rig, before, issue, root)
 	},
 }

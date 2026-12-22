@@ -494,13 +494,13 @@ func (r *composedTakeover) awaitPlan(key string) {
 func (r *composedTakeover) selectPlan(tree, key string) {
 	r.t.Helper()
 	artifact := r.writeTakeoverPlan(tree, key,
-		":::plan_task{#"+takeoverTask+" steps=\"implementer\"}\nImplement the selected serialization path.\n:::\n")
+		":::plan_task{#"+takeoverTask+" steps=\"implementer tester\"}\nImplement the selected serialization path.\n:::\n")
 	status, result := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: r.grant(tree), Issue: key, ArtifactID: artifact, Version: 1,
 	}, false)
 	var answer api.PlanRegisterResponse
 	if status != http.StatusOK || json.Unmarshal(result, &answer) != nil || len(answer.Plan.Tasks) != 1 ||
-		answer.Plan.Tasks[0].ID != takeoverTask || !slices.Equal(answer.Plan.Tasks[0].Steps, []string{"implementer"}) {
+		answer.Plan.Tasks[0].ID != takeoverTask || !slices.Equal(answer.Plan.Tasks[0].Steps, []string{"implementer", "tester"}) {
 		r.t.Fatalf("register_plan did not select the named step on %s: %d %s", key, status, result)
 	}
 	composedCapture(r.t, "takeover-selected-plan.json", answer)

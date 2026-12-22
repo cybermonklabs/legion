@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func claimRunOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint64, token claim.Token) record.Run {
@@ -53,7 +54,7 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: result %+v, error %v", id, result, err)
 	}
@@ -78,7 +79,7 @@ func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.
 // logs the end at the commit (endRunWait).
 func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), write); err != nil {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), write); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -232,7 +233,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 
 func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "fresh session", "run ended"} {
+	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "moved from lingering tree", "managing tree lingers", "fresh session", "run ended"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -280,6 +281,33 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
 					}
+				case "moved from lingering tree", "managing tree lingers":
+					oldRoot, destination := "LEGION-207", "LEGION-210"
+					until := silenceClock().Add(time.Hour)
+					source := record.Issue{Key: oldRoot, Tree: oldRoot, Project: issue.Project, Title: "Old root",
+						Generation: 1, Phase: phase.Admitted, Status: "todo", Rank: "A"}
+					receiving := record.Issue{Key: destination, Tree: destination, Project: issue.Project, Title: "Receiving root",
+						Generation: 1, Phase: phase.Admitted, Status: "todo", Rank: "B"}
+					if name == "moved from lingering tree" {
+						source.Phase, source.Status, source.LingerUntil = phase.Done, "done", &until
+					} else {
+						receiving.Phase, receiving.Status, receiving.LingerUntil = phase.Done, "done", &until
+					}
+					for _, root := range []record.Issue{source, receiving} {
+						root.Repo, root.DefaultBranch, root.GitHubRepo = issue.Repo, issue.DefaultBranch, issue.GitHubRepo
+						if _, err := recordtest.SeedAt(ctx, tx, records, root, root.Phase); err != nil {
+							return err
+						}
+					}
+					issue.Tree, issue.Parent = oldRoot, &destination
+					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
+						return err
+					}
+					if err := records.PutIssueManager(ctx, tx, issue.Key, record.Manager{
+						Tree: destination, ManagedAway: true, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+					}); err != nil {
+						return err
+					}
 				case "fresh session":
 					if _, err := tx.Exec(ctx, "update claims set session = 'new-session' where token = $1", string(run.Claim)); err != nil {
 						return err
@@ -300,14 +328,17 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			if kept.Wait == nil || kept.Wait.ID != run.Wait.ID {
 				t.Fatalf("%s lost the original declaration: %+v", name, kept.Wait)
 			}
-			if name == "unchanged" {
+			if name == "unchanged" || name == "moved from lingering tree" {
 				if kept.Wait.EndedAt != nil {
-					t.Fatalf("unchanged work ended its wait: %+v", kept.Wait)
+					t.Fatalf("%s ended the standing wait: %+v", name, kept.Wait)
 				}
 				return
 			}
 			if kept.Wait.EndedAt == nil || kept.Wait.EndCause == "" {
 				t.Fatalf("%s left the old run's wait standing: %+v", name, kept.Wait)
+			}
+			if name == "managing tree lingers" && kept.Wait.EndCause != "tree closed or lingers" {
+				t.Fatalf("a moved wait ended for %q, not the managing tree's linger", kept.Wait.EndCause)
 			}
 			if name == "run ended" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {

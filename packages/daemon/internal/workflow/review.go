@@ -825,7 +825,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if at == phase.AwaitingChildren {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	// Acceptance stays with the issue's own architect, even with no claim.
@@ -1815,7 +1815,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	switch r.outcome {
 	case roundRejected:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
@@ -1864,7 +1864,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.stuckAs(before) {
 			return false, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 			return false, err
 		}
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
@@ -1897,7 +1897,7 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope
 	if told(r, d) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	var reviewer claim.Token

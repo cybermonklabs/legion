@@ -99,7 +99,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if _, owed := record.OwedMergeForward(*pr, issue, nil, at); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {

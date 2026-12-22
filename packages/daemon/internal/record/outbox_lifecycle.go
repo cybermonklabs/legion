@@ -199,7 +199,9 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // (DisallowUnknownFields), so a rollback waits for such rows to run too (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md,
 // "Rolling back the release that keeps no saved workspace").
 type IssueSuspend struct {
-	Tree           string     `json:"tree"`
+	Tree string `json:"tree"`
+	// LifecycleTree supplies the root for TreeGeneration when it differs from Tree.
+	LifecycleTree  string     `json:"lifecycleTree,omitempty"`
 	Generation     uint64     `json:"generation"`
 	TreeGeneration uint64     `json:"treeGeneration"`
 	TurnStart      *time.Time `json:"turnStart,omitempty"`

@@ -10,9 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -513,7 +512,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 }
 
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short
-// transaction under the shared serializer. It is ReleaseOver for a row the release's mark does
+// transaction under the project barrier. It is ReleaseOver for a row the release's mark does
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
@@ -575,11 +574,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {
 			return err
@@ -596,12 +592,13 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status, rootPhase, rootStatus string
-		var lingering, rootLingering, retroHolds, checkOpen bool
+		var lingering, retroHolds, checkOpen bool
+		var rootLingerUntil *time.Time
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
-			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
+			root.tree_generation, `+podEnvironmentStanding+`, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
+			`+podEnvironmentFrom+` where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
-			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &checkOpen)
+			&rootGeneration, &rootPhase, &rootStatus, &rootLingerUntil, &retroHolds, &checkOpen)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -610,7 +607,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		live := pods.InWorkflowNotLingering(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering, RetroHolds: retroHolds, CheckOpen: checkOpen},
-			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
+			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingerUntil != nil},
 			outOfWorkflow)
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
 			return nil

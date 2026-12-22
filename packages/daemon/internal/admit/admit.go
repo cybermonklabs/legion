@@ -402,7 +402,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -995,7 +995,7 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 		if err != nil {
 			return fmt.Errorf("read admission issue %s: %w", key, err)
 		}
-		if stored == nil || stored.Status != "todo" || !claim.IsTreeRoot(stored.Key, stored.Tree) {
+		if stored == nil || stored.Status != "todo" || !claim.IsTreeRoot(stored.Key, stored.LifecycleTree()) {
 			continue
 		}
 		ancestry, err := a.engine.Ancestry(ctx, tx, *stored, reread[key])
@@ -1369,10 +1369,11 @@ type phaseWorker struct {
 }
 
 func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
-	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
+	tree := issue.LifecycleTree()
+	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[tree]) {
 		return record.Issue{}, false
 	}
-	root, rooted := byKey[issue.Tree]
+	root, rooted := byKey[tree]
 	if !rooted || root.Lingers() {
 		return record.Issue{}, false
 	}
@@ -1475,7 +1476,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 // key yields a claim token. Which of these roots the rule reaches is read once the claim is
 // behind (architectReached), so a root owed nothing costs no read of its own.
 func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWorker, bool) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.Lingers() {
 		return phaseWorker{}, false
 	}
 	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
@@ -1547,7 +1548,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	rowsOf := map[string][]record.PhaseRow{}
 	for _, held := range workers {
 		run := runs[held.token]
-		gate := facts.Gates[held.issue.Tree]
+		gate := facts.Gates[held.issue.LifecycleTree()]
 		// The two rules never both hold: SilentPhaseWorker refuses the claim whose report
 		// names background work, and BackgroundStalledWorker is about that claim alone.
 		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
@@ -2025,7 +2026,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
 	// The event fence still permits an unsequenced listing.
-	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
+	if summary.Status == "todo" && handed && stored.Key == stored.LifecycleTree() && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
 	}
 	// A todo listed for an issue the record shows running, while the issue's tree is live, keeps the
@@ -2043,7 +2044,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// resolves priorities lists a member's inherited P0 at the member's own sequence, with no event of
 	// the member's (C1 of dispatch://INFRA-5636).
 	if summary.Status == "todo" && stored.Status == "in_progress" {
-		if _, running := live[stored.Tree]; running {
+		if _, running := live[stored.LifecycleTree()]; running {
 			if stored.Behind(summary.Seq) {
 				o.Status = stored.Status
 				return a.recordObservation(ctx, tx, *stored, o)
@@ -2109,7 +2110,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			if err != nil {
 				return err
 			}
-		} else if stored.Tree == handover.Tree {
+		} else if stored.LifecycleTree() == handover.Tree {
 			root, err := a.store.Issue(ctx, tx, handover.Tree)
 			if err != nil {
 				return err
@@ -2129,7 +2130,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			}
 		}
 	}
-	if observation.Status == "todo" && handed && stored.Readmittable() {
+	if observation.Status == "todo" && handed && stored.Key == stored.LifecycleTree() && stored.Readmittable() {
 		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
 	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
@@ -2164,7 +2165,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 		return err
 	}
 	handover, err := a.store.Handover(ctx, tx, fact.Issue)
-	if err != nil || handover == nil || handover.Cancelled || handover.Tree != fact.Tree || handover.Generation != fact.Generation || stored.Tree != fact.Tree {
+	if err != nil || handover == nil || handover.Cancelled || handover.Tree != fact.Tree || handover.Generation != fact.Generation || stored.LifecycleTree() != fact.Tree {
 		return err
 	}
 	root, err := a.store.Issue(ctx, tx, fact.Tree)
@@ -2230,10 +2231,11 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 // first, re-enters a live tree's child moved into todo, but not one the label reaches while it
 // waits in its live tree, where the label changes nothing.
 func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed bool) (bool, error) {
-	if status != "todo" || !handed || claim.IsTreeRoot(stored.Key, stored.Tree) || (stored.Status == "todo" && stored.HandedOver) {
+	tree := stored.LifecycleTree()
+	if status != "todo" || !handed || stored.Key == tree || (stored.Status == "todo" && stored.HandedOver) {
 		return false, nil
 	}
-	root, err := a.store.Issue(ctx, tx, stored.Tree)
+	root, err := a.store.Issue(ctx, tx, tree)
 	if err != nil {
 		return false, fmt.Errorf("read the tree root of %s: %w", stored.Key, err)
 	}
@@ -2349,7 +2351,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
-	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
+	leavesLifecycleTree := stored.Key != stored.LifecycleTree()
+	orphan := carry && leavesLifecycleTree
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
@@ -2361,8 +2364,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)
 		}
 	}
-	if oldTree != stored.Key {
+	if oldTree != stored.Key || leavesLifecycleTree {
 		if gates, err = a.leaveTree(ctx, tx, &stored, orphan); err != nil {
+			return err
+		}
+		if err := a.clearDepartedManager(ctx, tx, &stored); err != nil {
 			return err
 		}
 	}
@@ -2504,6 +2510,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.carryLeftTree(ctx, tx, stored.Key, oldTree); err != nil {
 			return err
 		}
+	} else if leavesLifecycleTree {
+		if err := a.store.DeleteHandover(ctx, tx, stored.Key); err != nil {
+			return err
+		}
 	}
 	if orphan {
 		for _, pr := range pulls {
@@ -2619,10 +2629,23 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
 		return err
 	}
-	// A root set back to todo is a new generation of the whole tree, so the old generation's pull
-	// request, gate and handoffs go for every issue of it, not only the root's. The root's record
-	// holds its next generation already, so the clear is told the one it leaves, oldGeneration.
+	// Only the root's departing environment generation is reset. Incoming members still on
+	// another tree's generation keep their work and resume when this root brings back its members.
+	// The root record already names its new generation, so pass the one it leaves.
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
+}
+
+// clearDepartedManager is for work that is becoming its own root by readmission or hand-over,
+// not for a member's return with its managing tree.
+func (a *Admission) clearDepartedManager(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
+	if issue.Managing == "" {
+		return nil
+	}
+	if err := a.store.DeleteIssueManagers(ctx, tx, []string{issue.Key}); err != nil {
+		return fmt.Errorf("release the manager of %s as it becomes its own root: %w", issue.Key, err)
+	}
+	issue.Managing, issue.ManagedAway = "", false
+	return nil
 }
 
 // carriedGate is gate, a step of the old root's gate, as the carry writes it onto key, the orphan
@@ -2843,8 +2866,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	for _, issue := range own {
 		// A slotted issue whose root the live records do not hold belongs to a tree that has
 		// finished: LiveRoots does not name it either, so the predicate releases it.
-		_, running := live[issue.Tree]
-		root := byKey[issue.Tree]
+		tree := issue.LifecycleTree()
+		_, running := live[tree]
+		root := byKey[tree]
 		if facts.NeedsSlot(issue, root, running) {
 			continue
 		}
@@ -2860,8 +2884,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 		if issue.ReleasedForWaitAt == nil {
 			continue
 		}
-		_, running := live[issue.Tree]
-		if facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+		tree := issue.LifecycleTree()
+		_, running := live[tree]
+		if facts.NeedsSlot(issue, byKey[tree], running) {
 			continue
 		}
 		if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
@@ -3000,7 +3025,8 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 		if parent.Project != a.project || !record.InWorkflow(parent) || held(parent.Key) {
 			continue
 		}
-		if _, runs := running[parent.Tree]; !runs {
+		tree := parent.LifecycleTree()
+		if _, runs := running[tree]; !runs {
 			continue
 		}
 		wait, open := facts.StartedParentWaits[parent.Key]
@@ -3029,7 +3055,7 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 				return wrote, fmt.Errorf("keep the open children of %s's wait: %w", parent.Key, err)
 			}
 			wrote = wrote || kept
-		case open && !returning[parent.Tree]:
+		case open && !returning[tree]:
 			moved, err := a.engine.StopForChildren(ctx, tx, parent, wait.Open, owed[parent.Key])
 			if err != nil {
 				return wrote, fmt.Errorf("move %s to awaiting_children: %w", parent.Key, err)
@@ -3268,8 +3294,9 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 				inUse++
 			}
 		}
-		_, running := live[issue.Tree]
-		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+		tree := issue.LifecycleTree()
+		_, running := live[tree]
+		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[tree], running) {
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -4254,7 +4281,7 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 // (workflow's sessionStatusWrite). A root in todo without the label is not one: taking the label
 // off is a pause the label ends.
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
 		return false
 	}
 	// An issue whose close waits in verifying, and one whose next change runs, wait by design:
@@ -4324,7 +4351,7 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 // this root may come back at all, which its label and its Dispatch claim decide, and the root
 // keeps its row through the whole wait either way (record.KeepsSlot).
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
 		return "", false, nil
 	}
 	reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
@@ -4555,7 +4582,11 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if !root.MembersOwed {
 		return nil
 	}
-	return a.store.ClearMembersOwed(ctx, tx, root.Key)
+	if err := a.store.ClearMembersOwed(ctx, tx, root.Key); err != nil {
+		return err
+	}
+	// The park may have ended the last old-environment run while the destination was stopped.
+	return a.engine.JoinAfterTakeover(ctx, tx, []string{root.Key}, nil)
 }
 
 // returnsMembersThisPass says whether the pass's member return reads root's mark as a return it
@@ -4760,7 +4791,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	// as the entry and silence repairs. The root's parameter replaces its copy in issues.
 	var stepIssues []record.Issue
 	for _, member := range issues {
-		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&
+		if member.Key != root.Key && member.LifecycleTree() == root.Key && !record.OutOfWorkflow(member.Status) &&
 			len(workflow.OpenStepsOf(member)) > 0 {
 			stepIssues = append(stepIssues, member)
 		}
@@ -4780,7 +4811,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	// merging no longer coalesces into one (workflow.StartOrOwe). carried is the exemption the
 	// walked member carries: carriedSlot for the root, false for every other member.
 	walk := func(member record.Issue, carried bool) error {
-		if member.Tree != root.Tree || record.OutOfWorkflow(member.Status) {
+		if member.LifecycleTree() != root.Key || record.OutOfWorkflow(member.Status) {
 			return nil
 		}
 		// A member standing at admitted has run nothing in this generation, and nothing of it is
@@ -4881,11 +4912,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		var held, started bool
 		var err error
 		for _, owner := range standing.owners {
-			if held || !workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase) {
+			run := runs[owner.Token]
+			if held || !workflow.StartForMember(run, root, member, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, root.Readmitted()); err != nil {
+			if member.Tree != root.Tree && owner.Run.Ref.Kind() != "" {
+				held, err = a.engine.ResumePromotedWorker(ctx, tx, root, owner, run)
+			} else {
+				held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, root.Readmitted())
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -4948,7 +4985,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// that fence would finish it unrun for a claim that runs no step. The generation fence
 			// holds it to the member's run.
 			start.Phase = standingRunPhase(open, member, other.token, start.Generation)
-			if !workflow.StartFor(runs[other.token], root, start.Generation, start.Phase) {
+			if !workflow.StartForMember(runs[other.token], root, member, start.Generation, start.Phase) {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
@@ -5269,7 +5306,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		if !facts.InSlotlessPhase(issue) || !record.InWorkflow(issue) {
 			continue
 		}
-		root, rooted := byKey[issue.Tree]
+		root, rooted := byKey[issue.LifecycleTree()]
 		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 			continue
 		}
@@ -5675,7 +5712,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	tokens := make([]claim.Token, 0, len(facts.OwedRows))
 	for _, owed := range facts.OwedRows {
 		issue, recorded := byKey[owed.Issue]
-		root, rooted := byKey[issue.Tree]
+		root, rooted := byKey[issue.LifecycleTree()]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
 			owed.Generation == issue.Generation && owed.Stands {
 			kept = append(kept, owed)
@@ -5794,7 +5831,7 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 // one that waits on unfinished work.
 func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {
 	for _, child := range issues {
-		if child.Key == candidate.Key || child.Tree != candidate.Tree {
+		if child.Key == candidate.Key || child.LifecycleTree() != candidate.Key {
 			continue
 		}
 		if child.Status != "todo" || child.Phase != phase.Done {

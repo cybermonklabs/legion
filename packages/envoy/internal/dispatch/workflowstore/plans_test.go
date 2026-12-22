@@ -55,7 +55,10 @@ func putPlan(t *testing.T, pool *store.Pool, write PlanWrite, at time.Time) Plan
 
 // tryPutPlan runs one plan write in a transaction of its own (committed).
 func tryPutPlan(pool *store.Pool, write PlanWrite, at time.Time) (Plan, error) {
-	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Plan, error) { return PutPlan(ctx, tx, write, daemon, at) })
+	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Plan, error) {
+		plan, _, err := PutPlan(ctx, tx, write, daemon, at)
+		return plan, err
+	})
 }
 
 // planText is a plan as one line, every field of it, so two plans compare whole and a difference

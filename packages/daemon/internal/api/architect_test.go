@@ -140,6 +140,10 @@ func (*statusRecorder) TakeIn(context.Context, string, dispatch.TakeInRequest) (
 	return dispatch.TakeInAnswer{}, errors.New("unexpected take-in")
 }
 
+func (*statusRecorder) TakeOver(context.Context, string, dispatch.TakeOverRequest) (dispatch.TakeOverAnswer, error) {
+	return dispatch.TakeOverAnswer{}, errors.New("unexpected takeover")
+}
+
 type statusRecorder struct {
 	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error
@@ -1723,9 +1727,9 @@ func TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows(t *testing.T) {
 	}
 	want := []intake.Fact{
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Version: 3, ApprovedVersion: 3,
-			ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208, Generation: treeGeneration},
+			ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208, Session: architect.session, Generation: treeGeneration},
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "4a6b8c0d-2e4f-4a6b-8c0d-2e4f6a8b0c1d", Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: 7}, By: rootArchitect208,
-			Generation: treeGeneration},
+			Session: architect.session, Generation: treeGeneration},
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want the approved document to carry its approval and the other none", got)
@@ -1762,11 +1766,11 @@ func TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows(t *testing.T
 	want := []intake.Fact{
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: changed, Version: 4, ChangesRequestedVersion: 4, ChangesReason: reason,
 			ChangesRequestedMark: record.EventMark{Seq: 6, At: reviewed}, ReviewedBy: dispatch.Actor{Kind: "user", ID: "bob"}, DispatchVersion: 4, Since: since, By: rootArchitect208,
-			Generation: treeGeneration},
+			Session: architect.session, Generation: treeGeneration},
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: open, Version: 4, DispatchVersion: 4, Since: since, By: rootArchitect208,
-			Generation: treeGeneration},
+			Session: architect.session, Generation: treeGeneration},
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: superseded, Version: 4, DispatchVersion: 5, Since: since, By: rootArchitect208,
-			Generation: treeGeneration},
+			Session: architect.session, Generation: treeGeneration},
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want %#v", got, want)
@@ -1848,6 +1852,7 @@ func TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion(t *testing.T) {
 			want := tc.want
 			want.Issue, want.Step, want.ArtifactID, want.Version, want.DispatchVersion = "LEGION-208", record.DesignStepSpec, tc.document, 4, 4
 			want.Since, want.By, want.Generation = record.EventMark{Seq: 7}, rootArchitect208, treeGeneration
+			want.Session = architect.session
 			if got := facts.recorded(); len(got) != before+1 || !reflect.DeepEqual(got[before], want) {
 				t.Fatalf("gate facts after the registration = %#v, want one more: %#v", got[before:], want)
 			}
@@ -1935,9 +1940,9 @@ func TestGateRegistrationCarriesTheOpenRequestAndItsTurn(t *testing.T) {
 	since := record.EventMark{Seq: 7}
 	want := []intake.Fact{
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withPerson, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-person",
-			By: rootArchitect208, Generation: treeGeneration},
+			By: rootArchitect208, Session: architect.session, Generation: treeGeneration},
 		intake.GateRegistered{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: withAgent, Version: 4, DispatchVersion: 4, Since: since, RequestAsk: "ask-agent",
-			RequestWaitsOnAgent: true, By: rootArchitect208, Generation: treeGeneration},
+			RequestWaitsOnAgent: true, By: rootArchitect208, Session: architect.session, Generation: treeGeneration},
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate facts = %#v, want %#v", got, want)
@@ -2022,7 +2027,7 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		t.Fatalf("close = %d: %s", closed.Code, closed.Body)
 	}
 	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.CloseRoot{Issue: "LEGION-208", Reason: "The human decided no change is needed.", By: architect.token,
-		Generation: treeGeneration}) {
+		Session: architect.session, Generation: treeGeneration}) {
 		t.Fatalf("close facts = %#v, want the close", got)
 	}
 	if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
@@ -2075,7 +2080,7 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 	if closedLong.Code != http.StatusOK {
 		t.Fatalf("close with a reason of six blocks = %d: %s", closedLong.Code, closedLong.Body)
 	}
-	if got := facts.recorded(); len(got) != 2 || got[1] != (intake.CloseRoot{Issue: "LEGION-208", Reason: long, By: architect.token, Generation: treeGeneration}) {
+	if got := facts.recorded(); len(got) != 2 || got[1] != (intake.CloseRoot{Issue: "LEGION-208", Reason: long, By: architect.token, Session: architect.session, Generation: treeGeneration}) {
 		t.Fatalf("close facts = %#v, want the 40,000-character reason applied whole", got)
 	}
 }

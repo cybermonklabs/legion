@@ -1822,6 +1822,14 @@ test("the state golden carries the experiments each issue was drawn for", () => 
     (row) => row.experiment === "planning"
   );
   expect(planned?.plan).toBe("default");
+  const child = issueOf("LEGION-209");
+  const childDraws = child.assignments;
+  const selectedDraws = [
+    { experiment: "planning", variant: "baseline", plan: "default", ownerPlanSelected: true },
+  ];
+  child.assignments = selectedDraws;
+  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(selectedDraws);
+  child.assignments = childDraws;
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   expect(parses()).toBeTrue();
@@ -3007,8 +3015,10 @@ test("every request the plugin sends parses and names its required fields", () =
 });
 
 test("take-in answers distinguish each transfer and still accept the legacy answer", () => {
-  const legacy = { operation: "f229c725-8f51-4293-815b-2174bda25122", state: "pending" } as const;
-  expect(LegionTakeInResponse.parse(fixture("take-in.json"))).toEqual(legacy);
+  const legacy = z
+    .strictObject({ operation: z.string(), state: z.literal("pending") })
+    .parse(fixture("take-in.json"));
+  expect(LegionTakeInResponse.parse(legacy)).toEqual(legacy);
   for (const kind of ["take_in", "takeover", "subset"] as const) {
     const answer = { ...legacy, kind };
     expect(LegionTakeInResponse.parse(answer)).toEqual(answer);

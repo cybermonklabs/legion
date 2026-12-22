@@ -1809,7 +1809,7 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
 		applyRefusingNothing(t, pool, deploymentEngine(), intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
+		wantEachRole(t, superviseRequests(t, pool, "tree_linger_suspend"), root.Key, "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
 			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
 		}

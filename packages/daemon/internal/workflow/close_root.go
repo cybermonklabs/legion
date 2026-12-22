@@ -118,8 +118,8 @@ func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.Cl
 // root's run at its generation, which only a held root's judgement reads (heldCloseRefusal): the
 // plan its caller read already, or a read of it.
 func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, planOf func() (*record.StoredPlan, error), branches *intake.HeldRead) (*intake.Refusal, error) {
-	if !claim.IsTreeRoot(root.Key, root.Tree) {
-		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
+	if !claim.IsTreeRoot(root.Key, root.LifecycleTree()) {
+		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.LifecycleTree())+" "+record.EndChildRule).Refusal, nil
 	}
 	merged, err := e.mergedThisGeneration(ctx, tx, root)
 	if err != nil {

@@ -535,7 +535,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	}
 	seedSessionClaim(t, r.pool, string(architect), mnwToken, mnwRoot, mnwRoot, "ses-own-write-owner")
 	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "withdraw-after-unpublished-write", intake.DefectWithdrawal{
-		Issue: mnwRoot, Defect: requests[0].ID, By: architect, Reason: "pull request #42 already contains the requested work",
+		Issue: mnwRoot, Defect: requests[0].ID, By: architect, Session: "ses-own-write-owner", Reason: "pull request #42 already contains the requested work",
 	}, handlers...)
 	if err != nil || result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
 		t.Fatalf("the owner's evidenced withdrawal = %+v, %v; want the controller's request withdrawn", result, err)

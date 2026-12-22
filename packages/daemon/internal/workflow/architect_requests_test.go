@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // subTreeTarget is LEGION-211 of the tree LEGION-208, beneath LEGION-209, whose architect is a
@@ -80,7 +81,7 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 	t.Helper()
 	todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: key, Parent: parent, Rank: "V"}
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo-"+key, todo, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "todo-"+key, todo, engine, admissionStub{}); err != nil {
 		t.Fatalf("the person's todo on %s: %v", key, err)
 	}
 }
@@ -206,18 +207,23 @@ func TestAnArchitectRequestCannotInheritAReplacementSessionsAuthority(t *testing
 	fact := intake.SignOff{Issue: issue.Key, By: architect, Generation: issue.Generation, Entry: openStepOf(t, pool, engine, issue.Key)}
 	const old, replacement = "original-architect-session", "replacement-architect-session"
 	seedClaimSessionAs(t, pool, architect, claim.RoleArchitect, old)
-	inFlight := intake.WithArchitectSession(t.Context(), architect, old)
 	seedClaimSessionAs(t, pool, architect, claim.RoleArchitect, replacement)
 	before := standingOf(t, pool, engine, issue.Key, true)
-	result, err := intake.ApplyFact(inFlight, countedFixturePool(pool), "api", "sign-off", fact, engine)
+	fact.Session = old
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "sign-off", fact, engine)
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "GRANT_REVOKED" || !result.Unspent {
 		t.Fatalf("sign-off from replaced session = %+v, %v; want unspent GRANT_REVOKED", result, err)
 	}
 	if after := standingOf(t, pool, engine, issue.Key, true); !reflect.DeepEqual(after, before) {
 		t.Fatalf("stale sign-off changed standing: before %+v, after %+v", before, after)
 	}
-	fresh := intake.WithArchitectSession(t.Context(), architect, replacement)
-	result, err = intake.ApplyFact(fresh, countedFixturePool(pool), "api", "sign-off", fact, engine)
+	fact.Session = ""
+	result, err = intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "sign-off", fact, engine)
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "GRANT_REVOKED" || !result.Unspent {
+		t.Fatalf("sign-off with no session = %+v, %v; want unspent GRANT_REVOKED", result, err)
+	}
+	fact.Session = replacement
+	result, err = intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "sign-off", fact, engine)
 	after := issueOf(t, pool, engine, issue.Key)
 	if err != nil || result.Refusal != nil || after.Phase == phase.Accepting {
 		t.Fatalf("sign-off from current session = %+v, %v, phase %s; want taken", result, err, after.Phase)

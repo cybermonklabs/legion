@@ -37,11 +37,17 @@ import (
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
 
+// SuperviseTreeLingerSuspend stops a role when its tree begins to linger, keeping the session.
+// It does not stop roles of a member now managed by another tree but still running in this one.
+const SuperviseTreeLingerSuspend SuperviseOp = "tree_linger_suspend"
+
 // SuperviseRequest describes the session operation the outbox runner performs.
 type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
+	// LifecycleTree is the root that ordered a tree stop, when different from the claim's Tree.
+	LifecycleTree string `json:"lifecycleTree,omitempty"`
 	// Claim is the claim the row names and acts on, wherever that claim is not Role's own token:
 	// every writer names it through SuperviseClaimNamed, which leaves it empty for the role's own,
 	// so a start of an agent whose name no role has (`…-implementer-2`), a row of a walk over every
@@ -98,12 +104,12 @@ type SuperviseRequest struct {
 	// issue's own generation for every other request. A request of another generation than the
 	// record holds for it finishes without acting: it must never suspend, stop, or start the next
 	// generation's worker.
-	// Three requests are not held to it. A production check's look start (CheckLook) is fenced on
+	// Some requests are not held to it. A production check's look start (CheckLook) is fenced on
 	// its check instead (the daemon outbox's checkLookHolds). A tree close of the issue's own tree
 	// whose cleanup is reserved still retires its claim and drives that cleanup, however stale its
-	// generation (reservedTreeClose). And a suspend or a tree close of a tree the issue has since
-	// left (Tree is not the issue's tree) still stops a claim that stands in that tree, which no
-	// worker of the issue's new tree is until that tree's start re-points it (stopInLeftTree).
+	// generation (reservedTreeClose). A suspend, tree linger suspension, or tree close of a tree
+	// the issue has left still stops a claim in that tree, but not a claim its new tree already
+	// re-pointed (stopInLeftTree).
 	Generation uint64 `json:"generation"`
 	// Phase is the phase a phase worker's start serves; a start for a phase the issue has left
 	// finishes without acting. It is empty for a root's architect, which serves every phase, for a
@@ -278,7 +284,7 @@ type SuperviseRequest struct {
 	// generation across re-admission, so the close acts only while its tree lingers at that root
 	// generation: never in the tree's next run, nor in a later linger of it.
 	Linger uint64 `json:"linger,omitempty"`
-	// Reason is why a suspend stops the claim, for the line the suspended claim logs.
+	// Reason is log text for the suspension, not a fence.
 	Reason string `json:"reason,omitempty"`
 	// TurnStart fences the `suspend` of a left pod's close on a turn: it is the newest turn start
 	// of the issue's claims in the view the pass queued the close from, as the close's workspace

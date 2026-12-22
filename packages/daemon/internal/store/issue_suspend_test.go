@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -15,10 +16,16 @@ import (
 
 func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T) {
 	t.Parallel()
+	const manager = "LEGION-210"
+	managingRoot := record.Issue{Key: manager, Tree: manager, Project: "LEGION", Title: "manager",
+		Phase: phase.Implementing, Generation: 2, TreeGeneration: 2, Status: "in_progress", Rank: "A", LastDispatchSeq: 1}
 	for _, tc := range []struct {
-		name   string
-		issue  string
-		change string
+		name           string
+		issue          string
+		change         string
+		lifecycleTree  string
+		treeGeneration uint64
+		turnFence      bool
 		// seeds are the issues the case records before change runs, each standing at its Phase as
 		// its walk leaves it there (putRunIssue).
 		seeds    []record.Issue
@@ -52,6 +59,7 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "a queued retro start of the implementer", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"retroRun":1}',0,now(),'')`},
 		{name: "a queued wake of the root architect for an open retro", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-208','{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"retroWake":true,"wakeKind":"role_message"}',0,now(),'')`},
 		{name: "role stop still pending", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
+		{name: "tree linger stop still pending", state: supervise.StateSuspended, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"tree_linger_suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
 		{name: "issue close still pending", state: supervise.StateRetired, change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (9,'supervise','LEGION-208','{"op":"issue_close","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`, wantWait: "role stop effects"},
 		// A stopped task's step stop is a role stop like a suspend (workflow's stopTask), so a close
 		// waits for it too, rather than deleting the Sandbox under the stop.
@@ -72,6 +80,30 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
 			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
+		{name: "a takeover that kept the member in the tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
+			change: `insert into issue_managers(issue, tree, operation, managed_away) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',false)`, wantAct: true},
+		{name: "a member moved out by takeover", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}, managingRoot},
+			change: `insert into issue_managers(issue, tree, operation, managed_away) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',true)`},
+		{name: "a moving member's managing tree lingers", issue: childIssue, lifecycleTree: manager, treeGeneration: 2,
+			state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+				Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}, managingRoot},
+			change: `insert into issue_managers(issue, tree, operation, managed_away) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',true);
+				update issues set linger_until = now() + interval '1 hour' where key = 'LEGION-210'`, wantAct: true},
+		{name: "a moved member that itself closed", issue: childIssue, lifecycleTree: manager, treeGeneration: 2,
+			state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+				Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1}, managingRoot},
+			change: `insert into issue_managers(issue, tree, operation, managed_away) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',true)`, wantAct: true},
+		{name: "an idle left pod is fenced on the old environment", issue: childIssue, turnFence: true,
+			state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+				Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1}, managingRoot},
+			change: `insert into issue_managers(issue, tree, operation, managed_away) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268',true)`, wantAct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -101,7 +133,16 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 				}
 			}
 			reservedBefore := cleanupStarted(t, st)
-			act, err := st.IssueSuspension(ctx, "legion", IssueClose{Issue: issue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}, record.OutOfWorkflow)
+			generation := tc.treeGeneration
+			if generation == 0 {
+				generation = 1
+			}
+			var turnStart *time.Time
+			if tc.turnFence {
+				turnStart = new(time.Time{})
+			}
+			act, err := st.IssueSuspension(ctx, "legion", IssueClose{Issue: issue, Tree: rootIssue, LifecycleTree: tc.lifecycleTree,
+				IssueGeneration: 1, TreeGeneration: generation, Row: 10, TurnStart: turnStart}, record.OutOfWorkflow)
 			if tc.wantWait != "" {
 				if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), tc.wantWait) || act {
 					t.Fatalf("suspension = %t, %v; want the wait %q", act, err, tc.wantWait)

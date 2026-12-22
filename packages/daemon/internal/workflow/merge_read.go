@@ -253,10 +253,10 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 // unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has
 // no record is admission's too: no tree runs, so nothing can start a change in place.
 func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return !issue.Readmittable(), nil
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}
@@ -549,6 +549,13 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		"issue", issue.Key, "status", fact.Status, "class", history.Class)
 	if err := e.WriteIssue(ctx, tx, kept); err != nil {
 		return true, err
+	}
+	// The keep returns the record to done from a status under which no merge carried a wait of the
+	// issue (openStackedChecks) and no stacked carry read decided anything (stackedCarryRead).
+	if issue.Status != record.DoneStatus {
+		if err := e.carryStandingWaits(ctx, tx, kept); err != nil {
+			return true, err
+		}
 	}
 	// Only a retro's agent is kept here, since a move that is no done starts and runs no retro
 	// (retroAtClose). Nothing here stops a claim, so a check of a merge its read could not confirm

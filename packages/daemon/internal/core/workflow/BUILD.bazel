@@ -142,7 +142,7 @@ go_control_test(
     patch = "//scripts:e2e/controls/composed-workflows/skip-acknowledgement.patch",
 )
 
-# The Go-against-Lean comparison of Acquire and TakenInMayStart (acquire_leancopy_test.go): the test
+# The Go-against-Lean comparison of the acquisition rules (acquire_leancopy_test.go): the test
 # binary built with the tag leancopy and linked with the archive of Cores.Workflow.Acquire.Link.
 lean_go_tests(
     name = "acquire_tagged",

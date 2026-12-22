@@ -74,13 +74,13 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 // role.
 func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T) {
 	root, parent, keyless := "LEGION-1", "LEGION-2", "legion-3"
-	start := Issue{Key: keyless, Tree: root, Parent: &parent}
-	tree := TreeByKey([]Issue{{Key: root, Tree: root}, {Key: parent, Tree: root, Parent: &root}, start})
+	start := Issue{Key: keyless, Tree: root, Managing: root, Parent: &parent}
+	tree := TreeByKey([]Issue{{Key: root, Tree: root, Managing: root}, {Key: parent, Tree: root, Managing: root, Parent: &root}, start})
 	runs := func(token claim.Token) bool {
 		return token == architectToken(t, root) || token == architectToken(t, parent)
 	}
 	for _, fromParent := range []bool{false, true} {
-		got, err := OwningArchitect("legion", tree, start, fromParent, runs, nil)
+		got, err := OwningArchitect("legion", tree, start, fromParent, runs)
 		if want := architectToken(t, root); err != nil || got != want {
 			t.Errorf("the walk from %s (from its parent: %t) ends at %s, %v; want the tree root's %s", keyless, fromParent, got, err, want)
 		}

@@ -297,9 +297,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
-		if value.Op == "forget_session" && value.Session == "" || value.Session != "" &&
-			(value.Role != claim.RoleArchitect || value.Claim == "" || value.Op != "forget_session" && value.Op != "suspend") {
-			return fmt.Errorf("a takeover's suspend or forget_session requires a named architect claim and session")
+		switch value.Op {
+		case "suspend_session", "forget_session":
+			if value.Session == "" || value.Role != claim.RoleArchitect || value.Claim == "" {
+				return fmt.Errorf("supervise %s requires a named architect claim and session", value.Op)
+			}
+		default:
+			if value.Session != "" {
+				return fmt.Errorf("supervise %s cannot name a session", value.Op)
+			}
 		}
 		if value.Branch != "" {
 			key, slug, ok := claim.BranchTask(value.Branch)
@@ -734,6 +740,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
 		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}
@@ -855,7 +866,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "forget_session":
+	case "start", "suspend", SuperviseTreeLingerSuspend, "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "suspend_session", "forget_session":
 		return true
 	default:
 		return false

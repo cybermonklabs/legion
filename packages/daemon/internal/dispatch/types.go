@@ -76,6 +76,7 @@ type Client interface {
 	// that key.
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	TakeIn(ctx context.Context, key string, req TakeInRequest) (TakeInAnswer, error)
+	TakeOver(ctx context.Context, key string, req TakeOverRequest) (TakeOverAnswer, error)
 	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
 	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
 	// project is open under the issue (409 ForeignChildOpen, an *Error naming each in its Issues),

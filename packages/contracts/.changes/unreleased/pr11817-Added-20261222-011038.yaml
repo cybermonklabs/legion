@@ -1,6 +1,9 @@
 kind: Added
 body: |-
-  Daemon contract entry `20261222011038` adds the takeover acknowledgement route, makes the `take_in` parent optional and identifies the kind of transfer in the answer.
+  Daemon contract entry `20261222011038` adds takeover acknowledgement and lets
+  `POST /legion/v1/children/take-in` take over an existing workflow. Omit `parent` to keep the
+  current parent in a takeover. An ordinary take-in still needs a parent. The answer identifies
+  the kind of transfer.
 time: 2026-12-22T01:10:38Z
 custom:
   Issue: pr11817

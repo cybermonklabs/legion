@@ -1,6 +1,12 @@
 {
   "else": {
+    "properties": {
+      "parent": {
+        "type": "string"
+      }
+    },
     "required": [
+      "parent",
       "expected_parent"
     ]
   },
@@ -15,12 +21,6 @@
     ]
   },
   "properties": {
-    "acknowledged": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "block_id": {
       "type": "string"
     },
@@ -43,10 +43,6 @@
         }
       ]
     },
-    "expected_revision": {
-      "minimum": 0,
-      "type": "integer"
-    },
     "generation": {
       "format": "int64",
       "minimum": 1,
@@ -59,7 +55,6 @@
       "default": "take_in",
       "enum": [
         "take_in",
-        "takeover",
         "subset"
       ],
       "type": "string"

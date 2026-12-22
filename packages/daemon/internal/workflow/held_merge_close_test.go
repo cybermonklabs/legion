@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -16,6 +17,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// recordedPullRequestOf is the pull request of task of key as the record reads it whole, nil for
+// none.
+func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *record.PullRequest {
+	t.Helper()
+	var pr *record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
+		return err
+	})
+	return pr
+}
 
 // heldChild is the wait rig's tree, in a project that runs no production check, with its child
 // LEGION-209 held with its task stopped, holding tasks, and its pull request #43 open
@@ -86,18 +104,27 @@ func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedArchitectClaim(t, rig.pool, waitRoot)
+	const session = "session-architect"
 	a := givenTask(t, "Build the widget.", "implementer", "tester")
-	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, a)))
+	given := ownersPlan(t, waitChild, waitGeneration, 1, a)
+	given.Session = session
+	mustTake(t, "version 1", rig.fact(given))
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
 		UpdatedAt: rig.now})
-	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	stop := ownersStop(t, rig.issue(waitChild), "a")
+	stop.Session = session
+	mustTake(t, "the owner's stop of a", rig.fact(stop))
 	a.Needs = []string{"b"}
 	b := givenTask(t, "Build the part.", "implementer", "tester")
 	b.ID = "b"
-	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, a, b)))
+	given = ownersPlan(t, waitChild, waitGeneration, 2, a, b)
+	given.Session = session
+	mustTake(t, "version 2", rig.fact(given))
 	leaveB(rig)
-	mustTake(t, "the owner's stop of a where it waits", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	stop = ownersStop(t, rig.issue(waitChild), "a")
+	stop.Session = session
+	mustTake(t, "the owner's stop of a where it waits", rig.fact(stop))
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	if a, b := tasks["a"], tasks["b"]; a.Branch != claim.IssueBranch(waitChild) || b.Branch != claim.IssueBranch(waitChild)+".b" {
 		t.Fatalf("after the re-plan a holds %q and b %q, want a on %s and b on its own branch: the fixture's premise", a.Branch, b.Branch,
@@ -404,6 +431,42 @@ func TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands(t *testing.T
 	}
 }
 
+func TestAHeldTasksLastRunClosingOnMergeJoinsItsManagingTree(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{
+		atStep("a", record.TaskRunning), atMerge("b", record.TaskRunning),
+	}})
+	if open := openRunsNow(t, pool, root.Key); len(open) != 1 || open[0].Ref.Task().String() != "b" {
+		t.Fatalf("before the merge, the open runs = %+v, want only b's merger", open)
+	}
+	const destination = "LEGION-850"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		receiving := record.Issue{Key: destination, Tree: destination, Project: root.Project,
+			Repo: root.Repo, GitHubRepo: root.GitHubRepo, DefaultBranch: root.DefaultBranch, Status: "todo", Generation: 1}
+		if err := records.PutStanding(ctx, tx, receiving, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			return err
+		}
+		take := record.TakeIn{Operation: "2c5bf893-b209-40fa-bde6-bdc3dd64f071", Issue: root.Key, Tree: destination,
+			Parent: destination, State: record.TakeInPending, Kind: record.TakeInKindTakeover, Issues: []string{root.Key}}
+		if err := records.PutTakeIn(ctx, tx, take); err != nil {
+			return err
+		}
+		if err := records.PutIssueManager(ctx, tx, root.Key, record.Manager{Tree: destination, ManagedAway: true, Operation: take.Operation}); err != nil {
+			return err
+		}
+		take.State = record.TakeInTaken
+		return records.SettleTakeIn(ctx, tx, take, map[string]uint64{root.Key: root.Generation})
+	})
+	mustSpend(t, "the person's merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
+		intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
+	joined := issueOf(t, pool, engine, root.Key)
+	if joined.Tree != destination || joined.Generation != root.Generation {
+		t.Fatalf("after the last run closed, issue stands in %s at generation %d, want %s at %d",
+			joined.Tree, joined.Generation, destination, root.Generation)
+	}
+}
+
 // A done on a merged child held with its task stopped that a session of its tree writes, and that is
 // not its owning architect's, moves nothing: the child's own implementer writes it, the done is set
 // back as any session's write is, and the child stays held, its task stopped at no act. The
@@ -485,7 +548,9 @@ func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		mustTake(t, "the owner's stop of b", rig.fact(ownersStop(t, rig.issue(waitChild), "b")))
+		stop := ownersStop(t, rig.issue(waitChild), "b")
+		stop.Session = "session-architect"
+		mustTake(t, "the owner's stop of b", rig.fact(stop))
 	})
 	mergeInRun(rig)
 	architectsDone(rig)

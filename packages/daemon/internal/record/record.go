@@ -19,11 +19,15 @@ import (
 // session's write the daemon sets back (sessionStatusWrite), which leaves it. While a chain of
 // writes is queued, it can briefly hold an earlier write's echo.
 type Issue struct {
-	Key     string
-	Tree    string
-	Project string
-	Title   string
-	Parent  *string
+	Key  string
+	Tree string
+	// Managing is empty unless there is a separate takeover management record.
+	Managing string
+	// ManagedAway puts lifecycle under the managing tree as soon as the takeover moves the parent.
+	ManagedAway bool
+	Project     string
+	Title       string
+	Parent      *string
 	// Phase and Hold are where the issue stands as the record keeps it for Dispatch's status and
 	// Dispatch's API (issues.phase, held_from and hold_reason): the copy of what the workflow's one
 	// function computes from the issue's plan rows and its own states (workflow's derivedStanding),
@@ -368,6 +372,24 @@ type Issue struct {
 	// record and never written by PutStanding. Such a root is no queued root (QueuedRoot), since its
 	// record stands at done and nothing of its tree may open before the read places it.
 	MergeReadWaits bool
+}
+
+// ManagingTree identifies the owner even before an issue has been written and read back.
+// An issue without a recorded takeover is managed by its own tree.
+func (i Issue) ManagingTree() string {
+	if i.Managing != "" {
+		return i.Managing
+	}
+	return i.Tree
+}
+
+// LifecycleTree identifies the root whose stop, linger and close govern this issue.
+// A takeover that keeps the parent leaves the issue in its environment tree's lifecycle.
+func (i Issue) LifecycleTree() string {
+	if i.ManagedAway {
+		return i.ManagingTree()
+	}
+	return i.Tree
 }
 
 // IssueState is the state of its own an issue was last moved into that no task row and no

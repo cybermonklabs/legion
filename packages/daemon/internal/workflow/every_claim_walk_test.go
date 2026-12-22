@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
@@ -527,7 +528,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 func beginLingerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
-	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, member.Key, "tree_linger_suspend", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: beginLinger must reach every claim of the role", member.Key, second)
 	}
 }
@@ -543,7 +544,7 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", LingerEventID(root.Key, root.Generation),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", LingerEventID(root.Key, root.Generation),
 		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
@@ -592,7 +593,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 			const key = "LEGION-208"
 			pool := migratedPool(t)
 			engine, id, fact := tc.seed(t, pool)
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 			second, own := walkSecondAgent(t, key, tc.role), claim.Token(treeRoleToken(t, key, tc.role))

@@ -94,6 +94,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 				if token, ours := run.ClaimOf(s.project); ours && run.Ref.Generation() == recorded.Generation {
 					return token, nil
 				}
+				// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 				return record.OwnerClaim(*recorded)
 			}
 			return record.EntryWorker(s.project, issue, recorded.Generation, role, run, func() (record.PlanStep, bool) {

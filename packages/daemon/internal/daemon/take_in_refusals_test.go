@@ -1,12 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httputil"
-	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -40,13 +41,26 @@ func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
 
 func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 	t.Parallel()
-	r := newTakeInRig(t, 2, nil)
+	var takeIns, takeovers atomic.Int32
+	r := newTakeInRig(t, 2, func(board *scratchDispatch) string {
+		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case takeInPOST(req):
+					takeIns.Add(1)
+				case takeoverPOST(req):
+					takeovers.Add(1)
+				}
+				proxy.ServeHTTP(w, req)
+			})
+		})
+	})
 	root, other := r.key, r.issues[1].key
 	child := newTakeInChild(r)
 	path := "/api/v1/issues/" + child
 	r.person(http.MethodPatch, path, map[string]any{"parent": other, "status": "backlog"}, http.StatusOK, nil)
 	r.on(other)
-	artifact := r.documentOf(child, "plan.md", planOf("implementer"))
+	artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester"))
 	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 		t.Fatalf("register plan in %s = %d %s, want 200", other, status, body)
 	}
@@ -54,6 +68,10 @@ func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 	before := r.storedPlan(child, 0)
 	owner := r.workerOf(root, claim.RoleArchitect)
 	takeOver(r, takeoverTerms{Issue: child, Tree: root, Parent: root, Operation: uuid.NewString()}, owner, &root)
+	if takeovers.Load() == 0 || takeIns.Load() != 0 {
+		t.Fatalf("taking over a selected plan called Dispatch's takeover route %d times and its take-in route %d times; want only the takeover route",
+			takeovers.Load(), takeIns.Load())
+	}
 	assertTakeoverJoined(r, child, root, 1)
 	assertTakeoverPlanKept(r, child, before)
 	if got := r.storedPlan(child, 0); !slices.Contains(got.Version.Givers(), owner.token) {
@@ -83,6 +101,154 @@ func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 	r.workStep(worker, step)
 }
 
+func takeoverPOST(req *http.Request) bool {
+	return req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/v2/issues/") && strings.HasSuffix(req.URL.Path, "/takeovers")
+}
+
+func reservePlannedTakeover(r *tasksRig, terms takeoverTerms, taker *stepClaimant) {
+	r.t.Helper()
+	status, body := terms.takeIn(r, taker.grant())
+	var answer api.TakeInResponse
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Operation != terms.Operation || answer.Kind != "takeover" {
+		r.t.Fatalf("take_in = %d %s, want a takeover reservation for %s", status, body, terms.Operation)
+	}
+}
+
+func TestTakeoverDoesNotFallBackToTakeInOnAnOlderDispatch(t *testing.T) {
+	var takeIns, takeovers atomic.Int32
+	r := newTakeInRig(t, 2, func(board *scratchDispatch) string {
+		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case takeoverPOST(req):
+					takeovers.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"code":"NO_ROUTE","error":"no route for POST `+req.URL.Path+`"}`)
+					return
+				case takeInPOST(req):
+					takeIns.Add(1)
+				}
+				proxy.ServeHTTP(w, req)
+			})
+		})
+	})
+	root, source := r.key, r.issues[1].key
+	taker, manager := r.workerOf(root, claim.RoleArchitect), r.workerOf(source, claim.RoleArchitect)
+	terms := takeoverTerms{Issue: source, Tree: root, Parent: root, Operation: uuid.NewString()}
+	status, body := terms.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	before := readTakeoverSnapshot(r, source)
+	if before.shown["parent"] != nil || before.reservations != "[]" {
+		t.Fatalf("the source already has a parent or reservation: %v, %s", before.shown["parent"], before.reservations)
+	}
+	reservePlannedTakeover(r, terms, taker)
+	awaitTakeInOutcome(r, terms.Operation, "refused")
+	var code string
+	if err := r.st.Pool().QueryRow(t.Context(), `select refusal_code from take_ins where operation = $1`, terms.Operation).Scan(&code); err != nil ||
+		code != "NO_ROUTE" || takeovers.Load() != 1 || takeIns.Load() != 0 {
+		t.Fatalf("refused takeover = %s (err %v), %d takeover calls and %d take-in calls; want NO_ROUTE, one takeover and no fallback",
+			code, err, takeovers.Load(), takeIns.Load())
+	}
+	after := readTakeoverSnapshot(r, source)
+	if !reflect.DeepEqual(before.shown, after.shown) || !reflect.DeepEqual(before.events, after.events) ||
+		before.issue != after.issue || before.management != after.management {
+		t.Fatalf("an older Dispatch changed %s's issue or management: before %+v, after %+v", source, before, after)
+	}
+}
+
+func TestTakeoverSettlesAStoredReceiptAfterTheIssueMovesAgain(t *testing.T) {
+	committed := make(chan error, 1)
+	moved := make(chan json.RawMessage)
+	var writes atomic.Int32
+	r := newTakeInRig(t, 3, func(board *scratchDispatch) string {
+		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			forward := proxy.Director
+			proxy.Director = func(req *http.Request) {
+				forward(req)
+				if takeoverPOST(req) {
+					req.Header.Set("Accept-Encoding", "identity")
+				}
+			}
+			proxy.ModifyResponse = func(response *http.Response) error {
+				if !takeoverPOST(response.Request) {
+					return nil
+				}
+				if writes.Add(1) != 1 {
+					return fmt.Errorf("the stored takeover receipt was not accepted on its first delivery")
+				}
+				var reply struct {
+					Issue     json.RawMessage `json:"issue"`
+					TakenOver json.RawMessage `json:"taken_over"`
+					Changed   bool            `json:"changed"`
+				}
+				defer response.Body.Close()
+				if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+					committed <- err
+					return err
+				}
+				if response.StatusCode != http.StatusOK || !reply.Changed || len(reply.TakenOver) == 0 {
+					err := fmt.Errorf("Dispatch did not commit the parent-changing takeover: HTTP %d, %+v", response.StatusCode, reply)
+					committed <- err
+					return err
+				}
+				committed <- nil
+				select {
+				case reply.Issue = <-moved:
+				case <-response.Request.Context().Done():
+					return response.Request.Context().Err()
+				}
+				reply.Changed = false
+				encoded, err := json.Marshal(reply)
+				if err != nil {
+					return err
+				}
+				response.Body = io.NopCloser(bytes.NewReader(encoded))
+				response.ContentLength = int64(len(encoded))
+				response.Header.Del("Content-Length")
+				return nil
+			}
+			return proxy
+		})
+	})
+
+	root, source, later := r.key, r.issues[1].key, r.issues[2].key
+	taker, manager := r.workerOf(root, claim.RoleArchitect), r.workerOf(source, claim.RoleArchitect)
+	terms := takeoverTerms{Issue: source, Tree: root, Parent: root, Operation: uuid.NewString()}
+	status, body := terms.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	reservePlannedTakeover(r, terms, taker)
+	if err := testwait.Receive(t, "the takeover write to commit before its reply is read", committed); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/issues/" + source
+	var first scratchIssue
+	r.person(http.MethodGet, path, nil, http.StatusOK, &first)
+	if first.Parent == nil || *first.Parent != root {
+		t.Fatalf("Dispatch did not commit parent %s before the move: %+v", root, first)
+	}
+	r.person(http.MethodPatch, path, map[string]string{"parent": later}, http.StatusOK, nil)
+	var latest json.RawMessage
+	r.person(http.MethodGet, path, nil, http.StatusOK, &latest)
+	var shown scratchIssue
+	if err := json.Unmarshal(latest, &shown); err != nil || shown.Parent == nil || *shown.Parent != later {
+		t.Fatalf("the replay fixture has no later parent %s: %s (%v)", later, latest, err)
+	}
+	select {
+	case moved <- latest:
+	case <-time.After(stepRecordsWait):
+		t.Fatal("the daemon did not read the replay answer")
+	}
+	awaitTakeInOutcome(r, terms.Operation, "taken")
+	if writes.Load() != 1 {
+		t.Fatalf("the daemon called the takeover route %d times; want one replay answer", writes.Load())
+	}
+	var key string
+	if err := r.st.Pool().QueryRow(t.Context(), `select parent from issues where key = $1`, source).Scan(&key); err != nil || key != later {
+		t.Fatalf("settling the stored receipt left parent %q (err %v), want the current Dispatch parent %s", key, err, later)
+	}
+}
+
 func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -106,55 +272,51 @@ func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
 				roots++
 			}
 			r := newTakeInRig(t, roots, func(board *scratchDispatch) string {
-				origin, err := url.Parse(board.base)
-				if err != nil {
-					t.Fatal(err)
-				}
-				proxy := httputil.NewSingleHostReverseProxy(origin)
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/take-in") {
-						if attempts.Add(1) == 1 {
-							close(arrived)
-						}
-						select {
-						case <-release:
-						case <-req.Context().Done():
-							return
-						}
-						if tc.wrongReceipt {
-							var request struct {
-								Operation string `json:"operation"`
-								Session   string `json:"session"`
-								BlockID   string `json:"block_id"`
-								Parent    string `json:"parent"`
+				base := takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						if takeInPOST(req) {
+							if attempts.Add(1) == 1 {
+								close(arrived)
 							}
-							if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
-								http.Error(w, err.Error(), http.StatusBadRequest)
+							select {
+							case <-release:
+							case <-req.Context().Done():
 								return
 							}
-							key := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v2/issues/"), "/take-in")
-							w.Header().Set(dispatch.IdempotencyKeyHeader, req.Header.Get(dispatch.IdempotencyKeyHeader))
-							w.Header().Set("Content-Type", "application/json")
-							_ = json.NewEncoder(w).Encode(map[string]any{
-								"issue": map[string]string{"key": key, "parent": request.Parent},
-								"taken_in": map[string]string{"operation": request.Operation, "session": request.Session,
-									"block_id": request.BlockID, "tree": "MISMATCH-1"},
-								"changed": true,
-							})
-							return
+							if tc.wrongReceipt {
+								var request struct {
+									Operation string `json:"operation"`
+									Session   string `json:"session"`
+									BlockID   string `json:"block_id"`
+									Parent    string `json:"parent"`
+								}
+								if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+									http.Error(w, err.Error(), http.StatusBadRequest)
+									return
+								}
+								key := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v2/issues/"), "/take-ins")
+								w.Header().Set(dispatch.IdempotencyKeyHeader, req.Header.Get(dispatch.IdempotencyKeyHeader))
+								w.Header().Set("Content-Type", "application/json")
+								_ = json.NewEncoder(w).Encode(map[string]any{
+									"issue": map[string]string{"key": key, "parent": request.Parent},
+									"taken_in": map[string]string{"operation": request.Operation, "session": request.Session,
+										"block_id": request.BlockID, "tree": "MISMATCH-1"},
+									"changed": true,
+								})
+								return
+							}
+							if !tc.closeSource && !tc.closeTarget && !tc.movedTarget {
+								w.Header().Set("Content-Type", "application/json")
+								w.WriteHeader(http.StatusNotFound)
+								fmt.Fprint(w, `{"code":"NO_ROUTE","error":"no route"}`)
+								return
+							}
 						}
-						if !tc.closeSource && !tc.closeTarget && !tc.movedTarget {
-							w.Header().Set("Content-Type", "application/json")
-							w.WriteHeader(http.StatusNotFound)
-							fmt.Fprint(w, `{"code":"NO_ROUTE","error":"no route"}`)
-							return
-						}
-					}
-					proxy.ServeHTTP(w, req)
-				}))
-				t.Cleanup(server.Close)
+						proxy.ServeHTTP(w, req)
+					})
+				})
 				t.Cleanup(continueWrite)
-				return server.URL
+				return base
 			})
 			root, child := r.key, newTakeInChild(r)
 			owner := r.workerOf(root, claim.RoleArchitect)

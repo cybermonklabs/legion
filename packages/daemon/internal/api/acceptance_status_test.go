@@ -160,7 +160,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if entry == (record.StepEntry{}) {
 		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: treeGeneration, Entry: entry}) {
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Session: architect.session, Generation: treeGeneration, Entry: entry}) {
 		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
 	}
 
@@ -506,17 +506,18 @@ func openStepOf(ctx context.Context, t *testing.T, h *harness, issue string) rec
 // (SIGNOFF_STALE_ENTRY, the fence every architect's request about that run meets). Dispatch keeps
 // the retro the daemon records, not the needs_review this sign-off read before its write.
 func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
+	var architect liveClaim
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, engine *workflow.Engine) {
 		// The other sign-off is built as the route builds it: its architect's claim and the run of
 		// accepting it read (openStep).
 		entry := openStepOf(ctx, t, h, "LEGION-208")
 		result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "the-other-sign-off",
-			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry}, engine)
+			intake.SignOff{Issue: "LEGION-208", By: architect.token, Session: architect.session, Entry: entry}, engine)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the other sign-off = %+v, %v; want it taken", result.Refusal, err)
 		}
 	})
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	architect = newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "SIGNOFF_STALE_ENTRY")
 	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Retro {

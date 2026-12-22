@@ -258,7 +258,7 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 	if !at {
 		return PhaseHolder(ctx, tx, c, records, member, agent)
 	}
-	key, err := c.owningIssue(ctx, tx, records, member)
+	key, err := c.OwningIssue(ctx, tx, records, member)
 	if err != nil {
 		return NewsHolder{}, false, err
 	}
@@ -327,18 +327,15 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return NewsHolder{}, false, nil
 }
 
-// owningIssue is the key of the issue whose architect owns member now: the owner walk from the
+// OwningIssue is the key of the issue whose architect owns member now: the owner walk from the
 // member itself (OwningIssue), built once for each managing tree in the caller's transaction.
 // The walk climbs through the member's parents, so it reads that tree's records and the incoming
-// issues it manages (ReadManagement), which the environment's member set alone cannot supply.
+// issues it manages (Store.ReadManagement), which the environment's member set alone cannot supply.
 // A reader in a transaction weighs the architect claims the store records (ArchitectRuns); the
 // daemon's outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox
 // routes a notice.
-func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
-	root, err := ReadManagingTree(ctx, records, tx, member)
-	if err != nil {
-		return "", err
-	}
+func (c *NewsClaims) OwningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
+	root := member.ManagingTree()
 	if walk, found := c.owners[root]; found {
 		return walk.Owner(member, false), nil
 	}

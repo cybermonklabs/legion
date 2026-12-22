@@ -88,7 +88,7 @@ func IssueAuthorityAncestorsTerm(parent, project string) string {
 // follow a different chain from the one the locks protect.
 func IssueAuthorityAncestorRowsTerm(parent string) string {
 	return `(` + issueAuthorityWalk(parent, "", true) + `
-		select key, labels, project_key, depth, has_manager from authority)`
+		select key, labels, project_key, depth, replaced_sessions from authority)`
 }
 
 func issueAuthorityWalk(parent, project string, includeScope bool) string {
@@ -102,8 +102,8 @@ func issueAuthorityWalk(parent, project string, includeScope bool) string {
 	}
 	var startScope, stepScope string
 	if includeScope {
-		startScope = `, p.labels, p.project_key, m.issue_key is not null as has_manager`
-		stepScope = `, n.labels, n.project_key, m.issue_key is not null`
+		startScope = `, p.labels, p.project_key, m.replaced_sessions`
+		stepScope = `, n.labels, n.project_key, m.replaced_sessions`
 	}
 	return `with recursive authority_seed as (` + seed + `), authority as (
 			select p.key, coalesce(m.authority_parent, p.parent_key) as next_key, array[p.key] as path, 1 as depth` + startScope + `

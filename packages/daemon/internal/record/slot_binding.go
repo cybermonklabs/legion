@@ -58,7 +58,7 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 		update issues set slot_binding_tree = null, slot_binding_generation = null,
 			slot_binding_task = null, slot_binding_pr = null, slot_binding_entry = null, slot_binding_head = null,
 			slot_binding_at = null, slot_binding_owed = null
-		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
+		where `+by.rows("key")+` and slot_binding_tree is not null returning key
 	), unmarked as (
 		update outbox set payload = payload - 'needsSlot'
 		where issue in (select key from cleared) and `+phaseStartRow+`

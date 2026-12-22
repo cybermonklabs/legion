@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,8 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -20,14 +20,14 @@ import (
 // turn start a left pod's close fences on (record.IssueSuspend.TurnStart), nil for every other
 // close.
 type IssueClose struct {
-	Issue, Tree                     string
+	Issue, Tree, LifecycleTree      string
 	IssueGeneration, TreeGeneration uint64
 	Row                             int64
 	TurnStart                       *time.Time
 }
 
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
-// short transaction under the shared serializer: false, finishing the close without acting, once
+// short transaction under the project barrier: false, finishing the close without acting, once
 // the run it closed is over (the root no longer lingers at its generation, and the issue is no
 // child that left the workflow done), a start that will start the issue was written, or the tree's
 // cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
@@ -65,23 +65,24 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, errors.New("issue suspension requires issue, tree, both generations and its outbox row")
 	}
 	var act bool
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
-		var issuePhase, status string
+		var issuePhase, status, lifecycleTree string
 		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
-			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
+		// A left-pod workspace check names the physical generation and fences on its last turn.
+		// A workflow suspension instead names the lifecycle that ordered it.
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, lifecycle.key, lifecycle.linger_until is not null,
+			case when $4 then root.tree_generation else lifecycle.tree_generation end
+			`+podEnvironmentFrom+` where i.key = $1 and i.tree = $2 and ($4 or lifecycle.key = $3)`,
+			close.Issue, close.Tree, cmp.Or(close.LifecycleTree, close.Tree), close.TurnStart != nil).
+			Scan(&issueGeneration, &issuePhase, &status, &lifecycleTree, &lingering, &rootGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
+		leftDone := close.Issue != lifecycleTree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
 			return nil
 		}
@@ -130,8 +131,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 // It answers false with no error for a reserved cleanup, which deletes the Sandbox the caller
 // would and so finishes the caller without acting, and a wait error for each of the other two,
 // which the caller is retried on. A close and a release order against each other here: both read
-// the same `suspend`, `step_stop`, `issue_close` and `release` ops, so each waits on the other's
-// role stops, and on the stop of a stopped task's step (workflow's stopTask).
+// the same `suspend`, `tree_linger_suspend`, `step_stop`, `issue_close` and `release` ops, so each
+// waits on the other's role stops, and on the stop of a stopped task's step (workflow's stopTask).
 func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what string, row int64, generation uint64) (bool, error) {
 	var reserved bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
@@ -144,7 +145,7 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('suspend', 'step_stop', 'issue_close', 'release') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('suspend', 'tree_linger_suspend', 'step_stop', 'issue_close', 'release') and (payload->>'generation')::bigint = $3)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}

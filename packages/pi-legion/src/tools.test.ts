@@ -771,7 +771,10 @@ test("the managing architect acknowledges the exact takeover terms", async () =>
     const parsed = schema.parse(input);
     expect(parsed).toEqual(input);
     await expect(run(tool, parsed)).resolves.toMatchObject({ details: answer });
-    expect(calls.at(-1)).toEqual(["acknowledgeTakeover", { grantId: "grant-208", ...requestedTerms }]);
+    expect(calls.at(-1)).toEqual([
+      "acknowledgeTakeover",
+      { grantId: "grant-208", ...requestedTerms },
+    ]);
   }
 
   const beforeRefusals = calls.length;

@@ -37,34 +37,48 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	if take == nil || take.State != record.TakeInPending {
 		return nil
 	}
-	request := dispatch.TakeInRequest{ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
-		Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren}
-	if take.Parent != "" {
-		request.Parent = &take.Parent
-	}
-	receipt := dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree}
+	var issue dispatch.Issue
+	var got dispatch.TakeInReceipt
+	var err error
+	checkParent := true
+	want := dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree}
 	takeover := take.Kind == record.TakeInKindTakeover
 	if takeover {
-		request.Kind, request.ExpectedRevision, request.Acknowledged = string(take.Kind), &take.Revision, take.Acknowledged
-		receipt.Kind, receipt.Revision = request.Kind, take.Revision+1
+		var parent *string
+		if take.Parent != "" {
+			parent = &take.Parent
+		}
+		var answer dispatch.TakeOverAnswer
+		answer, err = r.dispatch.TakeOver(ctx, row.Issue, dispatch.TakeOverRequest{
+			Tree: take.Tree, Parent: parent, Session: take.Session, Operation: take.Operation, ExpectedRevision: take.Revision,
+			Acknowledged: take.Acknowledged, IncludeChildren: take.IncludeChildren, BlockID: take.BlockID,
+		})
+		issue, got, checkParent = answer.Issue, answer.TakenOver, answer.Changed
+		want.Kind, want.Revision = string(take.Kind), take.Revision+1
+	} else {
+		var answer dispatch.TakeInAnswer
+		answer, err = r.dispatch.TakeIn(ctx, row.Issue, dispatch.TakeInRequest{
+			Parent: take.Parent, ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
+			Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren,
+		})
+		issue, got = answer.Issue, answer.TakenIn
+		if got.Kind == string(record.TakeInKindTakeIn) {
+			want.Kind = got.Kind
+		}
 	}
-	answer, err := r.dispatch.TakeIn(ctx, row.Issue, request)
 	fact := intake.TakeInSettled{Operation: take.Operation, Architect: write.Architect}
 	verdict := dispatch.VerdictOf(err)
 	committed := verdict == dispatch.Committed
 	permanent := verdict == dispatch.Refused || (err != nil && dispatch.NoRouteAtV2(err))
 	if committed {
 		if takeover {
-			answer.TakenIn, err = r.takeoverReceipt(ctx, take.Issue, take.Operation)
+			got, err = r.takeoverReceipt(ctx, take.Issue, take.Operation)
 			if err != nil {
 				return err
 			}
 		}
-		answer.Issue, err = r.dispatch.IssueRow(ctx, take.Issue)
+		issue, err = r.dispatch.IssueRow(ctx, take.Issue)
 		permanent = takeInIssueMissing(err)
-	}
-	if !takeover && answer.TakenIn.Kind == string(record.TakeInKindTakeIn) {
-		receipt.Kind = answer.TakenIn.Kind
 	}
 	if err != nil {
 		refusal, refused := takeInRefusal(err)
@@ -72,15 +86,15 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			return err
 		}
 		fact.Refusal = refusal
-	} else if parent := intake.ParentKey(answer.Issue.Parent); takeInReceiptMismatch(take, answer.Issue.Key, parent, &answer.TakenIn, &receipt, committed) {
+	} else if actualParent := intake.ParentKey(issue.Parent); takeInReceiptMismatch(take, issue.Key, actualParent, &got, &want, committed, checkParent) {
 		fact.Refusal = &intake.Refusal{Status: http.StatusBadGateway, Code: "TAKE_IN_RECEIPT_MISMATCH",
 			Message: fmt.Sprintf("Dispatch's receipt for issue %q under %q (%+v) does not match the reservation for %s under %q (%+v)",
-				answer.Issue.Key, parent, answer.TakenIn, take.Issue, take.Parent, receipt)}
+				issue.Key, actualParent, got, take.Issue, take.Parent, want)}
 	} else {
 		fact.Taken = true
 		keys := take.Issues
 		if takeover {
-			keys = answer.TakenIn.Issues
+			keys = got.Issues
 			fact.Issues = keys
 		}
 		known, err := store.ReadOnly(ctx, r.pool, "read recorded take-in members", func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
@@ -97,7 +111,7 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 		if err != nil {
 			return err
 		}
-		reading := intake.ObservedIssue(answer.Issue)
+		reading := intake.ObservedIssue(issue)
 		if !known[take.Issue] {
 			reading, err = r.prepareTakeIn(ctx, reading)
 			if err != nil {
@@ -138,7 +152,8 @@ func (r *outbox) takeInSubset(ctx context.Context, c record.TaskClaim) error {
 			return err
 		}
 		fact.Refusal = refusal
-	} else if !matchesTakeInReceipt(&answer.TakenIn, &want) {
+	} else if got := &answer.TakenIn; !matchesTakeInReceipt(got, &want) ||
+		got.Generation != want.Generation || !slices.Equal(got.BlockIDs, want.BlockIDs) {
 		return fmt.Errorf("Dispatch's receipt for %s (%+v) does not match the task claim (%+v)", c.Issue, answer.TakenIn, want)
 	} else {
 		fact.Taken = true
@@ -170,12 +185,12 @@ func takeInRefusal(err error) (*intake.Refusal, bool) {
 	return &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}, true
 }
 
-func takeInReceiptMismatch(take *record.TakeIn, issue, parent string, got, want *dispatch.TakeInReceipt, committed bool) bool {
+func takeInReceiptMismatch(take *record.TakeIn, issue, parent string, got, want *dispatch.TakeInReceipt, committed, checkParent bool) bool {
 	if issue != take.Issue {
 		return true
 	}
 	takeover := take.Kind == record.TakeInKindTakeover
-	if take.Parent != "" && parent != take.Parent && !(committed && takeover) {
+	if checkParent && take.Parent != "" && parent != take.Parent && !(committed && takeover) {
 		return true
 	}
 	if committed && !takeover {
@@ -186,8 +201,7 @@ func takeInReceiptMismatch(take *record.TakeIn, issue, parent string, got, want 
 
 func matchesTakeInReceipt(got, want *dispatch.TakeInReceipt) bool {
 	return got.Operation == want.Operation && got.Session == want.Session && got.BlockID == want.BlockID &&
-		got.Tree == want.Tree && got.Kind == want.Kind && got.Revision == want.Revision &&
-		got.Generation == want.Generation && slices.Equal(got.BlockIDs, want.BlockIDs)
+		got.Tree == want.Tree && got.Kind == want.Kind && got.Revision == want.Revision
 }
 
 func (r *outbox) takeoverReceipt(ctx context.Context, key, operation string) (dispatch.TakeInReceipt, error) {
@@ -232,7 +246,7 @@ func (r *outbox) takeoverSession(ctx context.Context, row record.OutboxRow, payl
 		defer release()
 	}
 	if found && machine.Claim().Session == payload.Session {
-		if payload.Op == "suspend" {
+		if payload.Op == "suspend_session" {
 			if _, stoppable := claimToStop(machine); !stoppable {
 				return nil
 			}

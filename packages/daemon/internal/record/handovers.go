@@ -24,7 +24,7 @@ type Handover struct {
 // nothing. The daemon's executor reads it before the write; intake enforces the durable fence
 // again when the write's event arrives.
 func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
-	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
+	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.LifecycleTree() == handover.Tree &&
 		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
 }
 
@@ -90,7 +90,8 @@ func (s *Postgres) CancelTreeHandovers(ctx context.Context, tx pgx.Tx, tree stri
 	if generation > maxInt64 {
 		return fmt.Errorf("cancel hand-overs of %s: generation %d does not fit a bigint", tree, generation)
 	}
-	tag, err := tx.Exec(ctx, `update handovers set cancelled = true where tree = $1 and linger_generation = $2`, tree, int64(generation))
+	tag, err := tx.Exec(ctx, `update handovers set cancelled = true
+		where tree = $1 and linger_generation = $2 and issue in (`+lifecycleIssueKeysSQL+`)`, tree, int64(generation))
 	if err != nil {
 		return fmt.Errorf("cancel hand-overs of %s: %w", tree, err)
 	}

@@ -41,7 +41,7 @@ const maxOpenDefects = 20
 // issue's, or the change that already carries the reason a report joined.
 func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.DefectReport) (intake.Result, error) {
 	if fact.Role == claim.RoleArchitect {
-		if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, fact.By); err != nil || refusal != nil {
+		if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, fact.By, fact.Session); err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 		}
 	}
@@ -49,7 +49,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -152,7 +152,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // no change (worksOpenChange); where the issue holds a stored wait, that wait names the withdrawal
 // among its withdrawals (waitNamesDefects).
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
-	if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, fact.By); err != nil || refusal != nil {
+	if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, fact.By, fact.Session); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
@@ -252,7 +252,8 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
 }
 
-// ownsBySignOff keeps defect authority the same as sign_off.
+// ownsBySignOff keeps defect authority under the same rule as sign_off under the fact lock:
+// an architect of the managing tree that owns the issue itself or stands above it (record.ArchitectAbove).
 func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {
 	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
 }

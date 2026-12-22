@@ -4327,10 +4327,10 @@ func issueClose(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // forgetSession drops the named session record from a processless claim: the operator's
-// `legion claims forget-session`, and the forget a fresh session sends, the half of that action
-// the machine runs rather than the workflow (api's retryClaim, claimFreshSession). It launches
-// nothing — whatever starts the agent next, for a phase worker the workflow's own start of its
-// phase, spawns a fresh agent rather than resuming the turns the asker meant to leave behind. The
+// `legion claims forget-session`, the forget that a fresh-session request sends (api's retryClaim,
+// claimFreshSession), and the daemon's forget of the former managing architect after a takeover.
+// It launches nothing. The next start spawns a fresh agent rather than resuming the turns the
+// requester meant to leave behind. The
 // comparison runs under the machine lock, so a decision that changed the claim since an operator
 // saw it cannot clear a later session, and so does the read of a hold the asker may not lift,
 // which refuses the forget with the session kept (RequestForgetSession.By, askedBy,
@@ -4339,10 +4339,8 @@ func issueClose(m *Machine, ctx context.Context, _ Event) error {
 // reason the claim records name who asked (forgottenBy).
 func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestForgetSession)
-	if request.By != SuspendedByDaemon || m.claim.Role != claim.RoleArchitect {
-		if err := askedBy(m, "forget-session", request.By); err != nil {
-			return err
-		}
+	if err := askedBy(m, "forget-session", request.By); err != nil {
+		return err
 	}
 	if err := m.current().HeldAgainst(request.By); err != nil {
 		return &RefusedError{State: m.claim.State, Request: "forget-session", Err: err}
@@ -4386,16 +4384,10 @@ func forgottenBy(by SuspendSource) (string, error) {
 	return "", fmt.Errorf("the forget names source %q, and no sentence says why a forget of that source left the session", by)
 }
 
-// askedBy refuses a resume, a stop, a forget of the session or a caller's retry
-// (RequestResume.By, RequestStop.By, RequestForgetSession.By, RequestAskedRetry.By) that names a
-// source other than the ones that ask one, the sources whose suspension holds
-// (SuspendSource.Holds): the operator and the controller. The source decides which suspensions
-// refuse the request (Claim.HeldAgainst) and whether the wake pacing lets its launch through
-// (exemptWake), so a request naming none, or one of the daemon's own, is a wiring error: it is
-// refused before anything is asked, rather than read as the operator's, whom nothing refuses, as
-// suspendRequest refuses a suspension that names no source.
+// askedBy checks the source before the suspension and wake pacing rules trust it. The operator
+// and controller can act on a claim they hold. The daemon may forget only an architect's session.
 func askedBy(m *Machine, request string, by SuspendSource) error {
-	if by.Holds() {
+	if by.Holds() || request == "forget-session" && by == SuspendedByDaemon && m.claim.Role == claim.RoleArchitect {
 		return nil
 	}
 	return fmt.Errorf("%s %s: the request names source %q, not operator or controller", request, m.claim.Token, by)

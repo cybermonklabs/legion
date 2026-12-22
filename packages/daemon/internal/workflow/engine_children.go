@@ -22,7 +22,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || parent == nil {
 		return intake.Result{}, err
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root, err := e.store.Issue(ctx, tx, parent.LifecycleTree())
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
@@ -72,7 +72,7 @@ func (e *Engine) enterUnrecordedChild(ctx context.Context, tx pgx.Tx, root recor
 	if err != nil || resolution.Refusal != "" {
 		return resolution, err
 	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
+	if err := e.enterChild(ctx, tx, root.Tree, root.Project, fact, root.TreeRun(), false, resolution); err != nil {
 		return resolution, err
 	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
@@ -135,7 +135,7 @@ func recordedResolution(issue record.Issue) Resolution {
 // (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
 // them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
-	root, err := e.store.Issue(ctx, tx, child.Tree)
+	root, err := e.store.Issue(ctx, tx, child.LifecycleTree())
 	if err != nil || root == nil {
 		return err
 	}
@@ -171,7 +171,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
 	// controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
-	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
+	if err := e.enterChild(ctx, tx, child.Tree, child.Project, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
 	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
@@ -200,10 +200,10 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // enterUnrecordedChild's, which draws that child's issue-unit experiments in this same transaction
 // once this has recorded it.
-func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
+func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, tree, project string, fact intake.DispatchIssue, generation uint64,
 	readmitted bool, at Resolution) error {
 	parentKey := fact.Parent
-	child := record.Issue{Key: fact.Key, Tree: root.Tree, Project: root.Project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
+	child := record.Issue{Key: fact.Key, Tree: tree, Project: project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
 		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
 	if readmitted {
@@ -222,8 +222,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 	return experiment.DrawAndRecord(ctx, tx, e.store, issue, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
 }
 
-// treeMembers is every issue of root's tree, the root included, read by tree (record.Store.TreeIssues),
-// never from the project's whole record.
-func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
-	return e.store.TreeIssues(ctx, tx, root.Tree)
+// treeMembers is the lifecycle membership of issue's tree, not its environment census.
+func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.Issue, error) {
+	return e.store.LifecycleIssues(ctx, tx, issue.LifecycleTree())
 }

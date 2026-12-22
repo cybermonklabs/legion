@@ -183,7 +183,9 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
-// architectGrant shares the plan owner's role check: the architect owns the plans its tree manages.
+// architectGrant gates both planOwner and architectForIssue: claim.OwnsPlan names only the
+// architect role. If another role gains plan ownership, planOwner keeps the OwnsPlan check,
+// but architect operations must check the architect role separately.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
@@ -259,18 +261,15 @@ func (s *server) ownedIssueInTree(ctx context.Context, issue string, grant crede
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
 			return err
 		}
-		tree, err := record.ReadManagingTree(ctx, s.records, tx, *recorded)
+		tree := recorded.ManagingTree()
+		members, err := s.records.ReadManagement(ctx, tx, tree)
 		if err != nil {
 			return err
 		}
-		members, managers, err := record.ReadManagement(ctx, s.records, tx, tree)
-		if err != nil {
+		if owned, err = record.ArchitectOfTreeIn(grant.Claim, *recorded, members); err != nil || !owned {
 			return err
 		}
-		if owned, err = record.ArchitectOfTreeIn(grant.Claim, *recorded, members, managers); err != nil || !owned {
-			return err
-		}
-		if under = record.OwnsUnder(members, tree, grant.Issue, *recorded, managers); !under {
+		if under = record.OwnsUnder(members, tree, grant.Issue, *recorded); !under {
 			return nil
 		}
 		if tree != recorded.Tree {
@@ -458,7 +457,7 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: since},
 		RequestAsk: approval.AskID, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
 		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
-		By: grant.Claim, Generation: recorded.Generation}
+		By: grant.Claim, Session: grant.ClaimSession(), Generation: recorded.Generation}
 	switch read.Kind {
 	case intake.DispatchArtifactApproved:
 		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
@@ -1720,7 +1719,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
 			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason, ReturnTo: returnTo,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
+				By: architect.Claim, Session: architect.ClaimSession(), Generation: recorded.Generation, Entry: entry, Task: req.Task}, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1813,7 +1812,7 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Session: grant.ClaimSession(), Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the
@@ -1843,7 +1842,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Session: grant.ClaimSession(), Generation: recorded.Generation, Entry: entry, Task: req.Task}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
@@ -1901,7 +1900,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.rootArchitectOf(w, r, grant, recorded, closeRootRoute) {
 		return
 	}
-	fact.By, fact.Generation = grant.Claim, recorded.Generation
+	fact.By, fact.Session, fact.Generation = grant.Claim, grant.ClaimSession(), recorded.Generation
 	if recorded.Phase == phase.Held {
 		if s.refusedBeforeRead(w, r, fact) {
 			return

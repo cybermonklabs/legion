@@ -90,6 +90,7 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 		}
 	}
 	if ownersRetro(w) {
+		// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
@@ -342,7 +343,9 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
 // merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
-// root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start
+// root, or a person or its architect for a child, writes done, or, after a merge into a join
+// branch, whose change is on no base, until a later merge of the task's branch
+// (retroStackedMergeTask). A start
 // names the run and no phase, at the issue's generation, as a production check's look names its
 // check, the claim of the retro's agent where it is not the role's own token
 // (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
@@ -394,7 +397,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		text = retroStackedMergeTask(stood, at, topic)
+		text = retroStackedMergeTask(stood, at, topic, pr.Base)
 	default:
 		text = retroBesideMergeTask(stood, at)
 	}
@@ -577,14 +580,19 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged into another Legion issue's branch
+// where its pull request already merged, into base, another Legion issue's branch or a join branch
 // (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
 // not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
 // close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
 // architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
-// root architect on topic (findingsClause).
-func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
+// nowhere. After a merge into a join branch the change is on no base, so the retro tells no one to
+// write done and says so instead (joinMergeWords). The issue never reaches a next change, so the
+// retro sends its findings to the tree's root architect on topic (findingsClause).
+func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
+	if claim.JoinedBranch(base) != base {
+		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
+			joinMergeWords+" The retro moves the issue nowhere.")
+	}
 	closer := "a person or its architect writes done."
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."
@@ -928,17 +936,17 @@ func (e *Engine) rateRetroRun(ctx context.Context, tx pgx.Tx, issue record.Issue
 // stops follows from that tree's own state alone, whatever ended the retro and wherever its issue
 // stands.
 func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, ended record.RunRetro) error {
-	root, err := e.store.Issue(ctx, tx, ended.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}
 	if root == nil {
-		return fmt.Errorf("finish the %s of %s run %d: its tree root %s is not recorded", record.RetroName(issue, ended.Generation), issue.Key, ended.Generation, ended.Tree)
+		return fmt.Errorf("finish the %s of %s run %d: its lifecycle root %s is not recorded", record.RetroName(issue, ended.Generation), issue.Key, ended.Generation, issue.LifecycleTree())
 	}
 	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
 		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
-	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if stops, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
+	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
+		if stops, err = record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -982,7 +990,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	if len(open) > 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()})
+	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, LifecycleTree: lifecycleTreeFence(issue), Generation: issue.Generation, TreeGeneration: root.TreeRun()})
 }
 
 // stopTreeAfterRetro stops what root's tree kept for its retros after a close, once one of them

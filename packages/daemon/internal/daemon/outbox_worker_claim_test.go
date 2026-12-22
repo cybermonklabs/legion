@@ -190,7 +190,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 				trees: outboxTreeStore(t, pool, oldTree, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-			request := record.SuperviseRequest{Op: "suspend", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
+			request := record.SuperviseRequest{Op: record.SuperviseTreeLingerSuspend, Tree: oldTree, Role: claim.RoleTester, Generation: 1,
 				Reason: "the tree of LEGION-207 lingers"}
 			stopped, runs := own, keyed
 			if tc.names {
@@ -218,6 +218,8 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 // row that names none, the tester's own claim (record.SuperviseRequest.ClaimOf), and spares the
 // excepted claim. Read as the worker on the tester's step, the row naming none would stop the
 // excepted agent and leave the tester's own claim running.
+// The issue is managed by another tree, so an ordinary suspend must act even if its reason is
+// the same text a linger suspension logs.
 func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -225,12 +227,20 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+	receiver := record.Issue{Key: "LEGION-209", Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, GitHubRepo: issue.GitHubRepo, Project: issue.Project,
+		Tree: "LEGION-209", Title: "Receiving tree", Phase: phase.Admitted, Generation: 1, Status: "todo"}
+	putOutboxIssue(t, pool, records, receiver)
 	putOutboxIssue(t, pool, records, issue)
 	excepted := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssueManager(ctx, tx, issue.Key, record.Manager{
+			Tree: receiver.Tree, ManagedAway: true, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93",
+		}); err != nil {
+			return err
+		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: excepted, StepTask: "t", StepPlace: 2, Entry: 2})
 	}); err != nil {
-		t.Fatalf("name key a's claim on the tester's step: %v", err)
+		t.Fatalf("seed the transferred issue's management and the named tester task: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleImplementer, "ses-a", excepted)
@@ -238,10 +248,13 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 	other := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleReviewer, "ses-b", mustClaimToken(t, issue.Key, claim.RoleReviewer)).Claim().Token
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if current, err := runner.issue(ctx, issue.Key); err != nil || !current.ManagedAway || current.Tree != issue.Tree {
+		t.Fatalf("issue before suspension = %+v, %v; want managed away in its original tree %s", current, err, issue.Tree)
+	}
 
 	for _, named := range []claim.Token{"", other} {
 		request := record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
-			Reason: "LEGION-208 is parked"}
+			Reason: "the tree of LEGION-208 lingers"}
 		if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, request, time.Now())); err != nil {
 			t.Fatalf("the suspend of the tester naming %q: %v", named, err)
 		}

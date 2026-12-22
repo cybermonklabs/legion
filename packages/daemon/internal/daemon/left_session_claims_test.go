@@ -668,7 +668,7 @@ func (r *leftRig) runStarts(issue string, role claim.Role) {
 func (r *leftRig) runSuspends(issue string) {
 	r.t.Helper()
 	for _, row := range r.outboxRows(`select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend' order by id`, issue) {
+		where issue = $1 and kind = 'supervise' and payload->>'op' in ('suspend', 'tree_linger_suspend') order by id`, issue) {
 		if r.suspended[row.ID] {
 			continue
 		}

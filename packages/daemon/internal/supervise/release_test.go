@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -174,5 +175,33 @@ func TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain(t *testin
 	spawns := h.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ResumeSessionFile != "" {
 		t.Fatalf("relaunch after forget = %+v, want one fresh spawn", spawns)
+	}
+}
+
+func TestTheDaemonCanForgetOnlyAnArchitectsOldSession(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		t.Run(string(role), func(t *testing.T) {
+			h := newBareHarness(t)
+			queued := queuedClaim()
+			token, err := claim.NewToken(queued.Project, queued.Issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued.Token, queued.Role = token, role
+			queued.Generation, queued.Session, queued.SessionFile = 1, session, sessionFile
+			if err := h.store.PutClaim(h.ctx, queued); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queued)
+			err = h.m.Handle(h.ctx, RequestForgetSession{Claim: token, Session: session, By: SuspendedByDaemon})
+			if got := h.m.Claim().Session; role == claim.RoleArchitect {
+				if err != nil || got != "" {
+					t.Fatalf("forget on the architect: err %v, session %q; want the session cleared", err, got)
+				}
+			} else if err == nil || got != session {
+				t.Fatalf("forget on the worker: err %v, session %q; want refusal with the session kept", err, got)
+			}
+		})
 	}
 }

@@ -1,31 +1,25 @@
 diff --git a/packages/daemon/internal/workflow/take_over.go b/packages/daemon/internal/workflow/take_over.go
 --- a/packages/daemon/internal/workflow/take_over.go
 +++ b/packages/daemon/internal/workflow/take_over.go
-@@ -216,10 +216,6 @@
- 		if err := e.enqueue(ctx, tx, issue.Key, req); err != nil {
- 			return false, err
+@@ -210,4 +210,5 @@
  		}
--		req.Op = "forget_session"
--		if err := e.enqueue(ctx, tx, issue.Key, req); err != nil {
--			return false, err
--		}
  	}
++	ending = false
  	return ending, nil
  }
-@@ -293,8 +289,8 @@
- 	if err != nil {
- 		return err
- 	}
--	ending, err := e.endTakenOverArchitects(ctx, tx, project, issues[:selected], keys, runs)
--	if err != nil || ending {
-+	_, err = e.endTakenOverArchitects(ctx, tx, project, issues[:selected], keys, runs)
-+	if err != nil {
- 		return err
- 	}
- 	for _, run := range runs {
-@@ -359,7 +355,7 @@
- 	if err != nil {
- 		return false, err
+@@ -215,9 +216,4 @@
+ func (e *Engine) queueTakeoverSessionEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, c *record.RoleClaim) error {
+-	req := record.SuperviseRequest{Op: "suspend_session", Tree: c.Tree, Role: claim.RoleArchitect, Claim: token,
+-		Session: c.Session, Generation: issue.Generation, Reason: "another team took over the workflow"}
+-	if err := e.enqueue(ctx, tx, issue.Key, req); err != nil {
+-		return err
+-	}
+-	req.Op = "forget_session"
+-	return e.enqueue(ctx, tx, issue.Key, req)
++	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend_session", Tree: c.Tree, Role: claim.RoleArchitect, Claim: token,
++		Session: c.Session, Generation: issue.Generation, Reason: "another team took over the workflow"})
+ }
+@@ -390,5 +386,5 @@
  	}
  	c := run.Claim
 -	if c == nil || c.Session != "" {

@@ -25,6 +25,15 @@ func (a *operation) reserveTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeI
 		if earlier != nil {
 			return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a different take-in request"), nil
 		}
+		if claimed == nil {
+			acks, err := record.TakeoverAcknowledgements(ctx, tx, f.Operation)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(acks) != 0 {
+				return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a takeover acknowledgement"), nil
+			}
+		}
 		tasks, refused, err := a.engine.ClaimTasks(ctx, tx, f, claimed)
 		if err != nil || refused != nil || claimed != nil || tasks.State != record.TakeInPending {
 			return nil, refused, err
@@ -34,13 +43,13 @@ func (a *operation) reserveTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeI
 	if claimed != nil {
 		return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a subset claim"), nil
 	}
-	if earlier != nil && earlier.State != record.TakeInAcknowledged {
+	if earlier != nil {
 		if !earlier.MatchesRequest(f.Issue.Key, f.Tree, f.Parent, f.Session, f.Task, f.IncludeChildren) {
 			return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a different take-in request"), nil
 		}
 		return nil, nil, nil
 	}
-	take, refused, err := a.engine.TakeIn(ctx, tx, f, earlier)
+	take, refused, err := a.engine.TakeIn(ctx, tx, f)
 	if err != nil || refused != nil || take.State == record.TakeInTaken {
 		return nil, refused, err
 	}
@@ -105,13 +114,6 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 	}
 	moved, released, err := a.engine.AdoptTakenIn(ctx, tx, *root, *take, readings)
 	if err != nil {
-		return nil, nil, err
-	}
-	movedKeys := make([]string, 0, len(moved))
-	for key := range moved {
-		movedKeys = append(movedKeys, key)
-	}
-	if err := a.store.DeleteIssueManagers(ctx, tx, movedKeys); err != nil {
 		return nil, nil, err
 	}
 	take.State = record.TakeInTaken

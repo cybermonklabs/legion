@@ -1925,38 +1925,23 @@ func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.
 	return onBasis
 }
 
-// settleChildArchitectOpenings folds the opening into the task that takes the news to an
-// architect outside the environment root's own claim. The root instead hears the opening once,
-// on its own row.
+// settleChildArchitectOpenings records the opening on the task of the accepting step's agent
+// (acceptingStepAgent) for each member to which tellGateMoved owes news. The same owner walk
+// routes the reviewer's approval and decides who can sign off on it. The task takes the news
+// to that architect, so it gets no separate opening message. The environment root hears the
+// opening once, on its own row.
 func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, root record.Issue, owedByNews []record.Issue) (int, error) {
 	if len(owedByNews) == 0 {
 		return 0, nil
 	}
-	project, err := claim.ProjectToken(root.Project)
-	if err != nil {
-		return 0, err
-	}
-	keys := make([]string, 0, len(owedByNews))
-	for _, member := range owedByNews {
-		keys = append(keys, member.Key)
-	}
-	managers, err := e.store.IssueManagers(ctx, tx, keys)
-	if err != nil {
-		return 0, err
-	}
-	walks := make(map[string]record.OwnerWalk)
+	claims := record.NewNewsClaims(root, nil)
 	settled := 0
 	for _, member := range owedByNews {
-		managing := record.ManagingTree(member, managers)
-		walk, loaded := walks[managing]
-		if !loaded {
-			walk, err = record.ReadOwnerWalkOfTree(ctx, e.store, tx, project, managing)
-			if err != nil {
-				return 0, err
-			}
-			walks[managing] = walk
+		owner, err := claims.OwningIssue(ctx, tx, e.store, member)
+		if err != nil {
+			return 0, err
 		}
-		if owner := walk.Owner(member, false); owner == "" || owner == root.Tree {
+		if owner == "" || owner == root.Tree {
 			continue
 		}
 		if err := e.store.SettleOpening(ctx, tx, member.Key, record.AudienceHolder, acceptingStepAgent(member), true); err != nil {

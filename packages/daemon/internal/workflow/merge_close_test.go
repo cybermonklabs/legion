@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // mergeCloseNow is the clock of the engines these tests build, and mergeCloseRead the moment a read
@@ -122,7 +123,7 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 			everyClaim[issue+"/"+string(role)]++
 		}
 	}
-	if suspended := superviseRequests(t, pool, "suspend"); !sameCounts(suspended, everyClaim) {
+	if suspended := superviseRequests(t, pool, "tree_linger_suspend"); !sameCounts(suspended, everyClaim) {
 		t.Fatalf("the linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
@@ -150,7 +151,7 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 7, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return mergeCloseNow }}, nil, testCore)
 
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact merge: %v", err)
 	}
 	var childPhase phase.Phase
@@ -168,7 +169,7 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
 		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
 	}
-	for _, op := range []string{"issue_close", "suspend", "start"} {
+	for _, op := range []string{"issue_close", "suspend", "tree_linger_suspend", "start"} {
 		if got := superviseRequests(t, pool, op); len(got) != 0 {
 			t.Fatalf("%s rows = %v, want none: the linger's rows already stopped the member, and no look starts at the merge", op, got)
 		}
@@ -189,7 +190,7 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return mergeCloseNow }}, nil, testCore)
 
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "child-done", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-done", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact done: %v", err)
 	}
 	closed := superviseRequests(t, pool, "issue_close")
@@ -239,7 +240,7 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 		t.Fatalf("the root's status writes = %d done and %d testing, %v; want the one testing", done, testing, err)
 	}
 	assertOutboxCount(t, rig.pool, "linger_close", 0)
-	for _, op := range []string{"suspend", "issue_close"} {
+	for _, op := range []string{"suspend", "tree_linger_suspend", "issue_close"} {
 		if got := superviseRequests(t, rig.pool, op); len(got) != 0 {
 			t.Fatalf("%s rows = %v, want none while the close waits", op, got)
 		}
@@ -332,14 +333,12 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 				t.Fatalf("the root's done status writes = %d, %v; want one over testing", statusWrites, err)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
-			// The linger suspends every claim of the tree; a child the architect parked was suspended
-			// by its own departure first, so only the root's count is exactly one.
-			suspended := superviseRequests(t, rig.pool, "suspend")
+			suspended := superviseRequests(t, rig.pool, "tree_linger_suspend")
 			for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 				for _, role := range claim.Roles {
 					key := issue + "/" + string(role)
-					if suspended[key] < 1 || issue == "LEGION-208" && suspended[key] != 1 {
-						t.Fatalf("the close suspended %v, want every tree claim and the root's once", suspended)
+					if suspended[key] != 1 {
+						t.Fatalf("the close queued %v, want one linger suspension for each claim in the tree", suspended)
 					}
 				}
 			}
@@ -370,8 +369,10 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 	}
 	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	if got := superviseRequests(t, pool, "suspend"); len(got) != 0 {
-		t.Fatalf("suspend rows = %v, want none while the close waits", got)
+	for _, op := range []string{"suspend", "tree_linger_suspend"} {
+		if got := superviseRequests(t, pool, op); len(got) != 0 {
+			t.Fatalf("%s rows = %v, want none while the close waits", op, got)
+		}
 	}
 	assertWaitNotice(t, pool, "LEGION-209")
 }

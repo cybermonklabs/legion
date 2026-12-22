@@ -144,7 +144,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if !record.InWorkflow(*issue) {
 			return intake.Result{}, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, *issue); err != nil || lingers {
 			return intake.Result{}, err
 		}
 	}
@@ -384,7 +384,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if scope.reviewOpen() {
 		stood = phase.Reviewing
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}
@@ -602,12 +602,12 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 // the tree), so what the architect reads is the record at the moment of delivery rather than at
 // the moment the row was written (dispatch://INFRA-2819).
 func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {
-	return TreeCatchUpIn(ctx, tx, store, steps, issue, nil, nil, nil)
+	return TreeCatchUpIn(ctx, tx, store, steps, issue, nil, nil)
 }
 
 // TreeCatchUpIn reuses the delivery's ordered members and claimable issue index, so the text
 // and its routing use the same management snapshot.
-func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, members []record.Issue, managers map[string]record.Manager, byKey map[string]record.Issue) (record.CatchUpTree, string, error) {
+func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, members []record.Issue, byKey map[string]record.Issue) (record.CatchUpTree, string, error) {
 	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
 	root := claim.IsTreeRoot(issue.Key, issue.Tree)
 	if root {
@@ -648,12 +648,12 @@ func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []r
 	}
 	var err error
 	if byKey == nil {
-		members, managers, err = record.ReadManagement(ctx, store, tx, issue.Tree)
+		members, err = store.ReadManagement(ctx, tx, issue.ManagingTree())
 		if err != nil {
 			return record.CatchUpTree{}, "", err
 		}
 	}
-	owned := record.OwnedBeneath(issue, members, managers)
+	owned := record.OwnedBeneath(issue, members)
 	var stepKeys []string
 	for _, member := range members {
 		if owned[member.Key] && member.Phase == phase.Step {
@@ -690,7 +690,7 @@ func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []r
 		}
 		live = append(live, member.Key)
 	}
-	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting, byKey, managers)
+	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting, byKey)
 	if err != nil {
 		return record.CatchUpTree{}, "", err
 	}
@@ -725,7 +725,7 @@ func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []r
 // the operator or the controller alike — whose suspended claim still holds its role
 // (supervise.HoldsRole). An issue whose key makes no claim token has no architect, so the walk
 // makes it the tree root's to accept. No claim is read when nothing waits.
-func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue, byKey map[string]record.Issue, managers map[string]record.Manager) ([]string, error) {
+func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue, byKey map[string]record.Issue) ([]string, error) {
 	if len(accepting) == 0 {
 		return nil, nil
 	}
@@ -739,7 +739,7 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	}
 	if byKey == nil {
 		var members []record.Issue
-		members, managers, err = record.ReadManagement(ctx, store, tx, issue.Tree)
+		members, err = store.ReadManagement(ctx, tx, issue.ManagingTree())
 		if err != nil {
 			return nil, err
 		}
@@ -751,7 +751,7 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	}
 	awaiting := make([]string, 0, len(accepting))
 	for _, waiting := range accepting {
-		owner, err := record.OwningArchitect(project, byKey, waiting, false, runs, managers)
+		owner, err := record.OwningArchitect(project, byKey, waiting, false, runs)
 		if err != nil {
 			return nil, err
 		}

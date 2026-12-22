@@ -561,8 +561,8 @@ func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited super
 		return err
 	}
 	root := issue
-	if issue.Tree != issue.Key {
-		root, err = e.store.Issue(ctx, tx, issue.Tree)
+	if issue.LifecycleTree() != issue.Key {
+		root, err = e.store.Issue(ctx, tx, issue.LifecycleTree())
 		if err != nil || root == nil {
 			return err
 		}
@@ -1316,7 +1316,7 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // since such a resume was itself written after every release there is, or dated to the give-up of
 // the release it was taken under.
 func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim, kind, detail, waitID string) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}

@@ -26,9 +26,9 @@ func (row acquireRow) request() AcquireRequest {
 // acquireRows is the table, which acquire_leancopy_test.go also runs through the Lean copy.
 func acquireRows() []acquireRow {
 	const issue, tree = acquireIssue, acquireTree
-	architect := AcquireClaim{Token: "acme-acme-2-architect", Issue: issue, Role: Architect, Session: "ses-b", State: "ready", Kind: AcquireManages}
+	architect := AcquireClaim{Token: "acme-acme-2-architect", Issue: issue, Role: Architect, Session: "ses-b", State: "ready", Live: true, Kind: AcquireManages}
 	unstarted := AcquireClaim{Token: "acme-acme-2-architect", Issue: issue, Role: Architect, State: "queued", Unstarted: true, Kind: AcquireManages}
-	implementer := AcquireClaim{Token: "acme-acme-2-implementer", Issue: issue, Role: Implementer, Session: "ses-i", State: "working", Kind: AcquireWorks}
+	implementer := AcquireClaim{Token: "acme-acme-2-implementer", Issue: issue, Role: Implementer, Session: "ses-i", State: "working", Live: true, Kind: AcquireWorks}
 	queued := AcquireStart{Issue: issue, Role: Architect, Kind: AcquireManages}
 	exact := AcquireAcknowledgement{Operation: acquireOperation, Issue: issue, Tree: tree, Parent: tree, Session: "ses-b", Revision: 3}
 	acknowledgedBy := func(edit func(*AcquireAcknowledgement)) func(*AcquireRequest) {
@@ -85,9 +85,20 @@ func acquireRows() []acquireRow {
 		{name: "an acknowledgement of another parent is no acknowledgement", edit: acknowledgedBy(func(a *AcquireAcknowledgement) {
 			a.Parent = ""
 		}), want: unacknowledged},
-		{name: "an acknowledgement of an earlier management revision is no acknowledgement", edit: acknowledgedBy(func(a *AcquireAcknowledgement) {
+		{name: "an acknowledgement of an earlier management revision is stale", edit: acknowledgedBy(func(a *AcquireAcknowledgement) {
 			a.Revision = 2
-		}), want: unacknowledged},
+		}), want: AcquireDecision{Outcome: AcquireStale, Holder: "the takeover of ACME-2 was acknowledged at management revision 2, and the issue is now at revision 3"}},
+		{name: "a failed manager that kept its session neither holds nor acknowledges", edit: func(r *AcquireRequest) {
+			failed := architect
+			failed.State, failed.Live = "failed", false
+			r.Within, r.Claims = issue, []AcquireClaim{failed}
+		}, want: AcquireDecision{Outcome: AcquireTakeOver}},
+		{name: "an unplanned issue with no running work needs a parent", edit: func(r *AcquireRequest) {
+			r.Parent = ""
+		}, want: AcquireDecision{Outcome: AcquireParentRequired, Holder: "ACME-2 has no plan and no running work, so it joins the tree as a child of a parent the taker names"}},
+		{name: "a takeover may keep the parent", edit: func(r *AcquireRequest) {
+			r.Parent, r.PlannedBy = "", []string{issue}
+		}, want: AcquireDecision{Outcome: AcquireTakeOver}},
 		{name: "an acknowledgement of another operation is no acknowledgement", edit: acknowledgedBy(func(a *AcquireAcknowledgement) {
 			a.Operation = "5b1e0c7a-8d2f-4e6b-b3a9-7c4d1f2e8a60"
 		}), want: unacknowledged},
@@ -127,6 +138,37 @@ func TestAcquireDecidesTakeInAndTakeover(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			if got := Acquire(row.request()); got != row.want {
 				t.Fatalf("Acquire = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAcknowledgementRequiresTheCurrentRevisionAndALiveStartedManager(t *testing.T) {
+	t.Parallel()
+	live := AcquireClaim{Issue: acquireIssue, Role: Architect, Session: "ses-b", Live: true, Kind: AcquireManages}
+	failed, unstarted, worker := live, live, live
+	failed.Session, failed.Live = "ses-f", false
+	unstarted.Session, unstarted.Unstarted = "ses-u", true
+	worker.Session, worker.Kind = "ses-w", AcquireWorks
+	r := AcquireRequest{Issue: acquireIssue, Tree: acquireTree, Revision: 3, Claims: []AcquireClaim{live, failed, unstarted, worker}}
+	for _, tc := range []struct {
+		name, session string
+		revision      uint64
+		want          AcknowledgeOutcome
+	}{
+		{"current manager", "ses-b", 3, AcknowledgeRecord},
+		{"earlier revision", "ses-b", 2, AcknowledgeStale},
+		{"future revision", "ses-b", 4, AcknowledgeStale},
+		{"freshness comes first", "ses-other", 2, AcknowledgeStale},
+		{"failed manager", "ses-f", 3, AcknowledgeNotManager},
+		{"unstarted manager", "ses-u", 3, AcknowledgeNotManager},
+		{"worker", "ses-w", 3, AcknowledgeNotManager},
+		{"unrelated session", "ses-other", 3, AcknowledgeNotManager},
+		{"empty session", "", 3, AcknowledgeNotManager},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AcknowledgeTakeover(r, tc.session, tc.revision); got != tc.want {
+				t.Fatalf("AcknowledgeTakeover(session %q, revision %d) = %s, want %s", tc.session, tc.revision, got, tc.want)
 			}
 		})
 	}

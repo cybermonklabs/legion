@@ -3,7 +3,7 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -114,18 +114,18 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 
 // A task the owner removes and recreates under the same slug starts over: its join attempt starts
 // below the old incarnation's, it inherits none of the old verdicts, its new verdict is stored under
-// its new block, and its first run's step record is none of the old incarnation's runs'. That holds
-// whether the daemon took the version that removed it or only the later version that recreated it
-// (plan.Task.Replaces). A task Legion refuses to remove, a running or a done one, is never freed:
-// when the owner restores its block after the refused removal, Dispatch dates the block from the
-// restore, and the daemon takes the restored version with the task, its block ID, its attempt and
-// its pass unchanged (plan.CompareTasks), and keeps them at a later version once the task is stopped.
-// A text edit of the attested task before any of this keeps its block, its pass and its attempt.
+// its new block, and its first run is recorded under that block. That holds whether the daemon took
+// the version that removed it or only the later version that recreated it (plan.Task.Replaces). A
+// task Legion refuses to remove is never freed: a running or a done one, or one whose step ran,
+// which is implementation work (removalRefusal), here a stopped task the text edit set waiting
+// again. When the owner restores its block after the refused removal, Dispatch dates the block from
+// the restore, and the daemon takes the restored version with the task, its block ID, its attempt
+// and its pass unchanged (plan.CompareTasks), and keeps them at a later version once the task is
+// stopped. A text edit of the attested task before any of this keeps its block, its pass and its
+// attempt.
 //
-// The step records differ because a place's count of starts only rises, across every generation
-// and every incarnation of its task (record's StartRun), and StepID hashes that count. Its control:
-// record's DeleteTasks also deleting the removed tasks' step_starts rows, under which the recreated
-// task's first run takes the old first run's record id.
+// So a recreated task never shares a generation with a run of the task it replaces, and StepID,
+// which hashes the generation, gives its runs records no earlier run holds.
 func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]recreation{
@@ -134,6 +134,8 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 		"restored after a refused removal while it runs":           {state: record.TaskRunning, removedFirst: true, refusalCode: "PLAN_REFUSED"},
 		"restored after a refused removal once done":               {state: record.TaskDone, removedFirst: true, refusalCode: "TASK_DONE"},
 		"restored while it runs, then stopped and another changed": {state: record.TaskRunning, removedFirst: true, stoppedAfter: true, refusalCode: "PLAN_REFUSED"},
+		"restored after a refused removal of its work":             {state: record.TaskStopped, ran: true, removedFirst: true, refusalCode: "PLAN_REFUSED"},
+		"restored in the next version over its work":               {state: record.TaskStopped, ran: true, refusalCode: "PLAN_REFUSED"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -143,13 +145,15 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 }
 
 // recreation is one case of TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver: the state
-// the attesting task c stands in when the owner removes it, whether the daemon is given the version
-// that removes it before the version that adds its block back, and whether c, kept on its held
-// block, is then stopped before a later version that changes only another task: the block Dispatch
-// dates from the restore began at or before the version Legion then holds, so c stays the task
-// Legion holds though it is now removable.
+// the attesting task c stands in when the owner removes it, whether a stopped c keeps its run of
+// this generation, whether the daemon is given the version that removes it before the version that
+// adds its block back, and whether c, kept on its held block, is then stopped before a later version
+// that changes only another task: the block Dispatch dates from the restore began at or before the
+// version Legion then holds, so c stays the task Legion holds. refusalCode is the code of the
+// refused removal, "" where Legion may remove c.
 type recreation struct {
 	state        record.TaskState
+	ran          bool
 	removedFirst bool
 	stoppedAfter bool
 	refusalCode  string
@@ -186,15 +190,16 @@ func recreateTask(t *testing.T, c recreation) {
 		return records.PutAttestation(ctx, tx, evidence)
 	})
 	token := claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
-	var oldRuns []taskRun
 	switch c.state {
 	case record.TaskStopped:
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 		execSQL(t, pool, `update step_starts set run = 'ended' where issue = $1 and task = 'c' and run = 'open'`, root.Key)
-		for range 2 {
-			seedRun(t, pool, root.Key, root.Generation, "c", 1, token, false)
+		if !c.ran {
+			// c's verdict then stands without a run of this generation, as one carried from an
+			// earlier generation does (record's CarryPlan). A run here is implementation work, which
+			// no version may remove (removalRefusal): the cases where c ran keep it.
+			execSQL(t, pool, `delete from step_starts where issue = $1 and task = 'c'`, root.Key)
 		}
-		oldRuns = taskRunsOf(t, pool, root.Key, "c")
 	case record.TaskDone:
 		execSQL(t, pool, `update plan_tasks set state = 'done' where issue = $1 and task = 'c'`, root.Key)
 	}
@@ -234,19 +239,20 @@ func recreateTask(t *testing.T, c recreation) {
 	}
 	mustTake(t, "the text edit", give(2, a, tester, d, e))
 	task := held("after the text edit")
-	mayRemove := task.CanRemoveFromPlan()
-	if want := c.refusalCode == ""; mayRemove != want {
-		t.Fatalf("a later version may remove task c in state %s = %t, want %t", task.State, mayRemove, want)
+	if c.state == record.TaskStopped && task.State != record.TaskWaiting {
+		t.Fatalf("the text edit left the stopped task c %s, want it waiting again", task.State)
 	}
+	removable := c.refusalCode == ""
 	if c.removedFirst {
 		d.Needs = []string{"a"}
 		removal := give(3, a, d, e)
-		if mayRemove {
+		if removable {
 			mustTake(t, "the removal", removal)
 			if _, ok := tasksOf(t, pool, engine, root.Key)["c"]; ok {
 				t.Fatalf("the removal left task c")
 			}
-		} else if removal.Refusal == nil || removal.Refusal.Code != c.refusalCode {
+		} else if removal.Refusal == nil || removal.Refusal.Code != c.refusalCode ||
+			c.ran && !strings.Contains(removal.Refusal.Message, "task c has implementation work (a run of step 1)") {
 			t.Fatalf("the removal of the %s task c = %+v (refusal %+v), want %s", task.State, removal, removal.Refusal, c.refusalCode)
 		}
 		d.Needs = []string{"a", "c"}
@@ -254,9 +260,11 @@ func recreateTask(t *testing.T, c recreation) {
 	restored := tester
 	restored.BlockID = root.Key + "/plan-md#c@4"
 	mustTake(t, "the version that adds c's block back", give(4, a, restored, d, e))
-	if !mayRemove {
-		if task := held("after the restore"); task.State != c.state {
-			t.Fatalf("the restore moved task c to %s, want it %s", task.State, c.state)
+	if !removable {
+		// A stopped c whose text the edit changed stands waiting again, with its run: a waiting task
+		// with implementation work. The restore keeps c as the plan in force held it.
+		if restoredTask := held("after the restore"); restoredTask.State != task.State {
+			t.Fatalf("the restore moved task c to %s, want it %s", restoredTask.State, task.State)
 		}
 		if c.stoppedAfter {
 			stopTasks(t, pool, root.Key, root.Generation, "c")
@@ -273,11 +281,8 @@ func recreateTask(t *testing.T, c recreation) {
 		t.Fatalf("recreated task c = %+v, old attempt %d; want block %s and the counter started over", recreated, evidence.Attempt, restored.BlockID)
 	}
 	seedRun(t, pool, root.Key, root.Generation, "c", 1, token, false)
-	runs := taskRunsOf(t, pool, root.Key, "c")
-	fresh := slices.IndexFunc(runs, func(run taskRun) bool { return run.block == restored.BlockID })
-	if len(oldRuns) < 2 || fresh < 0 || slices.ContainsFunc(oldRuns, func(old taskRun) bool { return old.id == runs[fresh].id }) {
-		t.Fatalf("the step records of c went from %+v to %+v; want the recreated task's first run under %s with an id no earlier run of c holds",
-			oldRuns, runs, restored.BlockID)
+	if runs := taskRunsOf(t, pool, root.Key, "c"); len(runs) != 1 || runs[0].block != restored.BlockID {
+		t.Fatalf("the step records of c are %+v; want the recreated task's first run alone, under %s", runs, restored.BlockID)
 	}
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		before, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)

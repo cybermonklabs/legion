@@ -446,12 +446,9 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		}
 		endCommit = head
 	}
-	ended, ok, err := e.store.EndRun(ctx, tx, run.Ref, endCommit)
+	ended, ok, err := e.closeRun(ctx, tx, run.Ref, endCommit)
 	if err != nil || !ok {
 		return false, err
-	}
-	if fact, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(fact.closedTakeoverRuns, ended.Ref.Issue()) {
-		fact.closedTakeoverRuns = append(fact.closedTakeoverRuns, ended.Ref.Issue())
 	}
 	write := identity(ended)
 	write.StepPullRequest = end.PullRequest
@@ -560,8 +557,12 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 }
 
 // startAgent shares acceptance ownership with the owner-step notice so the architect named on
-// the run is the one told to act. An ordinary acceptance still belongs to its own architect
-// even when that claim must be restarted; an ancestor can sign off without owning the run.
+// the run is the one told to act. An ordinary acceptance waits for its own architect even when
+// the claim must be restarted (restartFailedOwner); an ancestor keeps sign_off and
+// request_backward_move without owning the run. The boot's open of an uncounted acceptance
+// (upgradedStart) reads the same owner.
+// A merge GitHub already made names no claim and starts no run (recordMadeMerge). All other
+// starts name the worker of this task's step, never another task's at the same phase.
 func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, error) {
 	issue := s.issue
 	switch at {
@@ -583,6 +584,7 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	w := s.walk
 	worker := w.endingRole(at)
 	if at == phase.Retro && ownersRetro(w) {
+		// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 		return record.OwnerClaim(s.issue)
 	}
 	if place, ok := w.placeIn(at); ok {

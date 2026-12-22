@@ -157,7 +157,7 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
 // lingers is the linger's (record.TreeLingers), no wait of this.
 func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil || root == nil {
 		return root == nil, err
 	}
@@ -174,7 +174,7 @@ func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // lingers, so a tree with no root or a root that does not linger answers true and reads nothing
 // more.
 func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil || root == nil || !root.Lingers() {
 		return true, err
 	}

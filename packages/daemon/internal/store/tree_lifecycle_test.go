@@ -149,6 +149,34 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	}
 }
 
+func TestACloseWaitsToReserveCleanupUntilTakenOverWorkLeavesItsEnvironment(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	openLingeringTree(t, st)
+	putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1})
+	const destination = "LEGION-210"
+	if _, err := st.Pool().Exec(ctx, `insert into issue_managers(issue, tree, operation, managed_away)
+		values ($1, $2, 'bc17d269-fb74-4b35-8400-4c44c1477268', true)`, childIssue, destination); err != nil {
+		t.Fatal(err)
+	}
+	if _, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); !errors.Is(err, wait.ErrWaiting) || reserved {
+		t.Fatalf("cleanup reserved %v, err %v; want it to wait without reserving", reserved, err)
+	}
+	worker := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Tree: rootIssue,
+		Issue: childIssue, Role: claim.RoleTester, State: supervise.StateQueued}
+	if bound, err := st.AdmitClaim(ctx, worker); err != nil || bound.TreeEpoch != 1 {
+		t.Fatalf("worker bound to epoch %d, err %v; want open epoch 1", bound.TreeEpoch, err)
+	}
+	if _, err := st.Pool().Exec(ctx, "update issues set tree = $2 where key = $1", childIssue, destination); err != nil {
+		t.Fatal(err)
+	}
+	if _, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err != nil || !reserved {
+		t.Fatalf("cleanup after the worker's environment moved: reserved %v, err %v; want it reserved", reserved, err)
+	}
+}
+
 // A workflow close cannot select the explicit operator authority by passing a malformed lifecycle
 // input. The authority is stored when the authenticated root producer opened the tree, not inferred
 // from a zero/sentinel generation at cleanup.
@@ -191,7 +219,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := treelifecycle.ReserveCleanup(heldForTest(t, ctx), tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	child := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
@@ -233,6 +261,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.Pool().UseProject(testProject)
 	t.Cleanup(restarted.Close)
 	claim := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	if _, err := restarted.AdmitClaim(ctx, claim); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
@@ -291,8 +320,9 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	}
 }
 
-// A fact that binds work holds the serializer before it needs the lifecycle row.
-// If cleanup took those locks in the opposite order, PostgreSQL could abort one transaction.
+// Every lifecycle operation takes the project barrier before any lifecycle row. A fact that binds
+// work holds the barrier before it needs the lifecycle row. If cleanup took those locks in the
+// opposite order, PostgreSQL could abort one transaction.
 func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	t.Parallel()
 	const lifecycleRow = `select 1 from tree_lifecycles where project = 'legion' and tree = $1 for update`
@@ -324,10 +354,10 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 
 // A caller runs a tree's cleanup until its confirmation commits, not only until its release
 // returns. A second cleanup that arrives after the first released the tree, while the first's
-// confirmation waits for the shared serializer, waits and releases nothing. Were the first to free
+// confirmation waits for the project barrier, waits and releases nothing. Were the first to free
 // the tree before its confirmation, the second would take the tree, find the reservation still
-// unconfirmed once the serializer let it read, and release the tree again; here it would first
-// wait on the serializer behind the first's confirmation.
+// unconfirmed once the barrier let it read, and release the tree again; here it would first wait on
+// the barrier behind the first's confirmation.
 func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -343,8 +373,8 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	}
 	defer func() { _ = fact.Rollback(ctx) }()
 
-	// The first cleanup releases the tree, and a fact takes the serializer before the release
-	// returns, so the first cleanup's confirmation waits for it.
+	// The first cleanup releases the tree, and a fact takes the project barrier exclusive before the
+	// release returns, so the first cleanup's confirmation waits for it.
 	released, goOn := make(chan struct{}), make(chan struct{})
 	firstReleases := 0
 	first := make(chan error, 1)
@@ -361,12 +391,12 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	case err := <-first:
 		t.Fatalf("the first cleanup = %v before it released the tree", err)
 	}
-	if err := treelifecycle.Serialize(ctx, fact); err != nil {
+	if err := takeExclusiveForTest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	close(goOn)
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return serializerWaiters(t, store) == 1 }) {
-		t.Fatal("the first cleanup's confirmation never waited for the serializer")
+		t.Fatal("the first cleanup's confirmation never waited for the project barrier")
 	}
 
 	// The second cleanup arrives while that confirmation is pending.
@@ -376,10 +406,10 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 		second <- store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, secondReleaser)
 	}()
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return len(second) > 0 || serializerWaiters(t, store) > 1 }) {
-		t.Fatal("the second cleanup neither answered nor waited for the serializer")
+		t.Fatal("the second cleanup neither answered nor waited for the project barrier")
 	}
 	if len(second) == 0 {
-		t.Fatal("the second cleanup waits for the serializer behind the first's pending confirmation, so it took the tree the first had freed before confirming")
+		t.Fatal("the second cleanup waits for the barrier behind the first's pending confirmation, so it took the tree the first had freed before confirming")
 	}
 	if err := <-second; !errors.Is(err, wait.ErrWaiting) || secondReleaser.calls != 0 {
 		t.Fatalf("the second cleanup while the first's confirmation is pending = %v after %d releases; want a wait and no release", err, secondReleaser.calls)
@@ -399,7 +429,7 @@ type releaserFunc func(ctx context.Context, tree string) error
 func (f releaserFunc) CleanupTree(ctx context.Context, tree string) error { return f(ctx, tree) }
 
 // serializerWaiters counts the backends of this test's database, the reader aside, that wait on
-// an advisory lock: the shared serializer, as waitingOnTheSerializer reads it.
+// an advisory lock: the project barrier, as waitingOnTheSerializer reads it.
 func serializerWaiters(t *testing.T, st *Store) int {
 	t.Helper()
 	var waiters int
@@ -422,7 +452,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 		t.Fatal(err)
 	}
 	defer func() { _ = fact.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, fact); err != nil {
+	if err := takeExclusiveForTest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

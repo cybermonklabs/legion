@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -93,11 +94,11 @@ func (s *sameReadFaultStore) PutCheckRead(ctx context.Context, tx pgx.Tx, read r
 	return kept, err
 }
 
-func (s *sameReadFaultStore) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
-	if tree == waitRoot && s.fails("TreeIssues") {
+func (s *sameReadFaultStore) LifecycleIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	if tree == waitRoot && s.fails("LifecycleIssues") {
 		return nil, s.err
 	}
-	return s.Store.TreeIssues(ctx, tx, tree)
+	return s.Store.LifecycleIssues(ctx, tx, tree)
 }
 
 func (s *sameReadFaultStore) NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*record.CheckRead, error) {
@@ -185,7 +186,7 @@ func (s *sameReadFaultStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.
 func sameReadFault(t *testing.T, after, call string) {
 	t.Helper()
 	rig := sameReadRig(t, true)
-	// This child is outside the root's TreeIssues, so the read also consults its Issue row.
+	// This child is outside the root's lifecycle membership, so the read also consults its Issue row.
 	seedIssue(t, rig.pool, record.Issue{Key: sameReadExternalChild, Tree: sameReadExternalChild, Project: "LEGION", Repo: waitRepo,
 		DefaultBranch: "main", GitHubRepo: waitRepo, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V"})
 	beforeIssue, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
@@ -200,7 +201,7 @@ func sameReadFault(t *testing.T, after, call string) {
 		passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
 	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now, Answer: &answer}
 	const id = "retry-the-same-close-read"
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if !errors.Is(err, sentinel) {
 		t.Errorf("ApplyFact = %v, want errors.Is the sentinel %v", err, sentinel)
 	}
@@ -225,7 +226,7 @@ func sameReadFault(t *testing.T, after, call string) {
 	}
 	// Remove the fault, not the event identity or the result, for the successful retry.
 	rig.engine.store = record.NewStore()
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("retry ApplyFact: %v", err)
 	}
@@ -258,7 +259,7 @@ func sameReadInitialErrors(t *testing.T) {
 }
 
 func sameReadRefreshErrors(t *testing.T) {
-	for _, call := range []string{"TreeIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "external_child_Issue"} {
+	for _, call := range []string{"LifecycleIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "external_child_Issue"} {
 		t.Run(call, func(t *testing.T) { sameReadFault(t, "PutDefect", call) })
 	}
 }
@@ -339,7 +340,7 @@ func sameReadCompetingEvent(t *testing.T) {
 		}
 	}()
 	go func() {
-		result, err := intake.ApplyFact(ctx, countedFixturePool(firstConn), "api", id, fact, rig.engine, gate, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(firstConn), "api", id, fact, rig.engine, gate, admissionStub{})
 		first <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the first read to reach its commit barrier", func() bool {
@@ -355,7 +356,7 @@ func sameReadCompetingEvent(t *testing.T) {
 	})
 	secondStarted = true
 	go func() {
-		result, err := intake.ApplyFact(ctx, countedFixturePool(secondConn), "api", id, fact, rig.engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(secondConn), "api", id, fact, rig.engine, admissionStub{})
 		second <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the second delivery's own backend to queue on the first fact", func() bool {

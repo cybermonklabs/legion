@@ -82,10 +82,10 @@ var issueAuthorityScopeChain = `with subject as (
 	from issues i left join issue_managers m on m.issue_key = i.key and $4::boolean
 	where i.key = $1
 ), chain as (
-	select s.key, s.labels collate "C" as labels, 0 as depth, true as in_project, false as has_manager from subject s
+	select s.key, s.labels collate "C" as labels, 0 as depth, true as in_project, null::text[] as replaced_sessions from subject s
 	union all
 	select a.key, a.labels collate "C", a.depth,
-		bool_and(a.project_key = s.project_key) over (order by a.depth rows unbounded preceding), a.has_manager
+		bool_and(a.project_key = s.project_key) over (order by a.depth rows unbounded preceding), a.replaced_sessions
 	from subject s
 	cross join lateral ` + refs.IssueAuthorityAncestorRowsTerm("s.parent_key") + ` a
 )`
@@ -101,7 +101,7 @@ const treeScopeResult = `
 select coalesce((select key from root), ''), exists (
 	select from chain c join issue_role_session_holders h on h.issue_key = c.key
 	where c.depth between 1 and (select depth from root) and h.session = $5 and h.role = $6 and c.in_project
-		and not c.has_manager
+		and not h.session = any(coalesce(c.replaced_sessions, '{}'))
 )`
 
 var childStatusScopeSQL = issueAuthorityScopeChain + treeScopeRootSQL(" and c.in_project") + treeScopeResult

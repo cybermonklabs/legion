@@ -780,7 +780,7 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 			"generation", issue.Generation, "runs", len(open))
 		return false, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, *issue); err != nil || lingers {
 		return false, err
 	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))

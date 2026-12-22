@@ -101,8 +101,9 @@ type tasksRig struct {
 	root string
 	// git runs every git command of the pod and of the repository, under an environment of the
 	// test's own (fixturegit.Isolated).
-	git fixturegit.Runner
-	pod *tasksPod
+	git  fixturegit.Runner
+	pod  *tasksPod
+	tune func(*overrides)
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
 	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
@@ -293,6 +294,9 @@ func (r *tasksRig) boot() {
 	if r.tuneBoot != nil {
 		r.tuneBoot(&o)
 	}
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -441,11 +445,13 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	name := "sandbox-" + strings.ToLower(spec.Issue)
-	pod, ok := p.pods[name]
-	if !ok {
-		pod = fmt.Sprintf("pod-%d-%s", len(p.pods)+1, strings.ToLower(spec.Issue))
-		if err := p.provision(spec); err != nil {
-			return runtime.Locator{}, fmt.Errorf("provision the pod of %s: %w", spec.Issue, err)
+	pod, kept := p.pods[name]
+	if pod == "" {
+		pod = fmt.Sprintf("pod-%d-%s", len(p.creates)+1, strings.ToLower(spec.Issue))
+		if !kept {
+			if err := p.provision(spec); err != nil {
+				return runtime.Locator{}, fmt.Errorf("provision the pod of %s: %w", spec.Issue, err)
+			}
 		}
 		p.pods[name] = pod
 		p.creates = append(p.creates, name+" "+pod)

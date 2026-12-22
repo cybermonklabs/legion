@@ -375,10 +375,13 @@ Dispatch reads it as the proof of the daemon's own token on each write of an iss
 `isIssueDaemon` is the check each of those writes makes of its writer, and two writes ask more: a handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`handoffStepSession` in `internal/dispatch/api/handoffs.go`, `403 HANDOFF_FORBIDDEN`), and where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
-Only the proven daemon of the issue's project can call `POST /api/v2/issues/{key}/take-in`.
+Only the proven daemon of the issue's project can call `POST /api/v2/issues/{key}/take-ins`.
 The daemon names a session that holds the current architect role above the issue in the receiving tree.
 The `tree` field names the Legion root the daemon reserved for the move.
 If the new parent's chain now reaches a different Legion root, Dispatch names both roots and refuses the move before changing the issue's parent.
+The same daemon uses `POST /api/v2/issues/{key}/takeovers` to transfer management of existing work.
+If it keeps the issue's parent, the requesting architect must hold the role on the receiving root.
+The write needs acknowledgement from the live architects who manage the transferred work, not from the workers who keep running it.
 The [Legion issue rules](/legion/dispatch/issues-and-projects/#statuses) describe who can change the status, parent or `legion` label on other routes.
 
 ## Project scope

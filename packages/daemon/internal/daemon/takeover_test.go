@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -70,11 +72,31 @@ func takeOver(r *tasksRig, terms takeoverTerms, taker *stepClaimant, wantParent 
 	if !reflect.DeepEqual(shown.Parent, wantParent) {
 		r.t.Fatalf("Dispatch parent after takeover of %s = %v, want %v", terms.Issue, shown.Parent, wantParent)
 	}
-	var revision uint64
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from take_ins
-		where kind = 'takeover' and state = 'taken' and $1 = any(issues)`, terms.Issue).
-		Scan(&revision); err != nil || revision != terms.Revision+1 {
-		r.t.Fatalf("management revision of %s = %d (err %v), want %d", terms.Issue, revision, err, terms.Revision+1)
+	var events []scratchEvent
+	r.person(http.MethodGet, "/api/v1/issues/"+terms.Issue+"/events?limit=200", nil, http.StatusOK, &events)
+	var matches int
+	for _, event := range events {
+		if event.Type != "issue.updated" {
+			continue
+		}
+		var payload struct {
+			Receipt dispatch.TakeInReceipt `json:"taken_in"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			r.t.Fatalf("decode Dispatch issue.updated event %d: %v", event.ID, err)
+		}
+		if payload.Receipt.Operation != terms.Operation {
+			continue
+		}
+		matches++
+		if payload.Receipt.Kind != "takeover" || payload.Receipt.Revision != terms.Revision+1 {
+			r.t.Fatalf("Dispatch receipt for %s, operation %s = %+v, want takeover at revision %d",
+				terms.Issue, terms.Operation, payload.Receipt, terms.Revision+1)
+		}
+	}
+	if matches != 1 {
+		r.t.Fatalf("Dispatch issue.updated receipts for %s, operation %s: got %d in %d events, want one",
+			terms.Issue, terms.Operation, matches, len(events))
 	}
 }
 
@@ -92,10 +114,10 @@ func assertTakeoverJoined(r *tasksRig, issue, tree string, generation uint64) {
 }
 
 type takeoverSnapshot struct {
-	issue, claims, reservations, plans string
-	shown                              map[string]any
-	events                             []scratchEvent
-	holders                            []dispatch.RoleHolder
+	issue, claims, reservations, acknowledgements, management, plans string
+	shown                                                            map[string]any
+	events                                                           []scratchEvent
+	holders                                                          []dispatch.RoleHolder
 }
 
 func readTakeoverSnapshot(r *tasksRig, issue string) takeoverSnapshot {
@@ -115,9 +137,11 @@ func readTakeoverSnapshot(r *tasksRig, issue string) takeoverSnapshot {
 		coalesce((select jsonb_agg(jsonb_build_array(token, tree, generation, tree_epoch, session, state, locator, last_start_row) order by token)
 			from claims where issue = $1), '[]')::text,
 		coalesce((select jsonb_agg(to_jsonb(t) order by operation) from take_ins t where issue = $1 or $1 = any(issues)), '[]')::text,
+		coalesce((select jsonb_agg(to_jsonb(a) order by operation, session) from takeover_acknowledgements a where issue = $1), '[]')::text,
+		coalesce((select to_jsonb(m) from issue_managers m where issue = $1), 'null')::text,
 		coalesce((select jsonb_agg(to_jsonb(p) order by generation, version) from issue_plans p where issue = $1), '[]')::text`, issue).
-		Scan(&s.issue, &s.claims, &s.reservations, &s.plans); err != nil {
-		r.t.Fatalf("snapshot of %s's issue, claims, take_ins and plans: %v", issue, err)
+		Scan(&s.issue, &s.claims, &s.reservations, &s.acknowledgements, &s.management, &s.plans); err != nil {
+		r.t.Fatalf("snapshot of %s's issue, claims, reservations, acknowledgements, management and plans: %v", issue, err)
 	}
 	return s
 }
@@ -133,6 +157,10 @@ func (before takeoverSnapshot) unchanged(r *tasksRig, issue string) {
 	}
 	if before.reservations != after.reservations {
 		r.t.Errorf("refusal changed %s's take_ins rows: %s -> %s", issue, before.reservations, after.reservations)
+	}
+	if before.acknowledgements != after.acknowledgements || before.management != after.management {
+		r.t.Errorf("refusal changed %s's acknowledgements or management: %s %s -> %s %s", issue,
+			before.acknowledgements, before.management, after.acknowledgements, after.management)
 	}
 	if before.plans != after.plans {
 		r.t.Errorf("refusal changed %s's plan versions: %s -> %s", issue, before.plans, after.plans)
@@ -175,13 +203,35 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 
 	generation := r.d.state().Issues[source].Generation
 	terms := takeoverTerms{Issue: source, Tree: destination, Operation: uuid.NewString()}
-	status, body := terms.acknowledge(r, manager.grant())
+	stale := takeoverTerms{Issue: source, Tree: alternate, Operation: uuid.NewString()}
+	status, body := stale.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, stale.Operation, status, body)
+	status, body = terms.acknowledge(r, manager.grant())
 	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
 	takeOver(r, terms, taker, nil)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the quiescent source to join after the old architect's session ends", func() bool {
 		return r.d.state().Issues[source].Tree == destination
 	})
 	assertTakeoverJoined(r, source, destination, generation)
+	awaitNoTakeInHolder(r, manager)
+	t.Run("take-in with an acknowledgement from before a transfer", func(t *testing.T) {
+		before := readTakeoverSnapshot(r, source)
+		if !strings.Contains(before.acknowledgements, stale.Operation) {
+			t.Fatal("the old acknowledgement did not survive the intervening transfer")
+		}
+		status, body := stale.takeIn(r, r.workerOf(alternate, claim.RoleArchitect).grant())
+		requireTakeoverRefusal(t, "take_in at the saved, stale revision", status, body, http.StatusConflict, "ISSUE_CHANGED")
+		before.unchanged(r, source)
+	})
+
+	t.Run("unplanned issue with no parent", func(t *testing.T) {
+		issue := newTakeInChild(r)
+		unplanned := takeoverTerms{Issue: issue, Tree: destination, Operation: uuid.NewString()}
+		before := readTakeoverSnapshot(r, issue)
+		status, body := unplanned.takeIn(r, taker.grant())
+		requireTakeoverRefusal(t, "take_in of unplanned work without a parent", status, body, http.StatusConflict, "TAKE_IN_PARENT_REQUIRED")
+		before.unchanged(r, issue)
+	})
 
 	terms = takeoverTerms{Issue: other, Tree: destination, Operation: uuid.NewString()}
 	takerGrant, managerGrant := taker.grant(), unrelated.grant()
@@ -193,13 +243,13 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name   string
-		change func(*takeoverTerms)
+		name     string
+		change   func(*takeoverTerms)
+		wantCode string
 	}{
-		{"destination", func(ack *takeoverTerms) { ack.Tree = alternate }},
-		{"parent", func(ack *takeoverTerms) { ack.Parent = destination }},
-		{"revision", func(ack *takeoverTerms) { ack.Revision++ }},
-		{"operation", func(ack *takeoverTerms) { ack.Operation = uuid.NewString() }},
+		{"destination", func(ack *takeoverTerms) { ack.Tree = alternate }, "OPERATION_REUSED"},
+		{"parent", func(ack *takeoverTerms) { ack.Parent = destination }, "OPERATION_REUSED"},
+		{"operation", func(ack *takeoverTerms) { ack.Operation = uuid.NewString() }, "TAKE_IN_HELD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempt := terms
@@ -210,14 +260,37 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 			acceptTakeoverAcknowledgement(t, ack.Operation, status, body)
 			before := readTakeoverSnapshot(r, other)
 			status, body = attempt.takeIn(r, takerGrant)
-			if tc.name == "destination" || tc.name == "parent" {
-				requireTakeoverRefusal(t, "take_in with acknowledgement for another "+tc.name, status, body, http.StatusConflict, "OPERATION_REUSED")
-			} else {
+			if tc.wantCode == "TAKE_IN_HELD" {
 				requireTakeoverTerms(t, status, body, attempt, unrelated.session)
+			} else {
+				requireTakeoverRefusal(t, "take_in with acknowledgement for another "+tc.name, status, body, http.StatusConflict, tc.wantCode)
 			}
 			before.unchanged(r, other)
 		})
 	}
+
+	t.Run("stale acknowledgement revision", func(t *testing.T) {
+		stale := terms
+		stale.Operation = uuid.NewString()
+		stale.Revision++
+		before := readTakeoverSnapshot(r, other)
+		status, body := stale.acknowledge(r, managerGrant)
+		requireTakeoverRefusal(t, "acknowledge_takeover at the wrong revision", status, body, http.StatusConflict, "ISSUE_CHANGED")
+		before.unchanged(r, other)
+	})
+
+	t.Run("acknowledgement operation already names other terms", func(t *testing.T) {
+		first := terms
+		first.Operation = uuid.NewString()
+		status, body := first.acknowledge(r, managerGrant)
+		acceptTakeoverAcknowledgement(t, first.Operation, status, body)
+		before := readTakeoverSnapshot(r, other)
+		different := first
+		different.Parent = destination
+		status, body = different.acknowledge(r, managerGrant)
+		requireTakeoverRefusal(t, "acknowledge_takeover reusing an operation with another parent", status, body, http.StatusConflict, "OPERATION_REUSED")
+		before.unchanged(r, other)
+	})
 
 	t.Run("another session cannot acknowledge", func(t *testing.T) {
 		before := readTakeoverSnapshot(r, other)
@@ -230,17 +303,495 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 	})
 }
 
+func TestTakeoverKeepingTheParentRequiresTheReceivingRootArchitect(t *testing.T) {
+	r := newTakeInRig(t, 2, nil)
+	root, source := r.key, r.issues[1].key
+	rootOwner := r.workerOf(root, claim.RoleArchitect)
+	manager := r.workerOf(source, claim.RoleArchitect)
+	r.givePlan("implementer", "tester")
+	r.openGate(phase.Implementing)
+	parent := r.childInBacklog()
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{
+		GrantID: rootOwner.grant(), Issues: []string{parent},
+	}, false); status != http.StatusOK {
+		t.Fatalf("release the proposed parent's workflow = %d %s, want 200", status, body)
+	}
+	sub := r.workerOf(parent, claim.RoleArchitect)
+	awaitTakeInHolder(r, sub)
+	r.person(http.MethodPatch, "/api/v1/issues/"+source, map[string]string{"parent": parent}, http.StatusOK, nil)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the independent source to mirror its current Dispatch parent", func() bool {
+		var gotTree, gotParent string
+		return r.st.Pool().QueryRow(t.Context(), `select tree, parent from issues where key = $1`, source).
+			Scan(&gotTree, &gotParent) == nil && gotTree == source && gotParent == parent
+	})
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch to show the message the reparent queued", func() bool {
+		path := "/api/v1/issues/" + source
+		var events []scratchEvent
+		if r.personRead(path+"/events?limit=200", &events) != nil {
+			return false
+		}
+		for _, event := range events {
+			if event.Type != "message.created" || !strings.Contains(string(event.Payload), "is now a child of "+parent+" in Dispatch") {
+				continue
+			}
+			var shown struct {
+				LastSeq int64 `json:"last_seq"`
+			}
+			return r.personRead(path, &shown) == nil && shown.LastSeq >= event.Seq
+		}
+		return false
+	})
+	if sub.tree != root || sub.issue == root {
+		t.Fatalf("the taker is not a sub-architect of %s: claim %s, issue %s, tree %s", root, sub.token, sub.issue, sub.tree)
+	}
+
+	for _, row := range []struct{ name, parent string }{{"parent omitted", ""}, {"current parent named", parent}} {
+		t.Run(row.name, func(t *testing.T) {
+			terms := takeoverTerms{Issue: source, Tree: root, Parent: row.parent, Operation: uuid.NewString()}
+			status, body := terms.acknowledge(r, manager.grant())
+			acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+			before := readTakeoverSnapshot(r, source)
+			if before.shown["parent"] != parent || before.reservations != "[]" {
+				t.Fatalf("the source has no current parent %s or already has a reservation: %+v", parent, before)
+			}
+			status, body = terms.takeIn(r, sub.grant())
+			requireTakeoverRefusal(t, "take_in keeping the parent by a sub-architect", status, body, http.StatusForbidden, "TAKE_IN_NOT_PERMITTED")
+			before.unchanged(r, source)
+		})
+	}
+}
+
+func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
+	r := newTakeInRig(t, 2, nil, func(r *tasksRig) {
+		r.cfg.Linger = time.Hour
+		r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
+		r.tune = func(o *overrides) {
+			o.runtime = fakeRuntime(&takeoverIdlePod{r.pod}, r.built).runtime
+			o.idleTick = idleRigTick
+		}
+	})
+	oldRoot, destination := r.key, r.issues[1].key
+	oldOwner := r.workerOf(oldRoot, claim.RoleArchitect)
+	taker := r.workerOf(destination, claim.RoleArchitect)
+	r.givePlan("implementer", "tester")
+	r.openGate(phase.Implementing)
+	source := r.childInBacklog()
+	r.key = source
+	artifact := r.documentOf(source, "plan.md", r.planText(tasksPlan{
+		order: []string{"transfer", "input", "dependent", "finish"},
+		needs: map[string][]string{"dependent": {"input"}, "finish": {"transfer", "dependent"}},
+		steps: map[string]string{
+			"transfer":  "implementer tester",
+			"input":     "implementer:input tester:check",
+			"dependent": "implementer:dependent tester:verify",
+			"finish":    "tester",
+		},
+	}))
+	// The old root's architect gives the plan before the wave admits the child and starts its own architect.
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: oldOwner.grant(), Issue: source, ArtifactID: artifact, Version: 1,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the old root's architect registers the child's plan before release = %d %s, want 200", status, body)
+	}
+	if plan := r.storedPlan(source, 0); plan == nil || plan.Version.ArtifactID != artifact || plan.Version.GivenBy != oldOwner.token {
+		t.Fatalf("unreleased child's plan = %+v, want the selected plan %s given by %s", plan, artifact, oldOwner.token)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{
+		GrantID: oldOwner.grant(), Issues: []string{source},
+	}, false); status != http.StatusOK {
+		t.Fatalf("release the child under its old root = %d %s, want 200", status, body)
+	}
+	implementer, implementation := r.stepWhere("the child's implementation", func(s taskStep) bool {
+		return s.task == "transfer" && s.phase == string(phase.Implementing)
+	})
+	r.workStep(implementer, implementation)
+	worker, step := r.stepWhere("the child's running test", func(s taskStep) bool {
+		return s.task == "transfer" && s.phase == string(phase.Testing)
+	})
+	inputImplementer, inputImplementation := r.stepWhere("the input task's implementation", func(s taskStep) bool {
+		return s.task == "input" && s.phase == string(phase.Implementing)
+	})
+	r.workStep(inputImplementer, inputImplementation)
+	inputTester, inputTest := r.stepWhere("the input task's running test", func(s taskStep) bool {
+		return s.task == "input" && s.phase == string(phase.Testing)
+	})
+	manager := r.workerOf(source, claim.RoleArchitect)
+	awaitTakeInHolder(r, manager)
+	terms := takeoverTerms{Issue: source, Tree: destination, Parent: destination, Operation: uuid.NewString()}
+	for _, owner := range []*stepClaimant{oldOwner, manager} {
+		status, body := terms.acknowledge(r, owner.grant())
+		acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	}
+	takeOver(r, terms, taker, &destination)
+	current := r.d.state().Issues[source]
+	if current.Tree != oldRoot || worker.tree != oldRoot {
+		t.Fatalf("the child's environment and worker must still be in the old tree before close: %+v, worker tree %s", current, worker.tree)
+	}
+	before := r.d.claim(worker.token)
+
+	r.person(http.MethodPatch, "/api/v1/issues/"+oldRoot, map[string]string{"status": "done"}, http.StatusOK, nil)
+	r.waitPhaseOf(oldRoot, phase.Done)
+	await := func(what string, cond func() bool) {
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, what, cond)
+	}
+	// beginLinger no longer includes this child. Queue the stop that could already be pending
+	// from before the takeover, with a different reason to prove the text does not decide it.
+	ctx, pool := t.Context(), r.st.Pool()
+	row := mustOutboxRow(t, source, record.SuperviseRequest{
+		Op: record.SuperviseTreeLingerSuspend, Tree: oldRoot, Role: claim.RoleTester, Claim: worker.token,
+		Generation: current.Generation, Reason: "closing the old tree after a grace period",
+	}, time.Now())
+	records := record.NewStore()
+	var stopID int64
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stopID, err = records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatalf("queue the old tree's linger suspension: %v", err)
+	}
+	await("the outbox to finish the old tree's linger suspension", func() bool {
+		var lastError *string
+		if err := pool.QueryRow(ctx, `select (select last_error from outbox where id = $1)`, stopID).Scan(&lastError); err != nil {
+			t.Fatalf("read the queued linger suspension %d: %v", stopID, err)
+		}
+		if lastError != nil && *lastError != "" {
+			t.Fatalf("outbox retried linger suspension %d instead of exempting the transferred worker: %s", stopID, *lastError)
+		}
+		return lastError == nil
+	})
+	await("the old root's scheduled linger expiry", func() bool {
+		var pending bool
+		if err := pool.QueryRow(ctx, `select exists (select from outbox where issue = $1 and kind = 'linger_close' and next_at > now())`,
+			oldRoot).Scan(&pending); err != nil {
+			t.Fatalf("read the old root's queued linger expiry: %v", err)
+		}
+		return pending
+	})
+	if held := r.d.claim(worker.token); held.State != string(supervise.StateWorking) || held.Session != worker.session ||
+		held.Tree != oldRoot || held.Generation != before.Generation || held.SuspensionHeld {
+		t.Fatalf("closing the old root stopped, replaced, or held a suspension for the original worker: %+v", held)
+	}
+	assertOpenInOldEnvironment := func() {
+		t.Helper()
+		if got := r.d.state().Issues[source].Tree; got != oldRoot {
+			t.Fatalf("the child joined %s while the original test run was still open in %s", got, oldRoot)
+		}
+		var open bool
+		if err := pool.QueryRow(ctx, `select exists(select from step_starts where issue = $1 and task = $2 and place = $3
+			and claim = $4 and run = 'open')`, source, step.task, step.place, worker.token).Scan(&open); err != nil || !open {
+			t.Fatalf("the original worker's run did not survive closing its old root: open=%t err=%v", open, err)
+		}
+	}
+	assertOpenInOldEnvironment()
+
+	// Passing the input's test makes the dependent's join runnable, while transfer still
+	// has an open test from before takeover that keeps the environment from joining.
+	r.workStep(inputTester, inputTest)
+	dependent, joinedStep := r.stepWhere("the dependent's first step while the old root lingers", func(s taskStep) bool {
+		return s.task == "dependent" && s.phase == string(phase.Implementing)
+	})
+	assertOpenInOldEnvironment()
+	if inputHead, joinedHead := r.lasts["input"], r.repo.Head(t, joinedStep.branch); !r.ancestor(inputHead, joinedHead) {
+		t.Fatalf("the dependent started on %s without the input's %s", joinedHead, inputHead)
+	}
+	dependent.endTurn()
+	worker.endTurn()
+
+	publishWake := func(kind string, token claim.Token) time.Time {
+		t.Helper()
+		at := time.Now().UTC().Truncate(time.Millisecond)
+		report, err := json.Marshal(map[string]any{"kind": kind, "role": token, "at": at.UnixMilli()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.publish("notifications.legion.wake", "envoy", uuid.NewString(), string(report))
+		return at
+	}
+	awaitListener := func() {
+		t.Helper()
+		sentAt := publishWake("listener_ready", "")
+		await("the daemon to record the listener's fresh readiness report", func() bool {
+			live, at, _, err := r.st.ListenerLive(ctx, r.project, time.Now(), listenerReadyWindow)
+			if err != nil {
+				t.Fatalf("read the idle release's listener gate: %v", err)
+			}
+			return live && !at.Before(sentAt)
+		})
+	}
+	awaitListener()
+	firstRelease := releaseTakeoverWorker(r, worker, 0, "while the old root lingers")
+	assertOpenInOldEnvironment()
+	publishWake("role_message", worker.token)
+	resumeTakeoverWorker(r, worker, "the listener's role message while the old root lingers")
+	wakePrompt := worker.receive()
+	if !strings.Contains(wakePrompt.Message, "The wake is a message somebody published to your role topic") {
+		t.Fatalf("the resumed tester got %q instead of the role-message wake", wakePrompt.Message)
+	}
+	r.passOver(worker, wakePrompt)
+	assertOpenInOldEnvironment()
+
+	endLinger(t, pool, oldRoot, await)
+	r.on(oldRoot)
+	r.waitLingerEnded(r.d.state().Issues[oldRoot].Generation)
+	r.key = source
+	assertOpenInOldEnvironment()
+	awaitListener()
+	secondRelease := releaseTakeoverWorker(r, worker, firstRelease, "after the old root's linger ended")
+	assertOpenInOldEnvironment()
+	const message = "The transferred test can finish now."
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, source, record.CapPrompt{
+		Role: worker.role, Claim: worker.token, Body: message,
+	}, time.Now()))
+	resumeTakeoverWorker(r, worker, "the daemon's delivery after the old root's linger ended")
+	r.notices.holds(string(worker.token), worker.session)
+	await("the kept message to reach the resumed tester's role", func() bool {
+		return slices.ContainsFunc(r.notices.acceptedOn(notify.RoleTopicPrefix+string(worker.token)), func(sent listenerPublish) bool {
+			return sent.Message == message
+		})
+	})
+	for _, receipt := range []struct {
+		release int64
+		kind    string
+	}{{firstRelease, "role_message"}, {secondRelease, "delivery"}} {
+		var resumed bool
+		if err := pool.QueryRow(ctx, `select exists (select from pod_resumes where issue = $1 and claim = $2 and release_id = $3 and kind = $4)`,
+			source, worker.token, receipt.release, receipt.kind).Scan(&resumed); err != nil || !resumed {
+			t.Fatalf("release %d has no %s resume for %s (err %v)", receipt.release, receipt.kind, worker.token, err)
+		}
+	}
+	assertOpenInOldEnvironment()
+	r.workStep(worker, step)
+	var session string
+	if err := r.st.Pool().QueryRow(t.Context(), `select handoff_session from phases where issue = $1 and step_task = $2
+		and step_place = $3 and handoff_commit = $4`, source, step.task, step.place, r.lasts[step.task]).Scan(&session); err != nil || session != worker.session {
+		t.Fatalf("the accepted report belongs to session %q (err %v), want the original worker %s", session, err, worker.session)
+	}
+}
+
+// takeoverIdlePod keeps the task rig's disk but removes its pod at the executor's authorized
+// teardown, so resuming has to create a new pod and register on the kept session.
+type takeoverIdlePod struct{ *tasksPod }
+
+var _ issuePods = (*takeoverIdlePod)(nil)
+var _ runtime.IssueReleaser = (*takeoverIdlePod)(nil)
+
+func (p *takeoverIdlePod) IssuePodImage(issue string) runtime.PodImage {
+	if uid, _ := p.IssuePod(issue); uid != "" {
+		return runtime.PodImageConfigured
+	}
+	return runtime.PodImageUnread
+}
+
+func (p *takeoverIdlePod) IssueSandbox(issue string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := "sandbox-" + strings.ToLower(issue)
+	_, present := p.pods[name]
+	return name, present
+}
+
+func (p *takeoverIdlePod) ReleaseIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
+	writing func(context.Context) error) (bool, error) {
+	if act, err := authorize(ctx); err != nil || !act {
+		return false, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := "sandbox-" + strings.ToLower(issue)
+	if p.pods[name] == "" {
+		return false, nil
+	}
+	if writing != nil {
+		if err := writing(ctx); err != nil {
+			return false, err
+		}
+	}
+	p.pods[name] = ""
+	p.ScriptIssuePod(issue, "")
+	return true, nil
+}
+
+func releaseTakeoverWorker(r *tasksRig, worker *stepClaimant, after int64, when string) int64 {
+	t := r.t
+	t.Helper()
+	ctx, pool := t.Context(), r.st.Pool()
+	var id int64
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester's idle release "+when, func() bool {
+		// Age the last activity without changing what the fake agents reported at turn end.
+		if _, err := pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes' where issue = $1`, worker.issue); err != nil {
+			t.Fatalf("age the idle claims of %s: %v", worker.issue, err)
+		}
+		held := r.d.claim(worker.token)
+		if held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByReleased) {
+			return false
+		}
+		var clearing bool
+		if err := pool.QueryRow(ctx, `select coalesce(max(id), 0),
+			exists (select from issue_releases where issue = $1) from pod_releases where issue = $1`, worker.issue).Scan(&id, &clearing); err != nil {
+			t.Fatalf("read the completed idle release of %s: %v", worker.issue, err)
+		}
+		return id > after && !clearing
+	})
+	if pod, _ := r.pod.IssuePod(worker.issue); pod != "" {
+		t.Fatalf("idle release %d left the original pod %s", id, pod)
+	}
+	return id
+}
+
+func resumeTakeoverWorker(r *tasksRig, worker *stepClaimant, by string) {
+	t := r.t
+	t.Helper()
+	var launch runtime.SpawnSpec
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the original tester to resume for "+by, func() bool {
+		launch = lastLaunch(t, r.rt, worker.token)
+		return launch.BootToken != worker.bootToken
+	})
+	if launch.ResumeSessionID != worker.session || resumedSession(launch) != worker.session || launch.Tree != worker.tree {
+		t.Fatalf("%s launched the tester in session %q under %s, want %s under %s", by,
+			launch.ResumeSessionID, launch.Tree, worker.session, worker.tree)
+	}
+	r.paneAgain(worker)
+}
+
+func TestTakenOverOwnerRetroStartsInAFreshSession(t *testing.T) {
+	r := newTakeInRig(t, 2, nil)
+	destination, source := r.key, r.issues[1].key
+	taker := r.workerOf(destination, claim.RoleArchitect)
+	manager := r.workerOf(source, claim.RoleArchitect)
+	manager.walksSteps.Store(true)
+	r.notices.holds(string(taker.token), taker.session)
+	r.notices.holds(string(manager.token), manager.session)
+	r.on(source)
+	r.giveTasksPlan(tasksPlan{
+		order: []string{"a", "finish"},
+		needs: map[string][]string{"finish": {"a"}},
+		steps: map[string]string{"a": "implementer tester", "finish": "tester acceptance:owner"},
+	})
+	r.openGate(phase.Implementing)
+	r.walkOn(func() bool { return r.took("finish", phase.Testing) == 1 })
+	var acceptanceID string
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the merge task's acceptance to reach the original owner", func() bool {
+		var session string
+		return r.st.Pool().QueryRow(t.Context(), `select owner_told_session, record->>'id' from step_starts where issue = $1 and task = 'finish'
+			and kind = 'step' and place = 2 and run = 'open'`, source).Scan(&session, &acceptanceID) == nil &&
+			session == manager.session && acceptanceID != ""
+	})
+	awaitAppliedNeedsReview(r, source)
+
+	terms := takeoverTerms{Issue: source, Tree: destination, Parent: destination, Operation: uuid.NewString()}
+	status, body := terms.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	takeOver(r, terms, taker, &destination)
+	if current := r.d.state().Issues[source]; current.Tree != source {
+		t.Fatalf("the acceptance must still be open in the old environment when the new owner signs off: %+v", current)
+	}
+	if held, found, err := r.st.ReadClaim(t.Context(), manager.token); err != nil || !found || held.Session != manager.session {
+		t.Fatalf("the old session ended before its acceptance closed: %+v (found=%t err=%v)", held, found, err)
+	}
+	// The attestation read can delay the retro, but closing the acceptance queues its end record
+	// after the old session's end. The later tree join cannot satisfy that ordering.
+	if _, err := r.st.Pool().Exec(t.Context(), `
+		create table test_owner_retro_outbox (id bigint primary key, issue text, kind text, payload jsonb);
+		create function record_owner_retro_outbox() returns trigger language plpgsql as $$
+		begin
+			insert into test_owner_retro_outbox values (new.id, new.issue, new.kind, new.payload);
+			return new;
+		end $$;
+		create trigger record_owner_retro_outbox after insert on outbox for each row
+		when ((new.kind = 'supervise' and (new.payload->>'op' in ('suspend_session', 'forget_session')
+			or (new.payload->>'op' = 'start' and (new.payload->>'phase' = 'retro' or new.payload ? 'retroRun'))))
+			or (new.kind = 'step_record' and new.payload ? 'ended_at'))
+		execute function record_owner_retro_outbox()`); err != nil {
+		t.Fatalf("record the order of the acceptance end, forget, and retro start: %v", err)
+	}
+
+	logMark := len(r.logs.String())
+	r.ended[manager.token] = true
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
+		GrantID: taker.grant(), Issue: source, Task: "finish",
+	}, false); status != http.StatusOK {
+		t.Fatalf("the managing owner's sign_off = %d %s, want 200", status, body)
+	}
+	var suspendRow, forgetRow, acceptanceEnd int64
+	if err := r.st.Pool().QueryRow(t.Context(), `select
+		coalesce(min(id) filter (where payload->>'op' = 'suspend_session' and payload->>'session' = $2), 0),
+		coalesce(min(id) filter (where payload->>'op' = 'forget_session' and payload->>'session' = $2), 0),
+		coalesce(min(id) filter (where kind = 'step_record' and payload->>'id' = $3), 0)
+		from test_owner_retro_outbox where issue = $1`, source, manager.session, acceptanceID).Scan(&suspendRow, &forgetRow, &acceptanceEnd); err != nil ||
+		suspendRow == 0 || forgetRow <= suspendRow || acceptanceEnd <= forgetRow {
+		t.Fatalf("closing the acceptance must queue suspend and forget before publishing its end: suspend %d, forget %d, acceptance end %d (err %v)",
+			suspendRow, forgetRow, acceptanceEnd, err)
+	}
+	var retroRow int64
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the accepted task's attestation to settle and queue its retro", func() bool {
+		return r.st.Pool().QueryRow(t.Context(), `select coalesce(min(id), 0) from test_owner_retro_outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'planTask' = 'finish'`,
+			source).Scan(&retroRow) == nil && retroRow != 0
+	})
+	if retroRow <= forgetRow {
+		t.Fatalf("the retro start %d was queued before the old session's forget %d", retroRow, forgetRow)
+	}
+	var owner claim.Token
+	if err := r.st.Pool().QueryRow(t.Context(), `select claim from step_starts
+		where issue = $1 and task = 'finish' and kind = 'retro' and run = 'open'`, source).Scan(&owner); err != nil || owner != manager.token {
+		t.Fatalf("owner retro was recorded for %s (err %v), want the taken issue's architect claim %s", owner, err, manager.token)
+	}
+	agent, retro := r.stepWhere("the transferred task's owner retro", func(s taskStep) bool {
+		return s.task == "finish" && s.phase == string(phase.Retro)
+	})
+	if agent.token != manager.token || agent.session == "" || agent.session == manager.session || agent.bootToken == manager.bootToken {
+		t.Fatalf("owner retro reached %s/%s, want a fresh architect session for %s, not %s",
+			agent.token, agent.session, source, manager.session)
+	}
+	held, found, err := r.st.ReadClaim(t.Context(), agent.token)
+	if err != nil || !found || held.Session != agent.session || held.Abandoned.Session != manager.session {
+		t.Fatalf("the retro claim does not record its new session and the old session it forgot: %+v (found=%t err=%v)", held, found, err)
+	}
+	forgot, launched := -1, -1
+	for at, line := range loggedLines(t, r.logs.String()[logMark:], string(manager.token)) {
+		if line["claim"] != string(manager.token) {
+			continue
+		}
+		switch line["msg"] {
+		case "supervise: forgetting the recorded session at the asker's request":
+			if line["session"] == manager.session && line["by"] == string(supervise.SuspendedByDaemon) {
+				forgot = at
+			}
+		case "supervise: launched":
+			if launched == -1 {
+				launched = at
+			}
+		}
+	}
+	if forgot == -1 || launched == -1 || forgot >= launched {
+		t.Fatalf("the old session %s was not forgotten before the architect launched for the retro", manager.session)
+	}
+	r.workStep(agent, retro)
+	for len(manager.prompts) > 0 {
+		if step, ok := taskStepOf(<-manager.prompts); ok && step.task == "finish" && step.phase == string(phase.Retro) {
+			t.Fatalf("owner retro was also sent to the former manager's session %s", manager.session)
+		}
+	}
+}
+
 func TestTakingOverAnAdmittedUnclaimedWorkflowKeepsItsGeneration(t *testing.T) {
 	r := newTakeInRig(t, 1, nil)
 	destination, source := r.key, newTakeInChild(r)
 	holdTakeInRootStarts(r)
 	queueTakeInRoot(r, source)
 	awaitTakeInSlot(r, source)
+	var oldStart int64
+	var oldEpoch uint64
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the independent root's held architect start", func() bool {
+		return r.st.Pool().QueryRow(t.Context(), `select o.id, l.epoch from outbox o join tree_lifecycles l on l.tree = o.issue
+			where o.issue = $1 and o.kind = 'supervise' and o.payload->>'op' = 'start' and o.payload->>'role' = 'architect'
+			and o.payload->>'tree' = $1 and o.next_at > now() and not l.cleanup_started`, source).Scan(&oldStart, &oldEpoch) == nil
+	})
 	before := r.d.state().Issues[source]
 	if before.Phase != phase.Admitted || before.Tree != source || before.Generation == 0 {
 		t.Fatalf("%s before takeover = %+v, want its own admitted root at a nonzero generation", source, before)
 	}
-	noRootLaunch(r, source)
 	artifact := r.documentOf(source, "plan.md", planOf("implementer"))
 	ctx := t.Context()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -274,6 +825,11 @@ func TestTakingOverAnAdmittedUnclaimedWorkflowKeepsItsGeneration(t *testing.T) {
 	terms := takeoverTerms{Issue: source, Tree: destination, Parent: destination, Operation: uuid.NewString()}
 	takeOver(r, terms, r.workerOf(destination, claim.RoleArchitect), &destination)
 	assertTakeoverJoined(r, source, destination, before.Generation)
+	var superseded bool
+	if err := r.st.Pool().QueryRow(t.Context(), `select cleanup_started and cleanup_confirmed_at is not null
+		from tree_lifecycles where tree = $1 and epoch = $2`, source, oldEpoch).Scan(&superseded); err != nil || !superseded {
+		t.Fatalf("the old root's lifecycle at epoch %d was not superseded: %t, %v", oldEpoch, superseded, err)
+	}
 	if after := r.d.state().Issues[source]; after.Phase != before.Phase {
 		t.Fatalf("takeover changed %s's execution position: %s -> %s", source, before.Phase, after.Phase)
 	}
@@ -284,7 +840,48 @@ func TestTakingOverAnAdmittedUnclaimedWorkflowKeepsItsGeneration(t *testing.T) {
 	if got := r.branchesOfTasks(); !maps.Equal(got, branches) || takeoverBranchRefs(r) != refs {
 		t.Fatalf("takeover changed the admitted workflow's branches or heads: %v -> %v", branches, got)
 	}
-	noRootLaunch(r, source)
+	if tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where id = $1`, oldStart); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("release the original root start %d: %v (%s)", oldStart, err, tag)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the superseded root start to finish", func() bool {
+		var exists bool
+		return r.st.Pool().QueryRow(t.Context(), `select exists(select from outbox where id = $1)`, oldStart).Scan(&exists) == nil && !exists
+	})
+	if launches := r.issueLaunches(source); len(launches) != 0 {
+		t.Fatalf("releasing superseded root start %d launched work for %s: %v", oldStart, source, launches)
+	}
+}
+
+func TestTakeoverDoesNotWaitForAFailedManagerThatKeptItsSession(t *testing.T) {
+	r := newTakeInRig(t, 2, nil, func(r *tasksRig) { r.cfg.LaunchFailureLimit = 1 })
+	destination, source := r.key, r.issues[1].key
+	manager := r.workerOf(source, claim.RoleArchitect)
+	held, found, err := r.st.ReadClaim(t.Context(), manager.token)
+	if err != nil || !found || held.Locator == nil || held.Session != manager.session {
+		t.Fatalf("the old managing session did not start: %+v (found=%t err=%v)", held, found, err)
+	}
+	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, At: time.Now()})
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the old manager to fail without losing its session", func() bool {
+		failed, found, err := r.st.ReadClaim(t.Context(), manager.token)
+		return err == nil && found && failed.State == supervise.StateFailed && failed.Session == manager.session &&
+			failed.Locator == nil
+	})
+	awaitNoTakeInHolder(r, manager)
+
+	generation := r.d.state().Issues[source].Generation
+	terms := takeoverTerms{Issue: source, Tree: destination, Parent: destination, Operation: uuid.NewString()}
+	takeOver(r, terms, r.workerOf(destination, claim.RoleArchitect), &destination)
+	awaitTakenIn(r, source, destination)
+	assertTakeoverJoined(r, source, destination, generation)
+}
+
+func awaitNoTakeInHolder(r *tasksRig, manager *stepClaimant) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "Dispatch to stop listing "+manager.session, func() bool {
+		var answer struct{ Holders []dispatch.RoleHolder }
+		return r.personRead("/api/v1/issues/"+manager.issue+"/role-holders", &answer) == nil &&
+			!slices.Contains(answer.Holders, dispatch.RoleHolder{Role: "architect", Session: manager.session})
+	})
 }
 
 func TestRegisteredWorkflowHandoverKeepsActiveStepAndUsesNewManager(t *testing.T) {
@@ -478,12 +1075,18 @@ func TestRegisteredWorkflowHandoverKeepsActiveStepAndUsesNewManager(t *testing.T
 			t.Fatalf("notice after takeover was sent directly to the old architect %s: %+v", manager.session, n)
 		}
 	}
+	awaitAppliedNeedsReview(r, source)
+	assertOldManagerRefused(r, source, artifact, oldGrant)
+}
+
+func awaitAppliedNeedsReview(r *tasksRig, issue string) {
+	r.t.Helper()
 	var shown scratchIssue
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch to show task b waiting for sign-off", func() bool {
-		return r.personRead("/api/v1/issues/"+source, &shown) == nil && shown.Status == "needs_review"
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "Dispatch to show "+issue+" waiting for sign-off", func() bool {
+		return r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == "needs_review"
 	})
 	var events []scratchEvent
-	r.person(http.MethodGet, "/api/v1/issues/"+source+"/events?limit=200", nil, http.StatusOK, &events)
+	r.person(http.MethodGet, "/api/v1/issues/"+issue+"/events?limit=200", nil, http.StatusOK, &events)
 	var acceptance scratchEvent
 	for _, event := range events {
 		if event.Type == "issue.updated" && event.status() == "needs_review" && event.Seq > acceptance.Seq {
@@ -491,15 +1094,14 @@ func TestRegisteredWorkflowHandoverKeepsActiveStepAndUsesNewManager(t *testing.T
 		}
 	}
 	if acceptance.ID == 0 {
-		t.Fatalf("Dispatch shows %s in needs_review but its issue log has no corresponding status event", source)
+		r.t.Fatalf("Dispatch shows %s in needs_review but its issue log has no corresponding status event", issue)
 	}
 	// The issue's last_seq includes events that do not advance the issue mirror.
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the daemon to apply the acceptance status event "+acceptance.factID(), func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon to apply the acceptance status event "+acceptance.factID(), func() bool {
 		var applied bool
-		return r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from processed_events
+		return r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from processed_events
 			where source = 'dispatch' and event_id = $1)`, acceptance.factID()).Scan(&applied) == nil && applied
 	})
-	assertOldManagerRefused(r, source, artifact, oldGrant)
 }
 
 func assertOldManagerRefused(r *tasksRig, issue, artifact, grant string) {

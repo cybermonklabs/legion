@@ -99,6 +99,48 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	}
 }
 
+func TestWaitingUsesManagingRootBeforeTheEnvironmentJoins(t *testing.T) {
+	const environment, manager, child = "LEGION-10", "LEGION-20", "LEGION-21"
+	now := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
+	until := now.Add(time.Hour)
+	old := linePartIssue(environment, environment, "in_progress", phase.Implementing, "A")
+	managing := linePartIssue(manager, manager, "in_progress", phase.Implementing, "B")
+	member := linePartIssue(child, environment, "todo", phase.Admitted, "C")
+	member.Managing, member.ManagedAway, member.Parent = manager, true, ParentOf(manager)
+	open := func(root string) TreeGate {
+		return TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {
+			Issue: root, Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true,
+		}}}
+	}
+	facts := LineFacts{Now: now, Lifecycles: map[string]treelifecycle.Lifecycle{
+		environment: {Tree: environment, Authority: treelifecycle.AuthorityWorkflow},
+		manager:     {Tree: manager, Authority: treelifecycle.AuthorityWorkflow},
+	}, Gates: map[string]TreeGate{environment: open(environment), manager: open(manager)}}
+	for _, parked := range []string{environment, manager} {
+		t.Run(parked, func(t *testing.T) {
+			left, right := old, managing
+			if parked == environment {
+				left.LingerUntil = &until
+			} else {
+				right.LingerUntil = &until
+			}
+			issues := []Issue{left, right, member}
+			line, dropped := Waiting(issues, nil, facts)
+			if parked == environment {
+				if len(line) != 1 || line[0].Issue.Key != child || line[0].Issue.Tree != environment || line[0].Kind != LineFirstPhase {
+					t.Fatalf("old root lingering: waiting line %+v; want the moved child's first phase in its original environment", line)
+				}
+				return
+			}
+			if inLine(line, child) || !slices.ContainsFunc(HeldList(issues, nil, line, dropped, facts), func(held HeldIssue) bool {
+				return held.Issue == child && held.Reason == HeldTreeClosed && slices.Equal(held.HeldBy, []string{manager})
+			}) {
+				t.Fatalf("managing root lingering: line %+v, holds %+v; want the child held by %s", line, dropped, manager)
+			}
+		})
+	}
+}
+
 func TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey(t *testing.T) {
 	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
 	live := map[string]treelifecycle.Lifecycle{}

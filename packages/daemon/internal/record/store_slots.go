@@ -183,7 +183,8 @@ func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue st
 // slot by slot in the order it answers them, the state change naming that slot, as ReleaseSlot's
 // does (queueSlotRelease). A tree holding no slot deletes nothing and queues nothing.
 func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error) {
-	tag, err := tx.Exec(ctx, "update issues set released_for_wait_at = null where tree = $1 and released_for_wait_at is not null", tree)
+	tag, err := tx.Exec(ctx, `update issues set released_for_wait_at = null
+		where key in (`+generationIssueKeysSQL+`) and released_for_wait_at is not null`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("clear the releases for a wait of %s's tree: %w", tree, err)
 	}
@@ -193,8 +194,8 @@ func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string)
 		index int
 		due   time.Time
 	}
-	rows, err := tx.Query(ctx, `with released as (delete from slots using issues
-		where slots.issue = issues.key and issues.tree = $1 returning slots.issue, slots.index)
+	rows, err := tx.Query(ctx, `with released as (delete from slots
+		where issue in (`+generationIssueKeysSQL+`) returning issue, index)
 		select issue, index, now() from released order by index, issue`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("release the slots of %s's tree: %w", tree, err)

@@ -1192,6 +1192,65 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	})
 }
 
+func TestTheV2TransferRoutesDeclareTheirParentContracts(t *testing.T) {
+	t.Parallel()
+	var document map[string]any
+	if err := json.Unmarshal(renderOpenAPI(t, apiV2), &document); err != nil {
+		t.Fatalf("read the emitted /api/v2 document: %v", err)
+	}
+	for _, tc := range []struct {
+		route, clause, field string
+		required             bool
+		types                []string
+	}{
+		{"take-ins", "", "parent", false, []string{"null", "string"}},
+		{"take-ins", "", "expected_parent", false, []string{"null", "string"}},
+		{"take-ins", "else", "parent", true, []string{"string"}},
+		{"take-ins", "else", "expected_parent", true, []string{"null", "string"}},
+		{"take-ins", "then", "parent", false, []string{"null"}},
+		{"take-ins", "then", "block_ids", true, []string{"array"}},
+		{"take-ins", "then", "generation", true, []string{"integer"}},
+		{"takeovers", "", "parent", false, []string{"null", "string"}},
+	} {
+		t.Run(tc.route+"/"+tc.clause+"/"+tc.field, func(t *testing.T) {
+			path := "/api/v2/issues/{key}/" + tc.route
+			ref, _ := openAPIAt(document, "paths", path, "post", "requestBody", "content", "application/json", "schema")["$ref"].(string)
+			name, ok := strings.CutPrefix(ref, openAPISchemaPrefix)
+			if !ok {
+				t.Fatalf("POST %s has no request schema reference: %q", path, ref)
+			}
+			schema := openAPIAt(document, "components", "schemas", name)
+			clause := schema
+			if tc.clause != "" {
+				clause = openAPIAt(schema, tc.clause)
+				if subset := openAPIAt(schema, "if"); openAPIAt(subset, "properties", "kind")["const"] != "subset" ||
+					!slices.Contains(openAPIRequiredOf(t, name+"/if", subset), "kind") {
+					t.Fatalf("POST %s must select the subset schema only for explicit kind=subset", path)
+				}
+			}
+			required := slices.Contains(openAPIRequiredOf(t, name+"/"+tc.clause, clause), tc.field)
+			property := openAPIAt(clause, "properties", tc.field)
+			if property == nil {
+				property = openAPIAt(schema, "properties", tc.field)
+			}
+			var types []string
+			if kind, ok := property["type"].(string); ok {
+				types = append(types, kind)
+			}
+			alternatives, _ := property["anyOf"].([]any)
+			for _, alternative := range alternatives {
+				arm, _ := alternative.(map[string]any)
+				kind, _ := arm["type"].(string)
+				types = append(types, kind)
+			}
+			slices.Sort(types)
+			if required != tc.required || !slices.Equal(types, tc.types) {
+				t.Errorf("POST %s %s: required=%t, types=%v; want required=%t, types=%v", path, tc.field, required, types, tc.required, tc.types)
+			}
+		})
+	}
+}
+
 // The fixtures of TestARawFieldRowIsToldToTheStructThatDeclaresItsField. rawFieldTwiceC reaches
 // rawFieldTwiceE twice, itself and through rawFieldTwiceD, so encoding/json writes its x once.
 // rawFieldShadowG declares an n that shadows rawFieldShadowF's with the same Go name, type, tag

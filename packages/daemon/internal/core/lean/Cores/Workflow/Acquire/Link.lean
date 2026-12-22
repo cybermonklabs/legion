@@ -6,9 +6,10 @@ import Cores.Codec
 
 `cores_workflow_acquire` answers type number 0 with the decision `acquire` makes of an encoded
 `workflow.AcquireRequest`: its outcome's string and its holder, in the order `workflow.AcquireDecision`
-declares them. Type number 1 runs `takenInMayStart` on two Booleans. Type number 2 runs `claim`
-on an encoded `workflow.ClaimRequest`, returning outcome, task and holder. Type number 3 runs
-`claimedMayStart` on a Boolean. `acquire_leancopy_test.go` compares the answers with Go.
+declares them. Type number 1 runs `takenInMayStart` on two Booleans. Type number 2 runs
+`acknowledgeTakeover` on a request, a session string and a UInt64 revision, returning the outcome's
+string. Type number 3 runs `claim` on an encoded `workflow.ClaimRequest`, returning outcome, task
+and holder. Type number 4 runs `claimedMayStart` on a Boolean. `acquire_leancopy_test.go` compares the answers with Go.
 -/
 
 namespace Workflow.Acquire.Link
@@ -22,7 +23,7 @@ private instance : Wire UInt64 where
 
 private instance : Wire Claim where
   put c rest := Wire.put c.token <| Wire.put c.issue <| Wire.put c.role <| Wire.put c.session <|
-    Wire.put c.state <| Wire.put c.unstarted <| Wire.put c.kind rest
+    Wire.put c.state <| Wire.put c.unstarted <| Wire.put c.live <| Wire.put c.kind rest
   get bs := do
     let (token, bs) ← Wire.get bs
     let (issue, bs) ← Wire.get bs
@@ -30,8 +31,9 @@ private instance : Wire Claim where
     let (session, bs) ← Wire.get bs
     let (state, bs) ← Wire.get bs
     let (unstarted, bs) ← Wire.get bs
+    let (live, bs) ← Wire.get (α := Bool) bs
     let (kind, bs) ← Wire.get bs
-    pure ({ token, issue, role, session, state, unstarted, kind }, bs)
+    pure (Claim.mk token issue role session state unstarted live kind, bs)
   get_put c rest := by simp [bind, Option.bind]
 
 private instance : Wire Start where
@@ -149,11 +151,17 @@ def roundTrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
     let (selected, bs) ← Wire.get (α := Bool) bs
     guard bs.isEmpty
     pure (encode (takenInMayStart takenIn selected))
-  else if kind == 2 then
+  else if kind == 2 then do
+    let (r, bs) ← Wire.get (α := Request) b.data.toList
+    let (session, bs) ← Wire.get (α := String) bs
+    let (revision, bs) ← Wire.get (α := UInt64) bs
+    guard bs.isEmpty
+    pure (encode (acknowledgeTakeover r session revision).text)
+  else if kind == 3 then
     (decode (α := ClaimRequest) b).map fun r =>
       let d := claim r
       encode ({ outcome := d.outcome.text, task := d.task, holder := d.holder } : ClaimAnswer)
-  else if kind == 3 then
+  else if kind == 4 then
     (decode (α := Bool) b).map (fun pending => encode (claimedMayStart pending))
   else none
 

@@ -1402,7 +1402,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
-		handler = s.gateIssueTakeIn(route, handler)
+		handler = s.gateIssueTransfer(route, handler)
 	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)

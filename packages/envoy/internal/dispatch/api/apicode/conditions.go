@@ -503,7 +503,8 @@ var (
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
 	TreeMoveForbidden          = Condition{"Legion tree move exceeds the writer's authority"}
 	TakeInForbidden            = Condition{"the caller lacks the proved authority to take in the work, or it is outside the permitted composition"}
-	TakeInParentMoved          = Condition{"the issue parent or management revision changed since the take-in read"}
+	TakeInParentMoved          = Condition{"the issue parent changed since the take-in read"}
+	TakeoverRevisionChanged    = Condition{"the issue management revision changed since the takeover read"}
 	TakeInHasHolder            = Condition{"another claim, role holder, unacknowledged takeover architect or task reservation holds the work"}
 	TakeInHasChildren          = Condition{"take-in omitted include_children for open descendants"}
 	TakeInOperationChanged     = Condition{"the subset operation already records a different claim"}

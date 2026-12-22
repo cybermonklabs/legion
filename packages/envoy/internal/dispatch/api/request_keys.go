@@ -1590,7 +1590,7 @@ const answerEndedQuery = `
 // writes nothing to any key. It is ended when it holds:
 //
 //   - an object whose own id is a comment or a message that is deleted: the post itself, or a
-//     related-item check's hit standing for it with its snippet (model.WriteSuggestion), in a
+//     related-item check's hit standing for it with its snippet (displaymodel.WriteSuggestion), in a
 //     check of its own or in a write's advice;
 //   - a version, listed in its document's versions, that a delete renamed
 //     (artifact_versions.renamed_by_delete, renameAcceptedVersion): an accept named it after the
@@ -1887,7 +1887,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | issueTakeInAnswer
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | issueTakeInAnswer | issueTakeoverAnswer
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

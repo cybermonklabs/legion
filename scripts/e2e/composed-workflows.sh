@@ -102,7 +102,7 @@ if [[ -n "$control" ]]; then
     management-fence)
       control_case=handover; assertion="handover management fence: the old manager's late register_plan was not refused"
       patch_names+=(management-fence-claim)
-      sources=(packages/daemon/internal/record/managers.go packages/daemon/internal/workflow/take_over.go) ;;
+      sources=(packages/daemon/internal/record/store.go packages/daemon/internal/workflow/take_over.go) ;;
     skip-acknowledgement)
       control_case=handover; assertion='handover acknowledgement: a live manager without acknowledgement did not prevent reservation'
       sources=(packages/daemon/internal/core/workflow/acquire.go) ;;
@@ -127,6 +127,9 @@ if [[ -n "$control" ]]; then
       control_case=subset; assertion='subset access: an unauthorized contributor started the task'
       patch_names+=(access-bypass-dispatch)
       sources=(packages/daemon/internal/core/workflow/acquire.go packages/envoy/internal/dispatch/api/issue_take_in_subset.go) ;;
+    inherited-repository)
+      control_case=handover; assertion='handover inherited repository:'
+      sources=(packages/envoy/internal/dispatch/api/issue_takeover.go) ;;
     *) refuse_input "unknown control $control" ;;
   esac
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||

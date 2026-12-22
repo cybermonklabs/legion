@@ -205,6 +205,40 @@ export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
  *  projects one element of that array, which is the name a consumer imports. */
 export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
 
+const issueTransferReceiptFields = {
+  operation: z.uuid(),
+  session: z.string(),
+  block_id: z.string(),
+  tree: z.string(),
+};
+
+const TakeoverReceiptSchema = z
+  .strictObject({
+    ...issueTransferReceiptFields,
+    kind: z.literal("takeover"),
+    revision: z.number().int().positive(),
+    issues: z.array(z.string()).nonempty(),
+  })
+  .readonly();
+
+const TakeInReceiptSchema = z
+  .strictObject({
+    ...issueTransferReceiptFields,
+    kind: z.literal("take_in").optional(),
+    revision: z.number().int().nonnegative().optional(),
+  })
+  .readonly();
+
+const SubsetReceiptSchema = z
+  .strictObject({
+    ...issueTransferReceiptFields,
+    kind: z.literal("subset"),
+    block_ids: z.array(z.string()).nonempty(),
+    generation: z.number().int().positive(),
+    revision: z.number().int().nonnegative().optional(),
+  })
+  .readonly();
+
 /** What an `issue.created`, `issue.updated` or `issue.closed` write changed, read in its own
  *  transaction. `issue.claimed` and `issue.released` carry `ancestors` too, and each other field
  *  is absent from every other `issue.*` type. Each is absent from an event written before the
@@ -247,20 +281,8 @@ export const issueEventChangesFields = {
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
-  taken_in: z
-    .strictObject({
-      operation: z.uuid(),
-      session: z.string(),
-      block_id: z.string(),
-      block_ids: z.array(z.string()).optional(),
-      generation: z.number().int().positive().optional(),
-      tree: z.string(),
-      kind: z.enum(["take_in", "takeover", "subset"]).optional(),
-      revision: z.number().int().nonnegative().optional(),
-      issues: z.array(z.string()).optional(),
-    })
-    .readonly()
-    .optional(),
+  /** The receipt on `issue.updated` from the take-in or takeover route. */
+  taken_in: z.union([TakeInReceiptSchema, TakeoverReceiptSchema, SubsetReceiptSchema]).optional(),
   /** The status that a project's proven Legion daemon can restore when it undoes this close. */
   acceptance_previous_status: issueFields.status.optional(),
   /** Present only on a close whose writer's credential held the person scope and was no person's

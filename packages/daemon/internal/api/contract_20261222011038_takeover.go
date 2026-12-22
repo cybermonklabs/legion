@@ -5,7 +5,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // 20261222011038 takeover: take-in can transfer management without moving the running workflow.
 // An existing workflow can keep its parent; an unplanned issue needs one (TAKE_IN_PARENT_REQUIRED).
 // A live manager acknowledges the exact terms before transfer; other callers cannot acknowledge
-// on its behalf (TAKEOVER_NOT_MANAGER). The take-in answer's kind distinguishes the two paths.
+// on its behalf (TAKEOVER_NOT_MANAGER). The first eligible architect to send a matching take-in
+// reserves the operation. The take-in answer's kind distinguishes adoption from takeover.
 // The acknowledgement warns an architect whose own claim ends when the handover settles.
 const takeoverContract = 20261222011038
 
@@ -19,7 +20,7 @@ func init() {
 		identityAnswers: []AnswerID{AnswerAcknowledgeTakeover},
 		enumeratedFields: []EnumeratedField{
 			{Answer: AnswerAcknowledgeTakeover, KeyPath: "state", Values: []EnumeratedValue{
-				{Value: string(record.TakeInAcknowledged), Since: takeoverContract},
+				{Value: acknowledgementRecorded, Since: takeoverContract},
 				{Value: string(record.TakeInPending), Since: takeoverContract},
 				{Value: string(record.TakeInRefused), Since: takeoverContract},
 				{Value: string(record.TakeInTaken), Since: takeoverContract},

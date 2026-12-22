@@ -86,11 +86,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			return workflow.State{}, err
 		}
 	}
+	// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 	own, err := record.OwnerClaim(*issue)
 	if err != nil {
 		return workflow.State{}, err
 	}
-	lingers, err := record.TreeLingers(ctx, c.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, c.store, tx, *issue)
 	if err != nil {
 		return workflow.State{}, err
 	}
@@ -119,7 +120,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
+	s := workflow.State{Issue: issue.Key, Tree: issue.LifecycleTree(), Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
@@ -433,7 +434,7 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle})
 	}
 	slices.SortFunc(s.OpenChildren, func(x, y workflow.OpenChild) int { return cmp.Compare(x.Key, y.Key) })
-	members, err := c.store.TreeIssues(ctx, tx, issue.Tree)
+	members, err := c.store.LifecycleIssues(ctx, tx, issue.LifecycleTree())
 	if err != nil {
 		return err
 	}

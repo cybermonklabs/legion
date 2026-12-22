@@ -31,6 +31,10 @@ func TestAWakeAboutAnArchitectReachesTheArchitectAboveIt(t *testing.T) {
 		looped:     {Key: looped, Tree: root, Parent: &loop},
 		loop:       {Key: loop, Tree: root, Parent: &looped},
 	}
+	for key, issue := range tree {
+		issue.Managing = root
+		tree[key] = issue
+	}
 	working, failed := supervise.StateWorking, supervise.StateFailed
 	for _, tc := range []struct {
 		name   string
@@ -90,7 +94,7 @@ func TestAWakeAboutAnArchitectReachesTheArchitectAboveIt(t *testing.T) {
 			}
 			got, err := record.OwningArchitect("legion", tree, tree[tc.issue], record.NoticeStartsAtParent(tc.kind, tc.role), func(token claim.Token) bool {
 				return holdsRole(supervise.ClaimView{Claim: supervise.Claim{State: states[token]}})
-			}, nil)
+			})
 			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
 				t.Fatalf("owner = %s, %v; want %s", got, err, want)
 			}

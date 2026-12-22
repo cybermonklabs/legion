@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -484,11 +485,12 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	seedLifecycle(t, pool, mnwRoot)
 	if !lingers {
 		inTx(t, pool, func(tx pgx.Tx) {
-			reserved, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
+			ctx := testpg.Held(t, context.Background())
+			reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", mnwRoot, err)
 			}
-			if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", mnwRoot, reserved.Epoch); err != nil {
+			if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, reserved.Epoch); err != nil {
 				t.Fatalf("confirm the cleanup of %s's tree: %v", mnwRoot, err)
 			}
 		})
@@ -1570,7 +1572,7 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 
 			mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 			result := rcApply(t, pool, admission, "mnw-stranded-request-withdrawn", intake.DefectWithdrawal{Issue: mnwChild, Defect: request.id,
-				Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot)})
+				Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot), Session: "ses"})
 			if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
 				t.Fatalf("the owner's withdrawal of the controller's request = %+v, want it withdrawn: a request of the controller is no person's", result)
 			}
@@ -1652,7 +1654,7 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	request := mnwOneRequest(t, pool, mnwChild)
 	result := rcApply(t, pool, admission, "mnw-late-merge-withdrawn", intake.DefectWithdrawal{Issue: mnwChild, Defect: request.id,
-		Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot)})
+		Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot), Session: "ses"})
 	if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
 		t.Fatalf("the owner's withdrawal of the controller's request = %+v, want it withdrawn: a request of the controller is no person's", result)
 	}

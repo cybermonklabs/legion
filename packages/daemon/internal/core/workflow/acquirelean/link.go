@@ -1,6 +1,6 @@
 //go:build leancopy && cgo
 
-// Package acquirelean names the Lean copy of the workflow core's take-in rule for leanlink: the export
+// Package acquirelean names the Lean copy of the workflow core's acquisition rules for leanlink: the export
 // of the Lean module Cores.Workflow.Acquire.Link, whose archive is
 // //packages/daemon/internal/core/lean:acquire_archive.
 package acquirelean
@@ -18,7 +18,7 @@ import "C"
 
 import "github.com/sjawhar/legion/daemon/internal/core/leanlink"
 
-// Copy answers type number 0 with the copy's decision of an encoded AcquireRequest, and type number 1
-// with its TakenInMayStart of two encoded Booleans.
+// Copy answers type 0 with Acquire of an encoded request, type 1 with TakenInMayStart of two
+// Booleans, and type 2 with the AcknowledgeTakeover outcome string for a request, session and revision.
 var Copy = leanlink.Module{Name: "Cores.Workflow.Acquire.Link", InitFn: C.acquire_init(),
 	RoundTripFn: C.acquire_roundtrip()}

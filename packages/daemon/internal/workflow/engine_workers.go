@@ -24,8 +24,12 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	for _, target := range targets {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason}); err != nil {
+		row := record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
+			Generation: issue.Generation, Reason: reason}
+		if op == record.SuperviseTreeLingerSuspend && issue.LifecycleTree() != issue.Tree {
+			row.LifecycleTree = issue.LifecycleTree()
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, row); err != nil {
 			return err
 		}
 	}
@@ -434,6 +438,7 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 				return worker, nil
 			}
 		}
+		// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 		return record.OwnerClaim(s.issue)
 	}
 	return record.EntryWorker(project, s.issue.Key, s.issue.Generation, role, entry, func() (record.PlanStep, bool) {

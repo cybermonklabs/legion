@@ -2,12 +2,12 @@
 # `Workflow.Acquire`: take-in, takeover, and ready-subset claims
 
 `acquire` decides an architect's take-in or takeover of an issue into its tree
-(`internal/core/workflow/acquire.go`). After the done, already taken and pending checks, the first
-blocking claim or acting start supplies the holder, byte for byte. Workers keep their work; a
-manager's claim blocks unless its session acknowledges the exact operation, issue, tree, parent
-and revision. If the children check passes, running work or a plan from another tree makes the
-decision a takeover, not a take-in. `takenInMayStart` lets an issue a take-in brought into its tree
-start only from a plan an owner of that tree selected.
+(`internal/core/workflow/acquire.go`). After the done, already taken and pending checks, a stale
+management revision refuses the takeover before any claim or start can. A live manager's claim
+blocks until its session acknowledges the exact operation, issue, tree, parent and revision.
+Running work or a plan from another tree makes the decision a takeover; a fresh take-in needs a
+named parent. `acknowledgeTakeover` checks the revision before checking the manager's session.
+`takenInMayStart` lets a taken-in issue start only from a plan selected for it.
 `claim` gives another tree only the ready tasks it names in an issue's selected plan.
 `claimedMayStart` stops the source's own start while Dispatch is reserving a claim.
 -/
@@ -22,6 +22,7 @@ structure Claim where
   session : String
   state : String
   unstarted : Bool
+  live : Bool
   kind : String
   deriving DecidableEq
 
@@ -70,6 +71,8 @@ inductive Outcome where
   | held
   | unacknowledged
   | children
+  | stale
+  | parentRequired
   deriving DecidableEq
 
 def Outcome.text : Outcome → String
@@ -81,6 +84,8 @@ def Outcome.text : Outcome → String
   | .held => "held"
   | .unacknowledged => "unacknowledged"
   | .children => "children"
+  | .stale => "stale"
+  | .parentRequired => "parent_required"
 
 /-- `workflow.AcquireDecision`. -/
 structure Decision where
@@ -102,13 +107,51 @@ def acknowledged (r : Request) (session : String) : Bool :=
     { operation := r.operation, issue := r.issue, tree := r.tree, parent := r.parent,
       session, revision := r.revision }
 
-/-- Whether this claim stops the Go loop. A started worker or acknowledged manager instead counts
-as existing work. Kinds are strings: an unrecognized kind blocks just as `holds` does. -/
+/-- A started worker, a manager that is no longer live or an acknowledged manager instead counts
+as existing work. An unrecognized kind blocks just as `holds` does. -/
 def claimBlocks (r : Request) (c : Claim) : Bool :=
-  !c.unstarted && c.kind != "works" && (c.kind != "manages" || !acknowledged r c.session)
+  !c.unstarted && c.kind != "works" && (c.kind != "manages" || (c.live && !acknowledged r c.session))
 
 def startBlocks (s : Start) : Bool :=
   s.acting && s.kind != "works"
+
+/-- `workflow.AcknowledgeOutcome`, whose strings are `AcknowledgeOutcome.text`. -/
+inductive AcknowledgeOutcome where
+  | stale
+  | notManager
+  | record
+  deriving DecidableEq
+
+def AcknowledgeOutcome.text : AcknowledgeOutcome → String
+  | .stale => "stale"
+  | .notManager => "not_manager"
+  | .record => "record"
+
+def hasAcknowledgingManager (r : Request) (session : String) : Bool :=
+  r.claims.any (fun c =>
+    c.kind == "manages" && !c.unstarted && c.live && c.session == session)
+
+/-- `workflow.AcknowledgeTakeover`. Check the revision before looking for a manager. -/
+def acknowledgeTakeover (r : Request) (session : String) (revision : UInt64) : AcknowledgeOutcome :=
+  if revision != r.revision then .stale
+  else if session != "" && hasAcknowledgingManager r session then .record
+  else .notManager
+
+private def staleRevision (operation : String) (revision : UInt64) :
+    List Acknowledgement → Option UInt64 → Option UInt64
+  | [], other => other
+  | a :: rest, other =>
+    if a.operation != operation then staleRevision operation revision rest other
+    else if a.revision == revision then none
+    else staleRevision operation revision rest (some a.revision)
+
+/-- A current revision clears earlier revisions for the operation; otherwise report the last one. -/
+def staleAcknowledgement (r : Request) : Option UInt64 :=
+  staleRevision r.operation r.revision r.acknowledgements none
+
+def staleHolder (r : Request) (revision : UInt64) : String :=
+  "the takeover of " ++ r.issue ++ " was acknowledged at management revision " ++
+    toString revision.toNat ++ ", and the issue is now at revision " ++ toString r.revision.toNat
 
 /-- `workflow.Acquire`. If neither loop returns, every started claim and acting start it saw
 counts as existing work, so finding any of them gives the Go loop's final `existing` flag. -/
@@ -118,26 +161,33 @@ def acquire (r : Request) : Decision :=
   else if r.pending != "" then
     { outcome := .pending, holder := "the take-in of " ++ r.issue ++ " into the tree of " ++ r.pending }
   else
-    match r.claims.find? (claimBlocks r) with
-    | some c =>
-      if c.kind == "manages" then { outcome := .unacknowledged, holder := claimHolder c }
-      else { outcome := .held, holder := claimHolder c }
+    match staleAcknowledgement r with
+    | some revision => { outcome := .stale, holder := staleHolder r revision }
     | none =>
-      match r.starts.find? startBlocks with
-      | some s => { outcome := .held, holder := startHolder s }
+      match r.claims.find? (claimBlocks r) with
+      | some c =>
+        if c.kind == "manages" then { outcome := .unacknowledged, holder := claimHolder c }
+        else { outcome := .held, holder := claimHolder c }
       | none =>
-        if !r.children.isEmpty && !r.includeChildren then
-          { outcome := .children, holder := ", ".intercalate r.children }
-        else
-          match r.plannedBy.find? (fun tree => tree != r.tree) with
-          | some _ => { outcome := .takeOver }
-          | none =>
-            match r.claims.find? (fun c => !c.unstarted) with
+        match r.starts.find? startBlocks with
+        | some s => { outcome := .held, holder := startHolder s }
+        | none =>
+          if !r.children.isEmpty && !r.includeChildren then
+            { outcome := .children, holder := ", ".intercalate r.children }
+          else
+            match r.plannedBy.find? (fun tree => tree != r.tree) with
             | some _ => { outcome := .takeOver }
             | none =>
-              match r.starts.find? (fun s => s.acting) with
+              match r.claims.find? (fun c => !c.unstarted) with
               | some _ => { outcome := .takeOver }
-              | none => { outcome := .take }
+              | none =>
+                match r.starts.find? (fun s => s.acting) with
+                | some _ => { outcome := .takeOver }
+                | none =>
+                  if r.parent == "" then
+                    { outcome := .parentRequired, holder := r.issue ++
+                      " has no plan and no running work, so it joins the tree as a child of a parent the taker names" }
+                  else { outcome := .take }
 
 /-- `workflow.TakenInMayStart`. -/
 def takenInMayStart (takenIn selected : Bool) : Bool :=
@@ -190,15 +240,16 @@ theorem started_claim_refuses : StartedClaimRefuses acquire := by
   have := take_leaves_no_started_claim h c hc
   simp [hu] at this
 
-/-- Past the done, taken and pending checks, the first blocking claim supplies the refusal and
-its holder. -/
+/-- Past the done, taken, pending and stale checks, the first blocking claim supplies the refusal
+and its holder. -/
 theorem started_claim_holds {r : Request} {c : Claim} (hd : r.done = false)
     (ht : (r.tree != "" && r.within == r.tree) = false) (hp : r.pending = "")
+    (hr : staleAcknowledgement r = none)
     (hc : r.claims.find? (claimBlocks r) = some c) :
     acquire r =
       { outcome := if c.kind == "manages" then .unacknowledged else .held, holder := claimHolder c } := by
   by_cases hm : (c.kind == "manages") = true <;>
-    simp only [acquire, hd, ht, hp, hc, hm, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
+    simp only [acquire, hd, ht, hp, hr, hc, hm, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
 
 theorem acting_start_refuses : ActingStartRefuses acquire := by
   unfold ActingStartRefuses
@@ -206,13 +257,23 @@ theorem acting_start_refuses : ActingStartRefuses acquire := by
   have := List.find?_eq_none.mp (take_path h).2.1 s hs
   simp [ha] at this
 
-/-- With no blocking claim, the first acting non-worker start holds the issue. -/
+/-- Past the early checks, with no blocking claim, the first acting non-worker start holds. -/
 theorem acting_start_holds {r : Request} {s : Start} (hd : r.done = false)
     (ht : (r.tree != "" && r.within == r.tree) = false) (hp : r.pending = "")
+    (hr : staleAcknowledgement r = none)
     (hc : r.claims.find? (claimBlocks r) = none)
     (hs : r.starts.find? startBlocks = some s) :
     acquire r = { outcome := .held, holder := startHolder s } := by
-  simp only [acquire, hd, ht, hp, hc, hs, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
+  simp only [acquire, hd, ht, hp, hr, hc, hs, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
+
+/-- A stale acknowledgement governs the decision before claims, starts, children or parent. -/
+theorem stale_acknowledgement_refuses {r : Request} {revision : UInt64} (hd : r.done = false)
+    (ht : (r.tree != "" && r.within == r.tree) = false) (hp : r.pending = "")
+    (hr : staleAcknowledgement r = some revision) :
+    acquire r = { outcome := .stale, holder := "the takeover of " ++ r.issue ++
+      " was acknowledged at management revision " ++ toString revision.toNat ++
+      ", and the issue is now at revision " ++ toString r.revision.toNat } := by
+  simp only [acquire, hd, ht, hp, hr, staleHolder, Bool.false_eq_true, bne_self_eq_false, ↓reduceIte]
 
 theorem other_plan_refuses : OtherPlanRefuses acquire := by
   unfold OtherPlanRefuses
@@ -227,7 +288,8 @@ theorem own_plan_stands (r : Request) (h : ∀ tree ∈ r.plannedBy, tree = r.tr
   have hc : claimBlocks { r with plannedBy := [] } = claimBlocks r := by
     funext c
     unfold claimBlocks acknowledged <;> rfl
-  simp only [acquire, hf, List.find?_nil, hc]
+  have hr : staleAcknowledgement { r with plannedBy := [] } = staleAcknowledgement r := rfl
+  simp only [acquire, hf, List.find?_nil, hc, hr, staleHolder]
 
 /-! ## The start of a taken-in issue -/
 

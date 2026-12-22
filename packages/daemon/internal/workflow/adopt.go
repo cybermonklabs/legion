@@ -291,12 +291,8 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err != nil || parent == nil {
 		return err
 	}
-	managers, err := e.store.IssueManagers(ctx, tx, []string{issue.Key, parent.Key})
-	if err != nil {
-		return err
-	}
-	parentTree := record.ManagingTree(*parent, managers)
-	if parentTree == record.ManagingTree(*issue, managers) {
+	parentTree := parent.ManagingTree()
+	if parentTree == issue.ManagingTree() {
 		return nil
 	}
 	if fact.DaemonActor {
@@ -485,7 +481,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return 0, err
 	}
 	if member.Status == "todo" || child.TakenIn && !record.OutOfWorkflow(member.Status) {
-		if err := e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member)); err != nil {
+		if err := e.enterChild(ctx, tx, root.Tree, root.Project, fact, next, false, recordedResolution(member)); err != nil {
 			return 0, err
 		}
 		return next, nil

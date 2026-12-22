@@ -1081,7 +1081,7 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
-		if isIssueTakeInRoute(route) {
+		if isIssueTransferRoute(route) {
 			request = daemon.presenting(t, route.Method, strings.Replace(route.Pattern, "{key}", issue, 1), daemonToken, map[string]any{})
 		}
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")

@@ -12,10 +12,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // This file is the cancel of an idle release that did not finish (CancelIssueRelease), the cancel a
@@ -174,7 +173,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // reaches a cancel for another project's issue: a cancel runs from a row of the release, which is
 // keyed by its issue, and the daemon's outbox runs only the rows of its own project's keys
 // (record's DueRows). It is read after the issue's lock (LockIssueForPause), which this
-// transaction takes after the serializer, the one order every writer of a pod hold keeps (decision
+// transaction takes after the barrier, the one order every writer of a pod hold keeps (decision
 // 13). A wake that a role of the mark's set took since the mark stays open in this case: it is the
 // launch the pause owes the role, which stopReleasedForPause records as owed (openPodResume), and
 // its start runs at the pause's resume. Dropped here, as a cancel drops it while the project runs,
@@ -207,7 +206,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // outOfWorkflow is the workflow's rule for a status that takes an issue out of it
 // (record.OutOfWorkflow), which the store does not restate.
 //
-// The transaction takes the shared serializer before that read, as every other writer of the
+// The transaction takes the project barrier before that read, as every other writer of the
 // issue's lifecycle does (ReleaseIdleIssue, IssueRelease, IssueSuspension), and the lock rather
 // than the read is what holds the gate. A park or a close is one fact transaction that moves the
 // issue's status and queues the close's rows together, so without the lock a cancel can read the
@@ -217,9 +216,9 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // that runs first queues its resume below the close's rows, which supersede it, and one that runs
 // after reads the issue as left and queues nothing.
 //
-// The cancel reads the mark `for update`, after the serializer and before it deletes the wakes
+// The cancel reads the mark `for update`, after the barrier and before it deletes the wakes
 // taken under the mark (dropWakesUnderRelease). A take (PodRecords.TakePodWake) locks the same
-// mark `for share` before it records its resume. The workflow's takes also hold the serializer,
+// mark `for share` before it records its resume. The workflow's takes also hold the barrier,
 // but the outbox's delivery take does not, so the mark is the one lock every take shares with the
 // cancel. When a take locks the mark first, this read waits until the take commits, and the
 // delete then reads the take's resume and drops it. When this read comes first, the take waits
@@ -277,10 +276,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		return ReleaseCancelled{}, err
 	}
 	var cancelled ReleaseCancelled
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(ctx, s.pool, "cancel issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled = ReleaseCancelled{}
 		var first, wake, last, recorded int64
 		var suspended []string
@@ -668,16 +664,17 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	var tree string
 	var generation, treeGeneration, retroRun int64
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
-	var lingering, rootLingering, retroHolds, checkOpen bool
+	var lingering, retroHolds, checkOpen bool
+	var rootLingerUntil *time.Time
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
+		`+podEnvironmentStanding+`, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
-		from issues i join issues root on root.key = i.tree
+		`+podEnvironmentFrom+`
 		left join lateral (select generation, agent from run_retros
 			where issue = i.key and opened_at is not null and ended_at is null
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
-		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
+		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingerUntil,
 		&retroHolds, &checkOpen, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
@@ -686,7 +683,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 		return issueStanding{}, fmt.Errorf("read %s for the resumes of its cancelled release: %w", issue, err)
 	}
 	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering}
-	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering}
+	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingerUntil != nil}
 	ordinary := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
 	own.RetroHolds, own.CheckOpen = retroHolds, checkOpen
 	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)

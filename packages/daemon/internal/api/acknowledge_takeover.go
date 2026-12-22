@@ -2,13 +2,13 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,12 +26,14 @@ type AcknowledgeTakeoverRequest struct {
 }
 
 type AcknowledgeTakeoverResponse struct {
-	Operation string             `json:"operation"`
-	State     record.TakeInState `json:"state"`
-	Message   string             `json:"message,omitempty"`
+	Operation string `json:"operation"`
+	State     string `json:"state"`
+	Message   string `json:"message,omitempty"`
 }
 
 const AnswerAcknowledgeTakeover AnswerID = "acknowledge-takeover"
+
+const acknowledgementRecorded = "acknowledged"
 
 func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
 	var req AcknowledgeTakeoverRequest
@@ -53,12 +55,12 @@ func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Operation = strings.ToLower(req.Operation)
-	machine, holds := s.claimHolds(grant)
-	if !holds || machine.Claim().Session == "" {
+	_, holds := s.claimHolds(grant)
+	session := grant.ClaimSession()
+	if !holds || session == "" {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
-	architect := machine.Claim()
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return
@@ -76,27 +78,36 @@ func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fact := intake.TakeoverAcknowledged{Issue: req.Issue, Tree: req.Tree, Parent: req.Parent, Revision: *req.Revision,
-		Operation: req.Operation, Architect: grant.Claim, Session: architect.Session, Chain: chain}
-	for _, child := range children {
-		if claim.KeyOfProject(claim.ProjectOfKey(req.Issue), child.Key) {
-			fact.Descendants = append(fact.Descendants, child.Key)
-		}
-	}
-	id := fmt.Sprintf("acknowledge-takeover:%s:%s:%s:%s:%d:%s", req.Operation, req.Issue, req.Tree, req.Parent, *req.Revision, architect.Session)
-	if !s.factTaken(w, r, id, fact) {
+	fact := intake.TakeoverAcknowledged{Revision: *req.Revision, TakeIn: intake.TakeIn{
+		Issue: issue, Tree: req.Tree, Parent: req.Parent, Operation: req.Operation,
+		Architect: grant.Claim, Session: session, Chain: chain, Descendants: children,
+	}}
+	// A retry must read the revision again; another takeover may have settled since this acknowledgement.
+	if !s.factTaken(w, r, "acknowledge-takeover:"+uuid.NewString(), fact) {
 		return
 	}
-	take, err := store.ReadOnly(r.Context(), s.pool, "read takeover "+req.Operation, func(ctx context.Context, tx pgx.Tx) (*record.TakeIn, error) {
-		return s.records.TakeIn(ctx, tx, req.Operation)
+	state, err := store.ReadOnly(r.Context(), s.pool, "read takeover "+req.Operation, func(ctx context.Context, tx pgx.Tx) (string, error) {
+		take, err := s.records.TakeIn(ctx, tx, req.Operation)
+		if err != nil {
+			return "", err
+		}
+		if take != nil {
+			return string(take.State), nil
+		}
+		found, err := record.TakeoverAcknowledgedBy(ctx, tx, req.Operation, session)
+		if err == nil && !found {
+			err = pgx.ErrNoRows
+		}
+		return acknowledgementRecorded, err
 	})
-	if err != nil || take == nil {
+	if err != nil {
 		s.logRequestFailure(r, err, "api: read acknowledgement", "operation", req.Operation)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the takeover acknowledgement")
 		return
 	}
-	answer := AcknowledgeTakeoverResponse{Operation: take.Operation, State: take.State}
-	if key, ok := grant.Claim.IssueKey(); take.State != record.TakeInRefused && ok && (key == fact.Issue || slices.Contains(fact.Descendants, key)) {
+	answer := AcknowledgeTakeoverResponse{Operation: req.Operation, State: state}
+	if key, ok := grant.Claim.IssueKey(); answer.State != string(record.TakeInRefused) && ok &&
+		(key == issue.Key || slices.ContainsFunc(children, func(child dispatch.Issue) bool { return child.Key == key })) {
 		answer.Message = "When the takeover settles, your architect claim ends and its session is forgotten."
 	}
 	s.writeAnswer(w, r, AnswerAcknowledgeTakeover, http.StatusOK, answer)

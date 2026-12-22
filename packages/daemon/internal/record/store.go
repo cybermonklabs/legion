@@ -78,11 +78,11 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
-// ReadLineFacts): the issue records with the moment each hold began (issue_holds, Hold.Since),
-// the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
-// lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
-// mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
-// record reads its running steps from (issueColumns' last column, pods.RunningColumn,
+// ReadLineFacts): the issue records with their takeover management (issue_managers) and the moment
+// each hold began (issue_holds, Hold.Since), the slots with the moment each holder's wait began
+// (slot_waits, Slot.WaitsSince), the tree lifecycles, the design gates, the outbox rows of the
+// starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf, DispatchChildren),
+// the plan rows each issue's record reads its running steps from (issueColumns, pods.RunningColumn,
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
@@ -90,7 +90,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
-var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
+var judgedTables = []string{"issues", "issue_managers", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank", "take_ins", "task_claims"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
@@ -190,7 +190,8 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), ` +
+	`coalesce(manager_tree, '') as managing, coalesce(manager_managed_away, false) as managed_away`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -202,24 +203,28 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
-var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
+const issueFrom builtSQL = ` from issues left join
+	(select issue as manager_issue, tree as manager_tree, managed_away as manager_managed_away from issue_managers) im
+	on im.manager_issue = issues.key`
 
-var issuesSQL builtSQL = "select " + issueColumns + " from issues order by key"
+var issueByKeySQL builtSQL = "select " + issueColumns + issueFrom + " where key = $1"
 
-var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
+var issuesSQL builtSQL = "select " + issueColumns + issueFrom + " order by key"
+
+var liveIssuesSQL builtSQL = "select " + issueColumns + issueFrom + `
 		where project = $1 and (phase <> 'done' or status = 'todo')
-		union all select ` + issueColumns + ` from issues
+		union all select ` + issueColumns + issueFrom + `
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
 		order by key`
 
-var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+var publicationIssuesSQL builtSQL = `select ` + issueColumns + issueFrom + `
 	where project = $1 and (dispatch_status <> 'done' or key in
 		(select tree from issues where project = $1 and dispatch_status <> 'done'))
 	order by key`
 
-var issuesOfSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
+var issuesOfSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and key = any($2) order by key"
 
-var issuesByKeySQL builtSQL = "select " + issueColumns + " from issues where key = any($1) order by key"
+var issuesByKeySQL builtSQL = "select " + issueColumns + issueFrom + " where key = any($1) order by key"
 
 var ancestorsOfSQL builtSQL = `with recursive chain as (
 			select key, parent from issues where project = $1 and key = any($2)
@@ -227,13 +232,13 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 			select above.key, above.parent from issues above
 				join chain on above.key = chain.parent and above.project = $1
 		)
-		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
+		select ` + issueColumns + issueFrom + ` where project = $1 and key in (select key from chain) order by key`
 
-var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
+var queuedRootsUnderSQL builtSQL = "select " + issueColumns + issueFrom + `
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
 		order by key`
 
-var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+var slottedIssuesSQL builtSQL = `select ` + issueColumns + issueFrom + `
 		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
 		where issues.project = $1 order by slot.slot_index, slot.slot_issue`
 
@@ -423,9 +428,9 @@ func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change sta
 	return s.Enqueue(ctx, tx, row)
 }
 
-var unfilledIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and (repo = '' or default_branch = '') order by key"
+var unfilledIssuesSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and (repo = '' or default_branch = '') order by key"
 
-var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and repo <> '' and github_repo = '' order by key"
+var unnamedIssuesSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and repo <> '' and github_repo = '' order by key"
 
 // handedOffSQL reads each running task's latest stored run at its current place and generation,
 // whether open or ended, and the completion on that step's own row. A later attempt with no
@@ -441,7 +446,7 @@ var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where p
 // composed statement without an unnecessarily deep concatenation chain.
 var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
-	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
+	" from (select " + string(issueColumns+issueFrom) + " where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
 		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
@@ -502,7 +507,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits,
+		&issue.Managing, &issue.ManagedAway); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -775,25 +781,22 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // keptCounts is the validity rule as SQL: the claim and the hold a kept row carries count only
-// while they stand in the same tree as the row's own issue. row is the kept row's alias and owner
-// the alias of the issues row of its issue, which is where the tree it is owed to is read. A void
-// claim or hold is ignored, so a hand-over, an orphaning, an adoption or a grandchild's
-// hand-over leaves nothing to move: the tree the row's issue stands in now names it.
-func keptCounts(row, owner string) string {
+// while they belong to the lifecycle tree at $1. A void claim or hold is ignored so that the
+// architect of the tree that now manages the issue can name the decision.
+func keptCounts(row string) string {
 	return `(` + row + `.claimed_by is null or not exists (
-		select 1 from outbox claimer join issues claimed on claimed.key = claimer.issue
-		where claimer.id = ` + row + `.claimed_by and claimed.tree = ` + owner + `.tree))
+		select 1 from outbox claimer where claimer.id = ` + row + `.claimed_by
+		and claimer.issue in (` + lifecycleIssueKeysSQL + `)))
 		and (` + row + `.held_by_claim is null or not exists (
 		select 1 from claims holder join pending_task_deliveries held on held.claim_token = holder.token
 		where holder.token = ` + row + `.held_by_claim and held.delivery_id = ` + row + `.held_by_delivery
-		and held.confirmed_at is null and holder.tree = ` + owner + `.tree))`
+		and held.confirmed_at is null and holder.tree = $1))`
 }
 
-// keptNameable and approvalNameable are keptCounts for a kept decision and for a readmitted
-// approval, each read through the issues row of its own issue.
+// keptNameable and approvalNameable are keptCounts for a kept decision and a readmitted approval.
 var (
-	keptNameable     = builtSQL(keptCounts("kept", "owner"))
-	approvalNameable = builtSQL(keptCounts("readmitted_approvals", "owner"))
+	keptNameable     = builtSQL(keptCounts("kept"))
+	approvalNameable = builtSQL(keptCounts("readmitted_approvals"))
 )
 
 func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
@@ -811,7 +814,7 @@ func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision Pa
 }
 
 func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {
-	return parkedDecisions(ctx, tx, tree, false)
+	return parkedDecisions(ctx, tx, tree, "kept.issue in ("+lifecycleIssueKeysSQL+")", false)
 }
 
 // UnclaimedKept locks every kept row of tree, and tree's readmitted approval, before it reads which
@@ -822,14 +825,14 @@ func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) 
 // granted. Without it the second composer would read a claim the first has not committed as no
 // claim, name the decision too, and two tellings would name it.
 func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
-	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
-		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept
+		where kept.issue in (`+lifecycleIssueKeysSQL+`) order by kept.issue, kept.ref for update of kept`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
 	}
-	decisions, err := parkedDecisions(ctx, tx, tree, true)
+	decisions, err := parkedDecisions(ctx, tx, tree, "kept.issue in ("+lifecycleIssueKeysSQL+")", true)
 	if err != nil {
 		return nil, KeptApproval{}, err
 	}
@@ -850,16 +853,16 @@ func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([
 	return decisions, approval, nil
 }
 
-// parkedDecisions is every decision owed to tree — every row whose issue stands in tree now — or
-// only those a start or catch-up of tree may name (keptCounts), newest first, ties by ref.
-func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool) ([]ParkedDecision, error) {
+// parkedDecisions reads all decisions selected by where, or only nameable ones, newest first.
+// The selection binds key as $1; for a naming read that key is the lifecycle tree.
+func parkedDecisions(ctx context.Context, tx pgx.Tx, key, where string, nameable bool) ([]ParkedDecision, error) {
 	rows, err := tx.Query(ctx, `select kept.issue, kept.ref, kept.decision, kept.actor, kept.at,
 		coalesce(kept.seq, 0), kept.artifact, coalesce(kept.version, 0), coalesce(kept.claimed_by, 0),
 		coalesce(kept.held_by_claim, ''), coalesce(kept.held_by_delivery, '')
-		from parked_decisions kept join issues owner on owner.key = kept.issue
-		where owner.tree = $1 and (not $2 or (`+string(keptNameable)+`)) order by kept.at desc, kept.ref`, tree, nameable)
+		from parked_decisions kept
+		where `+where+` and (not $2 or (`+string(keptNameable)+`)) order by kept.at desc, kept.ref`, key, nameable)
 	if err != nil {
-		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
+		return nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
 	defer rows.Close()
 	var decisions []ParkedDecision
@@ -868,12 +871,12 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 		if err := rows.Scan(&decision.Issue, &decision.Ref, &decision.Decision, &decision.Actor,
 			&decision.At, &decision.Seq, &decision.Artifact, &decision.Version, &decision.ClaimedBy,
 			&decision.HeldBy.Claim, &decision.HeldBy.Delivery); err != nil {
-			return nil, fmt.Errorf("scan a decision owed to %s: %w", tree, err)
+			return nil, fmt.Errorf("scan a decision of %s: %w", key, err)
 		}
 		decisions = append(decisions, decision)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
+		return nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
 	return decisions, nil
 }
@@ -1035,8 +1038,8 @@ func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree strin
 	if len(kept.Decisions) > 0 {
 		refs, at := keptMarks(kept)
 		claimed, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = $4, held_by_claim = null, held_by_delivery = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
+			from unnest($2::text[], $3::timestamptz[]) as named (ref, at)
+			where kept.issue in (`+lifecycleIssueKeysSQL+`) and kept.ref = named.ref
 			and kept.at = named.at and `+string(keptNameable), tree, refs, at, row)
 		if err != nil {
 			return fmt.Errorf("claim the decisions named to %s for outbox row %d: %w", tree, row, err)
@@ -1140,8 +1143,9 @@ func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Toke
 // the trees whose architects the release must write a fresh catch-up to (workflow.Engine.HandOverKept).
 func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, release+`
-		select distinct owner.tree from issues owner
-		where owner.key in (select issue from released) order by owner.tree`, args...)
+		select distinct coalesce(manager.tree, owner.tree) from issues owner
+		left join issue_managers manager on manager.issue = owner.key and manager.managed_away
+		where owner.key in (select issue from released) order by 1`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1161,8 +1165,8 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 	if len(kept.Decisions) > 0 {
 		refs, at := keptMarks(kept)
 		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
-			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
+			using unnest($2::text[], $3::timestamptz[]) as named (ref, at)
+			where kept.issue in (`+lifecycleIssueKeysSQL+`) and kept.ref = named.ref
 			and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)`,
 			tree, refs, at, row); err != nil {
 			return fmt.Errorf("tell the decisions named to %s: %w", tree, err)
@@ -1173,8 +1177,8 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 		// telling that reached it is one this row has already made. Only this row's own claim is
 		// cleared: a row is claimed or held, never both, and no other claim or hold is this row's.
 		if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
-			where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
+			from unnest($2::text[], $3::timestamptz[]) as named (ref, at)
+			where kept.issue not in (`+lifecycleIssueKeysSQL+`) and kept.ref = named.ref
 			and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
 			return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
 		}
@@ -1548,7 +1552,7 @@ var (
 		select * from held order by next_at, id`
 )
 
-var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+var treeIssuesSQL builtSQL = "select " + issueColumns + issueFrom + " where tree = $1 order by key"
 
 // ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
 // another worker reclaimed it after this lease expired, or it is already gone.

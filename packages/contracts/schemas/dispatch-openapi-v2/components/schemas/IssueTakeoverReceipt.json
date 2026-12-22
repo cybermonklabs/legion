@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "takeover"
+      ],
+      "type": "string"
+    },
+    "operation": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "tree": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "session",
+    "block_id",
+    "tree",
+    "kind",
+    "revision",
+    "issues"
+  ],
+  "type": "object"
+}

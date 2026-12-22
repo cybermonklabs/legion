@@ -638,6 +638,43 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 	}
 }
 
+func TestTakeInPostsToTheIssueCollectionUnderItsOperationKey(t *testing.T) {
+	t.Parallel()
+	const operation = "86e32792-d707-44ae-a45d-43e70623207a"
+	input := TakeInRequest{Parent: "ACME-1", Tree: "ACME-1", Session: "ses-architect", Operation: operation, BlockID: "plan-block"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/ACME-2/take-ins" {
+			t.Errorf("request = %s %s, want POST /api/v2/issues/ACME-2/take-ins", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if key := r.Header.Get(IdempotencyKeyHeader); key != operation {
+			t.Errorf("idempotency key = %q, want %q", key, operation)
+		}
+		var body map[string]any
+		decodeJSON(t, r, &body)
+		want := map[string]any{
+			"parent": "ACME-1", "expected_parent": nil, "tree": "ACME-1",
+			"session": "ses-architect", "operation": operation, "block_id": "plan-block", "include_children": false,
+		}
+		if !reflect.DeepEqual(body, want) {
+			t.Errorf("request body = %v, want %v", body, want)
+		}
+		w.Header().Set(IdempotencyKeyHeader, operation)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"issue":{"key":"ACME-2","parent":"ACME-1","due_date":"2026-12-03"},"taken_in":{"operation":"86e32792-d707-44ae-a45d-43e70623207a","session":"ses-architect","block_id":"plan-block","tree":"ACME-1"},"changed":true}`)
+	}))
+	t.Cleanup(server.Close)
+	answer, err := New(server.URL, BearerTransport(dispatchToken, nil)).TakeIn(t.Context(), "ACME-2", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := TakeInReceipt{Operation: operation, Session: input.Session, BlockID: input.BlockID, Tree: input.Tree}
+	if answer.Issue.Key != "ACME-2" || answer.Issue.Parent == nil || *answer.Issue.Parent != "ACME-1" || !reflect.DeepEqual(answer.TakenIn, want) {
+		t.Fatalf("take-in = %+v, want ACME-2 under ACME-1 with receipt %+v", answer, want)
+	}
+}
+
 // A hand-over is one PATCH carrying the status and an additive legion label under the daemon's
 // actor, so concurrent labels survive and the one event it makes carries both.
 func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {

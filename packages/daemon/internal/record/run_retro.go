@@ -339,11 +339,11 @@ func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string
 	return &row, nil
 }
 
-// OpenRetrosOfTree is every open retro after a close of the tree's issues, by bound, then by
+// OpenRetrosOfTree is every open retro after a close of the tree's lifecycle members, by bound, then by
 // issue, so the first is the one due first.
 func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros after a close of tree %s", tree),
-		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at is null
+		`select `+runRetroColumns+` from run_retros where issue in (`+lifecycleIssueKeysSQL+`) and opened_at is not null and ended_at is null
 		order by bound_at, issue, generation`, tree)
 }
 
@@ -361,13 +361,13 @@ func (s *Postgres) TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree strin
 	return takes, nil
 }
 
-// RetrosOfTreeEndedSince is every retro after a close of the tree's issues that ended at since or
+// RetrosOfTreeEndedSince is every retro after a close of the tree's lifecycle members that ended at since or
 // later, by its end, then by issue: the retros whose claims and workspaces a tree past its linger
 // still owes the close of once they have ended (the workflow's closeAfterRetros), with since the
 // linger's deadline.
 func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the retros after a close of tree %s ended since %s", tree, since.UTC().Format(time.RFC3339)),
-		`select `+runRetroColumns+` from run_retros where tree = $1 and opened_at is not null and ended_at >= $2
+		`select `+runRetroColumns+` from run_retros where issue in (`+lifecycleIssueKeysSQL+`) and opened_at is not null and ended_at >= $2
 		order by ended_at, issue, generation`, tree, since)
 }
 

@@ -180,7 +180,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: hashGateDocument, Version: 2, DispatchVersion: 2,
 			ApprovedVersion: 1, ApprovedMark: record.EventMark{Seq: 5, At: reviewedAt}, ReviewedBy: person,
 			Since: record.EventMark{Seq: hashGateSince}, DigestOwed: new(false), Verdict: new(true), VerdictMark: record.EventMark{Seq: hashGateSince},
-			CurrentSHA256: standingSHA256, By: architect.token, Generation: 1}
+			CurrentSHA256: standingSHA256, By: architect.token, Session: architect.session, Generation: 1}
 		if got := withoutReadTime(fact); !reflect.DeepEqual(got, want) {
 			t.Fatalf("register_gate fact = %#v, want %#v", got, want)
 		}
@@ -219,7 +219,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		added, _, _ := registerHashGate(t, h, facts, architect)
 		want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: hashGateDocument, Version: 2, DispatchVersion: 2,
 			ApprovedVersion: 1, ApprovedMark: record.EventMark{Seq: 5, At: reviewedAt}, ReviewedBy: person,
-			Since: record.EventMark{Seq: hashGateSince}, DigestOwed: new(true), By: architect.token, Generation: 1}
+			Since: record.EventMark{Seq: hashGateSince}, DigestOwed: new(true), By: architect.token, Session: architect.session, Generation: 1}
 		if got := onlyRegistration(t, added); !reflect.DeepEqual(got, want) {
 			t.Fatalf("register_gate fact = %#v, want %#v", got, want)
 		}
@@ -280,7 +280,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		}
 		older := &record.PersonApproval{Version: 1, Mark: record.EventMark{Seq: 5, At: reviewedAt}}
 		want := []intake.Fact{intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: hashGateDocument, Version: 2, DispatchVersion: 2,
-			Since: record.EventMark{Seq: hashGateSince}, OlderApproval: older, By: architect.token, Generation: 1}}
+			Since: record.EventMark{Seq: hashGateSince}, OlderApproval: older, By: architect.token, Session: architect.session, Generation: 1}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("register_gate facts of a read and its retry = %#v, want one fact keeping the approval of version 1: %#v", got, want)
 		}

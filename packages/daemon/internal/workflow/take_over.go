@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -14,144 +15,89 @@ import (
 )
 
 func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.TakeoverAcknowledged) (*intake.Refusal, error) {
+	if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, f.Architect, f.Session); err != nil || refusal != nil {
+		return refusal, err
+	}
+	r, census, err := e.takeInRequest(ctx, tx, f.TakeIn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := e.readTakeInCensus(ctx, tx, f.TakeIn, census, &r, true); err != nil {
+		return nil, err
+	}
+	decision := core.AcknowledgeTakeover(r, f.Session, f.Revision)
+	if decision == core.AcknowledgeStale {
+		return intake.TakeInRefused(r.Issue, r.Tree, "ISSUE_CHANGED",
+			fmt.Sprintf("the management revision is %d, not %d; use a new operation", r.Revision, f.Revision)), nil
+	}
+	reused := func() *intake.Refusal {
+		return intake.TakeInRefused(r.Issue, r.Tree, "OPERATION_REUSED", "the operation belongs to different takeover terms")
+	}
 	take, err := e.store.TakeIn(ctx, tx, f.Operation)
 	if err != nil {
 		return nil, err
 	}
-	if take != nil && (take.Kind != record.TakeInKindTakeover || !take.MatchesTarget(f.Issue, f.Tree, f.Parent) || take.Revision != f.Revision) {
-		return intake.TakeInRefused(f.Issue, f.Tree, "OPERATION_REUSED", "the operation belongs to different takeover terms"), nil
+	if take != nil && (take.Kind != record.TakeInKindTakeover || !take.MatchesTarget(r.Issue, r.Tree, r.Parent) || take.Revision != r.Revision) {
+		return reused(), nil
 	}
 	claimed, err := e.store.TaskClaim(ctx, tx, f.Operation)
 	if err != nil {
 		return nil, err
 	}
 	if claimed != nil {
-		return intake.TakeInRefused(f.Issue, f.Tree, "OPERATION_REUSED", "the operation belongs to a subset claim"), nil
+		return intake.TakeInRefused(r.Issue, r.Tree, "OPERATION_REUSED", "the operation belongs to a subset claim"), nil
 	}
-	manages, err := e.canAcknowledgeTakeover(ctx, tx, f)
+	acks, err := record.TakeoverAcknowledgements(ctx, tx, f.Operation)
 	if err != nil {
 		return nil, err
 	}
-	if !manages {
-		return &intake.Refusal{Status: 403, Code: "TAKEOVER_NOT_MANAGER", Message: "the session does not hold a started managing claim for " + f.Issue}, nil
+	for _, a := range acks {
+		if !a.MatchesTarget(r.Issue, r.Tree, r.Parent) || a.Revision != r.Revision {
+			return reused(), nil
+		}
 	}
-	if take == nil {
-		take = &record.TakeIn{Operation: f.Operation, Issue: f.Issue, Tree: f.Tree, Parent: f.Parent, Revision: f.Revision,
-			Kind: record.TakeInKindTakeover, State: record.TakeInAcknowledged, Issues: []string{f.Issue}}
-	} else if take.State != record.TakeInAcknowledged || slices.Contains(take.Acknowledged, f.Session) {
+	if decision != core.AcknowledgeRecord {
+		return &intake.Refusal{Status: 403, Code: "TAKEOVER_NOT_MANAGER", Message: "the session does not hold a live managing claim for " + r.Issue}, nil
+	}
+	if take != nil || slices.ContainsFunc(acks, func(a record.TakeoverAcknowledgement) bool { return a.Session == f.Session }) {
 		return nil, nil
 	}
-	take.Acknowledged = append(take.Acknowledged, f.Session)
-	if err := e.store.PutTakeIn(ctx, tx, *take); err != nil {
+	if err := record.PutTakeoverAcknowledgement(ctx, tx, record.TakeoverAcknowledgement{
+		Operation: r.Operation, Issue: r.Issue, Tree: r.Tree, Parent: r.Parent, Revision: r.Revision, Session: f.Session,
+	}); err != nil {
 		return nil, err
 	}
-	return nil, e.notice(ctx, tx, f.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s acknowledged takeover of %s into the tree of %s (parent %s, revision %d); send take_in again with operation %s.",
-			f.Session, f.Issue, f.Tree, takeoverParent(f.Parent), f.Revision, f.Operation)})
-}
-
-func (e *Engine) canAcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.TakeoverAcknowledged) (bool, error) {
-	key, valid := f.Architect.IssueKey()
-	if !valid || f.Session == "" {
-		return false, nil
+	recipient := f.Tree
+	if !keepsTakeInParent(f.TakeIn) {
+		recipient = f.Parent
 	}
-	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{f.Architect})
+	issue, err := e.store.Issue(ctx, tx, recipient)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	architect := claims[f.Architect]
-	if architect == nil || architect.Session != f.Session || architect.State == supervise.StateRetired ||
-		acquireClaim(key, claim.RoleArchitect, f.Architect, architect).Unstarted {
-		return false, nil
-	}
-
-	keys := make([]string, 0, 1+len(f.Descendants)+len(f.Chain))
-	keys = append(keys, f.Issue)
-	keys = append(keys, f.Descendants...)
-	keys = append(keys, f.Chain...)
-	issues, err := e.store.IssuesByKey(ctx, tx, keys)
+	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, *issue)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	managers, err := e.store.IssueManagers(ctx, tx, keys)
+	key := walk.Owner(*issue, false)
+	if key == "" {
+		return nil, nil
+	}
+	owner, err := claim.NewToken(project, key, claim.RoleArchitect)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
-	source := byKey[f.Issue]
-	source.Key = f.Issue
-	within := record.ManagingTree(source, managers)
-	revision, err := e.store.ManagementRevision(ctx, tx, f.Issue)
-	if err != nil {
-		return false, err
-	}
-	var owners takeoverCensusOwners
-	for i, issueKey := range keys {
-		issue, ok := byKey[issueKey]
-		if !ok {
-			issue = record.Issue{Key: issueKey, Project: claim.ProjectOfKey(issueKey)}
-		}
-		managed := record.ManagingTree(issue, managers)
-		if i > len(f.Descendants) && endsTakeoverAuthorityChain(managed, f.Tree, within, revision) {
-			break
-		}
-		if managed == "" || managed == f.Tree {
-			continue
-		}
-		if key == issue.Key && managed == issue.Tree && architect.Tree == managed {
-			return true, nil
-		}
-		owner, err := owners.owningArchitect(ctx, e.store, tx, issue)
-		if err != nil || owner == key && architect.Tree == managed {
-			return owner == key && architect.Tree == managed, err
-		}
-	}
-	return false, nil
+	return nil, e.notice(ctx, tx, recipient, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Claim: owner,
+		Reason: fmt.Sprintf("%s acknowledged takeover of %s into the tree of %s (parent %s, revision %d). Use operation %s to take it in. %s",
+			f.Session, r.Issue, f.Tree, takeoverParent(f.Parent), f.Revision, f.Operation, takeoverReservationRule)})
 }
 
 func endsTakeoverAuthorityChain(managed, destination, current string, revision uint64) bool {
 	return managed == destination || revision > 0 && managed != current
-}
-
-type takeoverManagement struct {
-	tree     map[string]record.Issue
-	managers map[string]record.Manager
-}
-
-type takeoverCensusOwners struct {
-	management map[string]takeoverManagement
-}
-
-func (c *takeoverCensusOwners) owningArchitect(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (string, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	root, err := record.ReadManagingTree(ctx, store, tx, issue)
-	if err != nil {
-		return "", err
-	}
-	management, found := c.management[root]
-	if !found {
-		members, managers, err := record.ReadManagement(ctx, store, tx, root)
-		if err != nil {
-			return "", err
-		}
-		management = takeoverManagement{tree: record.TreeByKey(members), managers: managers}
-		if c.management == nil {
-			c.management = make(map[string]takeoverManagement)
-		}
-		c.management[root] = management
-	}
-	// Supervision may change claim liveness without the fact lock.
-	runs, err := record.ArchitectRuns(ctx, store, tx, project, management.tree)
-	if err != nil {
-		return "", err
-	}
-	return record.OwningIssue(project, management.tree, issue, false, runs, management.managers), nil
 }
 
 func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, architect claim.Token, readings []intake.DispatchIssue) (map[string]uint64, error) {
@@ -173,17 +119,30 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 	if current != take.Revision {
 		return nil, fmt.Errorf("settle takeover %s: %s has management revision %d, expected %d", take.Operation, take.Issue, current, take.Revision)
 	}
+	tokens, err := takeoverArchitects(issues)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := e.store.RoleClaims(ctx, tx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	managedAway := take.Parent != "" && take.Parent != intake.ParentKey(take.ExpectedParent)
 	moved := make(map[string]uint64, len(take.Issues))
-	for _, issue := range issues {
+	recordedKeys := make([]string, 0, len(issues))
+	for i, issue := range issues {
+		recordedKeys = append(recordedKeys, issue.Key)
 		moved[issue.Key] = issue.Generation
+		m := record.Manager{Tree: take.Tree, ManagedAway: managedAway, Operation: take.Operation}
+		if c := claims[tokens[i]]; c != nil {
+			m.EndingSession = c.Session
+		}
+		if err := e.store.PutIssueManager(ctx, tx, issue.Key, m); err != nil {
+			return nil, err
+		}
 	}
 	for _, key := range take.Issues {
-		generation, recorded := moved[key]
-		if recorded {
-			if err := e.store.PutIssueManager(ctx, tx, key, record.Manager{Tree: take.Tree, Operation: take.Operation}); err != nil {
-				return nil, err
-			}
-		}
+		generation := moved[key]
 		version, found, err := record.TakeoverPlanVersion(ctx, tx, key, generation)
 		if err != nil {
 			return nil, err
@@ -212,6 +171,10 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 			return nil, err
 		}
 	}
+	issues, err = e.store.IssuesByKey(ctx, tx, recordedKeys)
+	if err != nil {
+		return nil, err
+	}
 	for _, issue := range issues {
 		if err := e.tellTakenOverAcceptance(ctx, tx, issue); err != nil {
 			return nil, err
@@ -227,45 +190,95 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 	return moved, nil
 }
 
-func (e *Engine) endTakenOverArchitects(ctx context.Context, tx pgx.Tx, project string, issues []record.Issue, keys []string, open []record.Run) (bool, error) {
-	queued, err := e.store.TakeoverClaimsEnding(ctx, tx, keys)
-	if err != nil {
-		return false, err
-	}
+func takeoverArchitects(issues []record.Issue) ([]claim.Token, error) {
 	tokens := make([]claim.Token, len(issues))
 	for i, issue := range issues {
-		token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+		token, err := record.OwnerClaim(issue)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		tokens[i] = token
+	}
+	return tokens, nil
+}
+
+func (e *Engine) endTakenOverArchitects(ctx context.Context, tx pgx.Tx, issues []record.Issue, managers map[string]record.Manager, keys []string, open []record.Run) (bool, error) {
+	tokens, err := takeoverArchitects(issues)
+	if err != nil {
+		return false, err
 	}
 	claims, err := e.store.RoleClaims(ctx, tx, tokens)
 	if err != nil {
 		return false, err
 	}
+	queued, err := e.store.TakeoverClaimsEnding(ctx, tx, keys)
+	if err != nil {
+		return false, err
+	}
 	ending := false
 	for i, token := range tokens {
-		c := claims[token]
-		if c == nil || c.Session == "" {
+		c, issue := claims[token], issues[i]
+		if c == nil || c.Session == "" || c.Session != managers[issue.Key].EndingSession {
 			continue
 		}
-		issue := issues[i]
 		ending = true
 		if slices.Contains(queued, issue.Key) || slices.ContainsFunc(open, func(run record.Run) bool { return run.Claim == token }) {
 			continue
 		}
-		req := record.SuperviseRequest{Op: "suspend", Tree: c.Tree, Role: claim.RoleArchitect, Claim: token,
-			Session: c.Session, Generation: issue.Generation, Reason: "another team took over the workflow"}
-		if err := e.enqueue(ctx, tx, issue.Key, req); err != nil {
-			return false, err
-		}
-		req.Op = "forget_session"
-		if err := e.enqueue(ctx, tx, issue.Key, req); err != nil {
+		if err := e.queueTakeoverSessionEnd(ctx, tx, issue, token, c); err != nil {
 			return false, err
 		}
 	}
 	return ending, nil
+}
+
+func (e *Engine) queueTakeoverSessionEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, c *record.RoleClaim) error {
+	req := record.SuperviseRequest{Op: "suspend_session", Tree: c.Tree, Role: claim.RoleArchitect, Claim: token,
+		Session: c.Session, Generation: issue.Generation, Reason: "another team took over the workflow"}
+	if err := e.enqueue(ctx, tx, issue.Key, req); err != nil {
+		return err
+	}
+	req.Op = "forget_session"
+	return e.enqueue(ctx, tx, issue.Key, req)
+}
+
+func (e *Engine) endTakenOverRun(ctx context.Context, tx pgx.Tx, run record.Run) error {
+	if run.Role != claim.RoleArchitect {
+		return nil
+	}
+	key, ok := run.Claim.IssueKey()
+	if !ok {
+		return nil
+	}
+	issues, err := e.store.IssueManagers(ctx, tx, []string{key})
+	if err != nil || issues[key].EndingSession == "" {
+		return err
+	}
+	take, err := e.store.TakeIn(ctx, tx, issues[key].Operation)
+	if err != nil || take == nil {
+		return err
+	}
+	open, err := e.store.OpenRuns(ctx, tx, take.Issues)
+	if err != nil || slices.ContainsFunc(open, func(other record.Run) bool { return other.Claim == run.Claim }) {
+		return err
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{run.Claim})
+	if err != nil {
+		return err
+	}
+	c := claims[run.Claim]
+	if c == nil || c.Session != issues[key].EndingSession {
+		return nil
+	}
+	queued, err := e.store.TakeoverClaimsEnding(ctx, tx, []string{key})
+	if err != nil || len(queued) != 0 {
+		return err
+	}
+	return e.queueTakeoverSessionEnd(ctx, tx, *issue, run.Claim, c)
 }
 
 func (e *Engine) JoinAfterTakeover(ctx context.Context, tx pgx.Tx, closed []string, freshRuns []record.StepRef) error {
@@ -304,13 +317,13 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	if len(keys) == 0 {
 		return nil
 	}
-	issues, err := e.store.IssuesByKey(ctx, tx, keys)
+	selected, err := e.store.IssuesByKey(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
-	selected := len(issues)
 	var roots []record.Issue
-	for _, issue := range issues {
+	issues := selected
+	for _, issue := range selected {
 		if issue.Tree == take.Tree || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
@@ -333,11 +346,7 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	if err != nil {
 		return err
 	}
-	project, err := claim.ProjectToken(claim.ProjectOfKey(take.Issue))
-	if err != nil {
-		return err
-	}
-	ending, err := e.endTakenOverArchitects(ctx, tx, project, issues[:selected], keys, runs)
+	ending, err := e.endTakenOverArchitects(ctx, tx, selected, managers, keys, runs)
 	if err != nil || ending {
 		return err
 	}
@@ -352,6 +361,11 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	}
 	if root == nil {
 		return fmt.Errorf("join managing tree for takeover %s: tree %s is not recorded", take.Operation, take.Tree)
+	}
+	// Linger applies to lifecycle members before they join. Its close must not gain a physical
+	// member after it has already ordered the tree's stops and cleanup.
+	if record.Stopped(*root) && slices.ContainsFunc(issues, func(issue record.Issue) bool { return issue.Tree != root.Key }) {
+		return nil
 	}
 	for _, left := range roots {
 		project, err := claim.ProjectToken(left.Project)
@@ -384,15 +398,11 @@ func takeoverParent(parent string) string {
 }
 
 func (e *Engine) startTakenOverArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if issue.Key == issue.Tree || !record.InWorkflow(issue) {
+	if issue.Key == issue.Tree || issue.ManagingTree() != issue.Tree || !record.InWorkflow(issue) {
 		return false, nil
 	}
 	revision, err := e.store.ManagementRevision(ctx, tx, issue.Key)
 	if err != nil || revision == 0 {
-		return false, err
-	}
-	managers, err := e.store.IssueManagers(ctx, tx, []string{issue.Key})
-	if err != nil || managers[issue.Key].Tree != "" {
 		return false, err
 	}
 	owner, err := record.OwnerClaim(issue)

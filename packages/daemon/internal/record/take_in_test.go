@@ -16,15 +16,25 @@ func TestTakeoverReservationDoesNotHoldExecution(t *testing.T) {
 	ctx, st, records := context.Background(), migratedStore(t), record.NewStore()
 	issue := issueFixture("LEGION-208")
 	operation := "840d71c8-24e5-49ba-bfe0-cb361505930a"
-	take := record.TakeIn{Operation: operation, Issue: issue.Key, Issues: []string{issue.Key}, Tree: "LEGION-209",
-		Kind: record.TakeInKindTakeover, State: record.TakeInAcknowledged, Revision: 3, Acknowledged: []string{"old-manager"}}
+	ack := record.TakeoverAcknowledgement{Operation: operation, Issue: issue.Key, Tree: "LEGION-209", Revision: 3, Session: "old-manager"}
+	take := record.TakeIn{Operation: operation, Issue: issue.Key, Issues: []string{issue.Key}, Tree: ack.Tree,
+		Kind: record.TakeInKindTakeover, State: record.TakeInPending, Revision: 3, Acknowledged: []string{ack.Session}}
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, phase.Implementing)
-		must(t, records.PutTakeIn(ctx, tx, take))
+		must(t, record.PutTakeoverAcknowledgement(ctx, tx, ack))
+		other := ack
+		other.Session = "another-old-manager"
+		must(t, record.PutTakeoverAcknowledgement(ctx, tx, other))
+		must(t, record.PutTakeoverAcknowledgement(ctx, tx, ack))
+		acknowledgements, err := record.TakeoverAcknowledgements(ctx, tx, operation)
+		must(t, err)
+		if !reflect.DeepEqual(acknowledgements, []record.TakeoverAcknowledgement{other, ack}) {
+			t.Fatalf("takeover acknowledgements = %+v, want %+v and %+v", acknowledgements, other, ack)
+		}
 		got, err := records.TakeIn(ctx, tx, operation)
 		must(t, err)
-		if !reflect.DeepEqual(got, &take) {
-			t.Fatalf("acknowledged takeover = %+v, want %+v", got, take)
+		if got != nil {
+			t.Fatalf("acknowledgements reserved a take-in: %+v", got)
 		}
 		pending, err := treelifecycle.TakingIn(ctx, tx, take.Issues)
 		must(t, err)
@@ -32,7 +42,7 @@ func TestTakeoverReservationDoesNotHoldExecution(t *testing.T) {
 			t.Fatalf("acknowledgement reserved the issue for %q", pending)
 		}
 
-		take.State, take.Session = record.TakeInPending, "new-manager"
+		take.Session = "new-manager"
 		take.Issues = append(take.Issues, "LEGION-210")
 		must(t, records.PutTakeIn(ctx, tx, take))
 		got, err = records.TakeIn(ctx, tx, operation)
@@ -82,6 +92,35 @@ func TestTakeoverReservationDoesNotHoldExecution(t *testing.T) {
 		must(t, records.PutTakeIn(ctx, tx, takeIn))
 		if err := treelifecycle.CheckTakeIn(ctx, tx, issue.Key, issue.Tree); err == nil {
 			t.Fatal("an ordinary take-in did not hold execution")
+		}
+	})
+}
+
+func TestKeptParentTakeoverRetainsTheMovedIssueAndItsSessionFence(t *testing.T) {
+	t.Parallel()
+	ctx, st, records := t.Context(), migratedStore(t), record.NewStore()
+	issue := issueFixture("LEGION-208")
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, phase.Implementing)
+		first := record.Manager{Tree: "LEGION-209", ManagedAway: true,
+			Operation: "840d71c8-24e5-49ba-bfe0-cb361505930a", EndingSession: "old-manager"}
+		second := record.Manager{Tree: "LEGION-210", Operation: "aef792e4-f85c-4e37-a741-1c37ddc25902"}
+		must(t, records.PutIssueManager(ctx, tx, issue.Key, first))
+		must(t, records.PutIssueManager(ctx, tx, issue.Key, second))
+		got, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if got == nil || got.Managing != second.Tree || !got.ManagedAway {
+			t.Fatalf("after a takeover keeping the moved parent, got %+v; want new manager %s outside the old tree", got, second.Tree)
+		}
+		ends, err := record.TakeoverSessionEnding(ctx, tx, issue.Key, "old-manager")
+		must(t, err)
+		if !ends {
+			t.Fatal("the old session can be restarted while its end is pending")
+		}
+		ends, err = record.TakeoverSessionEnding(ctx, tx, issue.Key, "replacement")
+		must(t, err)
+		if ends {
+			t.Fatal("the old session fence also blocked a replacement")
 		}
 	})
 }

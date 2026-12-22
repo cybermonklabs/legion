@@ -43,26 +43,22 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	if !ok {
 		return nil, nil
 	}
-	if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, call.By); err != nil || refusal != nil {
+	issue, authority, refusal, err := intake.ArchitectRequestAuthority(ctx, e.store, tx, call)
+	if err != nil || issue == nil {
 		return refusal, err
 	}
-	issue, err := e.store.Issue(ctx, tx, call.Issue)
-	if err != nil || issue == nil {
-		return nil, err
+	// A generation-zero plan can be given ahead of the release that will adopt the issue.
+	if refusal != nil && call.Adopting != "" {
+		owned, err := e.ownsByItsRelease(ctx, tx, call, *issue)
+		if err != nil {
+			return nil, err
+		}
+		if owned {
+			refusal = nil
+		}
 	}
-	authority, err := record.ReadArchitectAuthority(ctx, e.store, tx, call.By, issue)
-	if err != nil {
-		return nil, err
-	}
-	owned, err := authority.OfTree(ctx, e.store, tx)
-	if err == nil && !owned {
-		owned, err = e.ownsByItsRelease(ctx, tx, call, *issue)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !owned {
-		return intake.IssueOutsideTree(issue.Key, call.By, call.Operation), nil
+	if refusal != nil {
+		return refusal, nil
 	}
 	if call.Owners == record.OwnerAbove {
 		above, err := authority.Above(ctx, e.store, tx, issue)
@@ -108,12 +104,8 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // which no transaction of the workflow reads. Once the release took the issue, call.By owns it
 // by the record itself, and this is not asked.
 func (e *Engine) ownsByItsRelease(ctx context.Context, tx pgx.Tx, call intake.Request, issue record.Issue) (bool, error) {
-	if call.Generation != 0 || call.Adopting == "" || issue.Tree == call.Adopting {
+	if call.Generation != 0 || call.Adopting == "" || issue.Tree == call.Adopting || issue.ManagingTree() != issue.Tree {
 		return false, nil
-	}
-	managers, err := e.store.IssueManagers(ctx, tx, []string{issue.Key})
-	if err != nil || managers[issue.Key].Tree != "" {
-		return false, err
 	}
 	architect, err := record.ArchitectOfTree(ctx, e.store, tx, call.By, record.Issue{Key: issue.Key, Tree: call.Adopting, Project: issue.Project})
 	if err != nil || !architect {

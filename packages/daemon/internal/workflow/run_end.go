@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -61,22 +62,22 @@ type runAt struct {
 // ancestor's tree. handOffs are the starts the fact's settle hands the workflow core (handOff), and
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
-// holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
-// the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
+// holds it share one fact. endedRuns records each issue whose run closed so a takeover can join;
+// its value says whether the core's end still needs to judge the next change (changeAfterRunEnds).
+// newTakeoverRuns keeps starts from this fact from blocking a join the preceding end allowed.
+// slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 type factRuns struct {
-	ends               map[runAt]StepEnd
-	closed             map[string]bool
-	unrested           []string
-	handOffs           []handOff
-	after              []afterStart
-	settled            bool
-	owesSlot           bool
-	parentChanged      bool
-	endedRuns          map[string]bool
-	slotStarts         []string
-	closedTakeoverRuns []string
-	newTakeoverRuns    []record.StepRef
+	ends            map[runAt]StepEnd
+	closed          map[string]bool
+	unrested        []string
+	handOffs        []handOff
+	after           []afterStart
+	settled         bool
+	owesSlot        bool
+	parentChanged   bool
+	endedRuns       map[string]bool
+	slotStarts      []string
+	newTakeoverRuns []record.StepRef
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -186,7 +187,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 				return err
 			}
-			return e.JoinAfterTakeover(ctx, tx, runs.closedTakeoverRuns, runs.newTakeoverRuns)
+			return e.JoinAfterTakeover(ctx, tx, slices.Collect(maps.Keys(runs.endedRuns)), runs.newTakeoverRuns)
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
 			return err
@@ -249,7 +250,7 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		return err
 	}
 	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
+		members, err := e.store.LifecycleIssues(ctx, tx, tree)
 		if err != nil {
 			return err
 		}
@@ -271,8 +272,8 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		switch {
 		case issue == nil:
 			gone = append(gone, key)
-		case issue.Key == issue.Tree && issue.Lingers() && !lingered[issue.Tree]:
-			lingering = append(lingering, issue.Tree)
+		case issue.Key == issue.LifecycleTree() && issue.Lingers() && !lingered[issue.Key]:
+			lingering = append(lingering, issue.Key)
 		}
 	}
 	for tree := range runs.closed {
@@ -284,7 +285,7 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 	beside := gone
 	for _, tree := range lingering {
 		lingered[tree] = true
-		members, err := e.store.TreeIssues(ctx, tx, tree)
+		members, err := e.store.LifecycleIssues(ctx, tx, tree)
 		if err != nil {
 			return err
 		}
@@ -305,8 +306,8 @@ func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]strin
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
+		if issue != nil && !slices.Contains(trees, issue.LifecycleTree()) {
+			trees = append(trees, issue.LifecycleTree())
 		}
 	}
 	return trees, nil
@@ -663,6 +664,20 @@ func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row 
 	return nil
 }
 
+func (e *Engine) closeRun(ctx context.Context, tx pgx.Tx, ref record.StepRef, commit string) (record.Run, bool, error) {
+	ended, ok, err := e.store.EndRun(ctx, tx, ref, commit)
+	if err != nil || !ok {
+		return ended, ok, err
+	}
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		key := ref.Issue()
+		if _, marked := runs.endedRuns[key]; !marked {
+			runs.endedRuns[key] = false
+		}
+	}
+	return ended, true, e.endTakenOverRun(ctx, tx, ended)
+}
+
 // stoppedRun is the issue and the place of the run a stop ends through the workflow core
 // (endStoppedRun), whose end EndRun does not count as a run end that judges the next change.
 type stoppedRun struct {
@@ -685,7 +700,7 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 	if !runs.endedRuns[key] {
 		return nil
 	}
-	delete(runs.endedRuns, key)
+	runs.endedRuns[key] = false
 	_, err := e.startChangeIfDue(ctx, tx, key)
 	return err
 }
@@ -817,9 +832,9 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 		return true, nil
 	}
 	root := &now
-	if now.Tree != now.Key {
+	if now.LifecycleTree() != now.Key {
 		var err error
-		if root, err = read(now.Tree); err != nil {
+		if root, err = read(now.LifecycleTree()); err != nil {
 			return false, err
 		}
 	}
@@ -867,9 +882,9 @@ func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns
 // such a member's run unstarted. Every other issue that stands in a step started its run there.
 func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.Issue, read issueReader) (bool, error) {
 	root := &issue
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		var err error
-		if root, err = read(issue.Tree); err != nil || root == nil {
+		if root, err = read(issue.LifecycleTree()); err != nil || root == nil {
 			return true, err
 		}
 	}

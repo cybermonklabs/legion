@@ -37,7 +37,7 @@ func takeInProxy(t *testing.T, board *scratchDispatch, wrap func(*httputil.Rever
 }
 
 func takeInPOST(r *http.Request) bool {
-	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/take-in")
+	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/take-ins")
 }
 
 func takeInOperation(r *tasksRig, key string, includeChildren bool) string {
@@ -265,7 +265,7 @@ func TestTakenInTriageIssueAwaitsItsPlanAfterTodo(t *testing.T) {
 	if exists := r.storedPlan(child, state.Issues[child].Generation); exists != nil || len(r.issueLaunches(child)) > 0 {
 		t.Fatalf("%s started default work before a plan: %v", child, r.issueLaunches(child))
 	}
-	artifact := r.documentOf(child, "plan.md", planOf("implementer"))
+	artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester"))
 	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan = %d %s", status, body)
 	}
@@ -469,7 +469,7 @@ func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 		t.Fatalf("stop_task recorded %d plans, %d tasks, %d outbox rows and %d fact receipts", plans, tasks, outbox, processed)
 	}
 
-	artifact := r.documentOf(child, "plan.md", planOf("implementer", "acceptance:owner"))
+	artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester", "acceptance:owner"))
 	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan = %d %s, want 200", status, body)
 	}
@@ -480,6 +480,12 @@ func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 		t.Fatalf("first work was %+v on %s in %s as %s", step, worker.issue, worker.tree, worker.role)
 	}
 	r.workStep(worker, step)
+	tester, attestation := r.nextStep("the selected task's attestation")
+	if tester.issue != child || tester.tree != root || tester.role != claim.RoleTester ||
+		attestation.task != "a" || attestation.place != 2 || attestation.phase != string(phase.Testing) {
+		t.Fatalf("attestation was %+v on %s in %s as %s", attestation, tester.issue, tester.tree, tester.role)
+	}
+	r.workStep(tester, attestation)
 	r.waitPhase(phase.Accepting)
 	r.signOff(child)
 	retroWorker, retro := r.stepWhere("the selected task's retro", func(step taskStep) bool {
@@ -501,9 +507,9 @@ func TestStopTaskDoesNotChangeATakenInIssueAwaitingItsPlan(t *testing.T) {
 				acceptances = append(acceptances, step)
 			}
 		}
-		if len(acceptances) != 1 || acceptances[0].Step != 2 || acceptances[0].Attempt != 1 ||
+		if len(acceptances) != 1 || acceptances[0].Step != 3 || acceptances[0].Attempt != 1 ||
 			acceptances[0].EndedAt == nil || acceptances[0].Result != "passed" {
-			return fmt.Errorf("Dispatch holds the acceptance records %+v, want one passing attempt of step 2", acceptances)
+			return fmt.Errorf("Dispatch holds the acceptance records %+v, want one passing attempt of step 3", acceptances)
 		}
 		return nil
 	})

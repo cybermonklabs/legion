@@ -32,12 +32,16 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 // it writes a row, since record's reads of the issue and its plan name plan_tasks.agent_wait_effect
 // and plan_tasks.block_id; those migrations only add columns with defaults, which the rows read
 // before and after this migration hold alike.
+// The empty take-in and takeover tables also precede the fixture, since the current issue reader
+// reads takeover management alongside its child-wait snapshot.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, savedStartPullVersion-1)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, AttestationBlockIdentityVersion)
+	applyVersion(t, st, 20261221135801)
+	applyVersion(t, st, 20261222010854)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)

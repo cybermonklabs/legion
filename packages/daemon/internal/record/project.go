@@ -469,7 +469,8 @@ func HeldForChildren(issue Issue) bool {
 // (Issue.Ancestry). A pass reads records of ancestors left out by its live read
 // (LineFacts.Parents) so a done parent does not hide a dependency cycle.
 func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	tree := issue.LifecycleTree()
+	if claim.IsTreeRoot(issue.Key, tree) {
 		return nil
 	}
 	above := make([]Issue, 0, 4)
@@ -481,34 +482,62 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 			break
 		}
 		above = append(above, parent)
-		if parent.Key == issue.Tree {
+		if parent.Key == tree {
 			return above
 		}
 		key = parent.Parent
 	}
-	if root, recorded := byKey[issue.Tree]; recorded && !seen[issue.Tree] {
+	if root, recorded := byKey[tree]; recorded && !seen[tree] {
 		above = append(above, root)
 	}
 	return above
 }
 
 // OwnsUnder says whether the architect of architectIssue owns target for a move of target into
-// or out of the workflow managed by tree. Both readers must judge the same managing tree.
+// or out of the workflow managed by tree. The root architect owns all issues it manages. A
+// sub-architect owns only the issues under its own issue through their recorded parents, never
+// its own issue: an architect above it moves that issue, as one released it. A chain that
+// leaves management of the tree, ends at a missing parent or loops back on itself ends at
+// the root, so only the root's architect can move that child.
 //
 // It is the one statement of that rule, and two readers ask it: the API's operations on a child
 // (api's childOfTree) and the engine's exception for the owning architect's status on a
 // child (workflow's sessionStatusWrite). Written twice, the API could refuse an architect a child
 // whose status the engine takes from that architect, or the other way round.
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue, managers map[string]Manager) bool {
-	if ManagingTree(target, managers) != tree {
+func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
+	if target.ManagingTree() != tree {
 		return false
 	}
 	if claim.IsTreeRoot(architectIssue, tree) {
-		return managesRoot(tree, managers)
+		for _, member := range members {
+			if member.Key == tree {
+				return isManagingArchitect(member, tree)
+			}
+		}
+		return true
 	}
-	return walkManagingParents(byKey(members), managers, target, tree, func(parent Issue) bool {
-		return parent.Key == architectIssue && isManagingArchitect(parent, tree, managers)
+	return walkManagingParents(byKey(members), target, tree, func(parent Issue) bool {
+		return parent.Key == architectIssue && isManagingArchitect(parent, tree)
 	})
+}
+
+func OwnedBeneath(architect Issue, members []Issue) map[string]bool {
+	tree := architect.Tree
+	if !isManagingArchitect(architect, tree) {
+		return nil
+	}
+	var parents map[string]Issue
+	if architect.Key != tree {
+		parents = byKey(members)
+	}
+	owned := map[string]bool{architect.Key: true}
+	for _, member := range members {
+		if member.ManagingTree() == tree && (architect.Key == tree ||
+			walkManagingParents(parents, member, tree, func(parent Issue) bool { return parent.Key == architect.Key })) {
+			owned[member.Key] = true
+		}
+	}
+	return owned
 }
 
 // chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's
@@ -973,9 +1002,10 @@ func ReadTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	// the order the issues name their trees in.
 	var missing []string
 	for _, issue := range issues {
-		if _, inHand := held[issue.Tree]; !inHand {
-			held[issue.Tree] = struct{}{}
-			missing = append(missing, issue.Tree)
+		tree := issue.LifecycleTree()
+		if _, inHand := held[tree]; !inHand {
+			held[tree] = struct{}{}
+			missing = append(missing, tree)
 		}
 	}
 	if len(missing) == 0 {
@@ -1417,7 +1447,7 @@ func AtWork(issue Issue, gate TreeGate) bool {
 		// it: there is no armed READY to wait for here any more.
 		return true
 	case phase.Admitted:
-		return claim.IsTreeRoot(issue.Key, issue.Tree) && !gate.EverOpened()
+		return claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && !gate.EverOpened()
 	default:
 		return false
 	}
@@ -1559,7 +1589,7 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 // before the catch-up has applied anything. The daemon's boot holds every root this names out of
 // its admission pass until its catch-up has applied it.
 func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.Lingers() {
 		return false
 	}
 	if issue.Phase == phase.AwaitingPerson {
@@ -1572,18 +1602,6 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	}
 	return CanWaitOnPerson(issue, gate, slotted)
 }
-
-// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
-// under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
-// placement, never a position: which place it gives an issue depends on what else waits. The
-// texts that state the line's order carry this fragment word for word — the
-// daemon's own comments, the architect's skills and the operator's guides — and workflow's
-// TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
-// it. That test reads whether a file carries the words, never whether the sentence around them
-// is true, which is why it also bans, in every one of those files, the wording that claims a
-// position instead.
-const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in
@@ -1693,7 +1711,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 	}
 	inUnopenedTree := func(issue Issue) bool {
-		_, unopenedTree := unopened[issue.Tree]
+		_, unopenedTree := unopened[issue.LifecycleTree()]
 		return unopenedTree
 	}
 	// Every drop site reports what it left behind through one ladder, built over the facts the
@@ -1755,8 +1773,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// past — a run that ended before its slot came, whose row the repair pass finishes
 		// (admit's finishFencedStarts) — waits for nothing and must not take a slot from an issue
 		// that does.
-		root, recorded := byKey[issue.Tree]
-		_, running := live[issue.Tree]
+		tree := issue.LifecycleTree()
+		root, recorded := byKey[tree]
+		_, running := live[tree]
 		if !recorded || !facts.NeedsSlot(issue, root, running) {
 			hold(issue)
 			continue
@@ -1854,7 +1873,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		gate := facts.Gates[issue.Tree]
+		gate := facts.Gates[issue.LifecycleTree()]
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		// A tree's own root has held a slot since its architect began the design (KeepsSlot).
@@ -1869,7 +1888,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// starts it, so its first phase is new work and waits in the second part. A child the
 		// daemon started and a person set back to todo stands here holding the row of that run,
 		// and its promotion takes no second one either.
-		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
 			continue
 		}
@@ -1968,14 +1987,15 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if line.Facts.TakingIn[issue.Key] != "" || !line.Facts.takenInMayStart(issue.Key) {
 		return false
 	}
-	root, recorded := line.ByKey[issue.Tree]
-	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
+	tree := issue.LifecycleTree()
+	root, recorded := line.ByKey[tree]
+	if _, live := line.Live[tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
-	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
+	if _, awaits := unopened[tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() || !line.Facts.Gates[tree].Open() {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
@@ -2034,7 +2054,7 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // a promotion would open its tree at done on nothing. The read's answer or a person's confirmation
 // places it first (D17).
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
@@ -2112,7 +2132,7 @@ func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGat
 // by its lifecycle, but nothing hands that tree's work to the daemon, so the mark stands until the
 // label is back and the members come back then.
 func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
+	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.LifecycleTree()) && gate.EverOpened() &&
 		TreeRuns(root, lifecycle, gate)
 }
 
@@ -2217,7 +2237,7 @@ func OperatorHoldsTree(ctx context.Context, store Store, tx pgx.Tx, issue Issue)
 func RunningRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 	running := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
 			running[issue.Key] = struct{}{}
 		}
 	}
@@ -2275,7 +2295,7 @@ func LiveRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struct{} {
 	live := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && treeLive(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && treeLive(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
 			live[issue.Key] = struct{}{}
 		}
 	}

@@ -134,9 +134,9 @@ func TestIssueTakeoverTransfersChildStatusAndMoveRights(t *testing.T) {
 	old := rig.provenSession(t, oldTakeInArchitect)
 	issueArchitect := rig.provenSession(t, foreignTakeInArchitect)
 	current := rig.provenSession(t, childStatusArchitect)
-	body := issueTakeoverTestBody(nil, oldRoot, newRoot, childStatusArchitect, true, 0, oldTakeInArchitect, foreignTakeInArchitect)
+	body := issueTakeoverTestBody(nil, newRoot, childStatusArchitect, true, 0, oldTakeInArchitect, foreignTakeInArchitect)
 	send := issueTakeInKeyedDaemon(t, rig)
-	requireTaken(t, "take over without moving the issue", send(t, "/api/v2/issues/"+issue+"/take-in", body), http.StatusOK)
+	requireTaken(t, "take over without moving the issue", send(t, "/api/v2/issues/"+issue+"/takeovers", body), http.StatusOK)
 	laterChild := rig.issue(t, nil, issue, "triage")
 	keys := []string{oldRoot, oldBranch, newRoot, issue, child, laterChild}
 	before := childStatusSnapshotOf(t, rig, keys...)
@@ -177,6 +177,55 @@ func TestIssueTakeoverTransfersChildStatusAndMoveRights(t *testing.T) {
 			requireTaken(t, "the new managing architect moves the included child",
 				current.send(t, http.MethodPatch, path, body), http.StatusOK)
 			(ruleRig{database: rig.database}).requireIssue(t, move.child, "triage", destination)
+		})
+	}
+}
+
+func TestFreshArchitectOfTakenOverIssueCanStartItsChild(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	issue := rig.issue(t, nil, "", "in_progress")
+	child := rig.issue(t, nil, issue, "triage")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	rig.publishRoles(t, issue, architectOf(oldTakeInArchitect))
+	send := issueTakeInKeyedDaemon(t, rig)
+	requireTaken(t, "transfer management", send(t, "/api/v2/issues/"+issue+"/takeovers",
+		issueTakeoverTestBody(nil, root, childStatusArchitect, true, 0, oldTakeInArchitect)), http.StatusOK)
+
+	const fresh = "ses-fresh-child-architect"
+	rig.publishRoles(t, issue, architectOf(fresh))
+	requireTaken(t, "the fresh architect starts its child", childStatusRoutes[1].write(t, rig,
+		rig.provenSession(t, fresh), child, "todo", false), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, child, "todo", issue)
+}
+
+func TestMovingTakenOverIssueMovesChildStatusAuthority(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	takingRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	laterRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, takingRoot, architectOf(childStatusArchitect))
+	rig.publishRoles(t, laterRoot, architectOf(foreignTakeInArchitect))
+	taking := rig.provenSession(t, childStatusArchitect)
+	later := rig.provenSession(t, foreignTakeInArchitect)
+	send := issueTakeInKeyedDaemon(t, rig)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			issue := rig.issue(t, nil, "", "in_progress")
+			child := rig.issue(t, nil, issue, "triage")
+			requireTaken(t, "take over the issue", send(t, "/api/v2/issues/"+issue+"/takeovers",
+				issueTakeoverTestBody(nil, takingRoot, childStatusArchitect, true, 0)), http.StatusOK)
+			requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, later, child, "todo", false),
+				"STATUS_WRITE_NOT_PERMITTED", "architect")
+
+			requireTaken(t, "move the managed issue to a different tree", rig.asPerson(t, http.MethodPatch,
+				"/api/"+version+"/issues/"+issue, map[string]any{"parent": laterRoot}), http.StatusOK)
+			requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, taking, child, "todo", false),
+				"STATUS_WRITE_NOT_PERMITTED", "architect")
+			requireTaken(t, "the later tree's architect starts the child", childStatusRoutes[1].write(t, rig,
+				later, child, "todo", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, child, "todo", issue)
 		})
 	}
 }

@@ -35,9 +35,11 @@ const (
 	AcquireHolds   AcquireKind = "holds"
 )
 
+// AcquireClaim is one claim of the work. Live is whether it holds its role now (a running agent,
+// Dispatch's own holder rule): only a live manager can acknowledge, so only a live manager holds.
 type AcquireClaim struct {
 	Token, Issue, Role, Session, State string
-	Unstarted                          bool
+	Unstarted, Live                    bool
 	Kind                               AcquireKind
 }
 
@@ -64,6 +66,8 @@ const (
 	AcquireHeld           AcquireOutcome = "held"
 	AcquireUnacknowledged AcquireOutcome = "unacknowledged"
 	AcquireChildren       AcquireOutcome = "children"
+	AcquireStale          AcquireOutcome = "stale"
+	AcquireParentRequired AcquireOutcome = "parent_required"
 )
 
 type AcquireDecision struct {
@@ -71,12 +75,14 @@ type AcquireDecision struct {
 	Holder  string
 }
 
-// Acquire decides a take-in or a takeover. A started claim holds the issue whether its session is
-// live or silent, since its holder may be doing the work: a worker keeps its step through a
-// takeover, and a manager holds the issue until its own session acknowledges the takeover's exact
-// terms. A queued start that has not acted holds nothing: a take-in's receipt supersedes it, and a
-// takeover keeps it. Work that runs, or that another tree planned, is taken over at its generation;
-// an unplanned, unclaimed issue is taken in to wait for its plan.
+// Acquire decides a take-in or a takeover. A started claim holds the issue whether its agent is
+// busy or idle, since its holder may be doing the work: a worker keeps its step through a
+// takeover, and a live manager holds the issue until its own session acknowledges the takeover's
+// exact terms. A manager that holds no role cannot acknowledge, so it holds nothing; the settle
+// ends its claim. A queued start that has not acted holds nothing: a take-in's receipt supersedes
+// it, and a takeover keeps it. Work that runs, or that another tree planned, is taken over at its
+// generation, keeping its parent or under a new one; an unplanned, unclaimed issue is taken in as
+// a child of the parent the taker names, to wait for its plan.
 func Acquire(r AcquireRequest) AcquireDecision {
 	switch {
 	case r.Done:
@@ -86,6 +92,10 @@ func Acquire(r AcquireRequest) AcquireDecision {
 	case r.Pending != "":
 		return AcquireDecision{Outcome: AcquirePending, Holder: "the take-in of " + r.Issue + " into the tree of " + r.Pending}
 	}
+	if revision, stale := staleAcknowledgement(r); stale {
+		return AcquireDecision{Outcome: AcquireStale, Holder: fmt.Sprintf(
+			"the takeover of %s was acknowledged at management revision %d, and the issue is now at revision %d", r.Issue, revision, r.Revision)}
+	}
 	existing := slices.ContainsFunc(r.PlannedBy, func(tree string) bool { return tree != r.Tree })
 	for _, c := range r.Claims {
 		switch {
@@ -94,7 +104,7 @@ func Acquire(r AcquireRequest) AcquireDecision {
 			existing = true
 		case c.Kind != AcquireManages:
 			return AcquireDecision{Outcome: AcquireHeld, Holder: acquireHolder(c)}
-		case acknowledged(r, c.Session):
+		case !c.Live, acknowledged(r, c.Session):
 			existing = true
 		default:
 			return AcquireDecision{Outcome: AcquireUnacknowledged, Holder: acquireHolder(c)}
@@ -109,13 +119,55 @@ func Acquire(r AcquireRequest) AcquireDecision {
 			return AcquireDecision{Outcome: AcquireHeld, Holder: fmt.Sprintf("the start of the %s of %s, which runs now", s.Role, s.Issue)}
 		}
 	}
-	if len(r.Children) > 0 && !r.IncludeChildren {
+	switch {
+	case len(r.Children) > 0 && !r.IncludeChildren:
 		return AcquireDecision{Outcome: AcquireChildren, Holder: strings.Join(r.Children, ", ")}
-	}
-	if existing {
+	case existing:
 		return AcquireDecision{Outcome: AcquireTakeOver}
+	case r.Parent == "":
+		return AcquireDecision{Outcome: AcquireParentRequired, Holder: r.Issue + " has no plan and no running work, so it joins the tree as a child of a parent the taker names"}
 	}
 	return AcquireDecision{Outcome: AcquireTake}
+}
+
+type AcknowledgeOutcome string
+
+const (
+	AcknowledgeStale      AcknowledgeOutcome = "stale"
+	AcknowledgeNotManager AcknowledgeOutcome = "not_manager"
+	AcknowledgeRecord     AcknowledgeOutcome = "record"
+)
+
+// AcknowledgeTakeover decides whether to record consent. It needs the current management
+// revision and the session of a live, started managing claim whose consent Acquire waits for.
+func AcknowledgeTakeover(r AcquireRequest, session string, revision uint64) AcknowledgeOutcome {
+	if revision != r.Revision {
+		return AcknowledgeStale
+	}
+	if session != "" && slices.ContainsFunc(r.Claims, func(c AcquireClaim) bool {
+		return c.Kind == AcquireManages && !c.Unstarted && c.Live && c.Session == session
+	}) {
+		return AcknowledgeRecord
+	}
+	return AcknowledgeNotManager
+}
+
+// staleAcknowledgement is whether r's operation was acknowledged only at another management
+// revision than the issue's now, which means another takeover landed in between; it answers that
+// revision.
+func staleAcknowledgement(r AcquireRequest) (uint64, bool) {
+	var other uint64
+	stale := false
+	for _, a := range r.Acknowledgements {
+		switch {
+		case a.Operation != r.Operation:
+		case a.Revision == r.Revision:
+			return 0, false
+		default:
+			other, stale = a.Revision, true
+		}
+	}
+	return other, stale
 }
 
 func acknowledged(r AcquireRequest, session string) bool {

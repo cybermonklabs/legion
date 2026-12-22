@@ -19,10 +19,9 @@ const (
 type TakeInState string
 
 const (
-	TakeInPending      TakeInState = "pending"
-	TakeInTaken        TakeInState = "taken"
-	TakeInRefused      TakeInState = "refused"
-	TakeInAcknowledged TakeInState = "acknowledged"
+	TakeInPending TakeInState = "pending"
+	TakeInTaken   TakeInState = "taken"
+	TakeInRefused TakeInState = "refused"
 )
 
 type TakeIn struct {
@@ -43,8 +42,44 @@ func (t *TakeIn) MatchesTarget(issue, tree, parent string) bool {
 }
 
 func (t *TakeIn) MatchesRequest(issue, tree, parent, session, task string, includeChildren bool) bool {
-	return t.MatchesTarget(issue, tree, parent) && (t.State == TakeInAcknowledged ||
-		t.Session == session && t.Task == task && t.IncludeChildren == includeChildren)
+	return t.MatchesTarget(issue, tree, parent) && t.Session == session && t.Task == task && t.IncludeChildren == includeChildren
+}
+
+type TakeoverAcknowledgement struct {
+	Operation, Issue, Tree, Parent, Session string
+	Revision                                uint64
+}
+
+func (a TakeoverAcknowledgement) MatchesTarget(issue, tree, parent string) bool {
+	return a.Issue == issue && a.Tree == tree && a.Parent == parent
+}
+
+func TakeoverAcknowledgements(ctx context.Context, tx pgx.Tx, operation string) ([]TakeoverAcknowledgement, error) {
+	rows, err := tx.Query(ctx, `select issue, tree, parent, session, revision
+		from takeover_acknowledgements where operation = $1 order by session`, operation)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TakeoverAcknowledgement, error) {
+		a := TakeoverAcknowledgement{Operation: operation}
+		err := row.Scan(&a.Issue, &a.Tree, &a.Parent, &a.Session, &a.Revision)
+		return a, err
+	})
+}
+
+func TakeoverAcknowledgedBy(ctx context.Context, tx pgx.Tx, operation, session string) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `select exists (select from takeover_acknowledgements where operation = $1 and session = $2)`,
+		operation, session).Scan(&found)
+	return found, err
+}
+
+func PutTakeoverAcknowledgement(ctx context.Context, tx pgx.Tx, a TakeoverAcknowledgement) error {
+	tag, err := tx.Exec(ctx, `insert into takeover_acknowledgements (operation, session, issue, tree, parent, revision)
+		values ($1, $2, $3, $4, $5, $6) on conflict (operation, session) do nothing`,
+		a.Operation, a.Session, a.Issue, a.Tree, a.Parent, a.Revision)
+	noteRowsWritten(ctx, tag)
+	return err
 }
 
 func TakeoverPlanVersion(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (int, bool, error) {
@@ -87,12 +122,7 @@ func (s *Postgres) PutTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn) error {
 	tag, err := tx.Exec(ctx, `insert into take_ins (operation, issue, tree, parent, expected_parent, session, task,
 		block_id, include_children, issues, state, kind, revision, acknowledged)
 		values ($1, $2, $3, nullif($4, ''), $5, $6, $7, $8, $9, $10, $11, $12, $13, coalesce($14::text[], '{}'))
-		on conflict (operation) do update set expected_parent = excluded.expected_parent, session = excluded.session,
-		task = excluded.task, block_id = excluded.block_id, include_children = excluded.include_children,
-		issues = excluded.issues, state = excluded.state, kind = excluded.kind, acknowledged = excluded.acknowledged
-		where take_ins.state = 'acknowledged'
-		and (take_ins.issue, take_ins.tree, take_ins.parent, take_ins.revision)
-		    is not distinct from (excluded.issue, excluded.tree, excluded.parent, excluded.revision)`,
+		on conflict (operation) do nothing`,
 		t.Operation, t.Issue, t.Tree, t.Parent, t.ExpectedParent, t.Session, t.Task, t.BlockID, t.IncludeChildren,
 		t.Issues, t.State, t.Kind, t.Revision, t.Acknowledged)
 	if err != nil {
@@ -213,12 +243,16 @@ func (s *Postgres) MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue
 	}
 	architectGeneration := issue.GenerationOf("start", claim.RoleArchitect)
 	issue.Tree = tree
+	// A plain start of the superseded root must still name that tree so the outbox drops it.
 	_, err = tx.Exec(ctx, `update outbox
 		set payload = payload || jsonb_build_object('tree', $2::text, 'generation', $4::bigint)
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'tree' = $3
-		  and payload->>'generation' = case when payload->>'role' = 'architect' then $5 else $6 end`,
+		  and payload->>'generation' = case when payload->>'role' = 'architect' then $5 else $6 end
+		  and not ($7 and payload->>'role' = 'architect' and coalesce(payload->>'phase', '') = ''
+		    and coalesce((payload->>'retroRun')::bigint, 0) = 0
+		    and not coalesce((payload->>'retroWake')::boolean, false))`,
 		issue.Key, tree, oldTree, issue.GenerationOf("start", claim.RoleArchitect),
-		fmt.Sprint(architectGeneration), fmt.Sprint(issue.Generation))
+		fmt.Sprint(architectGeneration), fmt.Sprint(issue.Generation), claim.IsTreeRoot(issue.Key, oldTree))
 	return err
 }
 
@@ -235,8 +269,10 @@ func (s *Postgres) TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct operation::text from issue_managers where issue = any($1::text[])
-		or issue in (select tree from issues where key = any($1::text[])) order by 1`, issues)
+	rows, err := tx.Query(ctx, `select distinct m.operation::text from issue_managers m
+		where m.issue = any($1::text[]) or m.tree = any($1::text[])
+			or exists (select from issues i where i.key = any($1::text[]) and i.tree = m.issue)
+		order by 1`, issues)
 	if err != nil {
 		return nil, err
 	}

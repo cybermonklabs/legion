@@ -89,7 +89,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 			return err
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
@@ -159,7 +159,7 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 		return nil, nil, err
 	}
 	issue = &s.issue
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, records, tx, *issue); err != nil || lingers {
 		return nil, nil, err
 	}
 	return issue, pr, nil
@@ -236,7 +236,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if len(owed) == 0 {
 			return nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+		if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, owner); err != nil || lingers {
 			return err
 		}
 		for at := range owed {
@@ -246,7 +246,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, owner); err != nil || lingers {
 		return err
 	}
 	// An architect can own notices of any task of each issue in its tree, not only the task that
@@ -346,7 +346,7 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	if !conflictNoticeOwed(s, pr) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, s.issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, records, tx, s.issue); err != nil || lingers {
 		return err
 	}
 	return tellConflictAgain(ctx, records, tx, s, pr, token, current, now)

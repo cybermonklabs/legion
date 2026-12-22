@@ -151,7 +151,7 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 	if err != nil || held.code != "" {
 		return heldParentWait{parent: parent, from: from, held: held}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, parent.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, parent)
 	return heldParentWait{parent: parent, from: from, lingers: lingers}, err
 }
 
@@ -215,7 +215,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root, err := e.store.Issue(ctx, tx, parent.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}

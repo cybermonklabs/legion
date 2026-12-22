@@ -19,7 +19,7 @@ import (
 )
 
 // countingRecords counts what a route reads of the records: the issues it reads one at a time
-// (Store.Issue) and the trees it reads whole (Store.TreeIssues).
+// (Store.Issue) and the trees it reads whole (Store.TreeIssues or Store.ReadManagement).
 type countingRecords struct {
 	record.Store
 	issues atomic.Int64
@@ -34,6 +34,11 @@ func (c *countingRecords) Issue(ctx context.Context, tx pgx.Tx, key string) (*re
 func (c *countingRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
 	c.trees.Add(1)
 	return c.Store.TreeIssues(ctx, tx, tree)
+}
+
+func (c *countingRecords) ReadManagement(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	c.trees.Add(1)
+	return c.Store.ReadManagement(ctx, tx, tree)
 }
 
 func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {

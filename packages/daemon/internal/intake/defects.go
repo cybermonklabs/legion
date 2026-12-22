@@ -15,12 +15,13 @@ import (
 // Head to their form; the workflow judges who may report it and when, under the fact lock
 // (workflow's defectReport), records it, and moves no phase.
 type DefectReport struct {
-	Issue string
-	Role  claim.Role
-	By    claim.Token
-	Text  string
-	Head  string
-	Check string
+	Issue   string
+	Role    claim.Role
+	By      claim.Token
+	Session string
+	Text    string
+	Head    string
+	Check   string
 }
 
 func (f DefectReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -29,10 +30,11 @@ func (f DefectReport) namedIssue() (string, bool) { return f.Issue, true }
 // ended with Reason (api's withdrawDefect). By is the architect's claim, which the workflow holds
 // to the rule of sign_off under the fact lock (workflow's defectWithdrawal).
 type DefectWithdrawal struct {
-	Issue  string
-	Defect int64
-	Reason string
-	By     claim.Token
+	Issue   string
+	Defect  int64
+	Reason  string
+	By      claim.Token
+	Session string
 }
 
 func (f DefectWithdrawal) namedIssue() (string, bool) { return f.Issue, true }

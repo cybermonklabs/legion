@@ -264,7 +264,7 @@ func openChildren(wait ChildWait) []string {
 func openBeneathIn(issue Issue, chain map[string]Issue) []string {
 	members := make([]Issue, 0, len(chain))
 	for _, member := range chain {
-		if member.Tree == issue.Tree {
+		if member.LifecycleTree() == issue.LifecycleTree() {
 			members = append(members, member)
 		}
 	}
@@ -356,19 +356,20 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if !facts.Facts.takenInMayStart(issue.Key) {
 		return HeldAwaitingPlan, nil
 	}
-	root, recorded := facts.treeRoot(issue.Tree)
+	tree := issue.LifecycleTree()
+	root, recorded := facts.treeRoot(tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan and
 	// the two map reads cost nothing for an issue an earlier word answers for, which on a
 	// project of hundreds of records is most of them.
 	switch {
 	case recorded && root.MergeReadWaits && root.Status == "todo":
-		return HeldRootMergeRead, []string{issue.Tree}
+		return HeldRootMergeRead, []string{tree}
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
-		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
-		return HeldTreeClosed, []string{issue.Tree}
+		(!claim.IsTreeRoot(issue.Key, tree) && reopensAtPromotion(root, facts.Facts))):
+		return HeldTreeClosed, []string{tree}
 	case recorded && ParkedPastLinger(root, facts.Facts.Now):
-		return HeldTreeParked, []string{issue.Tree}
-	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
+		return HeldTreeParked, []string{tree}
+	case claim.IsTreeRoot(issue.Key, tree) && !issue.HandedOver:
 		return HeldLabelOff, nil
 	}
 	if ancestry := liveAncestry(issue, facts.Live); len(ancestry) > 0 {
@@ -387,7 +388,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// ruling of 2026-11-12T07:28Z on dispatch://INFRA-3107).
 	switch {
 	case recorded && root.AwaitingPerson():
-		return HeldRootAwaitingPerson, []string{issue.Tree}
+		return HeldRootAwaitingPerson, []string{tree}
 	// A parent that held a phase start because a child of it is still open stands here on its own
 	// phase (awaiting_children), not on its tree's: it reads before design_gate, since its wait is
 	// its open children and not its gate. The children that hold it are the started parents'
@@ -396,8 +397,8 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// the pass takes it back to the step its return takes (ReturnStep).
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
-	case recorded && !facts.Facts.Gates[issue.Tree].Open():
-		return HeldDesignGate, []string{issue.Tree}
+	case recorded && !facts.Facts.Gates[tree].Open():
+		return HeldDesignGate, []string{tree}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {
 		return HeldDispatchBlocker, blockedBy

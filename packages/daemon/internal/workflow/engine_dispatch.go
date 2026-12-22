@@ -303,10 +303,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// root that lingers or stands done is re-admitted there at a new generation, and a root held
 	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
 	// its new generation. A held child is untouched, and comes back through ReenterChild below.
-	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
+	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
 	}
-	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
@@ -390,10 +390,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
-	managing, err := record.ReadManagingTree(ctx, e.store, tx, issue)
-	if err != nil {
-		return false, err
-	}
+	managing := issue.ManagingTree()
 	if !agent && managing != issue.Tree {
 		agent, err = e.store.SessionClaimsTree(ctx, tx, managing, fact.ActorSession)
 		if err != nil {
@@ -419,7 +416,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// inside its own linger among them, whose readmit cleared the linger while the ended run's
 		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
 		// move, which is the whole of the question.
-		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
+		waiting := claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && issue.AwaitingPerson() && !issue.Lingers()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
 		}
@@ -455,7 +452,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 // environment or managing tree, is the owning architect's move of issue out of the workflow,
 // which sessionStatusWrite does not set back. Four conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
-//   - The issue is not the root of its environment tree, whose architect ends the workflow by
+//   - The issue is not the root of its managing tree, whose architect ends the workflow by
 //     sign-off or close_root, not by a status write.
 //   - A done is of a child whose current generation's work has not merged: a merged child closes
 //     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
@@ -465,7 +462,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, managing string, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, managing) {
 		return false, nil
 	}
 	if fact.Status == record.DoneStatus {
@@ -489,15 +486,12 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 // architectOwns uses the API's child ownership rule so a Dispatch status write gives no broader
 // authority than a daemon request on the same issue.
 func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
-	tree, err := record.ReadManagingTree(ctx, e.store, tx, issue)
+	tree := issue.ManagingTree()
+	members, err := e.store.ReadManagement(ctx, tx, tree)
 	if err != nil {
 		return false, err
 	}
-	members, managers, err := record.ReadManagement(ctx, e.store, tx, tree)
-	if err != nil {
-		return false, err
-	}
-	return record.OwnsUnder(members, tree, architect, issue, managers), nil
+	return record.OwnsUnder(members, tree, architect, issue), nil
 }
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
@@ -600,7 +594,7 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
+	if !handover.Cancelled && issue.LifecycleTree() == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
 		return false, nil
 	}
 	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {

@@ -622,7 +622,7 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 	if err != nil {
 		return record.Issue{}, false, err
 	}
-	root, err := r.root(ctx, issue)
+	root, err := r.treeRoot(ctx, issue.LifecycleTree())
 	if err != nil {
 		return record.Issue{}, false, err
 	}

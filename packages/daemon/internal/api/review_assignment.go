@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -117,42 +116,18 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	// route read GitHub refuses the assignment as one standing before would. One that lands after
 	// the write hides it from the launch (record's ReviewAssignmentOf). The issue's own pull request
 	// that read finds is the one the assignment is written beside (ReviewAssignment.OwnPullRequest).
-	// The same fact lock that serializes a takeover protects the recheck of the grant's session
-	// and the issue's managing tree, which can change without changing the reviewer's run.
 	var refusal *assignmentRefusal
-	var revoked *intake.Refusal
-	outside := false
-	err = store.Transact(pg.InClass(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		if refusal, err := intake.ArchitectSessionRefusal(ctx, s.records, tx, grant.Claim); err != nil || refusal != nil {
-			revoked = refusal
-			return err
-		}
-		current, err := s.records.Issue(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if current == nil {
-			return record.ErrReviewAssignmentStale
-		}
-		owned, err := record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *current)
-		if err != nil || !owned {
-			outside = !owned
-			return err
-		}
+	call := intake.Request{Issue: issue.Key, By: grant.Claim, Session: grant.ClaimSession(), Operation: "assign_review"}
+	denied, err := intake.WriteReviewAssignment(r.Context(), s.pool, s.records, call, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
 		if refusal, assigned.OwnPullRequest, err = s.assignmentRefusalOf(ctx, tx, issue.Key, repository, req.PullRequest); err != nil || refusal != nil {
 			return err
 		}
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
 	})
 	switch {
-	case err == nil && revoked != nil:
-		s.writeFailure(w, r, revoked.Status, revoked.Code, revoked.Message)
-		return
-	case err == nil && outside:
-		s.notOwned(w, r, &issue, false, nil)
+	case err == nil && denied != nil:
+		s.writeRefusal(w, r, denied)
 		return
 	case err == nil && refusal != nil:
 		s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
@@ -179,6 +154,10 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
+// assigningArchitect checks the grant against the issue's managing tree, as architectForIssue
+// does. It reads that authority, the issue, and the environment root's run in one snapshot.
+// The assignment is bound to that run (ReviewAssignment.TreeGeneration), because the reviewer
+// still runs in the environment tree.
 func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, record.Issue, uint64, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {
