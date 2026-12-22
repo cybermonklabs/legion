@@ -2011,16 +2011,10 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	return e.ownPullRequestMergedInRun(ctx, tx, issue)
 }
 
-// ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
-// again keeps the snapshot of an earlier generation's merge (Issue.Merge). Each clear of a
-// generation deletes every row that is not open (clearPullRequests) but a row whose end was
-// written while its issue worked elsewhere (record's notOpen), which is no row of the issue's own
-// repository, so a merged row is this generation's. The row's merge counts
-// by the rule of the issue's own merge at a leave (madeInRun): where GitHub made it in the
-// second of the run's start or later, where no merged_at is known, or where the record holds
-// no start of that run. Otherwise it counts only if the record still holds the merged row
-// named by its snapshot (heldSnapshotMerge). A row whose merge was into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue.
+// ownPullRequestMergedInRun reads the current own row, not a merge snapshot that may belong to
+// an earlier generation. The leave and the close both count a merge made in the run or recorded
+// as the task's own (ownMergeOfRun), even if GitHub reports an earlier time. Otherwise only the
+// still-held row named by the merge snapshot counts (heldSnapshotMerge).
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || !record.IssueMerged(row) {
@@ -2030,7 +2024,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(row, true, issue, run) {
+	if ownMergeOfRun(row, issue, run) {
 		return true, nil
 	}
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
