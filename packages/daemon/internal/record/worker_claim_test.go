@@ -242,6 +242,31 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 	}
 }
 
+func TestTheIdleClaimStillOwesAnOpenExtraAttestation(t *testing.T) {
+	t.Parallel()
+	tx := runFixtureTx(t)
+	const issue = "LEGION-12"
+	run := entryRun(t, tx, issue, 2, claim.RoleTester, 6)
+	run.AuxiliaryRead = &AuxiliaryRead{Head: "ht", Inputs: map[string]string{"t": "ht"}}
+	store := phaseRowsStore{rows: []PhaseRow{
+		{Issue: issue, Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5, HandoffRecord: "ordinary-report"},
+	}, runs: []Run{run}}
+	for _, tc := range []struct {
+		mark      StepRun
+		completed bool
+	}{{RunOpen, false}, {RunEnded, true}} {
+		store.runs[0].Mark = tc.mark
+		claims := []pods.IdleClaim{{Token: run.Claim, Role: claim.RoleTester}}
+		if err := FillIdleClaims(context.Background(), store, nil, issue, 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
+			t.Fatal(err)
+		}
+		if got := claims[0]; got.RowEntry != 6 || got.RowCompleted != tc.completed {
+			t.Fatalf("the %s extra run reads entry %d, completed %t; want entry 6, completed %t",
+				tc.mark, got.RowEntry, got.RowCompleted, tc.completed)
+		}
+	}
+}
+
 // A row whose producer holds the claim it is for carries it, and a row the release before wrote
 // carries none: each payload that names a claim decodes both, the claim it names kept and none
 // read as "", which its reader takes as its role's own token (ClaimOrOwn), and the claim an

@@ -2,7 +2,9 @@ package workflowcore_test
 
 import (
 	"context"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,8 +12,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
@@ -103,6 +109,27 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		}
 		return nil
 	})
+	delivered := false
+	for _, o := range open.Owed {
+		if o.Auxiliary && o.Task == "t" && o.Entry == 6 {
+			r.apply("extra-at-ht-delivered", workflow.NewDelivered(ms(epoch), o.Effect))
+			delivered = true
+			break
+		}
+	}
+	if !delivered {
+		t.Fatalf("the open extra run has no delivery obligation: %+v", open.Owed)
+	}
+	r.apply("extra-at-ht-worker-lost", workflow.NewWorkerLost(ms(epoch), workflow.WorkerLost{Claim: worker, Role: workflow.Tester}))
+	starts = r.starts()
+	if len(starts) == 0 {
+		t.Fatal("the lost extra worker received no queued start")
+	}
+	resent := starts[len(starts)-1]
+	if !resent.Auxiliary || !resent.ResendEntry || resent.PlanTask != "t" || resent.Entry != 6 || resent.Task != start.Task ||
+		resent.OwedEffect == start.OwedEffect {
+		t.Fatalf("the lost worker must get the same extra entry and task with a new delivery obligation: %+v", resent)
+	}
 	const recorded = "extra-report"
 	r.apply("extra-at-ht-complete", workflow.NewReport(ms(epoch), workflow.Report{Key: "extra-report", Task: "t", Claim: worker,
 		Role: workflow.Tester, Entry: 6, Serving: generation, Generation: generation, Commit: "ht", Verdict: workflow.VerdictPass, Record: recorded,
@@ -111,5 +138,83 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 	if !reflect.DeepEqual(before.Tasks, after.Tasks) || !reflect.DeepEqual(before.Rows, after.Rows) || len(after.OpenRuns) != 0 || len(after.Evidence) != 1 ||
 		after.Evidence[0].Entry != 6 || after.Evidence[0].SourceHead != "ht" || after.Evidence[0].Report != recorded {
 		t.Fatalf("exact report was not taken independently: tasks=%s runs=%+v evidence=%+v", describeTasks(after), after.OpenRuns, after.Evidence)
+	}
+}
+
+func TestAnAuxiliaryFailureCarriesItsReportWhenARefusedStartIsHandedBack(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Admitted, nil)
+	records := record.NewStore()
+	const generation = 7
+	const model = "offered-model"
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issueKey, Generation: generation, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
+		tasks := []record.PlanTask{
+			{Issue: issueKey, Generation: generation, Task: "m", PlanVersion: 1, Needs: []string{"t"}, State: record.TaskWaiting},
+			{Issue: issueKey, Generation: generation, Task: "t", PlanVersion: 1, State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: issueKey, Generation: generation, Task: "m", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Issue: issueKey, Generation: generation, Task: "t", Position: 1, Role: "builder", Type: plan.TypeImplementation},
+			{Issue: issueKey, Generation: generation, Task: "t", Position: 2, Role: "tester", Type: plan.TypeTesting},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, issueKey, generation, 1, []record.PlanRole{{
+			Issue: issueKey, Generation: generation, Role: "builder", PlanVersion: 1, Type: plan.TypeImplementation,
+			Model: model, Prompt: "Implement the change.",
+		}}); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, issueKey, generation, issueKey, epoch.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "m", contractStep(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "t", contractStep(2), record.TaskDone); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, issueKey, generation, "t", "ht")
+	})
+
+	token, err := claim.NewToken("legion", issueKey, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "t", Head: "ht"}}}
+	r.apply("extra-attestation", workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Task: "t", Place: 2, Phase: workflow.Testing,
+		Role: workflow.Tester, Claim: string(token), AuxiliaryRead: read}))
+	starts := r.starts()
+	if len(starts) != 1 || !starts[0].Auxiliary || starts[0].Entry < 1 {
+		t.Fatalf("want the exact extra tester entry, got %+v", starts)
+	}
+	entry := starts[0].Entry
+	r.apply("extra-attestation-failed", workflow.NewReport(ms(epoch), workflow.Report{
+		Key: "extra-failure", Task: "t", Claim: string(token), Role: workflow.Tester, Entry: entry, Serving: generation,
+		Generation: generation, Commit: "ht", Verdict: workflow.VerdictFail, FailedTasks: []string{"t"},
+		Record: "extra-failure-report", Version: 4, Body: `{"summary":"extra-only evidence"}`,
+		Read: workflow.AttestationRead{Task: "t", Position: 2, Entry: entry, Head: read.Head, Inputs: read.Inputs},
+	}))
+	refused := r.load(workflow.Event{})
+	owed := false
+	for _, o := range refused.Owed {
+		owed = owed || o.Task == "t" && o.Role == "builder"
+	}
+	if !owed || len(r.starts()) != 1 {
+		t.Fatalf("the unlisted builder must be owed but not started: owed=%+v starts=%+v", refused.Owed, r.starts())
+	}
+
+	flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
+		Deployment: plan.Deployment{Models: []string{model}}}, slog.New(slog.DiscardHandler), workflowtest.Core)
+	adapter := workflowcore.New(records, flow)
+	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, adapter).WithClock(r.clock), adapter)
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		return events.HandBack(flow.OpenFact(ctx), tx, issueKey)
+	})
+	starts = r.starts()
+	if len(starts) != 2 || starts[1].Role != "builder" || starts[1].PlanTask != "t" || !strings.Contains(starts[1].Task, "extra-only evidence") {
+		t.Fatalf("the returned worker's saved start lost the extra failure report: %+v", starts)
 	}
 }

@@ -75,6 +75,12 @@ func TestAuxiliaryHandoffUsesOnlyItsOwnEntryAndStoredRead(t *testing.T) {
 		t.Fatalf("old entry wrote %d facts", n)
 	}
 	take("outbox:auxiliary", 2)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "The extra test failed.",
+		Verdict: "fail", FailedTasks: []string{"input"}, Commit: headSHA, ReturnTo: new(1),
+		Report: worker.report("test", 1)}), http.StatusBadRequest, "AUXILIARY_RETURN_TO_FORBIDDEN")
+	if len(facts.recorded()) != 0 {
+		t.Fatal("the extra report with a return destination was recorded")
+	}
 	want := &intake.AttestationRead{Task: "a", Position: 2, Entry: 2, Head: headSHA, Inputs: map[string]string{"input": pushedSHA}}
 	if got := report(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("read on entry 2 = %+v, want %+v", got, want)
