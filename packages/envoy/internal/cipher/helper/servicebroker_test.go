@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // underBroker is a services entry of startBrokerTree for a service whose OMP_SERVICE_REQUESTER
@@ -61,7 +62,7 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "omp"), binary, 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "omp"), binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var script strings.Builder
@@ -467,7 +468,7 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	}
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	if err := os.WriteFile(omp, binary, 0o755); err != nil {
+	if err := testexec.WriteFile(omp, binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// The script both read: it keeps its shell alive, waiting on a sleep, so each stays the process
