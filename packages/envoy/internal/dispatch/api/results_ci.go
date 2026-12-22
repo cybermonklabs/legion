@@ -347,9 +347,11 @@ type ciHeadKey struct {
 	commit string
 }
 
-// ciHeadKeyOf is the one key constructor for inserting and looking up a repository's head.
+// ciHeadKeyOf is the one key constructor for inserting and looking up a repository's head: the
+// repository lowercased, as GitHub reads its name in any case, so two rows of one repository under
+// two spellings are one head.
 func ciHeadKeyOf(repo, commit string) ciHeadKey {
-	return ciHeadKey{repo: repo, commit: commit}
+	return ciHeadKey{repo: strings.ToLower(repo), commit: commit}
 }
 
 // ciHeadsOf deduplicates subjects by repository and commit and sorts them by descending

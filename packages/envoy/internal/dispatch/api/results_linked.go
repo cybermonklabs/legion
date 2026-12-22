@@ -569,8 +569,9 @@ func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check disp
 	return compared
 }
 
-// linkedMergesAnswer is the repositories where an issue links a merged pull request, whether every
-// read of them answered, and the causes those reads met, which a later answer of the memo meets.
+// linkedMergesAnswer is the repositories where an issue links a merged pull request, whether its
+// links and each linked repository's merges were read (mergeSet.read), and the causes those reads
+// met, which a later answer of the memo meets.
 type linkedMergesAnswer struct {
 	repos  []string
 	read   bool

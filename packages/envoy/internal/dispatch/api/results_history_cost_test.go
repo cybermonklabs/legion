@@ -921,6 +921,46 @@ func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 	}
 }
 
+// TestARecordedResultsReadThroughAsksItsComparisonOnePageAtATime: a result recorded at the head of a
+// pull request of 1,000 commits Dispatch holds no row of reads it through (readThroughPullRequests)
+// under its GitHub deadline, production's 40 s of the server's clock from its start
+// (resultsGitHubTimeout). The tenth commit trailers the issue, so the read takes the whole history,
+// the comparison's four pages. The read-through carries no call slots and no width, so it asks the
+// pages after page 1 one at a time: GitHub answers each call of the history late, and no two of the
+// read-through's calls are under way at once. The record answers once every page is read, and the
+// pull request's row is stored whole, crediting the issue.
+func TestARecordedResultsReadThroughAsksItsComparisonOnePageAtATime(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(historyClockStart)
+	rig := newHistoryRig(t, fixtureAppPEM(t), "REP", func(options *testServerOptions) { options.clock = clock })
+	rig.histories.add(longHistory(62, unheadedCommit, 1_000, trailerAt(10, rig.issue)))
+	rig.histories.name(unheadedCommit, 62)
+	rig.histories.holdComparisons(62)
+	rig.histories.slow(50 * time.Millisecond)
+	body := resultBody("k1", "pass", unheadedCommit, nil)
+	delete(body, "role")
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results", body, "alice")
+	recorded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.stack.rig.handler.ServeHTTP(response, request)
+		recorded <- response
+	}()
+	rig.histories.awaitHeld(t, 1)
+	awaitArmedAt(t, clock, "the read-through's GitHub deadline", historyClockStart.Add(resultsGitHubTimeout))
+	rig.histories.letGo()
+	if response := testwait.Receive(t, "the record's answer", recorded); response.Code != http.StatusCreated {
+		t.Fatalf("record k1's pass: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := rig.histories.snapshot()[historyRoute(parityCompare, 62)]; got != 4 {
+		t.Errorf("the read-through asked GitHub for %d pages of #62's comparison, want its 4", got)
+	}
+	rig.histories.wantPeak(t, 1, 1)
+	if row := readStoredHistoryRow(t, rig.stack.rig.database, 62); !row.complete || !row.marked || row.issue != rig.issue {
+		t.Errorf("the read-through stored #62 %s, want it whole, crediting %s", row, rig.issue)
+	}
+}
+
 // newStandInRow is a rig whose issue holds k1's pass at unheadedCommit, recorded while GitHub names
 // no pull request for it, and the row of pull request 62 row says, seeded before; GitHub then names
 // 62 for that commit, open at pastHeadCommit on main, titled title with body, its history of 300

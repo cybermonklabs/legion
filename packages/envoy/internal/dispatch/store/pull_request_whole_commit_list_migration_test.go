@@ -10,27 +10,68 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pullRequestWholeCommitListVersion is the migration that marks the pull_request_heads,
-// delivery_pull_requests and commit_pull_reads rows a whole read of a pull request's commits
-// wrote, stores the commit keys of the history that proved a head row, and takes an at-risk
-// attribution no whole read wrote out of trust.
-const pullRequestWholeCommitListVersion = 20261220230601
+// The migrations that mark the rows a whole read of a pull request's commits wrote, one table
+// each: the commit_pull_reads answers; the pull_request_heads attributions, with the commit keys
+// of the history that proved a head row, taking an at-risk attribution no whole read wrote out of
+// trust; and the delivery_pull_requests attribution inputs.
+const (
+	commitPullReadsWholeAnswerVersion    = 20261220230601
+	pullRequestHeadsWholeReadVersion     = 20261220230602
+	deliveryPullRequestsWholeReadVersion = 20261220230603
+)
+
+// TestTheWholeCommitListMigrationsLockOneTableEach: each of the three migrations, and each of
+// their down files, locks one table alone above ACCESS SHARE (pgmigrate.TouchedTables; a down
+// file's delete of its own version row aside), so neither the runner nor an operator's rollback
+// holds one of the three while it waits for another. The release before's writers take them in
+// orders that would close a cycle with a file that held two: a head write holds the pull
+// request's advisory lock and then reads commit_pull_reads, the walk of the stored pull requests
+// and the window's park read pull_request_heads and then wait for that advisory lock, and the
+// walk's judgement reads delivery_pull_requests before pull_request_heads. delivery's
+// TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark and
+// TestTheWholeCommitListMigrationsRunBesideTheWalk run them beside those writers.
+func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {
+	t.Parallel()
+	tables := map[int]string{
+		commitPullReadsWholeAnswerVersion:    "commit_pull_reads",
+		pullRequestHeadsWholeReadVersion:     "pull_request_heads",
+		deliveryPullRequestsWholeReadVersion: "delivery_pull_requests",
+	}
+	for _, migration := range shippedMigrations(t) {
+		table, named := tables[migration.Version]
+		if !named {
+			continue
+		}
+		delete(tables, migration.Version)
+		if got := pgmigrate.TouchedTables(migration.SQL); !slices.Equal(got, []string{table}) {
+			t.Errorf("%s locks %v, want %s alone", migration.Name, got, table)
+		}
+		down := slices.DeleteFunc(pgmigrate.TouchedTables(migration.Down), func(name string) bool { return name == "schema_migrations" })
+		if !slices.Equal(down, []string{table}) {
+			t.Errorf("the down file of %s, %q, locks %v beside schema_migrations, want %s alone", migration.Name, migration.DownName, down, table)
+		}
+	}
+	for version, table := range tables {
+		t.Errorf("the set holds no migration %d, the one that changes %s", version, table)
+	}
+}
 
 // TestThePullRequestWholeCommitListMigration: a complete head row of an at-risk source that is
-// open or merged reads incomplete after the migration, keeping its issue, its source and its rule,
-// and owes its issue's check states; a row of a safe source stays complete and, judged by rule 14,
-// reads rule 15; a closed row stays as it was. After it, the release before's writes, which name
-// no marker, leave an at-risk attribution untrusted, and this build's writes, which write the
-// marker, keep it. The delivery row's and the commit-pulls row's markers go with a write of the
-// release before. The stored commit keys never outlive the head and base they were read at, and
-// the check constraint refuses a set the writers cannot mean.
+// open or merged reads incomplete after the three migrations, keeping its issue, its source and
+// its rule, and owes its issue's check states; a row of a safe source stays complete and, judged
+// by rule 14, reads rule 15; a closed row stays as it was. After them, the release before's
+// writes, which name no marker, leave an at-risk attribution untrusted, and this build's writes,
+// which write the marker, keep it. The delivery row's and the commit-pulls row's markers go with a
+// write of the release before. The stored commit keys never outlive the head and base they were
+// read at, and the check constraint refuses a set the writers cannot mean.
 func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, pullRequestWholeCommitListVersion-1)
+	store := openMigratedTestStore(t, commitPullReadsWholeAnswerVersion-1)
 	exec := func(what, statement string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, statement, args...); err != nil {
@@ -62,8 +103,8 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 			'{}', '{}', '{}', '{ACME-1}', '{}', '{}', 'acme/widgets');
 		delete from check_states_owed;
 	`)
-	if err := store.migrate(ctx, migrationsThrough(t, pullRequestWholeCommitListVersion)); err != nil {
-		t.Fatalf("migrate to %d: %v", pullRequestWholeCommitListVersion, err)
+	if err := store.migrate(ctx, migrationsThrough(t, deliveryPullRequestsWholeReadVersion)); err != nil {
+		t.Fatalf("migrate to %d: %v", deliveryPullRequestsWholeReadVersion, err)
 	}
 
 	type head struct {
@@ -328,24 +369,24 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 }
 
 // TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite: a head write of the release
-// before that holds commit_pull_reads when 20261220230601 starts finishes beside it. That write
-// reads the commit's commit_pull_reads rows and deletes them (endCommitPullReads), then reads and
-// writes pull_request_heads (storedHeadSpelling, its upsert), each statement below as that release
-// sends it. The migration waits for commit_pull_reads holding no lock on pull_request_heads or
-// delivery_pull_requests that a read or a write waits for (the runner's first lock, SHARE UPDATE
-// EXCLUSIVE, is none), so the write's read of pull_request_heads waits for nothing, the write
-// commits, and the runner applies the migration.
+// before that holds commit_pull_reads when 20261220230601 starts finishes beside the three
+// migrations. That write reads the commit's commit_pull_reads rows and deletes them
+// (endCommitPullReads), then reads and writes pull_request_heads (storedHeadSpelling, its
+// upsert), each statement below as that release sends it. The runner waits for commit_pull_reads
+// holding no lock on pull_request_heads or delivery_pull_requests that a read or a write waits
+// for, since 20261220230601 changes commit_pull_reads alone in a transaction of its own, so the
+// write's read of pull_request_heads waits for nothing, the write commits, and the runner applies
+// the three.
 //
-// Negative control: the alter of commit_pull_reads and its trigger moved back to the migration's
-// end. The migration then waits for commit_pull_reads while it holds ACCESS EXCLUSIVE on
-// pull_request_heads and delivery_pull_requests, which the read of its locks names, and the
-// write's read of pull_request_heads closes a cycle: Postgres ends one side with 40P01 after
-// deadlock_timeout, 1 s, short of the runner's 5 s lock_timeout, and the runner does not try a
-// deadlock again.
+// Negative control: the three as one migration that changes commit_pull_reads last. The migration
+// then waits for commit_pull_reads while it holds ACCESS EXCLUSIVE on pull_request_heads and
+// delivery_pull_requests, which the read of its locks names, and the write's read of
+// pull_request_heads closes a cycle: Postgres ends one side with 40P01 after deadlock_timeout,
+// 1 s, short of the runner's 5 s lock_timeout, and the runner does not try a deadlock again.
 func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, pullRequestWholeCommitListVersion-1)
+	store := openMigratedTestStore(t, commitPullReadsWholeAnswerVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ('acme/widgets', 'h1', now() + interval '1 hour', true)
 	`); err != nil {
@@ -366,7 +407,7 @@ func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testin
 		t.Fatalf("the head write's delete of the holds of h1: %v", err)
 	}
 
-	through := migrationsThrough(t, pullRequestWholeCommitListVersion)
+	through := migrationsThrough(t, deliveryPullRequestsWholeReadVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through) }()
 	waitForQueuedLock(t, store, "commit_pull_reads", "AccessExclusiveLock")
@@ -375,6 +416,7 @@ func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testin
 		select coalesce(array_agg(distinct held.relation::regclass::text order by held.relation::regclass::text), '{}')
 		from pg_locks waiting join pg_locks held on held.pid = waiting.pid
 		where waiting.relation = 'commit_pull_reads'::regclass and not waiting.granted and held.granted
+			and waiting.database = (select oid from pg_database where datname = current_database())
 			and held.relation in ('pull_request_heads'::regclass, 'delivery_pull_requests'::regclass)
 			and held.mode in ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')
 	`).Scan(&holds); err != nil {
@@ -400,14 +442,14 @@ func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testin
 		t.Fatalf("commit the head write while the migration waits: %v", err)
 	}
 	if err := testwait.Receive(t, "the runner to return once the head write committed", migrated); err != nil {
-		t.Fatalf("the runner beside a head write that held commit_pull_reads: %v, want 20261220230601 applied", err)
+		t.Fatalf("the runner beside a head write that held commit_pull_reads: %v, want the three migrations applied", err)
 	}
 	var left int
 	var applied bool
 	if err := store.Pool.QueryRow(ctx, `
 		select (select count(*) from commit_pull_reads where sha = 'h1'),
-			exists (select from schema_migrations where version = $1) and exists (select from pull_request_heads where number = 1 and head_sha = 'h1')
-	`, pullRequestWholeCommitListVersion).Scan(&left, &applied); err != nil {
+			(select count(*) from schema_migrations where version = any($1)) = 3 and exists (select from pull_request_heads where number = 1 and head_sha = 'h1')
+	`, []int{commitPullReadsWholeAnswerVersion, pullRequestHeadsWholeReadVersion, deliveryPullRequestsWholeReadVersion}).Scan(&left, &applied); err != nil {
 		t.Fatalf("read what the write and the migration left: %v", err)
 	}
 	if left != 0 || !applied {

@@ -617,7 +617,8 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 		wantLine(t, lines, true, 20, id, "Not Found", "")
 		refreshed := 0
 		for _, line := range lines {
-			if line["msg"] == "dispatch: merge window refresh" {
+			// The refresh's own line is the one that counts the linked heads it read.
+			if _, counts := line["heads_read"]; counts {
 				refreshed++
 				if line["read_id"] != id {
 					t.Errorf("the refresh's line is %v, want it to name read_id %q, as the stamp does", line, id)

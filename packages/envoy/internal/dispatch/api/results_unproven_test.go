@@ -26,26 +26,34 @@ import (
 )
 
 // results_unproven_test.go holds what a read does with a pull request head or merge a cut commit
-// list credited: migration 20261220230601 takes its trust, a read that names no commit reads its
+// list credited: migration 20261220230602 takes its trust, a read that names no commit reads its
 // history again (results_unproven.go), the check states settler reads it not known, and a read
 // that names a commit answers from the stored row.
 
-// wholeCommitListDown is the rollback of the migration that takes trust from the rows no whole read
-// wrote, which rollBackTheWholeCommitList runs to stand a database where the release before served
-// it.
-const wholeCommitListDown = "migrations/20261220230601_pull_request_whole_commit_list.down.sql"
+// wholeCommitListDowns are the rollbacks of the three migrations that mark the rows a whole read
+// wrote, 20261220230602 among them, which takes trust from the rows no whole read wrote, in the
+// order an operator runs them; rollBackTheWholeCommitList runs them to stand a database where the
+// release before served.
+var wholeCommitListDowns = []string{
+	"migrations/20261220230603_delivery_pull_requests_whole_read.down.sql",
+	"migrations/20261220230602_pull_request_heads_whole_read.down.sql",
+	"migrations/20261220230601_commit_pull_reads_whole_answer.down.sql",
+}
 
-// rollBackTheWholeCommitList runs 20261220230601's down file on database, so its schema stands as
-// the release before that migration served it.
+// rollBackTheWholeCommitList runs the down files of 20261220230603, 20261220230602 and
+// 20261220230601 on database, in that order, so its schema stands as the release before those
+// migrations served it.
 func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 	t.Helper()
-	down, err := fs.ReadFile(store.Migrations(), wholeCommitListDown)
-	if err != nil {
-		t.Fatalf("read %s: %v", wholeCommitListDown, err)
-	}
-	for _, step := range pgmigrate.Statements(string(down)) {
-		if _, err := database.Pool.Exec(context.Background(), step); err != nil {
-			t.Fatalf("roll the schema back before 20261220230601: %s: %v", step, err)
+	for _, name := range wholeCommitListDowns {
+		down, err := fs.ReadFile(store.Migrations(), name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for _, step := range pgmigrate.Statements(string(down)) {
+			if _, err := database.Pool.Exec(context.Background(), step); err != nil {
+				t.Fatalf("roll the schema back before 20261220230601: %s: %s: %v", name, step, err)
+			}
 		}
 	}
 }
@@ -706,9 +714,10 @@ func wantCauseIs(t *testing.T, records []slog.Record, logID, dependency string, 
 //   - Dispatch holds no GitHub App, so no read reads it again. Where 62 is open at unheadedCommit,
 //     where k1 holds a pass, k1 reads not known and the cause line names that read. Where 62 merged
 //     and m1, an after_merge check, reads the issue's merges, m1 reads not known and the cause line
-//     names that read. Where 62 is the head c1, a check CI proves, is read at, c1's CI is unread and
-//     the cause its CI read hands c1 (ciCauses) names that read; c1's comparison meets the same cause
-//     first (unprovenBases), and a cause line keeps the first error of its key.
+//     names that read. Where c1, a check CI proves on 62's branch, is read at 62's head, and 63, open
+//     on another branch at the same commit, is credited the same way with a stamp of its own, c1's
+//     CI is unread and the read writes one cause line for each of the two, naming its own stamp. 63
+//     is no basis of c1's comparison, so only c1's read of the check runs names it (ciCauses).
 //   - The request ends at its first read of the issue's heads, before the read again begins: the
 //     read asks GitHub nothing of 62, and the cause line names that read.
 func TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp(t *testing.T) {
@@ -716,18 +725,23 @@ func TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp(t *testing.T) {
 	appKey := fixtureAppPEM(t)
 	const by, cause = "the read that left #62 unproven", "the history read stopped"
 	row := map[string]any{"repo": parityRepo, "number": float64(62)}
-	stamp := func(t *testing.T, rig *diagnosticsRig, state string) time.Time {
+	// stampHead stamps the row of pull request number with the read by, made ten minutes before the
+	// rig's clock, whose error is cause, and answers that moment.
+	stampHead := func(t *testing.T, rig *diagnosticsRig, number int, by, cause string) time.Time {
 		t.Helper()
-		database := rig.stack.rig.database
-		storeUnprovenHead(t, database, parityRepo, 62, state, unheadedCommit, rig.issue)
 		at := rig.clock.now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-		if _, err := database.Pool.Exec(t.Context(), `
-			update pull_request_heads set attribution_incomplete_by = $2, attribution_incomplete_cause = $3,
-				attribution_incomplete_at = $4
-			where repo = $1 and number = 62`, parityRepo, by, cause, at); err != nil {
-			t.Fatalf("stamp #62 with the read that left it unproven: %v", err)
+		if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
+			update pull_request_heads set attribution_incomplete_by = $3, attribution_incomplete_cause = $4,
+				attribution_incomplete_at = $5
+			where repo = $1 and number = $2`, parityRepo, number, by, cause, at); err != nil {
+			t.Fatalf("stamp #%d with the read that left it unproven: %v", number, err)
 		}
 		return at
+	}
+	stamp := func(t *testing.T, rig *diagnosticsRig, state string) time.Time {
+		t.Helper()
+		storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, state, unheadedCommit, rig.issue)
+		return stampHead(t, rig, 62, by, cause)
 	}
 	stamped := func(t *testing.T, rig *diagnosticsRig) time.Time {
 		t.Helper()
@@ -765,26 +779,27 @@ func TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp(t *testing.T) {
 			wantEarlier(t, lines, id, causeWant{dependencyHistory, row, errStillUnproven.Error()}, earlierAt(by, at, cause))
 		})
 	})
-	t.Run("no GitHub App, the head of a check CI proves", func(t *testing.T) {
+	t.Run("no GitHub App, the heads at the commit a check CI proves is read at", func(t *testing.T) {
 		t.Parallel()
-		rig := noApp(t, "UPV")
-		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
-		at := stamp(t, rig, "open")
-		settleAndQuiesce(t, rig.stack.rig, rig.stack.documentClock)
-		body, reader, _, err := rig.served.readIssueChecks(t.Context(), rig.issue, noCommitNamed, nil, nil, nil)
-		if err != nil {
-			t.Fatalf("read the issue's checks: %v", err)
-		}
-		if len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != model.CIStateUnread {
-			t.Fatalf("the read answers %+v, want c1 with its CI unread", body.Checks)
-		}
-		causes := reader.ciCauses["c1"]
-		var earlier *delivery.EarlierReadError
-		if len(causes) != 1 || causes[0].key != (causeKey{dependency: dependencyHistory, repo: parityRepo, number: 62}) ||
-			!errors.Is(causes[0].err, errStillUnproven) || !errors.As(causes[0].err, &earlier) ||
-			earlier.Read.By != by || !earlier.Read.At.Equal(at) || earlier.Read.Cause != cause {
-			t.Errorf("c1's CI read hands it %+v, want #62's history still unproven, naming the read %q made at %v whose error is %q", causes, by, at, cause)
-		}
+		const otherBy, otherCause = "the read that left #63 unproven", "the commit list read failed"
+		other := map[string]any{"repo": parityRepo, "number": float64(63)}
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := noApp(t, "UPV")
+			rig.upload(t, ciCheckBlock("c1", ciCheckKept+` branches="legion/x"`))
+			at := stamp(t, rig, "open")
+			database := rig.stack.rig.database
+			storeUnprovenHead(t, database, parityRepo, 63, "open", unheadedCommit, rig.issue)
+			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set head_ref = 'legion/y' where repo = $1 and number = 63`, parityRepo); err != nil {
+				t.Fatalf("move #63 to the branch legion/y: %v", err)
+			}
+			otherAt := stampHead(t, rig, 63, otherBy, otherCause)
+			read, id, lines := rig.readLogged(t, caller, "the read of the unproven heads at c1's commit")
+			if ci := checkOf(t, read, "c1").CI; ci == nil || ci.State != model.CIStateUnread || ci.Case != ciCaseReadFailed {
+				t.Fatalf("c1's CI is %+v, want it unread for read_failed", ci)
+			}
+			wantEarlier(t, lines, id, causeWant{dependencyHistory, row, errStillUnproven.Error()}, earlierAt(by, at, cause))
+			wantEarlier(t, lines, id, causeWant{dependencyHistory, other, errStillUnproven.Error()}, earlierAt(otherBy, otherAt, otherCause))
+		})
 	})
 	t.Run("a request that ends before the read again", func(t *testing.T) {
 		t.Parallel()
@@ -851,26 +866,30 @@ func TestAProvenBasisAtACommitWinsOverAnUnprovenOne(t *testing.T) {
 // TestAProvenHeadKeepsTheCIOfItsCommitBesideAnUnprovenOne: c1, a check CI proves, reads the issue's
 // two open pull requests at unheadedCommit, where its run passed: 41, with a whole read's marker,
 // learned last, and 62, credited by a commit trailer no whole read proved, whose read again GitHub
-// answers 500. 41 credits the issue, so c1's CI passes at the commit, and no cause names 41. The
-// control stores 62 alone: no proven head is at the commit, so c1's CI is unread for read_failed,
-// whatever the run says.
+// answers 500. 41 credits the issue, so c1's CI passes at the commit, and no cause names 41, also
+// where 62's row spells the repository in capitals: GitHub reads a repository's name in any case, so
+// the two rows are of one repository. The control stores 62 alone: no proven head is at the commit,
+// so c1's CI is unread for read_failed, whatever the run says.
 func TestAProvenHeadKeepsTheCIOfItsCommitBesideAnUnprovenOne(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	for _, row := range []struct {
 		name, project string
 		proven        bool
+		// unprovenRepo is the repository as 62's row spells it.
+		unprovenRepo  string
 		state, ciCase string
 	}{
-		{name: "a proven and an unproven head at one commit", project: "UPP", proven: true, state: model.CIStatePass, ciCase: "success"},
-		{name: "control: the unproven head alone", project: "UPQ", state: model.CIStateUnread, ciCase: ciCaseReadFailed},
+		{name: "a proven and an unproven head at one commit", project: "UPP", proven: true, unprovenRepo: parityRepo, state: model.CIStatePass, ciCase: "success"},
+		{name: "the unproven head's row spelling the repository in capitals", project: "UPC", proven: true, unprovenRepo: "Acme/Widgets", state: model.CIStatePass, ciCase: "success"},
+		{name: "control: the unproven head alone", project: "UPQ", unprovenRepo: parityRepo, state: model.CIStateUnread, ciCase: ciCaseReadFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 				rig := newDiagnosticsRig(t, appKey, row.project, nil)
 				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
-				storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "open", unheadedCommit, rig.issue)
+				storeUnprovenHead(t, rig.stack.rig.database, row.unprovenRepo, 62, "open", unheadedCommit, rig.issue)
 				if row.proven {
 					storeParityHead(t, rig.stack.rig.database, 41, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				}

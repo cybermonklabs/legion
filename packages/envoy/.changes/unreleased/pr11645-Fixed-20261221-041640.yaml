@@ -23,9 +23,9 @@ body: |-
   slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
   read through to GitHub 40 s after it has read the stored heads. Each process keeps at most 88
   GitHub calls of four components in flight: 64 of its results reads, 8 of the job intake, 8 of
-  the reconcile and 8 of the pull-request intake; token mints, installation lookups, grant reads,
-  each result's record's read-through and the process's other GitHub calls come on top
-  (`packages/envoy/ARCHITECTURE.md`).
+  the delivery reconcile and 8 of the pull-request intake; token mints, installation lookups,
+  grant reads, each result's record's read-through and the process's other GitHub calls, those
+  of the CI and merge window reconciles among them, come on top (`packages/envoy/ARCHITECTURE.md`).
 
   The access-log line of a request that called GitHub for a pull request's history counts those
   calls as `github_history_calls`, and they count under the caller kind `commit_history` in the
@@ -36,7 +36,7 @@ body: |-
   that stamps a pull request head it could not complete, and a not-known line can name the earlier
   read its cause rests on (`docs/site/src/content/docs/dispatch/server/access-log.md`).
 
-  Migration `20261220230601` adds the mark a complete write of a pull request's head now stores
+  Migration `20261220230602` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
   change, none of which holds it yet. While a release rolls, an older build's write that changes
   such a row's head, base branch, issue, source or completeness takes the mark away, and one that

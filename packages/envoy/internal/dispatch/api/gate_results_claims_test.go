@@ -46,6 +46,14 @@ func (p *gatePulls) set(number int, title, branch, commit, headRepo, body string
 	}
 }
 
+// closed makes GitHub answer pull request number, as set holds it, closed without a merge from now
+// on.
+func (p *gatePulls) closed(number int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pulls[number]["state"] = "closed"
+}
+
 // carry makes GitHub name pull request number, as set holds it, for commit from now on.
 func (p *gatePulls) carry(commit string, number int) {
 	p.mu.Lock()
@@ -385,5 +393,69 @@ func TestTheGateReadsALinkedHeadProvenAsGETDoes(t *testing.T) {
 	}
 	if !results.Read || len(results.Failing) != 0 {
 		t.Fatalf("the gate at %s#7's head answers %+v; want the results read and k1 passing, as GET's read answers it", linked, results)
+	}
+}
+
+// TestTheGateDropsAClaimedHeadItsOwnReadFindsClosed holds the gate's claimed heads to the answers
+// its own read keeps, laid on the stored rows (delivery.MergeBotClaimedHeads' answers): #70, the
+// issue's part on p1's branch, is stored open at headCommit, and keeps the whole issue's w1 out at
+// #71. A pass of p1 is then recorded at a commit no stored pull request carries, GitHub then names
+// #70 for it, closed there, and the database refuses #70's row, so the gate's ordinary read keeps
+// GitHub's answer for its request alone. #70 is then no open part of that read, and w1 stands at
+// #71, while the stored row still holds #70 open.
+func TestTheGateDropsAClaimedHeadItsOwnReadFindsClosed(t *testing.T) {
+	t.Parallel()
+	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
+	const closedAt = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+	var pulls gatePulls
+	r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
+		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
+	r.head(t, 70, partBranch, headCommit, nil)
+	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	r.head(t, 72, partBranch, ciEachHeadH3, nil)
+	r.pass(t, "p1", ciEachHeadH3)
+	merged := time.Now()
+	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+	r.pass(t, "w1", newHeadCommit)
+	if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
+		t.Fatalf("the open part must keep w1 out: results=%+v readiness=%+v", results, ready)
+	}
+	r.pass(t, "p1", closedAt)
+	pulls.set(70, "feat: change the widget", partBranch, closedAt, r.repo, "", time.Now())
+	pulls.closed(70)
+	pulls.carry(closedAt, 70)
+	refuseHeadWrites(t, r.served.deps.Store, 70)
+	results, ready := r.readinessAt(t, newHeadCommit, 71)
+	if issue := gateHeadIssue(t, r, 70); issue != r.issue {
+		t.Fatalf("the database holds #70 open for %q, want it still open for %s: the gate's read stored GitHub's answer", issue, r.issue)
+	}
+	if !ready.Ready || len(results.Failing) != 0 {
+		t.Fatalf("the part the gate's own read found closed must not keep w1 out: results=%+v readiness=%+v", results, ready)
+	}
+}
+
+// TestTheGateNamesTheRepositoryOfALinkedClaimedHead holds the gate's claimed heads to the repository
+// a link names (delivery.AttributedHead.LinkedRepo): the issue resolves to no repository and links
+// #70 of acme/widgets, open on p1's branch at headCommit, where p1 passes. #70 is then the issue's
+// pull request of acme/widgets, so p1's subject at #70's head names that repository, and the gate
+// at #70's head lets the pass stand. Where no link names #70, the subject names no repository and
+// the gate fails p1 (TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository).
+func TestTheGateNamesTheRepositoryOfALinkedClaimedHead(t *testing.T) {
+	t.Parallel()
+	github := newCIEachHeadGitHub()
+	handler, _, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	issue := createInteractionIssue(t, handler, "NOREPO", "No repository", "A spec\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
+	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), issue: issue.Key, repo: "acme/widgets"}
+	r.head(t, 70, "part", headCommit, nil)
+	r.pass(t, "p1", headCommit)
+	results, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, r.evidence)
+	if err != nil {
+		t.Fatalf("the gate's answer at #70's head: %v", err)
+	}
+	if !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("the gate at #70's head answers %+v; want the results read and p1 passing at the head the link makes the issue's", results)
 	}
 }

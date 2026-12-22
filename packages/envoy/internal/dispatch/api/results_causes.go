@@ -9,13 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// results_causes.go holds the causes (readCause) a results read keeps of the reads behind its
-// checks' answers. answer serves a check the causes its answer met (met, capture) and those its
-// read of the check runs kept for it (ciCauses), where restsOnNotKnownRead holds for the check. Once
-// every check is answered the read writes one line per cause it served (writeCauses), at Info,
-// through its own logger (resultsLog), with the checks the cause served. A cause that rests on an
-// earlier read names that read where the claim, the hold or the row it believes holds that read's
-// stamp (earlierReadErr): its moment and its error, and its id where that read named one.
+// results_causes.go holds a results read's causes (readCause). answer serves a check the causes its
+// answer met (met, capture) and those its CI or a subject's CI was left unread for (ciCauses), where
+// restsOnNotKnownRead holds for the check. Once every check is answered the read writes one line
+// per cause it served (writeCauses), at Info, through its own logger (resultsLog), with the checks
+// the cause served. A cause that rests on an earlier read names that read where the claim, the hold
+// or the row it believes holds that read's stamp (earlierReadErr): its moment and its error, and its
+// id where that read named one.
 
 // resultsCauseMessage is the line a results read writes of a cause it served (writeCauses).
 const resultsCauseMessage = "dispatch: a results read could not learn a fact its answer rests on"

@@ -450,7 +450,7 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 // A lock on an expired row holds no answered read back: the record writes its own pair's row
 // alone, so it commits while another transaction holds an unrelated expired row, and the record is
 // visible.
-func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
+func TestAnAnsweredReadIsCommittedWhileAnUnrelatedExpiredRowIsLocked(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)

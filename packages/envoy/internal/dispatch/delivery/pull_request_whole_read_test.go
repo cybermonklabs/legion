@@ -2,8 +2,11 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,9 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -895,7 +902,7 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 	}
 }
 
-// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261220230601 leaves unproven,
+// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261220230602 leaves unproven,
 // an at-risk source and no marker, complete before it or not, is listed by
 // ListStalePullRequestHeads, by its unread arm or its rule arm, over as many passes as
 // RejudgedHeadsPerPass takes, each listed row stamped as a pass's refresh stamps it. The rule arm
@@ -904,16 +911,7 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	before := migrationBeforeWholeCommitList
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before the whole commit list)", before),
-		func(databaseURL string) error {
-			earlier, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			defer earlier.Pool.Close()
-			return earlier.MigrateThrough(ctx, before)
-		})
+	database := openBeforeTheWholeCommitList(t, ctx)
 	pool := database.Pool
 	if _, err := pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
@@ -1021,6 +1019,572 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	}
 }
 
-// migrationBeforeWholeCommitList is the newest migration before 20261220230601, which marks the
-// rows a whole read wrote: the schema the release before serves.
+// migrationBeforeWholeCommitList is the newest migration before the three that mark the rows a
+// whole read wrote (wholeCommitListMigrations): the schema the release before serves.
 const migrationBeforeWholeCommitList = 20261220122548
+
+// wholeCommitListMigrations are the three migrations that mark the rows a whole read wrote, in the
+// order they apply, each of one table: commit_pull_reads, pull_request_heads,
+// delivery_pull_requests.
+var wholeCommitListMigrations = []int{20261220230601, 20261220230602, 20261220230603}
+
+// openBeforeTheWholeCommitList is a database of t's own that this tree's runner migrated through
+// migrationBeforeWholeCommitList.
+func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
+	t.Helper()
+	before := migrationBeforeWholeCommitList
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before the whole commit list)", before),
+		func(databaseURL string) error {
+			earlier, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the database: %w", err)
+			}
+			defer earlier.Pool.Close()
+			return earlier.MigrateThrough(ctx, before)
+		})
+}
+
+// The release before's head write (upsertPullRequestHead) and its walk of the stored pull requests
+// (AttributePullRequests), statement by statement, as that release sends them while it serves
+// beside the three migrations, or beside their down files after an image rollback. This build's
+// head write and walk name the columns the migrations add, so neither runs on the schema before
+// them.
+const (
+	// releaseBeforeClaimHead is its claimEffect, for the head effect of a delivery.
+	releaseBeforeClaimHead = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+	// releaseBeforeHoldsOf and releaseBeforeEndHolds are its endCommitPullReads.
+	releaseBeforeHoldsOf = `
+		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
+	`
+	releaseBeforeEndHolds = `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`
+	// releaseBeforeStoredSpelling is its storedHeadSpelling.
+	releaseBeforeStoredSpelling = `
+		select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
+	`
+	// releaseBeforeHeadIssue is its headIssueBefore.
+	releaseBeforeHeadIssue = `
+		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
+	`
+	// releaseBeforeInputsUnread is its attributionInputsUnread, which names no marker.
+	releaseBeforeInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale)`
+)
+
+var (
+	// releaseBeforeAttributionBefore is its attributionBefore.
+	releaseBeforeAttributionBefore = `
+		select h.repo is not null, h.issue_key, h.attribution_source, r.issue_key,
+			(select e.payload->>'source' from events e
+			where e.issue_key = r.issue_key and e.type = $3 and e.payload->>'to' = r.issue_key
+				and lower(e.payload->>'repo') = lower(pr.repo) and e.payload->>'number' = pr.number::text
+			order by e.seq desc limit 1)
+		from (select $1::text as repo, $2::int as number) pr
+		` + followedHeadJoin("pr") + `
+		` + ownerRowJoin("pr")
+	// releaseBeforeWalkLocks, releaseBeforeWalkHeads and releaseBeforeWalkAgain are its
+	// lockStoredPullRequests: the pull requests' advisory locks, the head rows they follow, and the
+	// delivery rows read again under those locks.
+	releaseBeforeWalkLocks = `
+		select pg_advisory_xact_lock(key)
+		from (select distinct ` + refs.PullRequestHeadLockKeyOf("pr.repo") + ` as key
+			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	releaseBeforeWalkHeads = `
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h
+			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
+			order by h.repo collate "C", h.number
+			for no key update of h`
+	releaseBeforeWalkAgain = `
+		select pr.repo, pr.number, pr.issue_key, pr.attribution_head_repo, ` + releaseBeforeInputsUnread + `, pr.updated_at,
+			h.repo, r.repo, r.issue_key
+		from delivery_pull_requests pr
+			join unnest($1::text[], $2::int[]) as judged(repo, number) on pr.repo = judged.repo and pr.number = judged.number
+			` + followedHeadJoin("pr") + `
+			` + ownerRowJoin("pr")
+)
+
+// releaseBeforeJudgement is the release before's judgement of a batch of stored rows, the walk's
+// first statement: its attributionBatchQuery is this build's with its own attributionInputsUnread.
+func releaseBeforeJudgement(t *testing.T) string {
+	t.Helper()
+	judgement := attributionBatchQuery()
+	if n := strings.Count(judgement, attributionInputsUnread); n != 1 {
+		t.Fatalf("attributionBatchQuery names attributionInputsUnread %d times, want once", n)
+	}
+	return strings.Replace(judgement, attributionInputsUnread, releaseBeforeInputsUnread, 1)
+}
+
+// seedWholeCommitListRun stores ACME-1; a hold of commit h1 of acme/widgets (commit_pull_reads),
+// which the head write ends; pull request 1 of acme/widgets with its inputs read
+// (delivery_pull_requests), which the walk judges; and a read of it a link owes the window
+// (pull_request_link_reads), which the park parks while no open or merged head row holds it.
+func seedWholeCommitListRun(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+			values ('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1');
+		insert into commit_pull_reads (repo, sha, not_before, answered)
+			values ('acme/widgets', 'h1', now() + interval '1 hour', true);
+		insert into delivery_pull_requests (repo, number, title, url, author, merged_at,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo)
+		values ('acme/widgets', 1, 'ACME-1: one', 'https://github.com/acme/widgets/pull/1', 'octocat', now(),
+			'{ACME-1}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets');
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+			values ('acme/widgets', 1, nextval('pull_request_link_read_generations'), now());
+	`); err != nil {
+		t.Fatalf("store the rows the writers write and read: %v", err)
+	}
+}
+
+// finishReleaseBeforeHeadWrite runs, in tx, the release before's head write of pull request 1 of
+// acme/widgets, open at h1 and credited complete to ACME-1 by its title, from where its claim and
+// the pull request's advisory lock are held to its commit, and rolls tx back where a statement
+// fails. Its statements after the upsert but the delivery row's copy (followHeadIssue) write
+// tables none of the three migrations changes.
+func finishReleaseBeforeHeadWrite(ctx context.Context, tx pgx.Tx) error {
+	defer tx.Rollback(ctx)
+	var held bool
+	if err := tx.QueryRow(ctx, releaseBeforeHoldsOf, "acme/widgets", "h1").Scan(&held); err != nil {
+		return fmt.Errorf("read the holds of h1: %w", err)
+	}
+	if held {
+		if _, err := tx.Exec(ctx, releaseBeforeEndHolds, "acme/widgets", "h1"); err != nil {
+			return fmt.Errorf("end the holds of h1: %w", err)
+		}
+	}
+	var spelling string
+	if err := tx.QueryRow(ctx, releaseBeforeStoredSpelling, "acme/widgets", 1).Scan(&spelling); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read the spelling #1 is stored under: %w", err)
+	}
+	var issue *string
+	switch err := tx.QueryRow(ctx, releaseBeforeHeadIssue, "acme/widgets", 1).Scan(&issue); {
+	case errors.Is(err, pgx.ErrNoRows):
+		var headed bool
+		var headIssue, headSource, recordIssue, movedBy *string
+		if err := tx.QueryRow(ctx, releaseBeforeAttributionBefore, "acme/widgets", 1, AttributionEventType).
+			Scan(&headed, &headIssue, &headSource, &recordIssue, &movedBy); err != nil {
+			return fmt.Errorf("read what #1 is credited to: %w", err)
+		}
+	case err != nil:
+		return fmt.Errorf("read the issue of #1: %w", err)
+	}
+	at := time.Now()
+	var applied bool
+	if err := tx.QueryRow(ctx, releaseBeforeUpsertHead,
+		"acme/widgets", 1, "h1", "legion/one", "main", "open", "ACME-1", "title_body", "ACME-1: one",
+		"https://github.com/acme/widgets/pull/1", at, at, true, 14, "", (*time.Time)(nil), true, "",
+	).Scan(&applied); err != nil {
+		return fmt.Errorf("write the head of #1: %w", err)
+	}
+	if applied {
+		if _, err := tx.Exec(ctx, releaseBeforeFollowHeadIssue, "acme/widgets", 1, "ACME-1"); err != nil {
+			return fmt.Errorf("copy the issue of #1 to its delivery row: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// judgeAsTheReleaseBefore runs the release before's judgement in tx and answers whether its row of
+// pull request 1 of acme/widgets follows a head row.
+func judgeAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, judgement string) (bool, error) {
+	rows, err := tx.Query(ctx, judgement, AttributionResolveBatch)
+	if err != nil {
+		return false, fmt.Errorf("judge the stored rows: %w", err)
+	}
+	defer rows.Close()
+	follows := false
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			return false, fmt.Errorf("judge the stored rows: %w", err)
+		}
+		// The row's repository, its number, and the repository of the head row it follows.
+		if values[0] == "acme/widgets" && values[1] == int32(1) && values[15] != nil {
+			follows = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("judge the stored rows: %w", err)
+	}
+	return follows, nil
+}
+
+// lockAsTheReleaseBefore runs, in tx, the release before's walk from its judgement to its reads
+// under its locks (lockStoredPullRequests), then commits, rolling tx back where a statement fails:
+// the statements of its writes after them take no lock that the three migrations wait for and that
+// their locks did not take. It reads the head rows again only where the judgement found one, as
+// that walk does.
+func lockAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, follows bool) error {
+	defer tx.Rollback(ctx)
+	drain := func(rows pgx.Rows, err error) error {
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	}
+	repos, numbers := []string{"acme/widgets"}, []int64{1}
+	if _, err := tx.Exec(ctx, releaseBeforeWalkLocks, repos, numbers); err != nil {
+		return fmt.Errorf("take the advisory lock of #1: %w", err)
+	}
+	if follows {
+		if err := drain(tx.Query(ctx, releaseBeforeWalkHeads, repos, numbers)); err != nil {
+			return fmt.Errorf("lock the head row #1 follows: %w", err)
+		}
+	}
+	if err := drain(tx.Query(ctx, releaseBeforeWalkAgain, repos, numbers)); err != nil {
+		return fmt.Errorf("read the delivery row of #1 again: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+// waitsBehind reports whether backend pid waits on a lock behind backend behind, or behind any
+// backend where behind is 0 (pg_blocking_pids).
+func waitsBehind(t *testing.T, ctx context.Context, pool *store.Pool, pid, behind int32) bool {
+	t.Helper()
+	var waits bool
+	if err := pool.QueryRow(ctx, `
+		select case when $2::int = 0 then cardinality(pg_blocking_pids($1)) > 0 else $2::int = any(pg_blocking_pids($1)) end
+	`, pid, behind).Scan(&waits); err != nil {
+		t.Fatalf("read what backend %d waits behind: %v", pid, err)
+	}
+	return waits
+}
+
+// awaitWaitingBehind waits until backend pid waits behind behind (waitsBehind), and fails t where
+// done, the answer of what pid runs, comes first.
+func awaitWaitingBehind(t *testing.T, ctx context.Context, pool *store.Pool, what string, pid, behind int32, done <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what+" to wait", what, done, func() (bool, bool) {
+		waits := waitsBehind(t, ctx, pool, pid, behind)
+		return waits, waits
+	})
+}
+
+// awaitQueuedBehind waits until a session of pool's database queues for mode on relation behind
+// backend holder, and fails t where done, the answer of that session's work, comes first.
+func awaitQueuedBehind(t *testing.T, ctx context.Context, pool *store.Pool, what, relation, mode string, holder int32, done <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what+" to queue for "+relation, what, done, func() (bool, bool) {
+		var queued bool
+		if err := pool.QueryRow(ctx, `
+			select exists (select from pg_locks
+				where locktype = 'relation' and database = (select oid from pg_database where datname = current_database())
+					and relation = $1::regclass and mode = $2 and not granted and $3::int = any(pg_blocking_pids(pid)))
+		`, relation, mode, holder).Scan(&queued); err != nil {
+			t.Fatalf("read pg_locks: %v", err)
+		}
+		return queued, queued
+	})
+}
+
+// runWholeCommitListDownFiles runs the down files of wholeCommitListMigrations, the last first, as
+// an operator runs each (psql --single-transaction): one transaction a file, its statements in
+// order. before, where it is not nil, runs before each statement with the tables that statement
+// locks above ACCESS SHARE (pgmigrate.TouchedTables).
+func runWholeCommitListDownFiles(ctx context.Context, pool *store.Pool, before func(tables []string)) error {
+	for i := len(wholeCommitListMigrations) - 1; i >= 0; i-- {
+		names, err := fs.Glob(store.Migrations(), fmt.Sprintf("migrations/%d_*.down.sql", wholeCommitListMigrations[i]))
+		if err != nil || len(names) != 1 {
+			return fmt.Errorf("the down file of %d: %v, %v", wholeCommitListMigrations[i], names, err)
+		}
+		down, err := fs.ReadFile(store.Migrations(), names[0])
+		if err != nil {
+			return err
+		}
+		if err := runDownFile(ctx, pool, string(down), before); err != nil {
+			return fmt.Errorf("%s: %w", path.Base(names[0]), err)
+		}
+	}
+	return nil
+}
+
+// runDownFile runs the statements of down in one transaction (runWholeCommitListDownFiles).
+func runDownFile(ctx context.Context, pool *store.Pool, down string, before func(tables []string)) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for _, statement := range pgmigrate.Statements(down) {
+		if before != nil {
+			before(pgmigrate.TouchedTables(statement))
+		}
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// requireWholeCommitListApplied fails t unless schema_migrations records all three
+// wholeCommitListMigrations, where applied is true, or none of them.
+func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *store.Pool, applied bool) {
+	t.Helper()
+	var recorded int
+	if err := pool.QueryRow(ctx, `select count(*) from schema_migrations where version = any($1)`, wholeCommitListMigrations).Scan(&recorded); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	if want := map[bool]int{true: len(wholeCommitListMigrations), false: 0}[applied]; recorded != want {
+		t.Errorf("schema_migrations records %d of %v, want %d", recorded, wholeCommitListMigrations, want)
+	}
+}
+
+// TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark: the three migrations, and
+// their down files, finish beside three writers of the release before, which serve beside the
+// migrations in a roll and beside the down files after an image rollback, and so do the writers.
+// The head write holds the pull request's advisory lock and goes on to read commit_pull_reads
+// (endCommitPullReads); the walk of the stored pull requests (AttributePullRequests) and the
+// window's park (parkLinkReads, run here, its code the same in both releases) hold ACCESS SHARE
+// on pull_request_heads, read in their first statements, and wait for that advisory lock. The
+// schema change waits for commit_pull_reads behind a read the test holds until the writers stand
+// so. 20261220230601, and its down file, change commit_pull_reads alone in a transaction of their
+// own, so once the test's read ends the change commits before it waits for pull_request_heads,
+// and the head write reads on. Its read of pull_request_heads can queue behind 20261220230602's
+// wait for the walk's and the park's ACCESS SHARE: it conflicts with no granted lock, so
+// Postgres's deadlock check moves it ahead, and the head write commits, then the walk and the
+// park, then the change.
+//
+// Negative control: the three migrations as one, and their down files as one, commit_pull_reads
+// first. Once the test's read ends, the change holds ACCESS EXCLUSIVE on commit_pull_reads while
+// it waits for pull_request_heads: the head write waits for the change, the walk and the park for
+// the head write, and the first deadlock check that finds the cycle, 1 s (deadlock_timeout) into a
+// wait, short of the runner's 5 s lock_timeout, ends one of the four with 40P01; the runner does
+// not try a deadlocked migration again.
+func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
+	t.Parallel()
+	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
+	t.Run("the migrations", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := openBeforeTheWholeCommitList(t, ctx)
+		requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", func() error {
+			return database.MigrateThrough(ctx, last)
+		})
+		requireWholeCommitListApplied(t, ctx, database.Pool, true)
+	})
+	t.Run("the down files", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := openBeforeTheWholeCommitList(t, ctx)
+		if err := database.MigrateThrough(ctx, last); err != nil {
+			t.Fatalf("migrate through %d: %v", last, err)
+		}
+		requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the down files", func() error {
+			return runWholeCommitListDownFiles(ctx, database.Pool, nil)
+		})
+		requireWholeCommitListApplied(t, ctx, database.Pool, false)
+	})
+}
+
+// requireBesideAHeadWriteTheWalkAndThePark runs change, a schema change named what, beside the
+// release before's head write, walk and park as
+// TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark says, and fails t unless
+// all four finish and the head write's rows stand.
+func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context, pool *store.Pool, what string, change func() error) {
+	t.Helper()
+	seedWholeCommitListRun(t, ctx, pool)
+	judgement := releaseBeforeJudgement(t)
+
+	gate, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the test's read of commit_pull_reads: %v", err)
+	}
+	defer gate.Rollback(ctx)
+	var holds int
+	if err := gate.QueryRow(ctx, `select count(*) from commit_pull_reads`).Scan(&holds); err != nil {
+		t.Fatalf("the test's read of commit_pull_reads: %v", err)
+	}
+	changed := make(chan error, 1)
+	go func() { changed <- change() }()
+	awaitQueuedBehind(t, ctx, pool, what, "commit_pull_reads", "AccessExclusiveLock", int32(gate.Conn().PgConn().PID()), changed)
+
+	write, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the head write: %v", err)
+	}
+	if _, err := write.Exec(ctx, releaseBeforeClaimHead, "whole-commit-list-run", effectPullRequestHead); err != nil {
+		write.Rollback(ctx)
+		t.Fatalf("the head write's claim of its delivery: %v", err)
+	}
+	if _, err := write.Exec(ctx, refs.PullRequestHeadLock, "acme/widgets", 1); err != nil {
+		write.Rollback(ctx)
+		t.Fatalf("the head write's advisory lock: %v", err)
+	}
+	writePID := int32(write.Conn().PgConn().PID())
+	written := make(chan error, 1)
+	go func() { written <- finishReleaseBeforeHeadWrite(ctx, write) }()
+	awaitWaitingBehind(t, ctx, pool, "the head write's read of commit_pull_reads", writePID, 0, written)
+
+	walk, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the walk: %v", err)
+	}
+	follows, err := judgeAsTheReleaseBefore(ctx, walk, judgement)
+	if err != nil {
+		walk.Rollback(ctx)
+		t.Fatalf("the walk's judgement: %v", err)
+	}
+	walkPID := int32(walk.Conn().PgConn().PID())
+	walked := make(chan error, 1)
+	go func() { walked <- lockAsTheReleaseBefore(ctx, walk, follows) }()
+	awaitWaitingBehind(t, ctx, pool, "the walk's advisory lock", walkPID, writePID, walked)
+
+	backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
+	park := &WindowReconcile{pool: storetest.Traced(t, pool, backend, nil)}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked := make(chan error, 1)
+	go func() { parked <- park.parkLinkReads(ctx, repo) }()
+	parkPID := int32(testwait.Receive(t, "the park's advisory lock to start", backend.pids))
+	awaitWaitingBehind(t, ctx, pool, "the park's advisory lock", parkPID, writePID, parked)
+
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatalf("end the test's read of commit_pull_reads: %v", err)
+	}
+	for _, step := range []struct {
+		what string
+		done <-chan error
+	}{{"the head write", written}, {"the walk", walked}, {"the park", parked}, {what, changed}} {
+		if err := testwait.Receive(t, step.what+" to end", step.done); err != nil {
+			t.Errorf("%s beside the others: %v, want it to finish", step.what, err)
+		}
+	}
+	var left int
+	var head string
+	if err := pool.QueryRow(ctx, `
+		select (select count(*) from commit_pull_reads where sha = 'h1'),
+			coalesce((select head_sha from pull_request_heads where repo = 'acme/widgets' and number = 1), '')
+	`).Scan(&left, &head); err != nil {
+		t.Fatalf("read what the head write left: %v", err)
+	}
+	if left != 0 || head != "h1" {
+		t.Errorf("after the head write, %d holds of h1 are left and #1's head is %q, want none left and h1", left, head)
+	}
+}
+
+// TestTheWholeCommitListMigrationsRunBesideTheWalk: the three migrations, and their down files,
+// finish beside the release before's walk of the stored pull requests, whose judgement reads
+// delivery_pull_requests and then pull_request_heads in one statement, and so does the walk. The
+// change holds pull_request_heads when the judgement starts. The runner's 20261220230602 then
+// waits in its one-time update, whose flip of #2 owes ACME-1's check states, for check_states_owed,
+// which the test holds in SHARE mode until the judgement waits; the down files stop before their
+// first statement that locks delivery_pull_requests until the walk waits or ends, as an operator's
+// psql can stop between two statements. Neither change holds pull_request_heads while it waits for
+// delivery_pull_requests: 20261220230602 commits before 20261220230603 waits for the judgement's
+// ACCESS SHARE, and the down files reach delivery_pull_requests first, holding nothing.
+//
+// Negative control: the three as one, in both directions, which changes delivery_pull_requests
+// after pull_request_heads. The judgement then holds ACCESS SHARE on delivery_pull_requests while it
+// waits for pull_request_heads, which the change holds while it waits for delivery_pull_requests,
+// and Postgres ends one of the two with 40P01.
+func TestTheWholeCommitListMigrationsRunBesideTheWalk(t *testing.T) {
+	t.Parallel()
+	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
+	// startWalk begins the walk and runs it, from its judgement to its commit, on a goroutine of
+	// its own; it answers the walk's backend and its end.
+	startWalk := func(t *testing.T, ctx context.Context, pool *store.Pool) (int32, <-chan error) {
+		t.Helper()
+		judgement := releaseBeforeJudgement(t)
+		walk, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the walk: %v", err)
+		}
+		pid := int32(walk.Conn().PgConn().PID())
+		walked := make(chan error, 1)
+		go func() {
+			follows, err := judgeAsTheReleaseBefore(ctx, walk, judgement)
+			if err != nil {
+				walk.Rollback(ctx)
+				walked <- err
+				return
+			}
+			walked <- lockAsTheReleaseBefore(ctx, walk, follows)
+		}()
+		return pid, walked
+	}
+	receive := func(t *testing.T, what string, done <-chan error) {
+		t.Helper()
+		if err := testwait.Receive(t, what+" to end", done); err != nil {
+			t.Errorf("%s: %v, want it to finish", what, err)
+		}
+	}
+	t.Run("the migrations", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := openBeforeTheWholeCommitList(t, ctx)
+		pool := database.Pool
+		seedWholeCommitListRun(t, ctx, pool)
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
+				event_at, checked_at, attribution_rule, attribution_complete)
+			values ('acme/widgets', 2, 'h2', 'main', 'open', 'ACME-1', 'title_body', now(), now(), 14, true)
+		`); err != nil {
+			t.Fatalf("store #2, complete and credited by its title: %v", err)
+		}
+		gate, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the test's lock of check_states_owed: %v", err)
+		}
+		defer gate.Rollback(ctx)
+		if _, err := gate.Exec(ctx, `lock table check_states_owed in share mode`); err != nil {
+			t.Fatalf("the test's lock of check_states_owed: %v", err)
+		}
+		migrated := make(chan error, 1)
+		go func() { migrated <- database.MigrateThrough(ctx, last) }()
+		awaitQueuedBehind(t, ctx, pool, "the runner's one-time update", "check_states_owed", "RowExclusiveLock", int32(gate.Conn().PgConn().PID()), migrated)
+		walkPID, walked := startWalk(t, ctx, pool)
+		awaitWaitingBehind(t, ctx, pool, "the walk's judgement", walkPID, 0, walked)
+		if err := gate.Commit(ctx); err != nil {
+			t.Fatalf("end the test's lock of check_states_owed: %v", err)
+		}
+		receive(t, "the walk", walked)
+		receive(t, "the runner", migrated)
+		requireWholeCommitListApplied(t, ctx, pool, true)
+	})
+	t.Run("the down files", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := openBeforeTheWholeCommitList(t, ctx)
+		pool := database.Pool
+		if err := database.MigrateThrough(ctx, last); err != nil {
+			t.Fatalf("migrate through %d: %v", last, err)
+		}
+		seedWholeCommitListRun(t, ctx, pool)
+		paused, resume := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		defer release()
+		var once sync.Once
+		rolledBack := make(chan error, 1)
+		go func() {
+			rolledBack <- runWholeCommitListDownFiles(ctx, pool, func(tables []string) {
+				if slices.Contains(tables, "delivery_pull_requests") {
+					once.Do(func() {
+						close(paused)
+						<-resume
+					})
+				}
+			})
+		}()
+		testwait.UntilBeforeAnswer(t, "the down files to reach their first statement that locks delivery_pull_requests", "the down files", rolledBack, func() (bool, bool) {
+			select {
+			case <-paused:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+		walkPID, walked := startWalk(t, ctx, pool)
+		testwait.Until(t, "the walk to wait or end", func() (bool, bool) {
+			ended := len(walked) > 0 || waitsBehind(t, ctx, pool, walkPID, 0)
+			return ended, ended
+		})
+		release()
+		receive(t, "the walk", walked)
+		receive(t, "the down files", rolledBack)
+		requireWholeCommitListApplied(t, ctx, pool, false)
+	})
+}

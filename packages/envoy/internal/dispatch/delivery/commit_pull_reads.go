@@ -14,24 +14,19 @@ import (
 )
 
 // commit_pull_reads.go bounds when a writer may apply a commit's read-through answer, and tells a
-// read refused that bound what holds the commit. A writer claims the commit before applying an
-// answer and ends its claim with one terminal call. A read-only caller takes no claim and only
-// reads the writers' holds (Held, Refuses, CompletedSince, FailedBy).
+// read refused that bound what holds the commit.
 // Speculative fetches can run before a claim, so this cache does not bound their total cost.
 //
 // The claims live in one process's memory (CommitPullReads). RecordCommitPullAnswered records an
 // answer for every process on the database, in the table commit_pull_reads, which
 // AnsweredCommitPulls reads: Dispatch runs several processes behind one load balancer, and a
 // caller's asks land on any of them. Only a record that holds the marker this build writes
-// (answered_whole_at) is an answer; one an earlier release wrote holds none. A head row written at
-// a commit deletes the commit's records in the head write's own transaction (endCommitPullReads).
+// (answered_whole_at) is an answer; one an earlier release wrote holds none.
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
 // claimed for that commit. The Verification tab refetches an issue's results on every
 // result.recorded, so without a bound every refetch would ask GitHub again about every result at
-// a commit heading no pull request Dispatch knows. Five minutes is the longest the reconcile
-// waits between two passes (ReconcileInterval), so a pull request opened at a recorded commit is
-// read as that result's basis within it.
+// a commit heading no pull request Dispatch knows.
 const CommitPullReadStaleAfter = 5 * time.Minute
 
 // CommitPullSettledFor is how long the answer "GitHub names a pull request for this commit whose
@@ -66,8 +61,7 @@ func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
 
 // CommitPullHold is what holds one repository-and-commit pair at a moment (CommitPullReads.Held):
 // nothing, a claim whose holder has not ended it, one whose holder stored GitHub's answer, or one
-// its holder failed. A read refused a claim reads it to choose what it answers the commit with
-// (api/results_comparison.go, comparisonReader.readThroughHead).
+// its holder failed.
 type CommitPullHold int
 
 const (
@@ -82,8 +76,7 @@ const (
 	// (Settle). A read refused by it reads the stored rows, which hold that answer.
 	CommitPullCompleted
 	// CommitPullFailed is a claim its holder failed (Fail), where its read failed the commit's
-	// discovery. A read refused by it answers the commit's discovery failed and asks GitHub
-	// nothing.
+	// discovery.
 	CommitPullFailed
 )
 
@@ -173,8 +166,7 @@ type commitPullKey struct {
 // holder passes now to its terminal call (Complete, Settle, Fail, Release).
 //
 // The failed mark (Fail) holds the pair for the span of the claim that asked, so Claim refuses a
-// later read inside it. One read of one issue's results asks about a commit once whatever this
-// answers (api/results_comparison.go, comparisonReader's own memo).
+// later read inside it.
 func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

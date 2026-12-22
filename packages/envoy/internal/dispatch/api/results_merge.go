@@ -386,8 +386,8 @@ func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge st
 
 // mergeCommitOf is pull's merge commit, and whether Dispatch holds one: a row that holds none is
 // read again from GitHub once per read (refreshMerge, or resolveUnproven's read again of an unproven
-// merged row), and one whose read again or read back failed has none, each failure met as a cause;
-// where neither failed and no merge commit came back, errNoMergeCommit is met.
+// merged row) and read back. Where no merge commit comes back, each failure of the read again and
+// the read back is met as a cause, and where neither failed, errNoMergeCommit is met.
 func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
 	if pull.MergeCommitSHA != "" {
 		return pull.MergeCommitSHA, true

@@ -526,9 +526,8 @@ type historyKey struct {
 type CommitMessageReads struct {
 	// Writer is the fills option of each history read through the memo (historyOptions.fills).
 	Writer bool
-	// Logger is where the attributions of readCommitPulls, RefreshPullRequestHead and
-	// ReadPullRequestHead through the memo write their lines (logger); nil writes them to
-	// slog.Default().
+	// Logger is where the attributions that read through the memo write their lines (logger); nil
+	// writes them to slog.Default().
 	Logger *slog.Logger
 	mu     sync.Mutex
 	reads  map[historyKey]*commitMessageRead
@@ -554,9 +553,8 @@ type pullRequestRead struct {
 	abandoned bool
 }
 
-// logger is where the results routes' attributions through m write their lines (readCommitPulls,
-// RefreshPullRequestHead, ReadPullRequestHead): Logger, or slog.Default() for a nil m and for one
-// that carries none, read at each call, as slog.Info is.
+// logger is Logger, or slog.Default() for a nil m and for one that carries none, read at each call,
+// as slog.Info is.
 func (m *CommitMessageReads) logger() *slog.Logger {
 	if m == nil || m.Logger == nil {
 		return slog.Default()

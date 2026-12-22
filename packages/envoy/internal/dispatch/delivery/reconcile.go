@@ -793,9 +793,7 @@ func (b *callBudget) settle(reserved, used int) {
 // (attributionInputsUnread states which: inputs, trailer keys or head repository never read,
 // inputs an edit or a head write made stale, or inputs no whole read stored), newest first
 // (ListUnreadAttributionPullRequests), within attributionBackfillCalls, and stores them. It leaves
-// the row's issue as it is: the walk of the stored rows, which runs after it in the same pass and
-// takes the rows it left unchecked first, judges the new inputs and records any move they make
-// (AttributePullRequests). A store an edit overtook applies nothing, and the row is read again at
+// the row's issue as it is. A store an edit overtook applies nothing, and the row is read again at
 // a later pass (StoreAttributionInputs). A rate limit stops the batch and fails the pass, as for
 // partial rows; a row the budget does not reach waits for a later pass.
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {

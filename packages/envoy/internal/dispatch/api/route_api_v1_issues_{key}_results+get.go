@@ -99,16 +99,15 @@ var _ = declareRoute(routeDecl{
 		"counts, even at the same SHA. Blank scope preserves every unscoped required-head obligation. " +
 		"A branch check whose ci_repo names the issue's own repository counts only that repository's " +
 		"merges and failed discoveries. Ordinary checks derive no CI result.\n\n" +
-		"A result can stand only at a head of its own repository, with one exception (below). For a due before_merge " +
-		"check, Dispatch selects required heads across the repositories and branches in scope as above. " +
+		"For a due before_merge check, Dispatch selects required heads across the repositories and branches " +
+		"in scope as above. " +
 		"If any pull request in scope is open, every open head in scope is required and merged heads " +
 		"are only comparison bases. Otherwise, only the last merged pull request's final head in scope is required.\n\n" +
 		"Dispatch uses merge time and then pull request number to select the last merge. If Dispatch cannot " +
 		"learn a needed merge time, the merged set has no known order and the check reads unknown.\n\n" +
 		"An external GitHub pull request link can add an open or merged head in a repository other than the " +
-		"issue's own. Dispatch matches the link by repository and pull request number. The basis uses the " +
-		"pull request's current head and names the linked repository in repo. An unmerged closed pull request is not " +
-		"a basis.\n\n" +
+		"issue's own. Dispatch matches the link by repository and pull request number. The basis names the " +
+		"linked repository in repo. An unmerged closed pull request is not a basis.\n\n" +
 		"Dispatch accepts GitHub pull request links with an owner that matches " + refs.GitHubOwnerPattern + ". " +
 		"The repository name accepts letters, digits, " +
 		"periods, hyphens and underscores, but cannot be . or ... Links in the issue's own repository do not " +
@@ -130,10 +129,9 @@ var _ = declareRoute(routeDecl{
 		"A branch check lists its own bases and those of repositories with linked merged work, even before " +
 		"any result names a linked commit. Each linked basis names its repository in repo. A result's own " +
 		"repository is the one Dispatch took its commit to be of when the result was recorded, where that is " +
-		"a repository of the issue's pull requests other than the issue's own, and else the issue's own. Each " +
-		"result, before_merge results included, uses only the bases of its own repository, but where the " +
-		"issue resolves to no repository or Dispatch cannot resolve it, any basis naming a before_merge " +
-		"result's commit places it.\n\n" +
+		"a repository of the issue's pull requests other than the issue's own, and else the issue's own. " +
+		"Without ?at=, where Dispatch resolves the issue to a repository, each result, before_merge results " +
+		"included, uses only the bases of its own repository.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
 		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
 		"usable branch basis. not_merged means an after_merge check " +
@@ -207,10 +205,10 @@ var _ = declareRoute(routeDecl{
 		"Dispatch counts the credit of some pull request heads and merges it holds as unproven, such as a " +
 		"credit that rests on a list of the pull request's commits that GitHub cut short. On a Dispatch that " +
 		"holds a GitHub App, a read at the present time can read such a pull request again to prove its " +
-		"credit. A credit still unproven reads not known: the head stays a basis, each result placed at " +
-		"it reads unknown for read_failed, and so does the head where it is a subject; a CI subject at such a " +
-		"head is unread with case read_failed; and an unproven merge can leave a branch check comparing with " +
-		"nothing for read_failed. A read that names a commit (?at=) takes each stored credit as it stands.\n\n" +
+		"credit. A credit still unproven reads not known: the head stays a basis, each recorded result placed " +
+		"at it reads unknown for read_failed, and so does the head where it is a subject; and an unproven " +
+		"merge can leave a branch check comparing with nothing for read_failed. A read that names a commit " +
+		"(?at=) takes each stored credit as it stands.\n\n" +
 		"Dispatch reads paged check runs once for each distinct repository and head, whichever checks read " +
 		"that head, within one shared " +
 		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second " +
@@ -260,8 +258,8 @@ var _ = declareRoute(routeDecl{
 		"ordinary check.\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
-		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +
-		"basis still matches it.\n\n" +
+		"result. The old head ceases to be its basis once Dispatch learns that the pull request advanced, " +
+		"unless another eligible basis still matches it.\n\n" +
 		"A read at the present time that may ask GitHub, one on a Dispatch that holds a GitHub App, runs in one " +
 		"of the API's " + countWord(resultsComputationConcurrency) + " results slots, and waits while every slot " +
 		"is taken, until its caller stops waiting. It waits on no GitHub call past " +

@@ -173,7 +173,7 @@ a broker token's spent DPoP proof, which the token's verification records before
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit of a `before_merge` check, in a repository the read can read, whose plan finds no stored head, writer's claim, settle or long hold covering it, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`); a stored head at that commit left incomplete and not credited to the check's issue covers nothing.
+For each result commit of a `before_merge` check, in a repository the read can read, whose plan finds no stored head, writer's completed or failed claim, settle or long hold covering it, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`); a stored head at that commit left incomplete and not credited to the check's issue covers nothing, and nor does a writer's claim still in flight.
 It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads the pull request's whole history when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
@@ -200,7 +200,7 @@ A poll every N seconds of an issue whose read makes R of those reads costs R × 
 a read of three calls polled every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits of `before_merge` checks can make 300 pulls reads, one for each, so 17 such reads can spend 5,000.
 A history of more than 250 commits that neither the process's memo nor a stored row holds adds, where each call answers on its first try, four calls to R, three list pages and the pull request (three where the read already holds the pull request), and one more for each page of its comparison, 250 commits a page where GitHub serves that many; a comparison past 10,000 commits, or whose first page counts another number of commits than the pull request, costs its first page alone, and each try GitHub is asked again adds one.
 A writer whose read finds no pull request headed at the commit can hold that answer for every process until Dispatch writes a pull request head at that commit or the 12-to-24-hour deadline expires (`delivery.CommitPullHeldUntil`).
-This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and no pull request from a different repository in the answer.
+This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and an answer in which every pull request names that repository as its base.
 Otherwise a nonempty answer holds for an hour and an empty answer holds for five minutes.
 After a rename, the writer records a new answer under those short deadlines unless the old hold is already in its final hour.
 [`ARCHITECTURE.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) states, in the Dispatch server's bullets, the rules of the process's memo of whole pull request histories, a results read's GitHub deadline and the process's bound of GitHub calls in flight.
@@ -211,7 +211,7 @@ The App's own installation lookups and token mints use the separate `app` scope.
 While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A writer's ask of a commit's pull requests that GitHub or the token mint failed, the limit's refusal among them, holds that commit's later reads on that process off GitHub until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`), while an ask that only the read's own GitHub deadline cut, in its own call or in the history read of a pull request it names, holds no later read off GitHub.
-A check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
+While the rate limit's hold lasts, a check CI proves can answer `unread` (`github_unreadable`), the CI reconcile's pass ends at the limit, and each step of the delivery reconcile is refused.
 No cap bounds how many reads a read-only caller makes; its reads take the same results slots, eight a server, and the same pool of 64 GitHub calls as a writer's results reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 

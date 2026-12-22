@@ -2,7 +2,7 @@
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
 -- that carries 20261221041105 serving: it restores the schema that stood before the up file, with
--- pull_request_heads_whole_read as 20261220230601 left it, and none of the stamp's trigger, its
+-- pull_request_heads_whole_read as 20261220230602 left it, and none of the stamp's trigger, its
 -- function or its three columns. It deletes the migration's version row last, so the next boot of
 -- a release that carries it applies it again.
 --
