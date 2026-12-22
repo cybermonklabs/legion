@@ -73,6 +73,29 @@ def auxiliaryAgentHeld (s : State) (identity : AgentIdentity) : Bool :=
     let (step, found) := stepAt (taskOf s.tasks run.task).1 run.place
     run.auxiliaryRead.isSome && auxiliaryRunOpen s run && found && agentsMatch identity (agentOfStep step run.claim)
 
+/-- Go's `takesMergeAtMove`: the task's own pull request merged to main and no link holds the close. -/
+def takesMergeAtMove (s : State) (t : Task) : Bool :=
+  onMainByOwnPullRequest t && !s.closeHeld
+
+/-- A merge starts no merger if its entry takes the merge GitHub already made, or if that merge
+was into another issue's branch (`step.go:559–561` at `3e34672a`). -/
+def startsNoMerger (s : State) (t : Task) : Bool :=
+  takesMergeAtMove s t || (t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+
+def mergerHolds (s : State) (except : String) (identity : AgentIdentity) (u : Task) : Bool :=
+  let step := stepAt u u.«at»
+  u.id != except && step.2 && step.1.phase == Merging && (u.state == TaskRunning || u.state == TaskHeld) &&
+    u.wait == "" && !startsNoMerger s u && agentsMatch identity (agentOfStep step.1 (claimOf s u u.«at»))
+
+/-- The merger of another task holds this agent while that task stands at its merge, running or held
+and waiting for nothing (`step.go:542–554` at `3e34672a`, used by `agent_wait.go:298`). -/
+def mergerHeld (s : State) (except : String) (identity : AgentIdentity) : Bool :=
+  s.tasks.any (mergerHolds s except identity)
+
+def agentHeld (s : State) (except : String) (step : LineStep) (identity : AgentIdentity) : Bool :=
+  auxiliaryAgentHeld s identity ||
+    (if step.phase == Merging then mergerHeld s except identity else agentRunning s except identity)
+
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
 keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
@@ -212,29 +235,6 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
       return { st with s.agentWaiters := st.s.agentWaiters.set i { w with start.failed := failed } }
     i := i + 1
   return st
-
-/-- Go's `takesMergeAtMove`: the task's own pull request merged to main and no link holds the close. -/
-def takesMergeAtMove (s : State) (t : Task) : Bool :=
-  onMainByOwnPullRequest t && !s.closeHeld
-
-/-- A merge starts no merger if its entry takes the merge GitHub already made, or if that merge
-was into another issue's branch (`step.go:559–561` at `3e34672a`). -/
-def startsNoMerger (s : State) (t : Task) : Bool :=
-  takesMergeAtMove s t || (t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
-
-def mergerHolds (s : State) (except : String) (identity : AgentIdentity) (u : Task) : Bool :=
-  let step := stepAt u u.«at»
-  u.id != except && step.2 && step.1.phase == Merging && (u.state == TaskRunning || u.state == TaskHeld) &&
-    u.wait == "" && !startsNoMerger s u && agentsMatch identity (agentOfStep step.1 (claimOf s u u.«at»))
-
-/-- The merger of another task holds this agent while that task stands at its merge, running or held
-and waiting for nothing (`step.go:542–554` at `3e34672a`, used by `agent_wait.go:298`). -/
-def mergerHeld (s : State) (except : String) (identity : AgentIdentity) : Bool :=
-  s.tasks.any (mergerHolds s except identity)
-
-def agentHeld (s : State) (except : String) (step : LineStep) (identity : AgentIdentity) : Bool :=
-  auxiliaryAgentHeld s identity ||
-    (if step.phase == Merging then mergerHeld s except identity else agentRunning s except identity)
 
 /-- Go's `agentWaitReady` (`agent_wait.go`): the held start at `index` may start. The agent it reads is the one its
 start runs under now (`startIdentity`), not the names the wait recorded: the stored claim of the task's own open run
