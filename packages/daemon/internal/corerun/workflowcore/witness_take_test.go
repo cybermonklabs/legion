@@ -1,8 +1,12 @@
 package workflowcore_test
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -73,5 +77,55 @@ func TestAWitnessKeptInAMoveOnLeavesNoTake(t *testing.T) {
 	}
 	if marks := s5TakenMergeMarks(r, 7); !slices.Equal(marks, []string{issueKey + ":7:default:" + s5Repo + "#42"}) {
 		t.Errorf("the taken-merge marks = %q, want the witness's one mark", marks)
+	}
+}
+
+// The one task of a run with no plan rows (task "", on today's line) keeps the witness a step raises
+// that its work is on main as a planned task keeps it: the mark is the generation's, keyed by the
+// task's id, and needs no plan row. Here the run's merge took #7, merged onto a former base, and the
+// branch then ranks open #8 onto main as the issue's own pull request; the task still reloads #7,
+// its witness, and the record holds its one mark.
+//
+// The fault it catches is Save passing over the task of a run with no plan rows before it marks
+// the witness: the step's TakenMerge is lost, and the task reloads none.
+func TestAWitnessOfARunWithNoPlanRowsReloadsWhileTheBranchRanksAnother(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Merging, nil)
+	taken := s5MergedPull()
+	taken.Number, taken.Base, taken.MergedAsOwn = 7, "former-main", false
+	r.seedPullRequest(taken)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
+			if _, err := tx.Exec(ctx, `delete from `+table+` where issue = $1`, issueKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if s := r.load(workflow.Event{}); len(s.Tasks) != 1 || s.Tasks[0].ID != "" || s.Tasks[0].TakenMerge != (workflow.PullRequestKey{}) {
+		t.Fatalf("premise: the issue with no plan rows loads the tasks %+v, want its one task \"\" with no witness", s.Tasks)
+	}
+	witness := workflow.PullRequestKey{Repo: s5Repo, Number: 7}
+	r.carry("witness", func(s *workflow.State) { s.Tasks[0].TakenMerge = witness })
+	r.seedPullRequest(record.PullRequest{Number: 8, State: record.PullRequestOpen, Base: "main", HeadSHA: "new-work"})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		ranked, err := record.NewStore().MergePullRequestRow(ctx, tx, issueKey, "")
+		if err != nil {
+			return err
+		}
+		if ranked == nil || ranked.Repo != s5Repo || ranked.Number != 8 {
+			return fmt.Errorf("premise: the branch ranks %+v as the issue's own pull request, want open #8", ranked)
+		}
+		return nil
+	})
+	s := r.load(workflow.Event{})
+	if len(s.Tasks) != 1 || s.Tasks[0].ID != "" {
+		t.Fatalf("the issue with no plan rows reloads the tasks %+v, want its one task \"\"", s.Tasks)
+	}
+	if s.Tasks[0].TakenMerge != witness {
+		t.Errorf("the task of the run with no plan rows reloads TakenMerge %+v, want its witness %+v", s.Tasks[0].TakenMerge, witness)
+	}
+	if marks := s5TakenMergeMarks(r, 7); !slices.Equal(marks, []string{issueKey + ":7::" + s5Repo + "#7"}) {
+		t.Errorf("the taken-merge marks = %q, want the witness's one mark under task \"\"", marks)
 	}
 }
