@@ -135,3 +135,23 @@ func TestTheListenerTransportsTimeoutsAreTheWindowOnTheRealClockAlone(t *testing
 		t.Fatalf("a client given WithHTTPClient sends through %p, want the client it was given, %p", client.httpClient, given)
 	}
 }
+
+// A read on the real clock that its window ends names that window (EndedWindow), though the
+// transport's own wait for the answer's head, of the window's length, often ends it a moment
+// before the window's context marks itself ended. Twenty reads, one after another, to a listener
+// that never answers each end at their window.
+func TestAReadTheTransportEndsAtItsWindowNamesTheWindow(t *testing.T) {
+	const reads, window = 20, 20 * time.Millisecond
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(listener.Close)
+	client := New(listener.URL, WithTimeout(window))
+	t.Cleanup(client.httpClient.CloseIdleConnections)
+	for read := range reads {
+		_, err := client.Sessions(context.Background())
+		if named, ok := EndedWindow(err); !ok || named != window.String() {
+			t.Fatalf("read %d, which its %v window ended, = %v, and EndedWindow reads %q, %v from it; want %q, true", read+1, window, err, named, ok, window)
+		}
+	}
+}

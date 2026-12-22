@@ -434,7 +434,7 @@ func (e callWindowError) Temporary() bool { return true }
 // windowEnded wraps err in a callWindowError when ctx, the call's window, ended and parent, the
 // caller's context, did not; otherwise it answers err as it is.
 func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
-	if err == nil || err == io.EOF || ctx.Err() == nil || parent.Err() != nil {
+	if err == nil || err == io.EOF || parent.Err() != nil || !c.windowPassed(ctx, parent) {
 		return err
 	}
 	window := c.window.String()
@@ -442,6 +442,24 @@ func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
 		window = "the end " + c.callDeadline.String()
 	}
 	return callWindowError{err: err, window: window}
+}
+
+// windowPassed reports whether ctx, a call's window, ended or reached a deadline of its own, one
+// before parent's. The transport's timeouts of the window's length (listenerTransport) fire at or
+// after that deadline, and can end the call before ctx's own timer marks ctx ended. A context of
+// a test's clock reports no deadline of its own, so its end alone counts.
+func (c *Client) windowPassed(ctx, parent context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	end, bounded := ctx.Deadline()
+	if !bounded {
+		return false
+	}
+	if callerEnd, ok := parent.Deadline(); ok && !callerEnd.After(end) {
+		return false
+	}
+	return !c.clock.Now().Before(end)
 }
 
 // Option configures a Client.
