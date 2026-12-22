@@ -84,13 +84,7 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 		done := make(chan struct{})
 		t.Cleanup(func() {
 			cancel()
-			teardown, stop := testwait.TeardownContext(t)
-			defer stop()
-			select {
-			case <-done:
-			case <-teardown.Done():
-				t.Errorf("the read whose check never answers did not return during cleanup: %v", teardown.Err())
-			}
+			testwait.Receive(t, "the read whose check never answers to return during cleanup", done)
 		})
 		var err error
 		var started time.Time

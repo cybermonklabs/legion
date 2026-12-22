@@ -50,15 +50,11 @@ func TestTheListingJudgesExpiryAfterItsSnapshot(t *testing.T) {
 			oldEnd, successorAt, beforeListing, oldUnrevoked)
 	}
 
-	rows, err := tx.Query(ctx, liveGrantsQuery, enrollment)
-	if err != nil {
-		t.Fatalf("list grants in the earlier transaction: %v", err)
-	}
-	grants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Grant])
+	grants, pending, err := readEnrollmentRequests(ctx, tx, enrollment)
 	if err != nil {
 		t.Fatalf("read the listing: %v", err)
 	}
-	if len(grants) != 1 || grants[0].ID != *successor.GrantID || grants[0].RequestID != successor.ID {
-		t.Fatalf("listing = %+v, want only successor grant %s, not expired grant %s", grants, *successor.GrantID, *old.GrantID)
+	if len(pending) != 0 || len(grants) != 1 || grants[0].ID != *successor.GrantID || grants[0].RequestID != successor.ID {
+		t.Fatalf("listing = %+v, pending %+v; want only successor grant %s, not expired grant %s", grants, pending, *successor.GrantID, *old.GrantID)
 	}
 }

@@ -382,12 +382,19 @@ func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string
 	return store.Query(t, telemetrytest.DispatchReader, query)
 }
 
-// changedView makes the timeline migration's view again with each old text replaced by its new
-// one, as the schema login; each replacement must change the text, so a control cannot pass
-// because its rule moved. restore makes the view as the migration writes it.
+// changedView makes a timeline view again, as its newest migration writes it (timelineStatement),
+// with each old text replaced by its new one, as the schema login; each replacement must change the
+// text, so a control cannot pass because its rule moved. restore makes the view as that migration
+// writes it.
 func changedView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
-	original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
+	return changedViewOf(t, store, newestMigrationHolding(t, "CREATE OR REPLACE VIEW events."+view+"\n"), view, replacements...)
+}
+
+// changedViewOf is changedView for a view of the migration file names (under schema/).
+func changedViewOf(t *testing.T, store *telemetrytest.Store, file, view string, replacements ...string) (restore func()) {
+	t.Helper()
+	original := migrationStatement(t, file, "CREATE OR REPLACE VIEW events."+view+"\n")
 	changed := original
 	for i := 0; i+1 < len(replacements); i += 2 {
 		if !strings.Contains(changed, replacements[i]) {
@@ -468,10 +475,42 @@ const (
 // on fills an issue key into one of the queries above, which hold formatDateTime's % signs.
 func on(query, issue string) string { return strings.Replace(query, "'%s'", "'"+issue+"'", 1) }
 
-// timelineStatement is the timeline migration's statement that starts with start.
+// timelineStatement is the statement that holds start in the newest migration that holds one: the
+// timeline migration's, or a later migration's that makes the view again, as the store holds it.
 func timelineStatement(t *testing.T, start string) string {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222030000_issue_timeline.up.sql")
+	return migrationStatement(t, newestMigrationHolding(t, start), start)
+}
+
+// newestMigrationHolding is the newest migration file (under schema/) that holds a statement
+// holding start.
+func newestMigrationHolding(t *testing.T, start string) string {
+	t.Helper()
+	files, err := telemetry.SchemaFiles.ReadDir("schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range slices.Backward(files) {
+		text, err := telemetry.SchemaFiles.ReadFile("schema/" + file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements, err := telemetry.Statements(string(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(statements, func(s string) bool { return strings.Contains(s, start) }) {
+			return file.Name()
+		}
+	}
+	t.Fatalf("no migration holds a statement %q", start)
+	return ""
+}
+
+// migrationStatement is the statement of the migration file (under schema/) that holds start.
+func migrationStatement(t *testing.T, file, start string) string {
+	t.Helper()
+	text, err := telemetry.SchemaFiles.ReadFile("schema/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +520,7 @@ func timelineStatement(t *testing.T, start string) string {
 	}
 	index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) })
 	if index < 0 {
-		t.Fatalf("the timeline migration holds no statement %q", start)
+		t.Fatalf("migration %s holds no statement %q", file, start)
 	}
 	return statements[index]
 }

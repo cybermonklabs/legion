@@ -40,7 +40,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 		return client.refused(refusal, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
-	want := fmt.Sprintf("%v: an envelope of %d bytes against the server's max payload of %d bytes", ErrTooLarge, len(payload), limit)
+	want := fmt.Sprintf("%v: a message of %d bytes, its headers included, against the server's max payload of %d bytes", ErrTooLarge, len(payload), limit)
 	if !errors.Is(got, ErrTooLarge) || got.Error() != want {
 		t.Fatalf("diagnostic returned %v, want %q wrapping ErrTooLarge", got, want)
 	}
