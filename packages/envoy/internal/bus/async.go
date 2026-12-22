@@ -251,11 +251,7 @@ func (w *window) checkSend(msg *nats.Msg) error {
 	if begins := w.sizeCheckBegins.Load(); begins != nil {
 		(*begins)()
 	}
-	tooLarge := w.client.checkSend(msg)
-	if err := w.expired(); err != nil {
-		return err
-	}
-	return tooLarge
+	return w.client.checkSend(msg)
 }
 
 // pin pins the window to the client's connection at its first send, waiting up to wait for the
