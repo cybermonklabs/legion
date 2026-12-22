@@ -202,6 +202,9 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 		if *databaseURL == "" || *scale == "" {
 			return errors.New("inbox-speed requires --database-url for a private clone and --scale of 1 or 0.001")
 		}
+		if os.Getenv("PGSERVICE") != "" {
+			return errors.New("unset PGSERVICE before timing the private clone")
+		}
 		if *cpuProfile == "" {
 			return api.MeasureMeInboxSpeed(ctx, out, *databaseURL, *scale)
 		}

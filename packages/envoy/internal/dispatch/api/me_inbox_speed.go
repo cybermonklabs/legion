@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -121,9 +120,6 @@ func MeasureMeInboxSpeed(ctx context.Context, out io.Writer, databaseURL, scale 
 func openInboxSpeedClone(ctx context.Context, databaseURL, scale string) (_ *store.Store, err error) {
 	if scale != "0.001" && scale != "1" {
 		return nil, errors.New("--scale must be 0.001 or 1")
-	}
-	if os.Getenv("PGSERVICE") != "" {
-		return nil, errors.New("unset PGSERVICE before timing the private clone")
 	}
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || parsed.Port() == "" || databaseURL != "postgres://legion_test@127.0.0.1:"+parsed.Port()+"/dispatch_press_trace?sslmode=disable" {
