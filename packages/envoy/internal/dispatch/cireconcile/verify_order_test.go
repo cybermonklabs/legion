@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
@@ -180,7 +181,7 @@ type gatedReads struct {
 }
 
 func (g *gatedReads) RoundTrip(r *http.Request) (*http.Response, error) {
-	if g.paths[r.URL.Path] {
+	if g.paths[githubtest.Path(r.URL.Path)] {
 		select {
 		case <-g.gate:
 		case <-r.Context().Done():

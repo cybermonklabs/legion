@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +27,7 @@ type timedReads struct {
 }
 
 func (r *timedReads) RoundTrip(request *http.Request) (*http.Response, error) {
-	if r.paths[request.URL.Path] {
+	if r.paths[githubtest.Path(request.URL.Path)] {
 		r.mu.Lock()
 		r.took = append(r.took, r.clock.Now())
 		r.mu.Unlock()

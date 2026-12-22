@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,7 +61,7 @@ func (r *fakeGitHubLatency) RoundTrip(request *http.Request) (*http.Response, er
 		r.inFlight--
 		r.mu.Unlock()
 	}()
-	if r.paths[request.URL.Path] {
+	if r.paths[githubtest.Path(request.URL.Path)] {
 		if err := r.clock.Sleep(request.Context(), gitHubLatency); err != nil {
 			return nil, err
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -228,7 +229,7 @@ type heldReads struct {
 }
 
 func (h *heldReads) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !h.paths[r.URL.Path] {
+	if !h.paths[githubtest.Path(r.URL.Path)] {
 		return h.base.RoundTrip(r)
 	}
 	h.mu.Lock()
