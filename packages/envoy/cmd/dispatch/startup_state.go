@@ -155,6 +155,7 @@ type startupLeases struct {
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
+	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 }
 
@@ -170,5 +171,6 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }
