@@ -57,6 +57,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
+    "telemetry_containers_issue_prs_test": [
+        "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
@@ -190,6 +193,7 @@ go_test(
         "store_test.go",
         "telemetry_test.go",
         "timeline_fixture_test.go",
+        "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
         "timeline_volume_test.go",
