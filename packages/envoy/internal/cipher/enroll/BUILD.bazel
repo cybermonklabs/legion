@@ -70,6 +70,8 @@ go_test(
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
+    # Each shard gets its own PostgreSQL server and runs the serial cases independently.
+    shard_count = 2,  # keep
     embed = [":enroll"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],

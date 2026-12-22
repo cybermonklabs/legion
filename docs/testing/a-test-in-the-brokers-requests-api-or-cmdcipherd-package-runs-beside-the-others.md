@@ -2,6 +2,8 @@
 
 Each of `packages/envoy/internal/cipher/requests`, `packages/envoy/internal/cipher/api` and `packages/envoy/cmd/cipherd` (the `multiprocess` build's included) holds to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other), and its `TestMain` runs 4 at once (`requestsTestParallelism`, `apiTestParallelism`, `cipherdTestParallelism`), the runner's core count.
 Each test already has a database of its own (`storetest.URL`), so its migration and its brokers' advisory locks wait on no other test.
+In Bazel, `api_test` and `enroll_test` also divide their cases between two test processes, each with its own PostgreSQL service.
+Cases that must run alone within one process can then overlap cases in the other.
 
 A test in `requests` reads the lines the request machine writes through a logger of its own (the machine's `Log`, and a sweeper's `Log`) and runs beside the others;
 only a test of a line another package writes to the default logger, such as the `policy` package's, captures that logger.
