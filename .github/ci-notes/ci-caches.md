@@ -94,9 +94,9 @@ textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go S
 family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
 reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
 test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
-daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
-harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
-on PATH.
+daemon_plugin_pack_test runs the declared Oh My Pi, Bun and jq, and tar, in the sandbox, and no go;
+the harnesses' harness_test targets hold no go_test, and those whose harness names go put a
+stand-in go on PATH.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -194,12 +194,11 @@ The fill's x86_64 leg also builds the test binary of every package (`go test -c 
 and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
 internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
 builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's host-go readers are the daemon
-module's forced-order targets (`forced_order_daemon_test` and `forced_order_intake_test`, in
-ci.yaml's test-x86_64 legs): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`
-(the intake's target `./internal/intake/`) in the daemon module, in a copy of go.work with absolute
-`use` paths and nats-server replaced by a hooked
-copy in a new temporary directory. Go keys a compile on the package's directory
+now, whose objects Bazel's own caches hold. The race build's host-go reader is
+`forced_order_daemon_test` in ci.yaml's test-x86_64 legs: forced-order.sh runs
+`go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a copy of go.work
+with absolute `use` paths and nats-server replaced by a hooked copy in a new temporary directory.
+`forced_order_intake_test` uses the declared Go tool and caches of its own. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
@@ -301,9 +300,10 @@ fill's build and needed the module cache made writable first.
 
 ## The go-envoy-race family
 
-go-envoy-race holds the race test binaries of the packages its readers build under -race.
+go-envoy-race holds the race test binary of a package its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets.
+ci.yaml's test-arm64 legs restore it for the host-go race builds of `forced_order_test` and `forced_order_v2_10_29_test`.
+`forced_order_linked_test` uses the declared Go tool and caches of its own.
 Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
 that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
 `bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
@@ -312,13 +312,11 @@ test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go
 neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
 CPUs of a dev box, against 2 s on a warm leg.
 
-The following forced-order reader analysis and measurements predate the graph-only job cut.
-The forced-order targets
-(`forced_order_test`, `forced_order_linked_test` and
-`forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
-`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
-`./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
+The forced-order targets that run the host go read the race standard library, reusable objects
+from the fill's race build, and their vet facts: forced-order.sh runs `go test -tags odatrace
+-race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
+`forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
+`forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
@@ -348,19 +346,32 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The three forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
-This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
-The linked target also compiles `./internal/bus/`, `./consumernames/`, `./internal/dispatch/legion/` and `./internal/topology/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
+The forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
+This entry gives the host-go targets the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
+
+What the fill builds. The race test binary of consumernames, with `go test -count=1 -race -run
+'^$'`. hooktest and hooktest/skiponly hold odatrace test files alone, so outside forced-order.sh
+they have no test binary. What the readers share with the checkout is each package of their
+`go list -race -tags odatrace -deps -test` that neither belongs to nats-server nor imports it and
+has the same files without the tag: 268 packages, the standard library included. consumernames'
+race build compiles 266 of them, in 283 packages; the other two are hooktest and skiponly
+themselves, which no build of the checkout compiles as the readers do. Until
+`forced_order_linked_test` took the declared Go, the fill also built the race test binaries of
+internal/bus, cmd/listener, internal/dispatch/legion and internal/topology, which that target
+named: 1,342 packages, which compiled the same 266. Measured with Go 1.27.3 on linux/amd64, not
+on the arm64 runner.
+
+The readers' own runs agree. In a 7-CPU linux/amd64 build Job (2026-12-21), each fill ran from an
+empty build cache, and then forced-order.sh ran the two readers' packages with `-timeout 20s`
+(v2.10.29 on hooktest and consumernames, then hooktest and skiponly), counting the files each run
+added to the build cache. On an empty cache they added 2,533 and 184. After the five-package fill
+(574 s, 1,622 MiB) they added 144 and 169; after the consumernames fill (112 s, 226 MiB) they
+added the same 144 and 169.
+
+The analysis and measurements below predate the graph-only job cut and the declared Go of
+`forced_order_linked_test`; they are of the package lists the fill then built.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
-
-What the fill builds. The race test binaries of the packages the envoy module's forced-order
-targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
-internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`. hooktest and hooktest/skiponly hold odatrace test files
-alone, so outside forced-order.sh they have no test binary, and what their tests import the other
-packages' builds compile. Until this list the fill built the race test binaries of a broader one
-(the Dispatch API, docs, store and delivery packages among them) that no reader builds.
 
 Why `go test` and not `go build`. A fill of only the 899 packages hooktest's and cmd/listener's
 forced-order builds share with the checkout, `go build -race -tags odatrace -o /dev/null`, was run
@@ -686,9 +697,9 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
-The test legs restore go-envoy-infra for the infra module's tests that build with the host go: `//packages/envoy/infra:go_vet_darwin` in the arm64 legs, and `host_pulumilive_test`'s build of the provider in the x86_64 legs, which compiles the module's Pulumi SDKs.
+The test legs restore go-envoy-infra for the infra module's tests that build with the host go: `//packages/envoy/infra:go_vet_darwin` in the arm64 legs, and `host_pulumilive_test`'s build of an SDK consumer in the x86_64 legs (`TestLiveGoConsumersCanUseTheSDK`), which compiles the Pulumi SDK.
 `ci-caches.yaml`'s envoy-infra fill builds that vet on arm64 and the module's test binaries on x86_64.
-Without the entry a host-go build of the same provider (`plugin_schema`'s, which Bazel builds now) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
+Without the entry a host-go build of the provider (`plugin_schema`'s, which Bazel builds now, as it builds the live tests' plugin) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
 The key is the fill's and `release-envoy-infra.yaml`'s, and the same chmod comes first.
 Only a leg whose part holds one of those two tests restores it (`ci-leg.sh restores`).
 
@@ -710,7 +721,8 @@ module-file hash), and runs only after a fill.
 
 Each leg builds what that runner's readers build with the host go, compiled and not run (.github/scripts/go-envoy-infra-fill-build.sh).
 On ubuntu-24.04 it runs release-envoy-infra.yaml's vet with the live-test tags and compiles the test binaries of that workflow's plain `go test ./...`, without running them.
-The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it: its pulumitest.Plugin builds the provider with the host go and links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
+The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it. The live tests run the provider plugin Bazel built (`pulumi-resource-envoy-infra-live`), and only `TestLiveGoConsumersCanUseTheSDK` runs the host go: its `go build` of a program on the SDK the plugin generates compiles the Pulumi SDK packages that the fill's test binaries compiled.
+In scratch run 50465558881 (ubuntu-24.04, the leg's go-daemon and go-envoy-test restores, the plugin and test binary built in caches of their own) that test took 4.8 s with the entry and 31.9 s without it, and the restore took 29 s, so leaving the restore out of the leg saves nothing.
 Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing (7.3 GB at the leg's lowest memory), and plugin_schema's host-go build of the same provider passed its 900 s timeout; plugin_schema now reads a provider Bazel built.
 On ubuntu-24.04-arm the leg runs the darwin vet as `//packages/envoy/infra:go_vet_darwin` runs it, and the test-arm64 leg whose part holds that vet reads that entry for it.
 The fill makes no other build, because no host go reads one.
@@ -1019,16 +1031,18 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without); a Playwright test-browser leg calls its `browser <lane>` mode instead, which reads the same container with the shards' other inputs.
+  The service step of `.github/scripts/ci-leg.sh` calls `services` over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without).
   Its ordinary test command reads the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  Browser shard jobs build the program in their own step and call `browser <lane>` to record
-  browser service identities in `GITHUB_ENV` before their configured run.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`, such as a container job's own container.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
-  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
+
+- The service step of a Playwright test-browser leg, `.github/workflows/dispatch-browser.yaml` and the off-box browser Job share `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+  It builds and runs `runtime-inputs browser` from the checkout root and validates both identities before writing them to `runtime.bazelrc` or returning them to the workflow for `GITHUB_ENV`.
+  The command reads the container's image and options, the contracts, the generated API files, the leg's tools and the container's PostgreSQL server.
+  The web app and the Go programs are Bazel outputs the targets declare, so the command reads neither.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   A target must not override a frozen key with `env_inherit`: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value.

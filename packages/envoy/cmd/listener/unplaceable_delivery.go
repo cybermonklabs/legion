@@ -289,6 +289,11 @@ const agentWaitUnheldLine = "listener could not hold a message for the agent wai
 // before the read. Leaving the message to those listeners instead would lose its wake wherever
 // none decides it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	if envoyReceipt(item) {
+		// A receipt wakes nobody and is handed off to nobody (envoyReceipt).
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+		return
+	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if err != nil {

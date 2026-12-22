@@ -290,10 +290,17 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The narrowing a filtered request matches its rows by. A request that named its rows is read
-	// by those ids alone (readInboxDismissThreads), so this stands unread for it.
+	// The narrowing a filtered request matches its rows by. A request that named its rows is read by
+	// those ids alone (readInboxDismissThreads), so this stands unread for it, and a reply: row it
+	// names whose thread is an ask the caller does not see is marked (markHiddenTargets) and held as
+	// a row the caller does not hold, by the rule withinSeenTarget states.
 	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
-	if !named {
+	if named {
+		if r, err = s.markHiddenTargets(r, nil, rows.threads); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else {
 		// Without named rows the request is the list's own filters, and it needs the mark they are
 		// matched against (inboxDismissMark).
 		if !s.inboxDismissMark(w, r, input.DismissThrough) {

@@ -211,10 +211,7 @@ func (e *Engine) ownPullRequests(ctx context.Context, tx pgx.Tx, prs []record.Pu
 
 // ownPullRequest is pr where a GitHub fact that names repo applies to it: repo is pr's own
 // repository, as its row keeps GitHub's spelling and sameRepository compares it, and pr is its
-// issue's by that repository, which is the issue's own repository (record.Issue.GitHubRepo), or
-// any repository where the issue links pr (record.PullRequest.Linked, dispatch://INFRA-5910 D2). It
-// is nil otherwise: a row of another repository that the issue does not link, one written before
-// the record carried the issue's repository, is none of the issue's.
+// issue's by that repository (record.HoldsPullRequest). It is nil otherwise.
 func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, repo string) (*record.PullRequest, error) {
 	if !e.sameRepository(pr.Repo, repo) {
 		return nil, nil
@@ -223,8 +220,36 @@ func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullR
 		return pr, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, repo) {
+	if err != nil || !record.HoldsPullRequest(issue, pr, e.sameRepository) {
 		return nil, err
 	}
 	return pr, nil
+}
+
+// LeftBehind is record.LeftBehind under the deployment's configured renames: whether pr is a pull
+// request its issue left behind on another repository, which is none of the issue's and whose
+// close, merge or reopen is written on its row alone (writeLeftRow).
+func (e *Engine) LeftBehind(issue *record.Issue, pr *record.PullRequest) bool {
+	return record.LeftBehind(issue, pr, e.sameRepository)
+}
+
+// leftRow is the row the record holds of pull request number of repo, under either name of its
+// pair, with its issue, where its issue is a record of this daemon's and left the row behind
+// (LeftBehind). The row is nil for no row, for a row its issue holds, for a row of an issue the
+// store does not answer, another project's, which that project's daemon writes, and for a row of
+// an issue whose record names no GitHub repository yet, which a fact applies to once the record
+// names one. The row is read whole (record.Store.PullRequestByNumber), so a write of it keeps what it
+// remembers of its settled heads.
+func (e *Engine) leftRow(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, *record.Issue, error) {
+	pr, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequest, error) {
+		return e.store.PullRequestByNumber(ctx, tx, name, number)
+	})
+	if err != nil || pr == nil || pr.Linked {
+		return nil, nil, err
+	}
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || !e.LeftBehind(issue, pr) {
+		return nil, nil, err
+	}
+	return pr, issue, nil
 }

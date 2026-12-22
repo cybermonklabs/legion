@@ -155,22 +155,25 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
-/-- `SettleStep` before the restatement. -/
+/-- `SettleStep` before the restatement, read with the rule's three rejoin cases (`Rejoins`, its third
+`RejoinsUnjoined`, LEGION 2026-12-19 11:30:16Z, whose join is carried). -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
-  ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) →
-    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
+  (Rejoins st.s T →
+    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k (decide (RejoinsUnjoined st.s T))) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
-  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
+  (¬ Rejoins st.s T → ¬ SettleAttest.MovesOn st.s T → Y = X)
 
-/-- `AttestRule` before the restatement. -/
+/-- `AttestRule` before the restatement, read with the rule's three rejoin cases (`Rejoins`, LEGION 2026-12-19
+11:30:16Z). -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
-  ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
-    outT = Rejoined T ∧ AsksJoin T m) ∧
+  (Rejoins s T → (stepAt T (firstAttesting T)).2 = true →
+    (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
@@ -195,7 +198,9 @@ def OldMovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           (holdable (st.s.tasks.getD j default) = true ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
@@ -295,14 +300,20 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
     Y.s.attests = X.s.attests := by
   unfold SettleStep at h
   dsimp only at h
-  by_cases hr : RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)
+  by_cases hr : Rejoins st.s (st.s.tasks.getD k default)
   · cases hok : (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2
     · have e := (h.1 hr).2 hok
       subst e
       rfl
     · have e := (h.1 hr).1 hok
       subst e
-      rfl
+      -- while a task verifies the rejoin is the wait for it, which writes one task's wait
+      by_cases hv : aTaskVerifies X.s.tasks = true
+      · rw [rejoinedFrom_verifying X k hv]
+        rcases waitVerifying_cases X k with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
+      · unfold rejoinedFrom
+        simp only [hv, Bool.false_eq_true, ↓reduceIte]
+        try rfl
   · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
     · have hM := h.2.1 hm
       unfold MovedStep at hM
@@ -389,7 +400,7 @@ def OneMove (st : Stepping) : Prop :=
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
     SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
-    ¬ (RejoinsIdle st.s (st.s.tasks.getD 0 default) ∨ RejoinsWaiting st.s (st.s.tasks.getD 0 default)) ∧
+    ¬ Rejoins st.s (st.s.tasks.getD 0 default) ∧
     (settleAt st 0).s.tasks.getD 0 default = st.s.tasks.getD 0 default
 
 instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_instance
@@ -419,7 +430,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     · rw [hl] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
-      exact Or.inr (Or.inr ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
+      exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
     · left
       have h1 : A.s.tasks.length ≤ j + 1 := by omega
       have h2 : st.s.tasks.length ≤ j + 1 := by omega

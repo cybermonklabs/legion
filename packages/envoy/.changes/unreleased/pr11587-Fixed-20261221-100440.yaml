@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+    The deployment's image lookup and the route adoption command read origin's main branch even
+    when a tag named main points to a different commit.
+    The deployer stops if the fetch fails or if the origin bookmark is missing or conflicted.
+time: 2026-12-21T10:04:40Z
+custom:
+    Issue: pr11587

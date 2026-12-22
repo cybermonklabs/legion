@@ -384,6 +384,49 @@ var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return set, nil
 })
 
+// MigrateVersions applies unrecorded migrations in version order. It reads the files at the
+// root of fsys, or the embedded set if fsys is nil. Nil versions selects all migrations.
+// An empty, non-nil list selects none. If the set cannot be loaded or lacks a listed version,
+// no migration is applied.
+// A database copy needs exactly the versions its source recorded because migrations merge out
+// of version order. The next boot's Migrate applies every version the copy has not recorded.
+func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
+	load := embeddedMigrations
+	if fsys != nil {
+		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+	}
+	migrations, err := s.loadSet(load)
+	if err != nil {
+		return err
+	}
+	if versions == nil {
+		return s.applyPending(ctx, migrations, func(int) bool { return true })
+	}
+	requested := make(map[int]bool, len(versions))
+	for _, version := range versions {
+		requested[version] = false
+	}
+	for _, migration := range migrations {
+		if _, ok := requested[migration.Version]; ok {
+			requested[migration.Version] = true
+		}
+	}
+	var unknown []int
+	for version, found := range requested {
+		if !found {
+			unknown = append(unknown, version)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		if fsys == nil {
+			return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+		}
+		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
+	}
+	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
+}
+
 // EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
 // a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
 func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
@@ -429,7 +472,7 @@ func MigrationCount() (int, error) {
 // leaves every file as it is keeps the digest. storetest names the template it migrates once on a
 // server, and clones for each test, by it, so a tree with other migrations never clones a template
 // migrated by a different set; a template the earlier runner built is dropped by hand where the
-// runner changes (docs/testing.md, "A database a Go test creates").
+// runner changes (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 func MigrationsDigest() (string, error) {
 	h := sha256.New()
 	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
@@ -496,27 +539,43 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 }
 
 // migrateSet applies the set load answers through version, or the whole set where version is
-// math.MaxInt. It refuses a store without a pool before it calls load, whatever the set, and a set
-// load refuses before it touches the database.
+// math.MaxInt.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
-	if s == nil || s.Pool == nil {
-		return fmt.Errorf("migrate: store pool required")
-	}
-	migrations, err := load()
+	migrations, err := s.loadSet(load)
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return err
 	}
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
+	return s.applyPending(ctx, migrations, func(v int) bool { return v <= version })
+}
+
+// loadSet answers the set load reads. It refuses a store without a pool before it calls load,
+// whatever the set, and a set load refuses before it touches the database.
+func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate.Migration, error) {
+	if s == nil || s.Pool == nil {
+		return nil, fmt.Errorf("migrate: store pool required")
+	}
+	migrations, err := load()
+	if err != nil {
+		return nil, fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	return migrations, nil
+}
+
+// applyPending applies, in version order, each migration of the loaded set that selected admits
+// and the version table does not record. The table is judged against the whole set, not only the
+// versions selected.
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
-		if migration.Version > version {
-			break
+		if !selected(migration.Version) {
+			continue
 		}
 		// The prepare read these as recorded under the key, in the transaction that judged every
 		// row of the table against this whole set, so this runner applies them no second time and
@@ -675,7 +734,7 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 		// another's, can be refused until then and waits in pollSessionKey. (A cancelled Go
 		// context needs none of this - pgx closes the socket - but it cannot be told apart from the
 		// rest here either.)
-		s.closeAndDrop(ctx, conn)
+		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
 	defer unlockSessionKey(conn, key, name)
@@ -720,21 +779,22 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 	}
 }
 
-// closeAndDrop ends pooled, a connection of the shared pool whose session state is unknown or holds
-// what no later caller may meet: it closes the connection, then releases it, which a closed
-// connection makes the pool drop rather than hand on. Until the close the connection is one of the
-// pool's, which ConnectionsPerProcess counts; pgxpool's Hijack would free its place in the pool for
-// another while it was still open, so no caller here hijacks one while its process serves
-// (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool holds that for the search index
-// build's two). The close runs on a context a cancelled ctx does not cancel, bounded like each
-// lock wait of this runner, by the store's lockTimeout. The bound runs on the wall clock, not on
-// the store's clock: it guards a transport that has failed, which no test waits out, and on a fake
-// clock that a test never moves it would bound nothing, as pgmigrate's lock watch says of the
-// bound on the close of its own connection. Its callers: a failed lock, whose connection may hold
-// the key (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes), and
-// freeKeyThenClose, which ends a connection that held a key once it has tried to free it.
-func (s *Store) closeAndDrop(ctx context.Context, pooled *pgxpool.Conn) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
+// closeAndDrop ends pooled, a connection of a pool whose session state is unknown or holds what no
+// later caller may meet: it closes the connection, then releases it, which a closed connection
+// makes the pool drop rather than hand on. Until the close the connection is one of the pool's,
+// which ConnectionsPerProcess counts; pgxpool's Hijack would free its place in the pool for another
+// while it was still open, so no caller here hijacks one while its process serves
+// (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool holds that for the search index build's
+// two). The close runs on a context a cancelled ctx does not cancel, bounded by bound: the store's
+// lockTimeout for the runner's callers, like each of its lock waits. The bound runs on the wall
+// clock, not on the store's clock: it guards a transport that has failed, which no test waits out,
+// and on a fake clock that a test never moves it would bound nothing, as pgmigrate's lock watch says
+// of the bound on the close of its own connection. Its callers: a failed lock, whose connection may
+// hold the key (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes, and the
+// display tree partition key's holdTextTreePartitionKey), and freeKeyThenClose, which ends a
+// connection that held a key once it has tried to free it.
+func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
 	_ = pooled.Conn().Close(cleanup)
 	pooled.Release()
@@ -758,7 +818,7 @@ func (s *Store) closeAndDrop(ctx context.Context, pooled *pgxpool.Conn) {
 // it, and a caller can meet it held until then; the error says the key was not freed, for the
 // caller to join to its own.
 func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
-	defer s.closeAndDrop(ctx, pooled)
+	defer closeAndDrop(ctx, pooled, s.lockTimeout())
 	conn := pooled.Conn()
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
@@ -940,6 +1000,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if applied {
 			return nil
 		}
+		// The horizon requires a writer's xid before an event insert draws its id. Record already
+		// needs an xid; take it before Exec, including its first-table locks. This keeps the xid
+		// visible, disabling the horizon's fast path until the attempt commits or rolls back.
+		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
+			return fmt.Errorf("take the migration's transaction id: %w", err)
+		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
@@ -989,7 +1055,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := s.lockMigrations(ctx, conn); err != nil {
 		// As inMigrationLockTx's failed lock: the key may have been granted, and no unlock can
 		// tell, so the close alone ends it.
-		s.closeAndDrop(ctx, pooled)
+		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return err
 	}
 	defer func() {
