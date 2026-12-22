@@ -8,6 +8,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
+var readyRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Ready",
+	"Workflow.selectAfter_frame", "Workflow.selectReady_tasks")
+
+func TestLean_Ready_selectAfter_frame(t *testing.T) {
+	readyRules.Check(t, "Workflow.selectAfter_frame")
+}
+
+func TestLean_Ready_selectReady_tasks(t *testing.T) {
+	readyRules.Check(t, "Workflow.selectReady_tasks")
+}
+
 var r3AcceptanceSettleSettleGateFrame = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Settle.SettleGateFrame",
 	"Workflow.Acceptance.Settle.SettleGateFrame.base_facts",
 	"Workflow.Acceptance.Settle.SettleGateFrame.copy_facts",

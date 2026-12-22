@@ -670,6 +670,9 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
 	w.Bool(t.EndedUnmerged)
+	w.Bool(t.WaitingForNeeds)
+	w.Bool(t.RecordLeft)
+	w.String(t.FirstStepAvailability)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -682,7 +685,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool()}
+		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool(),
+		WaitingForNeeds: r.Bool(), RecordLeft: r.Bool(), FirstStepAvailability: r.String()}
 	return t
 }
 
@@ -706,7 +710,10 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
-		EndedUnmerged:           leancodec.MarkBool(at+26, t.EndedUnmerged)}
+		EndedUnmerged:           leancodec.MarkBool(at+26, t.EndedUnmerged),
+		WaitingForNeeds:         leancodec.MarkBool(at+27, t.WaitingForNeeds),
+		RecordLeft:              leancodec.MarkBool(at+28, t.RecordLeft),
+		FirstStepAvailability:   leancodec.MarkString(at+29, t.FirstStepAvailability)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -887,6 +894,8 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutBackward(w, e.Backward)
 	PutRetry(w, e.Retry)
 	PutWorkerLost(w, e.WorkerLost)
+	PutReady(w, e.Ready)
+	PutReadyFirstStart(w, e.FirstStart)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
@@ -894,7 +903,8 @@ func GetEvent(r *leancodec.Reader) workflow.Event {
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
 		Starting:    workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()},
-		SignOffTask: r.String(), Backward: GetBackward(r), Retry: GetRetry(r), WorkerLost: GetWorkerLost(r)}
+		SignOffTask: r.String(), Backward: GetBackward(r), Retry: GetRetry(r), WorkerLost: GetWorkerLost(r),
+		Ready: GetReady(r), FirstStart: GetReadyFirstStart(r)}
 	return e
 }
 
@@ -908,7 +918,62 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 			Place: leancodec.MarkInt64(at+11, e.Starting.Place), Entry: leancodec.MarkInt64(at+12, e.Starting.Entry),
 			Role: leancodec.MarkString(at+13, e.Starting.Role)},
 		SignOffTask: leancodec.MarkString(at+10, e.SignOffTask), Backward: MarkBackward(at+11, e.Backward),
-		Retry: MarkRetry(at+12, e.Retry), WorkerLost: MarkWorkerLost(at+13, e.WorkerLost)}
+		Retry: MarkRetry(at+12, e.Retry), WorkerLost: MarkWorkerLost(at+13, e.WorkerLost),
+		Ready: MarkReady(at+14, e.Ready), FirstStart: MarkReadyFirstStart(at+15, e.FirstStart)}
+}
+
+func PutReady(w *leancodec.Writer, x workflow.Ready) {
+	w.Int64(x.Generation)
+	w.String(string(x.Source))
+	w.String(x.CompletedTask)
+	w.String(x.CompletedRole)
+	w.String(x.Trigger)
+	w.String(x.Cause)
+}
+
+func GetReady(r *leancodec.Reader) workflow.Ready {
+	return workflow.Ready{Generation: r.Int64(), Source: workflow.ReadySource(r.String()),
+		CompletedTask: r.String(), CompletedRole: r.String(), Trigger: r.String(), Cause: r.String()}
+}
+
+func MarkReady(at int64, x workflow.Ready) workflow.Ready {
+	return workflow.Ready{Generation: leancodec.MarkInt64(at+1, x.Generation),
+		Source:        workflow.ReadySource(leancodec.MarkString(at+2, string(x.Source))),
+		CompletedTask: leancodec.MarkString(at+3, x.CompletedTask), CompletedRole: leancodec.MarkString(at+4, x.CompletedRole),
+		Trigger: leancodec.MarkString(at+5, x.Trigger), Cause: leancodec.MarkString(at+6, x.Cause)}
+}
+
+func PutReadyFirstStart(w *leancodec.Writer, x workflow.ReadyFirstStart) {
+	w.Int64(x.Generation)
+	w.String(x.Task)
+	w.Int64(x.Place)
+	w.String(string(x.Origin))
+	w.String(string(x.Source))
+	w.String(x.Trigger)
+	w.String(x.CompletedRole)
+	w.String(x.Cause)
+	w.Bool(x.Opening)
+	w.Int64(x.StoppedAt)
+	w.Bool(x.Waiting)
+	w.Int64(x.Pass)
+}
+
+func GetReadyFirstStart(r *leancodec.Reader) workflow.ReadyFirstStart {
+	return workflow.ReadyFirstStart{Generation: r.Int64(), Task: r.String(), Place: r.Int64(),
+		Origin: workflow.ReadyOrigin(r.String()), Source: workflow.ReadySource(r.String()),
+		Trigger: r.String(), CompletedRole: r.String(), Cause: r.String(), Opening: r.Bool(),
+		StoppedAt: r.Int64(), Waiting: r.Bool(), Pass: r.Int64()}
+}
+
+func MarkReadyFirstStart(at int64, x workflow.ReadyFirstStart) workflow.ReadyFirstStart {
+	return workflow.ReadyFirstStart{Generation: leancodec.MarkInt64(at+1, x.Generation),
+		Task: leancodec.MarkString(at+2, x.Task), Place: leancodec.MarkInt64(at+3, x.Place),
+		Origin:  workflow.ReadyOrigin(leancodec.MarkString(at+4, string(x.Origin))),
+		Source:  workflow.ReadySource(leancodec.MarkString(at+5, string(x.Source))),
+		Trigger: leancodec.MarkString(at+6, x.Trigger), CompletedRole: leancodec.MarkString(at+7, x.CompletedRole),
+		Cause: leancodec.MarkString(at+8, x.Cause), Opening: leancodec.MarkBool(at+9, x.Opening),
+		StoppedAt: leancodec.MarkInt64(at+10, x.StoppedAt), Waiting: leancodec.MarkBool(at+11, x.Waiting),
+		Pass: leancodec.MarkInt64(at+12, x.Pass)}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {
@@ -1034,6 +1099,7 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutAgentWaitIdentity(w, e.AgentWait)
 	PutMessage(w, e.Message)
 	leancodec.List(w, e.Children, PutOpenChild)
+	PutReadyOp(w, e.Ready)
 }
 
 func GetEffect(r *leancodec.Reader) workflow.Effect {
@@ -1041,7 +1107,7 @@ func GetEffect(r *leancodec.Reader) workflow.Effect {
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
 		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
-		Children: leancodec.ReadList(r, GetOpenChild)}
+		Children: leancodec.ReadList(r, GetOpenChild), Ready: GetReadyOp(r)}
 }
 
 func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
@@ -1054,7 +1120,46 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
 		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
-		Children: leancodec.MarkList(at+18, e.Children, MarkOpenChild)}
+		Children: leancodec.MarkList(at+18, e.Children, MarkOpenChild), Ready: MarkReadyOp(at+19, e.Ready)}
+}
+
+func PutReadyOp(w *leancodec.Writer, x workflow.ReadyOp) {
+	w.String(string(x.Act))
+	w.String(x.Task)
+	w.Int64(x.Place)
+	w.String(x.Role)
+	w.String(string(x.Phase))
+	w.String(string(x.Origin))
+	w.String(string(x.Source))
+	w.String(x.Trigger)
+	w.String(x.CompletedTask)
+	w.String(x.CompletedRole)
+	w.String(x.Cause)
+	w.Bool(x.Opening)
+	w.Int64(x.StoppedAt)
+	w.Bool(x.Waiting)
+	w.Int64(x.Pass)
+	leancodec.List(w, x.Children, PutOpenChild)
+}
+
+func GetReadyOp(r *leancodec.Reader) workflow.ReadyOp {
+	return workflow.ReadyOp{Act: workflow.ReadyAct(r.String()), Task: r.String(), Place: r.Int64(),
+		Role: r.String(), Phase: workflow.Phase(r.String()), Origin: workflow.ReadyOrigin(r.String()),
+		Source: workflow.ReadySource(r.String()), Trigger: r.String(), CompletedTask: r.String(),
+		CompletedRole: r.String(), Cause: r.String(), Opening: r.Bool(), StoppedAt: r.Int64(), Waiting: r.Bool(),
+		Pass: r.Int64(), Children: leancodec.ReadList(r, GetOpenChild)}
+}
+
+func MarkReadyOp(at int64, x workflow.ReadyOp) workflow.ReadyOp {
+	return workflow.ReadyOp{Act: workflow.ReadyAct(leancodec.MarkString(at+1, string(x.Act))),
+		Task: leancodec.MarkString(at+2, x.Task), Place: leancodec.MarkInt64(at+3, x.Place),
+		Role: leancodec.MarkString(at+4, x.Role), Phase: workflow.Phase(leancodec.MarkString(at+5, string(x.Phase))),
+		Origin: workflow.ReadyOrigin(leancodec.MarkString(at+6, string(x.Origin))),
+		Source: workflow.ReadySource(leancodec.MarkString(at+7, string(x.Source))), Trigger: leancodec.MarkString(at+8, x.Trigger),
+		CompletedTask: leancodec.MarkString(at+9, x.CompletedTask), CompletedRole: leancodec.MarkString(at+10, x.CompletedRole),
+		Cause: leancodec.MarkString(at+11, x.Cause), Opening: leancodec.MarkBool(at+12, x.Opening),
+		StoppedAt: leancodec.MarkInt64(at+13, x.StoppedAt), Waiting: leancodec.MarkBool(at+14, x.Waiting),
+		Pass: leancodec.MarkInt64(at+15, x.Pass), Children: leancodec.MarkList(at+16, x.Children, MarkOpenChild)}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
