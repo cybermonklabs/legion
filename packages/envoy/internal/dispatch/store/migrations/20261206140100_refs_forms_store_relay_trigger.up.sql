@@ -5,13 +5,13 @@
 -- The release before this one settles a row of refs_forms_owed as soon as it has re-indexed the
 -- text with the grammar it knows (refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed
 -- in that release), which is a delete from that table, and deletes the row 20261126040100's relay
--- writes into refs_decisions_forms_owed in the statement after it. Every way that release indexes
--- a text ends in that delete. A text holding `dispatch://lens/<uuid>` or another address of a node
--- the store names by its own id, which that build reads as no reference, then has those edges
--- deleted and its rows of both queues deleted in the same transaction, so nothing says the text
--- was re-indexed without them. The relay is what does: that release knows nothing of
--- refs_store_forms_owed, so it never clears the row the relay writes there, and the row stays owed
--- until a build that reads these forms has indexed the text itself.
+-- writes into refs_decisions_forms_owed in the statement after it. Every transaction in which that
+-- release indexes a source's whole text ends in that delete. A text holding `dispatch://lens/<uuid>`
+-- or another address of a node the store names by its own id, which that build reads as no
+-- reference, then has those edges deleted and its rows of both queues deleted in the same
+-- transaction, so nothing says the text was re-indexed without them. The relay is what does: that
+-- release knows nothing of refs_store_forms_owed, so it never clears the row the relay writes
+-- there, and the row stays owed until a build that reads these forms has indexed the text itself.
 -- This release deletes from refs_forms_owed too, in every transaction that indexes a source's
 -- whole text, and clears the row the relay wrote in a statement of its own after that delete
 -- (refs.queueSettleSourceOwed, ItemIndexing.queueRecordIndexed): a statement
