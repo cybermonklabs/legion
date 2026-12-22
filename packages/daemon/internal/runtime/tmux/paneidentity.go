@@ -237,7 +237,10 @@ type paneSession struct {
 // set, for a pane adopted after a restart, whose last write may be hours old — and after a write
 // that failed for a reason a retry can change on a backoff from paneRetryInitial doubling to
 // paneRetryMax; a permanent refusal ends it, logged at Error. Its waits run on the runtime's clock.
-// A renewal the runtime kept for an earlier pane of the claim is stopped first.
+// A renewal the runtime kept for an earlier pane of the claim is stopped first. The process watch
+// owns the registration: its every removal ends the renewal (untrack, untrackClaim, adoptExactly),
+// and a renewal kept for an incarnation the runtime no longer watches — a sweep found the pane gone
+// after its launch or adoption published the watch and before this call — is ended at once.
 func (r *Runtime) keepPaneSession(token claim.Token, incarnation string, reg paneRegistration, now bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -277,6 +280,12 @@ func (r *Runtime) keepPaneSession(token claim.Token, incarnation string, reg pan
 			}
 		}
 	}()
+	r.trackedMu.Lock()
+	_, watched := r.tracked[incarnation]
+	r.trackedMu.Unlock()
+	if !watched {
+		r.endPaneSession(token, incarnation)
+	}
 }
 
 // endPaneSession ends the registration the runtime keeps for token's pane where it keeps one for
