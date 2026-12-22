@@ -168,7 +168,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, m.releasePerson(checked.enr))
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}

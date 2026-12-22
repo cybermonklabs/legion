@@ -162,14 +162,15 @@ func (c *OwnGoogleCredential) Token() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// ownSource is the broker's own credential for one mint: Source whenever a caller set one, and
-// otherwise the application default credentials (OwnGoogleCredential). Its refusal is
-// ErrMintUpstream.
-func (m *GoogleServiceAccount) ownSource(ctx context.Context) (oauth2.TokenSource, error) {
-	if m.Source != nil {
-		return m.Source, nil
+// ownSource is the broker's own credential for one mint: set, the minter's Source, whenever a
+// caller set one, and otherwise the application default credentials own finds and keeps
+// (OwnGoogleCredential). Its refusal is ErrMintUpstream. The google-service-account and userdata
+// minters both resolve theirs with it.
+func ownSource(ctx context.Context, set oauth2.TokenSource, own *OwnGoogleCredential) (oauth2.TokenSource, error) {
+	if set != nil {
+		return set, nil
 	}
-	source, err := m.own.Source(ctx)
+	source, err := own.Source(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMintUpstream, err)
 	}
@@ -231,15 +232,35 @@ func boundAccount(accounts map[string]string, req MintRequest, stored string) (s
 // The receiver is a pointer because a mint that resolves the broker's own credentials keeps
 // them on it (ownSource), which a copy would throw away.
 func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minted, error) {
-	const what = "mint Google service account token"
 	secret, err := m.serviceAccount(req)
 	if err != nil {
 		return Minted{}, err
 	}
-	source, err := m.ownSource(ctx)
+	source, err := ownSource(ctx, m.Source, &m.own)
 	if err != nil {
 		return Minted{}, err
 	}
+	// A secret that names no scopes mints at cloud-platform, as every token of this type did
+	// before the scopes tag existed: an empty scope list is not a token with no scope, it is a
+	// request Google refuses.
+	scopes := req.GoogleScopes
+	if len(scopes) == 0 {
+		scopes = []string{GoogleCloudPlatformScope}
+	}
+	return generateAccessToken(ctx, m.Retry.start(req.Type), m.HTTP, m.BaseURL, source, secret.ServiceAccount, scopes)
+}
+
+// generateAccessToken is one token of account at scopes, from IAM's generateAccessToken at base
+// (GoogleIAMCredentialsURL when empty), asked with source's token, the broker's own credential,
+// under mint's retry. It answers the bare token with the expiry Google's own answer names, so the
+// airlock's proxy mints again five minutes before the token stops working rather than holding one
+// that has; an answer naming no expiry, or one this cannot read, carries none, which the proxy
+// reads as a value no clock ends. account is one ValidServiceAccountEmail accepts, which the
+// caller has checked. No error holds the broker's own token, the minted token or Google's answer,
+// and every error wraps ErrMintRefused or ErrMintUpstream. The google-service-account minter
+// releases its token, and the userdata minter downscopes it.
+func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string) (Minted, error) {
+	const what = "mint Google service account token"
 	// A token source's error can quote the credential it read, so only its class is reported.
 	own, err := source.Token()
 	if err != nil {
@@ -248,18 +269,11 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	// Only the email is escaped, and the verb is appended after: url.PathEscape would be free to
 	// escape the colon of ":generateAccessToken", and Google reads a path whose verb arrived as
 	// %3AgenerateAccessToken as a resource name of its own and answers 404, never a token. The
-	// escaping is what keeps a stored value from reaching a different resource; the pattern above
-	// already admits no slash, so the two agree.
-	endpoint := cmp.Or(m.BaseURL, GoogleIAMCredentialsURL) +
-		"/v1/projects/-/serviceAccounts/" + url.PathEscape(secret.ServiceAccount) + ":generateAccessToken"
-	// A secret that names no scopes mints at cloud-platform, as every token of this type did
-	// before the scopes tag existed: an empty scope list is not a token with no scope, it is a
-	// request Google refuses. Marshalling a struct of a string slice and a string cannot fail,
-	// so its error is dropped.
-	scopes := req.GoogleScopes
-	if len(scopes) == 0 {
-		scopes = []string{GoogleCloudPlatformScope}
-	}
+	// escaping is what keeps a stored value from reaching a different resource; the pattern
+	// account is held to already admits no slash, so the two agree.
+	endpoint := cmp.Or(base, GoogleIAMCredentialsURL) +
+		"/v1/projects/-/serviceAccounts/" + url.PathEscape(account) + ":generateAccessToken"
+	// Marshalling a struct of a string slice and a string cannot fail, so its error is dropped.
 	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: GoogleAccessTokenLifetime})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -267,7 +281,7 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	}
 	own.SetAuthHeader(request)
 	request.Header.Set("Content-Type", "application/json")
-	payload, err := mintCall(m.Retry.start(req.Type), m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
+	payload, err := mintCall(mint, client, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return Minted{}, err
 	}

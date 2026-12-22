@@ -868,7 +868,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 		before := r.count()
 		grantID := r.ask(t, pod.Machine, "AUTO_WIDGETS")
 		released := r.release(t, pod.Machine, grantID, "AUTO_WIDGETS")
-		if err := pod.RevokeGrant(t.Context(), grantID, r.enrollmentID); err != nil {
+		if err := pod.RevokeGrant(t.Context(), grantID, r.enrollmentID, nil); err != nil {
 			t.Fatalf("RevokeGrant: %v", err)
 		}
 		status, err := pod.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names["AUTO_WIDGETS"].Slots[requests.SlotValue])

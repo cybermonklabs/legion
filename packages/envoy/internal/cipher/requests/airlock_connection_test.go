@@ -94,7 +94,7 @@ func TestAirlockConnectionRefusesWhatOpensNothing(t *testing.T) {
 		t.Fatalf("AirlockConnection(no placeholder) = %+v, %v; want ErrGrantNotLive", conn, err)
 	}
 	placeholder := release.Airlock.ProxyPassword
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	if conn, err := m.AirlockConnection(t.Context(), placeholder); !errors.Is(err, ErrGrantNotLive) {
@@ -133,7 +133,7 @@ func TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved(t *tes
 		words, is error
 	}{
 		{"revoked", twoNames, func(t *testing.T, g endedGrantRow) {
-			if err := g.m.RevokeGrant(t.Context(), g.grantID, g.enrollmentID); err != nil {
+			if err := g.m.RevokeGrant(t.Context(), g.grantID, g.enrollmentID, nil); err != nil {
 				t.Fatalf("RevokeGrant: %v", err)
 			}
 		}, ErrGrantNotLive, ErrGrantNotLive},
@@ -463,7 +463,7 @@ func TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded(t *testing.T) {
 	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 0 {
 		t.Fatalf("the sweep deleted %d rows of a live grant, %v; want none", deleted, err)
 	}
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 0 {
@@ -526,7 +526,7 @@ func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 		{
 			name: "a grant its session revoked", why: GrantRevoked,
 			end: func(t *testing.T, m *Machine, enr, grantID string) time.Time {
-				if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+				if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 					t.Fatalf("RevokeGrant: %v", err)
 				}
 				return at(t, m, `select revoked_at from grants where id = $1`, grantID)

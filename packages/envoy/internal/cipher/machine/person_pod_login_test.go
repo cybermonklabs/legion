@@ -28,18 +28,13 @@ const (
 	adaPodAccount   = "system:serviceaccount:people:ada"
 	adaLoginService = "person-ada"
 	adaPodUID       = "pod-uid-ada-one"
-	// adaWorkerAccount is a daemon's account that a BROKER_EXCHANGE_ACCOUNTS entry maps to ada,
-	// such as system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com.
-	// BROKER_SERVICE_LOGINS gives it adaWorkerService. BROKER_POD_OPERATORS does not name it.
-	adaWorkerAccount = "system:serviceaccount:example-ns:example-worker"
-	adaWorkerService = "example-worker"
 	// daemonPodUID is one pod of daemonTokenAccount.
 	daemonPodUID = "pod-uid-daemon-one"
 )
 
 // newPersonPodFixture is newFixture with the settings of a deployment that maps one account to a
-// person. BROKER_SERVICE_LOGINS gives adaPodAccount ada's own login service, gives
-// daemonTokenAccount legion-daemon, and gives adaWorkerAccount its own service.
+// person. BROKER_SERVICE_LOGINS gives adaPodAccount Ada's own login service and
+// daemonTokenAccount legion-daemon.
 // BROKER_POD_OPERATORS maps adaPodAccount to ada, and no other account.
 func newPersonPodFixture(t *testing.T) *Service {
 	t.Helper()
@@ -47,7 +42,6 @@ func newPersonPodFixture(t *testing.T) *Service {
 	svc.Enroll.ServiceLogins = map[string]enroll.ServiceLogin{
 		adaPodAccount:      {Service: adaLoginService},
 		daemonTokenAccount: {Service: "legion-daemon"},
-		adaWorkerAccount:   {Service: adaWorkerService},
 	}
 	svc.Enroll.PodOperators = map[string]string{adaPodAccount: adaPerson}
 	return svc
@@ -164,23 +158,6 @@ func TestPersonPodOperatorsGiveAnUnmappedAccountNoOperator(t *testing.T) {
 			wantOperator(t, "a pod-bound token of "+daemonTokenAccount, cred, "")
 		})
 	}
-}
-
-// TestPersonPodOperatorsGiveADaemonOfAPersonNoOperator pins that a pod-bound token of a daemon's
-// account, adaWorkerAccount, logs in with no operator. BROKER_SERVICE_LOGINS lists the account.
-// BROKER_POD_OPERATORS does not map it, while the setting maps another account to ada
-// (newPersonPodFixture). This package does not read BROKER_EXCHANGE_ACCOUNTS, the setting that
-// maps a daemon's account to a person for Dispatch. config's
-// TestPodOperatorsUnsetMapsNoDaemonToAPerson checks that half: with BROKER_EXCHANGE_ACCOUNTS
-// mapping each daemon's account to a person and BROKER_POD_OPERATORS unset, Load maps no account
-// to a person.
-func TestPersonPodOperatorsGiveADaemonOfAPersonNoOperator(t *testing.T) {
-	svc := newPersonPodFixture(t)
-	account, cred := personPodTokenLogin(t, svc, adaWorkerAccount, "pod-uid-worker-one", adaWorkerService)
-	if account.Person != "" {
-		t.Fatalf("VerifyServiceToken(%s) = person %q; want none", adaWorkerAccount, account.Person)
-	}
-	wantOperator(t, "a pod-bound token of "+adaWorkerAccount, cred, "")
 }
 
 // TestPersonPodLoginReadsTheSettingAtEachLogin pins that each login of the same pod writes the

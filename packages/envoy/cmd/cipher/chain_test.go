@@ -444,6 +444,25 @@ func (r *chainRig) run(args ...string) (code int, stdout, stderr string) {
 	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
 }
 
+func TestTheCLIKeepsItsKeyDirSigner(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	rig.env["AGENT_SECRETS_MACHINE_IDENTITY"] = "token-file"
+	rig.env["CIPHER_TOKEN_FILE"] = filepath.Join(t.TempDir(), "missing")
+	if code, _, _ := rig.use(); code == 0 || len(broker.requestsSignedBy()) != 0 {
+		t.Fatal("the CLI used a credential before the key-directory signer was installed")
+	}
+	writeSessionFiles(t, rig.keyDir(), "launcher-enrollment")
+	rig.mustUse()
+	if signed := broker.requestsSignedBy(); !slices.Equal(signed, []string{"launcher-enrollment"}) {
+		t.Fatalf("request signers = %v, want the key-directory enrollment", signed)
+	}
+	if exchanges := len(broker.exchanged()); exchanges != 0 {
+		t.Fatalf("key-directory signer made %d exchanges", exchanges)
+	}
+}
+
 // useArgs is the use command whose child prints the length of the value it was given.
 var useArgs = []string{"TEST_KEY", "--wait", "0s", "--", "sh", "-c", "echo ${#TEST_KEY}"}
 

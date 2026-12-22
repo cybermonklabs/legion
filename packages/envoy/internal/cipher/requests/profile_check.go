@@ -115,7 +115,16 @@ func gitHubProfile(served policy.Secret) bool {
 // answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
-func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
+//
+// Where the check would run, it first reads whether a pending request of this broker already
+// holds one of sorted (pendingOverlap), unless checkAlways. Such a request makes the transaction
+// join the ask to it or refuse it REQUEST_PENDING, and put no new request to a person, so the
+// check would mint at GitHub and spend the enrollment's checks (DefaultNarrowingChecks) for
+// nothing, on every rerun of the ask while that request waits. It then makes no check and answers
+// blocked; Create starts again with checkAlways where that request is gone once it holds its
+// locks. A read that fails runs the check. Only an ask that reached here reads: one a live grant
+// answered, one naming no GitHub profile and one the policy decides at once never do.
+func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -124,20 +133,25 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 		}
 	}
 	if !profiled {
-		return nil
+		return false, nil
 	}
 	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
-		return nil
+		return false, nil
 	}
 	e, err := m.evaluate(set, names, requester, reason)
 	if err != nil || e.state != "pending" {
-		return nil
+		return false, nil
+	}
+	if !checkAlways {
+		if overlap, err := m.pendingOverlap(ctx, scope, sorted); err == nil && overlap {
+			return true, nil
+		}
 	}
 	if !m.narrowingCheckLimiter().Allow(enr.ID) {
 		m.skippedNarrowingCheck(enr.ID, "", "this enrollment has made more checks than its bound allows", nil)
-		return nil
+		return false, nil
 	}
 	budget, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckBudget())
 	defer cancel()
@@ -155,18 +169,18 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 		mint := m.Minters[secretType].Mint
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
-			return nil
+			return false, nil
 		}
 		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
 		if !checked {
-			return nil
+			return false, nil
 		}
 		if refusal != nil {
 			m.refusedBeforeApproval(enr.ID, d.Name, refusal)
-			return refusal
+			return false, refusal
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // checkProfile is the check mint's verdict on the target's or profile's scope (gitHubScope).
@@ -296,7 +310,7 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 	defer cancel()
 	// The request the release of this name would make, of the name's own type, which its minter
 	// counts this attempt under.
-	request := mintRequest(name, served.Type(), served, value, scope)
+	request := mintRequest(name, served.Type(), served, value, scope, "")
 	request.Check = true
 	_, err := mint(bounded, request)
 	if err != nil && bounded.Err() != nil {

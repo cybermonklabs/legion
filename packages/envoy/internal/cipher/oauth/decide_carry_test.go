@@ -14,7 +14,7 @@ import (
 // (CredentialCreatedAt) for every kind of subject token: a token records the account its own
 // trade names and the
 // creation time of its own credential (personSignIn, approverAccount), or none. Here the session
-// carries all three before decide runs, for each kind the claims check decides, and after decide
+// carries all three before decide runs, for each subject kind in the fixture, and after decide
 // none of the three is left.
 //
 // Through a whole exchange only the account's delete shows

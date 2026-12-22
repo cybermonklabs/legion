@@ -764,10 +764,11 @@ marked with tags or annotations:
   ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
   is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
   broker's own projected Azure token at human tier alone, `google-service-account` for one Google
-  service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
-  the broker gets by federation as one Google service account. For each of the last two, the
-  account is the one the deployment binds the secret to (`BROKER_SERVICE_ACCOUNT_SECRETS`). A
-  secret with a type must have a current value.
+  service account the broker mints a token as, `anthropic-federation` for an Anthropic token
+  the broker gets by federation as one Google service account, or `userdata` for a person's own
+  prefix of a Cloud Storage bucket ([A person's user data](#a-persons-user-data)). For each of the
+  last three, the account is the one the deployment binds the secret to
+  (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then
@@ -803,6 +804,8 @@ marked with tags or annotations:
   type. A human-tier one may name registered services beside that owner, so a service's pod can
   ask and the owner approves each request; an agent-tier one may not, and neither may a secret the
   deployment binds to a `dev-<name>` account, at either tier, since that token is one person's own.
+  A `userdata` secret names a list, and no service in it, since its token is the asking person's
+  own and a service's pod acts for no person; it is refused `requesters-not-owner` otherwise.
   Set the list with `agent-secrets secret create|retag --requesters "<email> <service>"`.
 - **`scopes`** is optional, read on a `google-service-account` secret and on a `google-login`
   secret whose owner is a person, and refused on any other secret (`scopes-type`). It lists OAuth
@@ -1066,7 +1069,8 @@ cannot read (`requesters-malformed`), an `admin` tag set to anything but `true`
 (`type-human-tier`), an `admin`, `google-service-account` or `anthropic-federation` secret with no
 `max-grant` or one longer than an hour (`max-grant-required`), a `google-service-account` or
 `anthropic-federation` secret whose `requesters` do not name its owner once, person or group, or
-that lists a service where it may not (`requesters-not-owner`), a `scopes` list the broker cannot
+that lists a service where it may not, or a `userdata` secret that names no `requesters` or names a
+service among them (`requesters-not-owner`), a `scopes` list the broker cannot
 read (`scopes-malformed`), a `scopes` tag on any other type (`scopes-type`), a `dispatch-project`
 tag that is no project key (`project-malformed`), any `dispatch-project` tag on a broker that
 cannot ask Dispatch about projects (`project-unchecked`), a `project-channels` tag set to anything
@@ -1535,6 +1539,33 @@ A container goes behind its kind, so each container kind is also a kind of the p
 word of the letters a to z, and the broker refuses to start on a container kind the file does not
 declare, or on a store it does not write (only Google Secret Manager and the memory store are).
 
+### A person's user data
+
+A deployment can give each person a prefix of their own in one Cloud Storage bucket, with no grant
+to any person: a `userdata` secret. Its stored value names a Google service account, the bucket
+and the domain whose people it serves,
+`{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`,
+and `BROKER_SERVICE_ACCOUNT_SECRETS` binds the secret to that same account. The account holds the
+objects of every person's prefix, `users/<email>/`; the deployment grants it nothing more.
+
+At each release, the broker mints the account's access token, as for a `google-service-account`
+secret, and trades it at Google's Security Token Service for a token with a Credential Access
+Boundary. The boundary makes `roles/storage.objectUser` available on the bucket only where the
+object's name starts with `users/<email>/`, or where a list names that prefix. `<email>` is the
+address of the person the releasing session acts for, in lower case, and never a value the session
+sends. So the token reads, writes, lists and deletes that person's objects and no other person's,
+and a list with no prefix is refused. Each release mints a new token. Its lifetime is counted from
+before the exchange, not from the answer, and its recorded expiry is no later than the account
+token's end or one hour, even when an expiry field is absent. The exchange follows no redirect:
+its request carries the account's token, which must reach no other endpoint.
+
+The broker refuses the release, before any call to Google, of a session that acts for no person,
+such as a service's pod or a machine's own session, and of a person whose address is not of the
+value's domain or holds a character other than lowercase letters, digits, `.`, `_` and `-` before
+its `@`. A `userdata` secret names its `requesters`, and no service among them, so who may hold a
+prefix is a decision of the secret's writer. A list that names a group admits each member's own
+sessions, and each gets their own prefix.
+
 ### A group's secret
 
 A secret's owner may be a Google group, written `group:` and the group's lowercase email, and so
@@ -1625,10 +1656,10 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
-  `type=google-login`, `type=azure-login`, `type=google-service-account` or
-  `type=anthropic-federation`, and a current stored value. A GitHub App value holds an App
-  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
-  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
+  `type=google-login`, `type=azure-login`, `type=google-service-account`,
+  `type=anthropic-federation` or `type=userdata`, and a current stored value. A GitHub App value
+  holds an App identifier and private key, or, for `github-app-kms`, an App identifier and a
+  Cloud KMS key version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
   To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
@@ -1692,7 +1723,10 @@ The broker evaluates every name
   approval: an App with no installation on an account in effect, a cut that leaves no permission
   but `metadata` and a repository the installation does not reach are each refused
   `422 PROFILE_MINT_REFUSED` then, and nobody is asked (the release of a grant answers the first
-  `502 MINT_FAILED`).
+  `502 MINT_FAILED`). An ask that a request already waiting for a person will join, or refuse
+  `REQUEST_PENDING`, puts no request to a person, so it gets no check: no token is minted and none
+  of the enrollment's checks is spent; if that request is decided before the ask takes its locks,
+  the ask is checked before it goes to a person.
   Where it reaches no verdict, the request waits for its approver as before and the release makes
   the refusal. GitHub gives no verdict when it is out of reach, when it answers a 5xx or a rate
   limit, and when it refuses the App itself with a `401`, `403` or `404`. The broker reaches no
@@ -1900,21 +1934,19 @@ The broker evaluates every name
   it when those calls finish. An ordinary request without `replaces` keeps ordinary reuse.
   Deploy and pin a broker release that supports both fields before a service uses this protocol.
 - When every name is automatic, the request is granted at once.
-- Otherwise it is **pending**: the request carries a reason, and the broker writes a
-  credential-request record for the approver to
-  decide. A broker enrollment has at most one pending request for each secret, and every session
-  that signs as one person's sign-in shares that person's one enrollment. A request for the same
-  names, target and lifetime joins the pending request rather than asking twice. A request that
-  overlaps on any name but differs in its names, target or lifetime is refused `REQUEST_PENDING`.
-  The refusal names the pending request, its session id and its reason. `this_session` is true
-  only when the broker knows the session ids match.
-  The diagnostic does not change who may cancel the request. Before asking, the use form
-  (`agent-secrets NAME -- <command>`) checks this machine's notes for pending requests under
-  the same sign-in. If the broker instead refuses the ask with `REQUEST_PENDING`, the use form
-  reads the request named in the refusal. In either case, it sends no new ask while it waits.
-  It uses the decision if the note says the request asks for the same names and target.
-  Otherwise it waits without joining the request and asks again after the decision.
-  The one exception is a pending request whose record is signed for another broker address, another
+- A request that needs a decision is **pending**. The broker writes an approval card with the
+  request's session and reason. A session comes from the enrollment when it records one, or from
+  the request otherwise. Requests with neither session ID are treated as one session.
+  The use form asks the broker first. A live grant of the same session takes priority over a
+  pending request. Otherwise the broker joins a pending request of that session for the same
+  names, target and lifetime. If a pending request of that session overlaps but differs, the
+  broker returns `REQUEST_PENDING` with the request, its session ID and reason. The use form
+  waits for the named request to end, then asks again. The sign-in renewer records request IDs
+  only to keep the enrollment alive.
+  Sessions that share one sign-in get separate cards. An enrollment can hold 16 pending requests
+  per secret across sessions. At the limit a new request gets `PENDING_REQUEST_LIMIT` and does
+  not wait on another session's card.
+  A pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
   its names, the broker ends it, cancelled by the broker with a detail that says the broker moved,
@@ -1947,16 +1979,21 @@ not the box the request came from.
 Any other value of `default-grant` is refused
 (`default-grant-malformed`). A secret with `max-grant` requires that shorter
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
-When current policy allows it, a new request from the same session for exactly the same names
-and lifetime reuses a live grant. For an ordinary request without `replaces`, an automatic grant
+While a grant lives, a new request of the same enrollment and session for the same names and
+target can reuse it before any pending request applies, as long as the current policy allows it.
+A request with `--ttl` gets only a grant whose request asked for that lifetime. One with no
+`--ttl` gets a grant whose request asked for the default, or that lasts at least the default
+from now. For an ordinary request without `replaces`, an automatic grant
 qualifies only if its remaining lifetime exceeds the time allowed for the value read (25 seconds),
 capped at half the requested lifetime. If no grant qualifies, Cipher decides the request again.
 The old grant keeps its original expiry. A grant that required approval can still be reused until
-it expires.
-`GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
-lease-outage rule as a release. One statement judges both, and checks each grant's expiry
-against the clock after the statement's snapshot, so an expired grant is not listed beside
-a successor committed after its end.
+it expires. The broker checks again under its locks, so an approval during the ask can serve it.
+`agent-secrets self` lists the enrollment's pending requests and live grants, with the session and
+reason for each. `agent-secrets cancel` and `agent-secrets revoke` send the session information.
+The broker applies the existing ownership checks to a request with no body or no known session:
+cancel checks the owner, and revoke checks the enrollment. Processes that share a sign-in are
+not separate security principals.
+The broker lists a grant only while both the grant and its enrollment are live.
 
 A grant binds to a session name under one principal.
 The box is still there: the grant hangs off one enrollment at a time, and a session reads it only by
@@ -2174,25 +2211,16 @@ Every project's daemon logs in as the same service under an account of its own, 
 pod states another project's claim token is another owner and takes nothing of that claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
-Any enrollment of the same owner reads the request (`agent-secrets status`), which names the
-session that made it, its reason, its names and when it was made, and every other one is refused
-`NOT_YOURS` (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and
-`Machine.owner`): a person reads their request from another box, the next pod of a claim reads
-what the pod before it asked for, and a second machine of the same fleet, or another claim of the
-same issue, reads neither.
-Any enrollment of the same owner may also cancel the pending request (`agent-secrets cancel`).
-For example, a later pod of the same claim may cancel while the first pod is still running.
-A request that is no longer pending answers `REQUEST_TERMINAL` to its owner. For diagnostics,
-the broker uses the enrollment's session id, or the id the request body supplied if the
-enrollment has none. The session id does not authorize cancellation.
-A request touches a private Dispatch project if a secret's tag, a credential the request has had,
-or an issue key in its reason names the project. For an enrollment other than the one holding
-the request, the broker checks project visibility before ownership. The caller's credential must
-name that project for a person still on its list; otherwise the broker answers `404 NOT_FOUND`,
-as for an unknown id (`hide.go`, `HideRequestFromSession`). A person may act on such a request from
-another box only when that box's session names the project. The next pod of a claim may act on
-it only when its account maps to the project.
-If the request's enrollment records no owner, only that enrollment may read or cancel it.
+Any enrollment of the same owner can read a request (`agent-secrets status`). Status shows its
+session, reason, secret names and creation time. Cancelling with the current CLI also requires
+the same session when the caller has a session ID. A caller with no session ID on its enrollment
+or in its body keeps the owner check, as does a call with no body. A different owner or a different
+session where the session check applies gets `NOT_YOURS`. A request that is no longer pending
+cannot be cancelled.
+For a request of a private Dispatch project, the broker checks project visibility before ownership.
+A caller using another enrollment must name the project for a person still on its list. Other
+callers get `404 NOT_FOUND`, as for an unknown request ID. If the request's enrollment records
+no owner, only that enrollment may read or cancel the request.
 [A person's pod](#a-persons-pod) records its person as its owner, as the person's box does.
 The broker asks each time it compares owners whether the pod still acts for that person: whether
 `BROKER_POD_OPERATORS` still maps its account to them or, for a pod of a role namespace, whether the
@@ -2200,9 +2228,9 @@ namespace's roster group lists them.
 Once it does not, the pod reads and cancels its own requests alone, and the person's sessions read
 and cancel none of them.
 
-A person or machine's other session can read and cancel a pending request, but a grant still
-follows the session that asked. A session that resumes on another box gets its own grant back even after another
-session of that person enrolled first.
+A person or machine's other session can read a pending request, but a grant still follows the
+session that asked. A session that resumes on another box gets its own grant back even after
+another session of that person enrolled first.
 A claim is the one owner a grant follows.
 A role's next pod resumes the claim's session, and the carry follows it there.
 A claim that comes back in a new session is one the carry cannot follow.
@@ -2341,8 +2369,9 @@ credential of it may go and how it goes in, for every secret of the kind:
 
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
-pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`, `github-installations`,
-`google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
+pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
+`github-installations`, `google-login`, `google-service-account`, `anthropic-federation` and
+`userdata` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
@@ -3381,7 +3410,7 @@ Three things the log does not say, which a reviewer has to be told:
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
   `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, and a
+  answer gave it, a `userdata` token for no longer than the account token and at most one hour, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

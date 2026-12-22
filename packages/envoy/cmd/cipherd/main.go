@@ -1762,7 +1762,12 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
 			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 			Retry:         retry,
-		})
+		},
+		// The userdata minter takes the same binding, mints the bound account's token as the
+		// google-service-account minter does, and trades it at Google's Security Token
+		// Service for a token held to the releasing session's person's prefix. Each mint
+		// asks Google's own endpoints. It is passed by pointer for the credentials it keeps.
+		&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry})
 	m := &requests.Machine{
 		Store: st, Policy: current, Secrets: secretStore, PendingTTL: agentSecretPendingTTL,
 		SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
@@ -2175,16 +2180,16 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // the same minter's settings what its release would mint without minting it
 // (requests.Machine.Minters). Its arguments are the production minters in newRequestMachine; a
 // test passes ones aimed at its own endpoints and projected token file, and its own binding of
-// each google-service-account and anthropic-federation secret to the account that minter may mint
-// for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at all
-// mints no secret of that type. The google-service-account and anthropic-federation minters are
-// pointers: a method value would otherwise copy the credentials each caches away from the minter
-// every later mint reads. The other three are copied, and each Retry and the GitHub App listing
+// each google-service-account, anthropic-federation and userdata secret to the account that minter
+// may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at
+// all mints no secret of that type. The google-service-account, anthropic-federation and userdata
+// minters are pointers: a method value would otherwise copy the credentials each caches away from
+// the minter every later mint reads. The other three are copied, and each Retry and the GitHub App listing
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
 // KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
 // it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.TypeMinter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, userData *secrets.UserData) map[string]requests.TypeMinter {
 	installations := secrets.GitHubInstallations{}
 	return map[string]requests.TypeMinter{
 		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
@@ -2194,6 +2199,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
 		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
 		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
+		policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 	}
 }
 
