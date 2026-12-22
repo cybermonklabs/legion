@@ -22,8 +22,8 @@ const insertEndedRetro = `insert into run_retros (issue, generation, tree, start
 // adds, 'restart' and 'merge_moved', beside the causes before it, and refuses a cause no release
 // writes (the control that the check reads the cause at all). Its way back, run after each newer
 // one for the project LEGION on that seeded database, reads each row ended by one of the two as
-// ended by the merger's return, keeps every other row as it was, and leaves the schema of the
-// release before; the roll forward after it applies the migration again, which takes both causes
+// ended by the merger's return and keeps every other row as it was. The schema matches the
+// release before plus newer migrations that carry no way back. Rolling forward takes both causes
 // again and keeps the rows the way back wrote.
 func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(t *testing.T) {
 	t.Parallel()
@@ -52,9 +52,10 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, retroEndCausesVersion-1)
+	applyNoWayBackAbove(t, before, retroEndCausesVersion-1)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)
+		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
 	}
 
 	if _, err := st.Migrate(ctx); err != nil {
