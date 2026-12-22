@@ -544,9 +544,10 @@ func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[st
 // walkRoots is where the census's walks start in the server's program: the handler of each route
 // of api's table but a GET no row of goingToolRoutesV2 binds, which no walk of the census runs
 // (checker.rows), routeLayers and judgeStep, whose calls through a layer's fields run the table's
-// rows, and each judge declareCapabilityJudge names; every function of package api where the
-// program holds no table, or the table holds a route, a judge or goingToolRoutesV2 the reader
-// cannot read whole.
+// rows, and each judge and read of a body's targets a declareCapabilityJudge call names
+// (routes.ReadJudges); every function of package api where the program holds no table, or the
+// table holds a route, a declareCapabilityJudge call or goingToolRoutesV2 the reader cannot read
+// whole.
 func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 	var roots []*program.Func
 	unread := func(d routes.Declaration) bool {
