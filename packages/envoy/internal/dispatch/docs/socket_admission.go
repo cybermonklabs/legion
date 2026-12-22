@@ -234,7 +234,8 @@ func socketRoom(r *http.Request) string {
 // where the document service's own conditions let it (authorize). Every other caller, the session
 // a broker-issued token names among them, and the zero value, is read-only for the connection's
 // whole life, its token message included: a program writes a document through the edits API
-// (POST /api/v1/artifacts/{id}/edits), the one write path that holds every document rule.
+// (POST /api/v1/artifacts/{id}/edits and its /api/v2 successor, which share one handler), the one
+// write path that holds every document rule.
 type SocketCaller struct {
 	// Actor is who the connection is: the room registers the connection as it. A person's sign-in
 	// is the person (kind "user", Proven); a broker-issued token is the session it names, with the
