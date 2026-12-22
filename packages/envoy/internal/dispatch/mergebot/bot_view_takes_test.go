@@ -83,7 +83,7 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := workflowstore.PutStep(ctx, tx, step, daemon, w.h.Clock.Now()); err != nil {
+		if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, w.h.Clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {

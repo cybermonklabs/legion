@@ -82,7 +82,7 @@ func recordGateDaemonRun(t *testing.T, r gateRig, number, place int, role, resul
 	}
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, r.served.deps.Store.Pool, func(tx pgx.Tx) error {
-		_, err := workflowstore.PutStep(ctx, tx, step, model.Actor{
+		_, _, err := workflowstore.PutStep(ctx, tx, step, model.Actor{
 			Kind: "session", ID: "legion-daemon:GATE", Proven: true,
 		}, now)
 		return err

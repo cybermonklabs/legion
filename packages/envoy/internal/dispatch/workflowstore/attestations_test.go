@@ -334,7 +334,8 @@ func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	proven := daemon
 	proven.Proven = true
 	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, older, proven, minute(1))
+		step, _, err := PutStep(ctx, tx, older, proven, minute(1))
+		return step, err
 	}); err != nil {
 		t.Fatalf("record the older proven run: %v", err)
 	}
