@@ -184,6 +184,10 @@ func (r *prepushRig) repo(t *testing.T, name, url string, head bool) string {
 	r.jj(t, r.root, fixturegit.JJInit(dir, true)[1:]...)
 	r.pinMaintenance(t, dir)
 	r.jj(t, dir, "git", "remote", "add", "origin", url)
+	// A git of 2.48 or later sets refs/remotes/origin/HEAD on fetch (remote.<name>.followRemoteHEAD),
+	// which an older one leaves unset: the repository holds that ref only where head says so, whatever
+	// git fetches.
+	r.git(t, dir, "config", "remote.origin.followRemoteHEAD", "never")
 	r.jj(t, dir, "git", "fetch")
 	if head {
 		r.git(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
