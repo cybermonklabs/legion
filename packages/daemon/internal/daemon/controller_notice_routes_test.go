@@ -201,6 +201,182 @@ func TestAPendingFaultNoticeFromAnOlderBuildBecomesOneFault(t *testing.T) {
 	}
 }
 
+func TestAPendingEscalationWithNoTargetBecomesOneFault(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []record.NoticeKind{"held", record.ArchitectEscalationNotice} {
+		t.Run(string(kind), func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+			const issue = "LEGION-1"
+			notice := record.ControllerNotice{Kind: kind, Reason: "Please preserve the pod before releasing it"}
+			if kind == "held" {
+				notice.Phase, notice.Reason, notice.Escalation = phase.Implementing, string(record.HoldEscalated), notice.Reason
+			}
+			row := datedOutboxRow(t, issue, notice, now.Add(-time.Minute))
+			enqueueOutbox(t, runner.pool, runner.records, row)
+			row.ID = noticeRowID(t, runner.pool)
+			if err := runner.runRow(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			assertRetiredFault(t, runner, row.ID, "escalation", notice)
+			replayRetiredNotice(t, runner, row, notice)
+			replayRetiredNotice(t, runner, row, notice)
+			assertRetiredFault(t, runner, row.ID, "escalation", notice)
+			if got := listener.attemptedTopics(); len(got) != 0 {
+				t.Fatalf("untargeted escalation attempted controller delivery: %v", got)
+			}
+		})
+	}
+}
+
+func TestAPendingRoutedEscalationKeepsItsTarget(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	const issue = "LEGION-2"
+	notice := record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Reason: "The parent can fix its dependency"}
+	row := datedOutboxRow(t, issue, notice, now.Add(-time.Minute))
+	enqueueOutbox(t, runner.pool, runner.records, row)
+	row.ID = noticeRowID(t, runner.pool)
+	target := record.Notice{Kind: record.ParentEscalationNotice, Reason: notice.Reason}
+	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, issue, target, row.CreatedAt))
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := runner.records.MarkProcessed(ctx, tx, "routed-escalation:parent", record.OutboxPublishKey(row.ID, row.CreatedAt))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.runRow(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	replayRetiredNotice(t, runner, row, notice)
+	assertRetiredFault(t, runner, row.ID, "", notice)
+	if left := alertRows(t, runner, row.ID); left != 0 {
+		t.Fatalf("routed notice still has %d rows", left)
+	}
+	if left := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindNotice); left != 1 {
+		t.Fatalf("target notice is not retained: got %d rows, want one", left)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("routed escalation attempted controller delivery: %v", got)
+	}
+}
+
+func TestAPendingClosedCheckNoticeBecomesItsAsk(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	const issue = "LEGION-1"
+	for _, result := range []string{"result-9", "result-10"} {
+		notice := record.ControllerNotice{Kind: record.ClosedCheckFailedNotice, Reason: issue +
+			" closed on its checks, and check c-done then recorded a fail: result " + result +
+			". Legion opens and reopens nothing for it. Route the fail as you route any defect."}
+		row := datedOutboxRow(t, issue, notice, now.Add(-time.Minute))
+		enqueueOutbox(t, runner.pool, runner.records, row)
+		row.ID = noticeRowID(t, runner.pool)
+		if err := runner.runRow(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		replayRetiredNotice(t, runner, row, notice)
+		var ask record.PersonAsk
+		err := runner.pool.QueryRow(t.Context(), `select payload from outbox
+			where issue = $1 and kind = 'person_ask' and payload->>'episode' = $2`,
+			issue, "closed-check-failed:"+result).Scan(&ask)
+		if err != nil || !strings.Contains(ask.Question, result) || !strings.Contains(ask.Question, "c-done") ||
+			!slices.Equal(ask.Options, []string{"Fix it in a new issue", "Not a defect"}) {
+			t.Errorf("converted ask = %+v, %v; want the closed check and options for %s", ask, err, result)
+		}
+	}
+	if got := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk); got != 2 {
+		t.Errorf("queued %d asks for two closed-check results and their replays, want two", got)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("closed check attempted controller delivery: %v", got)
+	}
+}
+
+func TestAPendingStaleHandoverBecomesItsAsk(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	root := retroRunningTree()
+	root.Phase, root.Status, root.DispatchStatus = phase.Done, "icebox", "icebox"
+	putOutboxIssue(t, runner.pool, runner.records, root)
+	notice := record.ControllerNotice{
+		Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved,
+		Root: root.Key, Ref: "dispatch://" + root.Key + "/spec", Actor: "user:fixture", Version: 2,
+		Reason: fmt.Sprintf("the approval, at Dispatch event 9, came before a change of %[1]s's status: its status changed after the approval, by event 10, "+
+			"so Legion did not queue %[1]s as the person's handover; set %[1]s to todo to bring it back", root.Key),
+	}
+	id := runLegacyFaultNotice(t, runner, root.Key, notice, now)
+	row := datedOutboxRow(t, root.Key, notice, now.Add(-time.Minute))
+	row.ID = id
+	replayRetiredNotice(t, runner, row, notice)
+	var ask record.PersonAsk
+	err := runner.pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'person_ask'`, root.Key).Scan(&ask)
+	if err != nil || ask.Episode != "stale-handover:9" || !strings.Contains(ask.Question, "event 10") ||
+		!strings.Contains(ask.Question, "icebox") || !strings.Contains(ask.Question, "todo") {
+		t.Fatalf("stale handover ask = %+v, %v; want the two events and current status", ask, err)
+	}
+	if got := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk); got != 1 {
+		t.Fatalf("queued %d asks, want one", got)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("stale handover attempted controller delivery: %v", got)
+	}
+}
+
+func TestPendingMergeUnreadBecomesOneAskForItsStandingRead(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	issue := retroRunningTree()
+	issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
+	putOutboxIssue(t, runner.pool, runner.records, issue)
+	read := record.MergeRead{Issue: issue.Key, Generation: 1, Requester: record.RequesterPerson, Request: "Repair the build",
+		Progress: record.MergeReadProgress{Stage: record.MergeReadStageLinks, State: record.MergeReadStateUnread, Resolved: issue.Repo}}
+	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, issue.Key, read, now.Add(-time.Hour)))
+	var readID int64
+	if err := runner.pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'merge_read'`, issue.Key).Scan(&readID); err != nil {
+		t.Fatal(err)
+	}
+	notice := record.ControllerNotice{Kind: record.MergeUnreadNotice, Reason: "Legion cannot tell whether the work merged"}
+	for range 2 {
+		runLegacyFaultNotice(t, runner, issue.Key, notice, now)
+	}
+	var ask record.PersonAsk
+	err := runner.pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'person_ask'`, issue.Key).Scan(&ask)
+	if err != nil || ask.Episode != fmt.Sprintf("merge-unread:%d", readID) || !strings.Contains(ask.Question, read.Request) {
+		t.Fatalf("merge read ask = %+v, %v; want its standing request and read ID %d", ask, err, readID)
+	}
+	if got := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk); got != 1 {
+		t.Fatalf("queued %d asks from two copies of one unread merge, want one", got)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("unread merge attempted controller delivery: %v", got)
+	}
+}
+
+func replayRetiredNotice(t *testing.T, runner *outbox, row record.OutboxRow, notice record.ControllerNotice) {
+	t.Helper()
+	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
+	payload, err := json.Marshal(struct {
+		record.ControllerNotice
+		Key string `json:"key"`
+	}{notice, key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RetainControllerNotice(t.Context(), runner.pool, runner.dispatchProject, row.ID, row.Issue, payload, row.CreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	handler := controllerNoticeDeadLetters{project: runner.dispatchProject, log: runner.log}
+	if _, err := intake.ApplyFact(t.Context(), runner.pool, "controller-test", fmt.Sprint(time.Now().UnixNano()),
+		intake.ControllerNoticeDeadLetter{Key: key}, handler); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestALegacyProviderErrorsKeepTheirEvidence(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -461,11 +637,7 @@ func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	})
 }
 
-// A wake or escalation is published with the daemon's origin and its class.
-// The mark is added at publication, so rows from older releases receive it too.
-//
-// The control is the code before this change, whose payload is the notice alone: the test stops
-// at the missing keys.
+// The remaining wake carries its origin and class even when its row predates those fields.
 func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -474,10 +646,6 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 		class         string
 	}{
 		{"controller-wake.json", "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, "wake"},
-		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
-			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
-		{"controller-architect-escalation.json", "LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
-			Role: claim.RoleArchitect, Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, "escalation"},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			t.Parallel()
@@ -642,12 +810,8 @@ func assertAlertRowsSettled(t *testing.T, runner *outbox, id int64, notice recor
 	}
 }
 
-// A rebuilt project's controller is still told what reaches it: a daemon wake and an escalation,
-// an architect's included, are published on its role topic, marked and recorded for its
-// read-back, with no topic on the alert route as with one, and no alert line is written. The
-// control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
-// which is published nowhere.
-func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
+// The tree-stalled wake still reaches the controller with or without an alert topic.
+func TestARebuiltProjectsControllerIsToldItsTreeStalledWake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		issue  string
@@ -655,10 +819,6 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		class  record.NoticeClass
 	}{
 		{"LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, record.ClassWake},
-		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
-			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
-		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
-			Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, record.ClassEscalation},
 	} {
 		for _, withTopic := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, alert topic %t", tc.notice.Kind, withTopic), func(t *testing.T) {

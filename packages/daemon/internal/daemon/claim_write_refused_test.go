@@ -101,7 +101,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 // made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
 // retirement the store refused over another delivery in the claim's row, whose reason says what the
 // store found.
-func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
+func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"
 	for _, tc := range []struct {
@@ -161,7 +161,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 					t.Errorf("%s the outbox holds %d architect notices of the refusal, want %d", when, got, architects)
 				}
 				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 1 {
-					t.Errorf("%s the outbox holds %d controller notices of the refusal, want 1", when, got)
+					t.Errorf("%s the outbox holds %d alerts of the refusal, want 1", when, got)
 				}
 			}
 
@@ -186,7 +186,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 
 			first := refusalWorkflow(pool, log)
 			first.claimWriteRefused(refusal)
-			// The rows are one transaction, so once the controller's row is there every row is.
+			// The alert commits with the architect notice.
 			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
 				return refusedWriteNotices(t, pool, record.OutboxKindControllerNotice) == 1
 			})
@@ -212,9 +212,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
-			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
-			// publishes it there and writes its alert line, and publishes nothing to the controller
-			// (controller_notice_routes_test.go holds the route without a topic).
+			// A claim write refusal uses the alert topic, not the controller role.
 			_, delivered := publisher.snapshot()
 			var topics []string
 			if tc.architect != "" {

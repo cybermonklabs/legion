@@ -1029,14 +1029,12 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 	}
 }
 
-// withWorkflow has the rig's runner apply each fact it posts through the workflow as well, so a
-// read's end with no answer queues the merge-unread notice (workflow's tellMergeUnread). The issue
-// stands at done with the status done, so no MergeRead fact moves it.
+// Apply the executor's terminal facts through the workflow as on a running daemon.
 func (r *mergeReadRig) withWorkflow() {
 	r.runner.handlers = append(r.runner.handlers, r.runner.engine)
 }
 
-// mergeUnreadReasons is the reason of each merge-unread notice queued for the issue, oldest first.
+// mergeUnreadReasons finds any controller copies queued by the read or the tick.
 func (r *mergeReadRig) mergeUnreadReasons() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'controller_notice'
@@ -1051,15 +1049,18 @@ func (r *mergeReadRig) mergeUnreadReasons() []string {
 	return reasons
 }
 
-// toldWhatTheRecordLacks fails the test unless the controller was told once, and that notice names
-// acme/widgets#70, the pull request of the known merge, and the base and final head it lacks.
+// toldWhatTheRecordLacks checks the closed issue's one ask and no controller copy.
 func (r *mergeReadRig) toldWhatTheRecordLacks() string {
 	r.t.Helper()
-	reasons := r.mergeUnreadReasons()
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "acme/widgets#70") || !strings.Contains(reasons[0], "lacks its base and final head") {
-		r.t.Fatalf("the merge-unread notices = %q, want one that names acme/widgets#70 and the base and final head its record lacks", reasons)
+	if notices := r.mergeUnreadReasons(); len(notices) != 0 {
+		r.t.Fatalf("the merge read queued controller notices %q, want none", notices)
 	}
-	return reasons[0]
+	var question string
+	err := r.pool.QueryRow(r.ctx, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, mergeReadIssue).Scan(&question)
+	if err != nil || !strings.Contains(question, "acme/widgets#70") || !strings.Contains(question, "lacks its base and final head") {
+		r.t.Fatalf("the merge-unread ask = %q, %v, want one that names acme/widgets#70 and its missing metadata", question, err)
+	}
+	return question
 }
 
 // An ANSWERED issue whose one evidence of its merge is its production check of #70, which holds no
@@ -1151,8 +1152,8 @@ func TestAKnownMergeReadThatKeepsFailingEndsAtItsBound(t *testing.T) {
 		t.Fatalf("the stored row = %+v (standing %v) after %d reads of #70, want it stopped at its metadata stage after three", progress, standing,
 			r.github.count("/pulls/70"))
 	}
-	if reason := r.toldWhatTheRecordLacks(); !strings.Contains(reason, "metadata stage failed three times") {
-		t.Fatalf("the merge-unread notice = %q, want it to name the stage that failed three times", reason)
+	if question := r.toldWhatTheRecordLacks(); !strings.Contains(question, "metadata stage failed three times") {
+		t.Fatalf("the merge-unread ask = %q, want it to name the stage that failed three times", question)
 	}
 	before := r.gets()
 	for range 50 {
@@ -1238,8 +1239,8 @@ func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
 			if got := append(asks(mergeReadIssue), asks(newRoot)...); len(got) != 0 {
 				t.Fatalf("the next day's tick asked again after a change of tree: %q", got)
 			}
-			if notices := r.mergeUnreadReasons(); len(notices) != 2 {
-				t.Fatalf("the next day's tick left %d controller notices, want two in all", len(notices))
+			if notices := r.mergeUnreadReasons(); len(notices) != 0 {
+				t.Fatalf("the next day's tick left %d controller notices, want none", len(notices))
 			}
 			r.exec("delete from outbox where kind = 'merge_read'")
 			r.queue()

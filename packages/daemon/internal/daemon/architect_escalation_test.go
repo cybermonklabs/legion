@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -29,16 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An architect's escalation (api's escalate, POST /legion/v1/escalations) is queued as a controller
-// notice of the architect's own issue, and the outbox publishes it to the project's controller on
-// the controller's role topic: an escalation, with the architect's role and its words. The call
-// sent again under its request id, as the legion tool's retry across a daemon restart sends it,
-// queues nothing more, before the publish and after it, and a call under another id is an
-// escalation of its own. Another role's grant is refused, and queues nothing.
-//
-// The control is the daemon before this route: the catch-all answers the architect's call 404,
-// and nothing reaches the controller.
-func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
+func TestNoEscalationReachesTheController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, time.Now)
@@ -61,8 +51,7 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/escalations", bytes.NewReader(body)))
 		return recorder
 	}
-	queued := func() int { return outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice) }
-	drain := func() { drainControllerNotices(t, runner) }
+	asks := func() int { return outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk) }
 	const first, second = "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e", "7d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6"
 
 	refused := escalate(grantOf(claim.RoleImplementer), first)
@@ -71,8 +60,8 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		failure.Code != "ARCHITECT_REQUIRED" {
 		t.Fatalf("the implementer's escalation = %d %s, want 403 ARCHITECT_REQUIRED", refused.Code, refused.Body)
 	}
-	if rows := queued(); rows != 0 {
-		t.Fatalf("%d controller notices queued after the implementer's escalation, want none", rows)
+	if rows := asks(); rows != 0 {
+		t.Fatalf("%d asks queued after the implementer's escalation, want none", rows)
 	}
 
 	architect := grantOf(claim.RoleArchitect)
@@ -81,37 +70,30 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 			t.Fatalf("attempt %d of the architect's escalation = %d %s, want 200", attempt+1, answered.Code, answered.Body)
 		}
 	}
-	if rows := queued(); rows != 1 {
-		t.Fatalf("%d controller notices queued after two attempts of one escalation, want one", rows)
+	if rows := asks(); rows != 1 {
+		t.Fatalf("%d asks queued after two attempts of one escalation, want one", rows)
 	}
-	drain()
-	published := listener.publishes()
-	if len(published) != 1 || published[0].Payload == nil {
-		t.Fatalf("published %+v, want the escalation once, with a payload", published)
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 0 {
+		t.Errorf("%d controller copies queued for a targeted escalation", rows)
 	}
-	if want := notify.RoleTopicPrefix + string(claim.ControllerToken("legion")); published[0].Topic != want {
-		t.Fatalf("the escalation was published to %s, want the controller's role topic %s", published[0].Topic, want)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(*published[0].Payload), &payload); err != nil {
-		t.Fatalf("decode the published payload %q: %v", *published[0].Payload, err)
-	}
-	if payload["kind"] != string(record.ArchitectEscalationNotice) || payload["role"] != string(claim.RoleArchitect) ||
-		payload["reason"] != reason || payload["class"] != string(record.ClassEscalation) || payload["origin"] != "daemon" {
-		t.Fatalf("published the payload %s, want the architect's escalation with its words, as an escalation of the daemon's", *published[0].Payload)
+	drainControllerNotices(t, runner)
+	for _, topic := range listener.attemptedTopics() {
+		if topic == controllerRoleTopic {
+			t.Errorf("the escalation attempted to reach %s", topic)
+		}
 	}
 
 	if answered := escalate(architect, first); answered.Code != http.StatusOK {
-		t.Fatalf("the escalation sent again after its publish = %d %s, want 200", answered.Code, answered.Body)
+		t.Fatalf("the escalation sent again = %d %s, want 200", answered.Code, answered.Body)
 	}
-	if rows := queued(); rows != 0 {
-		t.Fatalf("%d controller notices queued by the escalation sent again after its publish, want none", rows)
+	if rows := asks(); rows != 1 {
+		t.Fatalf("%d asks queued after replaying the escalation, want one", rows)
 	}
 	if answered := escalate(architect, second); answered.Code != http.StatusOK {
 		t.Fatalf("a second escalation = %d %s, want 200", answered.Code, answered.Body)
 	}
-	if rows := queued(); rows != 1 {
-		t.Fatalf("%d controller notices queued by a second escalation, want one", rows)
+	if rows := asks(); rows != 2 {
+		t.Fatalf("%d asks queued after a second escalation, want two", rows)
 	}
 }
 
@@ -204,22 +186,10 @@ func (r *escalationRig) faults() []record.OperatorFault {
 	return faults
 }
 
-func (r *escalationRig) assertControllerCopy(to string) {
+func (r *escalationRig) assertNoControllerCopy() {
 	r.t.Helper()
-	rows := r.rows(record.OutboxKindControllerNotice)
-	if len(rows) != 1 {
-		r.t.Fatalf("controller notices = %+v; want one legacy copy", rows)
-	}
-	var marked bool
-	err := r.runner.pool.QueryRow(r.t.Context(), `select exists (
-		select 1 from processed_events where source = $1 and event_id = $2
-	)`, "routed-escalation:"+to, record.OutboxPublishKey(rows[0].ID, rows[0].CreatedAt)).Scan(&marked)
-	if err != nil || !marked {
-		r.t.Fatalf("controller copy %d: receipt for to=%s = %t, %v; want a receipt", rows[0].ID, to, marked, err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(rows[0].Payload, &fields); err != nil || fields["to"] != nil {
-		r.t.Fatalf("controller copy payload = %s, %v; want no new to field", rows[0].Payload, err)
+	if rows := r.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
+		r.t.Fatalf("controller notices = %+v, want none", rows)
 	}
 }
 
@@ -326,7 +296,7 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 	if toParent != 1 || toChild != 1 {
 		t.Fatalf("deliveries to parent = %d, to child = %d; want one each", toParent, toChild)
 	}
-	r.assertControllerCopy("parent")
+	r.assertNoControllerCopy()
 	escalationRefusal(t, r.retry(parentGrant, child.Key, "escalate", "person", http.StatusConflict), child.Key+" is already escalated.")
 	if asks := r.rows(record.OutboxKindPersonAsk); len(asks) != 0 {
 		t.Fatalf("a refused second escalation queued asks: %+v", asks)
@@ -362,7 +332,7 @@ func TestAnEscalationToAPersonOpensOneAsk(t *testing.T) {
 	if faults := r.faults(); len(faults) != 0 {
 		t.Fatalf("duplicate produced faults %+v", faults)
 	}
-	r.assertControllerCopy("person")
+	r.assertNoControllerCopy()
 	r.assertHold(root.Key, phase.Implementing, "")
 	var opened atomic.Int32
 	dispatchAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -431,7 +401,7 @@ func TestAnEscalationToTheOperatorIsOneFault(t *testing.T) {
 			t.Fatalf("fault and issue post must include %q: %+v, %+v", words, faults[0].Evidence, posted)
 		}
 	}
-	r.assertControllerCopy("operator")
+	r.assertNoControllerCopy()
 	r.assertHold(root.Key, phase.Implementing, "")
 }
 

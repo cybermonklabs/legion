@@ -166,7 +166,7 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
 		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
 	if tellsArchitect {
-		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, notice)
+		return intake.Result{}, e.noticeWithAlert(ctx, tx, issue.Key, notice)
 	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 }

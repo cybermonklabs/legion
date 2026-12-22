@@ -133,22 +133,6 @@ func (a Request) parentRefusal(ctx context.Context, tx pgx.Tx, records record.St
 		Message: "to cannot be parent: " + why + ". Use person or operator."}, nil
 }
 
-// QueueControllerCopy keeps the old payload readable on rollback. Its receipt lets
-// retirement distinguish a copy from an escalation that has no target action.
-func QueueControllerCopy(ctx context.Context, tx pgx.Tx, records record.Store, issue string, to intake.EscalationTarget, notice record.ControllerNotice, now time.Time) error {
-	row, err := record.NewOutboxRow(issue, notice, now)
-	if err != nil {
-		return err
-	}
-	row.CreatedAt = now.Truncate(time.Microsecond)
-	id, err := records.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return err
-	}
-	_, err = records.MarkProcessed(ctx, tx, record.RoutedEscalationReceiptPrefix+string(to), record.OutboxPublishKey(id, row.CreatedAt))
-	return err
-}
-
 func (a Request) evidence(architectIssue string) (phase.Phase, string) {
 	at := a.Issue.Phase
 	words := fmt.Sprintf("The architect of %s escalated %s", architectIssue, a.Issue.Key)

@@ -719,11 +719,8 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
 // classes is refused when its row is built or decoded (validateOutboxPayload).
 //
-// The table still decodes retired wakes so that the outbox can settle older rows.
-// A wake can carry a parked tree's decision, a stopped tree, a question to a
-// stopped agent or a person's decision on an ask a stopped agent opened.
-// An escalation is the architect's explicit hand-off, while an alert goes
-// to the deployment's alert route rather than the controller.
+// Retired kinds stay readable until the outbox converts their pending copies.
+// Alerts use the deployment's alert route, not the controller.
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:                   ClassWake,
 	SlotFreeNotice:                 ClassWake,

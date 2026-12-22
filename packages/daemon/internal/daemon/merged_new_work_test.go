@@ -3,10 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -78,15 +76,8 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	}
 }
 
-// The same child with no trace of its merge anywhere: no row of the record, no link, and no result
-// of Dispatch's names it (NONE). The controller's todo takes no re-entry and starts nothing: the
-// child waits at done for its merge read, whose search reads the child's links and results once
-// each, finds no candidate, and tells the controller at once (one merge-unread notice). Then the
-// controller's ticks run across two UTC days. The first tick of each day adds one merge-unread
-// notice, and no later tick of the day adds another. No tick sends a GET to Dispatch or GitHub,
-// queues no stage of the read and asks no refresh: the read stays unread as its search left it.
-// Each notice is counted where the controller receives it, on its role topic at Envoy's publish
-// route through the daemon's own publisher (withEnvoy), and none goes to the child's architect.
+// The child with no merge evidence waits at done. A person gets one ask on the
+// root. Later ticks neither repeat the ask nor repeat the search.
 func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	board := &mergeReadBoard{outboxDispatch: &outboxDispatch{}, reads: map[string]int{}}
@@ -100,31 +91,18 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each check reports before the test stops, so a notice on the wrong topic fails both the count
-	// and the architect's topic in one run.
-	controllerTold := func(want int, when, why string) {
+	checkAudience := func() {
 		t.Helper()
-		delivered := r.delivered(mnwMergeUnread)
-		if len(delivered) != want {
-			t.Errorf("merge-unread notices the controller's role topic took %s = %d, want %d: %s", when, len(delivered), want, why)
-		}
-		for _, notice := range delivered {
-			if notice.Kind != record.MergeUnreadNotice || !strings.Contains(notice.Reason, mnwChild) {
-				t.Errorf("a notice the controller took %s is of kind %s and reads %q, want kind %s naming %s", when, notice.Kind, notice.Reason,
-					record.MergeUnreadNotice, mnwChild)
-			}
-			if kept := r.retained(notice.Key); notice.Reason != kept.Reason {
-				t.Errorf("a merge-unread notice the controller took %s reads %q, want the reason queued for it, %q", when, notice.Reason, kept.Reason)
-			}
-		}
-		if standing := r.standing(mnwMergeUnread); standing != 0 {
-			t.Errorf("merge-unread controller notice rows standing %s = %d, want none: each is published", when, standing)
+		if delivered, standing := r.delivered(mnwMergeUnread), r.standing(mnwMergeUnread); len(delivered) != 0 || standing != 0 {
+			t.Errorf("merge read reached the controller (delivered %+v, queued %d)", delivered, standing)
 		}
 		if onArchitect := r.envoy.acceptedOn(notify.RoleTopicPrefix + string(architect)); len(onArchitect) != 0 {
-			t.Errorf("%s's architect's role topic took %+v %s, want nothing: merge-unread is the controller's", mnwChild, onArchitect, when)
+			t.Errorf("%s's architect got %+v; the merge decision belongs to the person", mnwChild, onArchitect)
 		}
-		if t.Failed() {
-			t.FailNow()
+		var count int
+		if err := r.pool.QueryRow(t.Context(), `select count(*) from processed_events
+			where source = 'person_ask' and event_id like $1`, mnwRoot+":merge-unread:%").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("the root had %d merge-read ask episodes, want one: %v", count, err)
 		}
 	}
 
@@ -140,7 +118,7 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 		t.Fatalf("the search read Dispatch's issue %d and results %d times and sent GitHub %d GETs, want one of each read and no GET",
 			board.counted("issue"), board.counted("results"), github.count(""))
 	}
-	controllerTold(1, "once the search ended", "one, at once")
+	checkAudience()
 
 	sent := gets()
 	start := r.clock()
@@ -151,8 +129,7 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 			r.tick()
 			r.turn()
 		}
-		controllerTold(1+day, fmt.Sprintf("after the ticks of day %d (%s)", day, midnight.Format(time.DateOnly)),
-			"one at once and one for each day's first tick")
+		checkAudience()
 	}
 	if gets() != sent {
 		t.Fatalf("the ticks of two days sent %d GETs to Dispatch and GitHub, want none", gets()-sent)

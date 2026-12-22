@@ -462,8 +462,7 @@ var (
 // which the preparation reads, says, and each approval here is built as the preparation builds it
 // from the log the case states (preparedApprovalOf). The person approved the spec at sequence 9
 // and moved the root to icebox at sequence 10, and the park reached the daemon first: the
-// approval queues nothing for the recorded root, and
-// TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce holds the unrecorded one. An
+// approval queues nothing for the recorded root.
 // event after the approval that changed no status, a rename after a park that came before it,
 // leaves the root queued. The root's issue events are applied before the approval, as the daemon
 // applies them, and they change nothing of the decision, which reads the log.
@@ -510,24 +509,15 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	}
 }
 
-// A person's approval that a later change of its parked root's status keeps from queuing the root
-// is no silent drop. Once the fact commits the daemon logs one warning naming the approval's
-// sequence and the sequence of the Dispatch event that changed the root's status after it, which
-// the preparation read from the root's event log, and the controller gets one parked-decision of
-// the approval, whose reason says it came before a change of the root's status and that todo on
-// the root brings it back. The root's own gate records the approval quietly, so it writes no
-// design-approved notice that the outbox would relay as a second parked-decision. A root the
-// daemon does not record has no tree to relay for, and is told by the warning alone. An approval
-// no later status change refuses queues the handover and tells nobody, as before.
-func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing.T) {
+// A later status change prevents the root from starting, without discarding the
+// approval or telling the controller. An approval with no later change still starts it.
+func TestARefusedPersonsHandoverIsWarnedWithoutARelay(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
 			Title: title, Rank: "U", HandedOver: true}
 	}
 	const warning = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
-	relayed := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-208",
-		Ref: "dispatch://LEGION-208/spec", Actor: askPerson.Name(), Version: 2}
 	for _, tc := range []struct {
 		name     string
 		recorded bool
@@ -538,12 +528,9 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		queued bool
 		// warned is the sequence of the status change the warning names, 0 for no warning.
 		warned float64
-		// told is every notice and controller notice the approval leaves, a relayed
-		// parked-decision's reason aside.
-		told []record.OutboxPayload
 	}{
 		{name: "a recorded root parked after the approval", recorded: true, events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval,
-			warned: 10, told: []record.OutboxPayload{relayed}},
+			warned: 10},
 		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval, warned: 10},
 		{name: "a recorded root parked before the approval and renamed after it", recorded: true,
 			events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")}, log: renamedAfterTheApproval, queued: true},
@@ -582,20 +569,8 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 				t.Fatalf("the refusal's warnings = %v, want one at WARN naming LEGION-208, the approval at 9 and the status change at %v; the engine logged:\n%s",
 					warnings, tc.warned, logged.String())
 			}
-			told := noticeRows(t, pool)
-			for i, payload := range told {
-				notice, ok := payload.(record.ControllerNotice)
-				if !ok || notice.Kind != record.ParkedDecisionNotice {
-					continue
-				}
-				if !strings.Contains(notice.Reason, "came before a change of LEGION-208's status") || !strings.Contains(notice.Reason, "set LEGION-208 to todo") {
-					t.Errorf("the parked-decision's reason %q does not say the approval came before a change of the root's status and that todo brings it back", notice.Reason)
-				}
-				notice.Reason = ""
-				told[i] = notice
-			}
-			if !sameNotices(told, tc.told) {
-				t.Fatalf("the notices the approval left = %#v, want %#v", told, tc.told)
+			if told := noticeRows(t, pool); len(told) != 0 {
+				t.Fatalf("the approval left notices %+v, want none", told)
 			}
 		})
 	}
@@ -632,6 +607,9 @@ func TestAStaleHandoverOpensOneTodoAsk(t *testing.T) {
 			questions := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key)
 			if len(questions) != tc.want {
 				t.Fatalf("person asks = %q, want %d", questions, tc.want)
+			}
+			if notices := noticeRows(t, pool); len(notices) != 0 {
+				t.Fatalf("stale handover queued notices %+v, want no notices", notices)
 			}
 			if tc.want == 1 {
 				for _, text := range []string{"event 9", "event 10", "icebox", "todo"} {

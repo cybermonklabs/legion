@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1028,25 +1029,10 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	return intake.Result{}, nil
 }
 
-// refuseHandover tells of a refused handover (handoverRefused): a person's approval that a later
-// change of its parked root's status kept from queuing the root (fact.StatusChangedSeq). It logs
-// a warning once the fact commits, naming the approval's sequence and the sequence of the Dispatch
-// event that changed the root's status after it, and hands the approval to the one rule for a
-// decision nobody in its tree hears (record.RelayParkedDecision): the controller is sent the
-// parked-decision a person's approval on a parked tree takes, under the reference of the
-// document's step (stepRef), whose reason says the approval came before a change of the root's
-// status and that todo on the root brings it back, and the approval is kept for the root's next
-// architect start. It is kept at Dispatch's time of the approval (decidedAt), so it replaces no
-// newer decision kept under the same reference. It is relayed only while it is still the person's
-// word, which the one predicate decides as it does for the outbox's relay of any other person's
-// decision (RefSuperseded, SupersedingApproval): the root's own gate took the approval just now
-// (recordHandover) unless it ignored a stale one, and an approval the gate no longer holds, since
-// a later review took its place, is warned of and not relayed. A root the daemon does not record
-// has no tree to relay for, as the rule's other callers find, so it is told by the warning alone.
-// The writes are the event's own transaction's, which ApplyFact keys by the Dispatch event's id,
-// so a replay writes neither again.
+// A later status change prevents an earlier approval from starting a parked root.
+// Keep the approval for the next architect and ask the person whether to start.
 func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {
-	outcome := record.RelayNone
+	var asked bool
 	ref := stepRef(fact.Key, step)
 	if handover.root != nil {
 		gates, err := e.store.GatesOf(ctx, tx, fact.Key)
@@ -1055,44 +1041,46 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 		}
 		approval := Decision{Kind: record.DecisionDesignApproved, Artifact: fact.ArtifactID, Version: fact.Version, Mark: fact.Mark}
 		if RefSuperseded(gates, e.cfg.Steps, fact.Key, ref, approval) == nil {
-			if outcome, err = e.relayRefusedHandover(ctx, tx, fact, *handover.root, ref); err != nil {
+			if asked, err = e.keepRefusedHandover(ctx, tx, fact, *handover.root, ref); err != nil {
 				return err
 			}
 		}
 	}
 	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
 		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq, "controller_told", outcome == record.RelaySent)
+		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq, "ask_eligible", asked)
 	return nil
 }
 
-// relayRefusedHandover hands the refused handover's approval, which still stands, to the one rule
-// for a decision nobody in its tree hears (refuseHandover), under ref, the reference of the
-// document's step, with the reason that says why it queued nothing.
-func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
-	reason := fmt.Sprintf("the approval, at Dispatch event %d, came before a change of %s's status: its status changed after the approval, by event %d, "+
-		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.StatusChangedSeq, fact.Key, fact.Key)
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
-		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
-			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
-		record.Notice{Version: fact.Version, Reason: reason}, e.cfg.Steps)
-	if err != nil || outcome != record.RelaySent || fact.Mark.Seq <= 0 || fact.StatusChangedSeq <= fact.Mark.Seq {
-		return outcome, err
+func (e *Engine) keepRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (bool, error) {
+	outcome, err := record.RelayDecisionOutcome(ctx, tx, e.store, root, true, fact.Actor.Name(), e.cfg.Steps)
+	if err != nil || (outcome != record.RelaySent && outcome != record.RelayKept) {
+		return false, err
 	}
-	status, seq := fact.Issue.Status, fact.Issue.LastSeq
-	if root.LastDispatchSeq > seq && root.DispatchStatus != "" {
+	if err := e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{
+		Issue: fact.Key, Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(),
+		At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version,
+	}); err != nil || outcome == record.RelayKept {
+		return false, err
+	}
+	status := fact.Issue.Status
+	if root.LastDispatchSeq > fact.Issue.LastSeq && root.DispatchStatus != "" {
 		status = root.DispatchStatus
 	}
-	if !dispatch.Parked(status) {
-		return outcome, nil
+	if !dispatch.Parked(status) || fact.Mark.Seq <= 0 || fact.StatusChangedSeq <= fact.Mark.Seq {
+		return false, nil
 	}
-	return outcome, record.EnqueuePersonAsk(ctx, e.store, tx, root.Key, record.PersonAsk{
+	return true, EnqueueStaleHandoverAsk(ctx, tx, e.store, root.Key, status, fact.Version, fact.Mark.Seq, fact.StatusChangedSeq, e.now())
+}
+
+func EnqueueStaleHandoverAsk(ctx context.Context, tx pgx.Tx, records record.Store, root, status string, version int, approval, later int64, now time.Time) error {
+	return record.EnqueuePersonAsk(ctx, records, tx, root, record.PersonAsk{
 		Question: fmt.Sprintf("Dispatch event %d approved version %d. Later, event %d changed %s's status. Its current status is %s. "+
 			"Legion did not start work. If you still want Legion to start, can you set %s to todo?",
-			fact.Mark.Seq, fact.Version, fact.StatusChangedSeq, root.Key, status, root.Key),
+			approval, version, later, root, status, root),
 		Urgency: "med",
-		Episode: fmt.Sprintf("stale-handover:%d", fact.Mark.Seq),
-	}, e.now())
+		Episode: fmt.Sprintf("stale-handover:%d", approval),
+	}, now)
 }
 
 // recordHandover records on a parked root's own gate the person's approval that is their handover

@@ -671,10 +671,7 @@ func (e *Engine) mergeUnread(ctx context.Context, tx pgx.Tx, fact intake.MergeUn
 	return intake.Result{}, e.tellMergeUnread(ctx, tx, *pending)
 }
 
-// tellEachMergeUnread is the daily turn of merge-unread: at the first controller tick of each UTC
-// day, the controller is told once of each request whose merge read ended unread or stopped and
-// that it was not told of yet that day. It sends no read and queues none: the row's progress and
-// its due time stay as the read left them.
+// The tick recovers decisions that could not be queued when the read ended.
 func (e *Engine) tellEachMergeUnread(ctx context.Context, tx pgx.Tx) error {
 	reads, err := e.store.UnreadMergeReads(ctx, tx, e.cfg.Project)
 	if err != nil {
@@ -693,37 +690,27 @@ func (e *Engine) tellEachMergeUnread(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead) error {
-	history, err := e.store.MergeHistoryOf(ctx, tx, pending.Read.Issue)
-	if err != nil {
+	if err := EnqueueMergeUnreadAsk(ctx, tx, e.store, pending, e.now()); err != nil {
 		return err
 	}
-	issue := pending.Read.Issue
-	if err := e.askMergeUnread(ctx, tx, pending, history); err != nil {
-		return err
-	}
-	cause := MergeUnreadCause(pending.Read.Progress)
-	reason := fmt.Sprintf("Legion cannot tell whether the work of %s merged, so its request starts nothing. ", issue) +
-		fmt.Sprintf("The read waits on this: %s. ", cause) + unconfirmedSentence(history) +
-		"Ask a person to link the merged pull request on the issue. " +
-		"Or ask a person to set the issue to backlog, then todo, which confirms the work never merged."
-	if err := e.enqueue(ctx, tx, issue, record.ControllerNotice{Kind: record.MergeUnreadNotice, Reason: reason}); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: the controller is told of a request whose merge Legion cannot tell", "issue", issue,
-		"generation", pending.Read.Generation)
+	e.logOnCommit(ctx, "workflow: merge read awaits a person's evidence", "issue", pending.Read.Issue, "generation", pending.Read.Generation)
 	return e.store.MarkMergeUnreadTold(ctx, tx, pending.ID, e.now())
 }
 
-func (e *Engine) askMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead, history record.MergeHistoryRow) error {
+func EnqueueMergeUnreadAsk(ctx context.Context, tx pgx.Tx, records record.Store, pending record.PendingMergeRead, now time.Time) error {
 	issue := pending.Read.Issue
-	root, err := treeRootOf(ctx, tx, e.store, issue)
+	root, err := treeRootOf(ctx, tx, records, issue)
 	if err != nil || root == nil {
 		return err
 	}
 	episode := fmt.Sprintf("merge-unread:%d", pending.ID)
 	// Reparenting can change the recipient issue without creating a new read.
-	fresh, err := e.store.MarkProcessed(ctx, tx, "merge-read-person-ask", episode)
+	fresh, err := records.MarkProcessed(ctx, tx, "merge-read-person-ask", episode)
 	if err != nil || !fresh {
+		return err
+	}
+	history, err := records.MergeHistoryOf(ctx, tx, issue)
+	if err != nil {
 		return err
 	}
 	why := "The search did not find a pull request that confirmed the merge."
@@ -737,15 +724,12 @@ func (e *Engine) askMergeUnread(ctx context.Context, tx pgx.Tx, pending record.P
 	question := fmt.Sprintf("The request for new work on %s is still waiting: %s.\n%s%s\n"+
 		"If the work merged, link the merged pull request on %s. If it did not merge, set %s to backlog, then to todo. Can you do the step that applies?",
 		issue, askExcerpt(pending.Read.Request, 105), why, details, issue, issue)
-	return record.EnqueuePersonAsk(ctx, e.store, tx, root.Key, record.PersonAsk{
+	return record.EnqueuePersonAsk(ctx, records, tx, root.Key, record.PersonAsk{
 		Question: question, Urgency: "med", Episode: episode,
-	}, e.now())
+	}, now)
 }
 
-// unconfirmedSentence is what merge-unread says of the merge history knows without its base or its
-// final head (record.MergeHistoryRow.MissingMetadata): its pull request, in the merge's repository
-// or the issue's own where the merge names none, and what of it the record lacks. It is empty
-// where history knows no such merge. Each sentence holds at most 25 words and no semicolon.
+// unconfirmedSentence names the pull request and metadata an unconfirmed merge lacks.
 func unconfirmedSentence(history record.MergeHistoryRow) string {
 	if !history.MissingMetadata {
 		return ""
@@ -766,11 +750,7 @@ func unconfirmedSentence(history record.MergeHistoryRow) string {
 		repo, known.Number, lacks)
 }
 
-// MergeUnreadCause is what a merge read that ended with no answer waits on, as merge-unread names
-// it: the stage that failed three times and its last failure, or a search that found no pull
-// request naming the issue with a merge. The outbox's executor names by it its MergeUnread fact's
-// cause and the wait its row saves, so the notice at once, the daily one and the row's wait say
-// the same.
+// MergeUnreadCause describes why the read stopped or what evidence it could not find.
 func MergeUnreadCause(progress record.MergeReadProgress) string {
 	if progress.State == record.MergeReadStateStopped {
 		return "its " + progress.Stage + " stage failed three times, the last with " + progress.Cause

@@ -44,3 +44,9 @@ The scenario pauses and resumes the project through the operator's HTTP routes. 
 Each control rebuilds the driver in a fresh scratch copy, restoring only the selected original send and letting only that notice kind through the outbox's retirement check. The command succeeds only when the driver fails on the selected notice in the controller transcript, after checking the architect, pause, resume and live controller messages. A build failure, a missed receipt or a failed teardown fails the control.
 
 Use a new `CONTROLLER_INBOUND_EVIDENCE_DIR` for each run. A control keeps `mutation.diff`, `install.log`, `proof.log` and `control.log` there, and prints the location of its scratch source copy.
+
+## Escalation to a parent architect
+
+Run `bash scripts/e2e/controller-inbound-rig.sh s9` under the same requirements.
+The daemon applies a child architect's escalation of a held issue. The parent architect's transcript must show the escalation starting a turn.
+The controller must answer a separate message before and after the escalation but must not receive the held notice.

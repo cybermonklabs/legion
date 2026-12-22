@@ -770,18 +770,21 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 	t.Logf("close-wait.md of %s has %d versions from its entry to its close, and its messages stood at %d", first, len(versions), look.messages)
 
-	// Item 7: a fail after the close tells the controller once and reopens nothing.
+	// The late fail asks the person without reopening the issue.
 	lateFail := r.record("fail", r.standIn.commitOnMain(doneByChecksLateFailCommit))
 	r.awaitResultFact(lateFail)
-	var notices []listenerPublish
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the controller's closed-check-failed notice", func() bool {
-		notices = r.controllerNotices(string(record.ClosedCheckFailedNotice))
-		return len(notices) > 0
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the late check's Dispatch ask", func() bool {
+		var asks []struct{ Question string }
+		if err := r.personRead("/api/v1/issues/"+first+"/asks?state=all", &asks); err != nil {
+			return false
+		}
+		return slices.ContainsFunc(asks, func(ask struct{ Question string }) bool {
+			return strings.Contains(ask.Question, lateFail) && strings.Contains(ask.Question, doneByChecksCheck)
+		})
 	})
-	if len(notices) != 1 {
-		t.Fatalf("the controller was told %d closed-check-failed notices, want one: %+v", len(notices), notices)
+	if notices := r.controllerNotices(string(record.ClosedCheckFailedNotice)); len(notices) != 0 {
+		t.Fatalf("the failed check reached the controller: %+v", notices)
 	}
-	t.Logf("the controller was told once: %s, %s", notices[0].Message, notices[0].Payload)
 	r.awaitIssue(first, "the fail after the close", inPhase(phase.Done))
 }
 

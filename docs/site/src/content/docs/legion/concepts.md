@@ -1178,8 +1178,8 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
-notice, `closed-check-failed`.
+If a check fails after Legion closed the issue on its checks, Legion opens a Dispatch ask on the closed issue.
+The person decides whether the failure needs a new issue. Legion does not reopen the closed issue.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
@@ -1205,7 +1205,7 @@ A request of the controller or of an architect ends so when the owner withdraws 
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
-Where it finds none, it starts nothing and tells the controller (`merge-unread`).
+If it finds no answer, Legion starts nothing and opens a Dispatch ask on the tree's root.
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
