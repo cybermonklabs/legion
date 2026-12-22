@@ -111,7 +111,8 @@ The close of the issue's last open check keeps its own cleanup: it closes the ch
 
 A release is three acts, in this order, and the daemon gives it an id (`issue_releases.id`) that its mark carries:
 
-- the release reads the workspace through a live role's shim (the `workspace-work` frame, the read a pod update round makes too), and declines unless the workspace holds nothing that no branch or tag on origin holds (below);
+- the release reads the workspace through a live role's shim (the `workspace-work` frame, the read a pod update round makes too), and declines unless the workspace holds nothing that no branch or tag on origin holds (below).
+  Where a stop of a project's pause covers the pod, the release reads it through the pod's launcher instead, with the read of every head of its disk, and its ordinary decline tells nobody, while a read that finds no reader tells the architect and the controller (`idleReleaseRows`, `internal/daemon/idle.go`; [Pausing a project](pausing-a-project.md#pausing-a-project); [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read));
 
 - each live claim of the pod is suspended with a source of its own, `released` (`supervise.SuspendedByReleased`).
   That source keeps the claim's phase, its place in that phase and the task it holds, which every other source but the two that hold (the operator's and the controller's) and the project release's retires (`SuspendSource.RetiresPhaseTask`), and the boot's resume by rule passes it over (`booted`, `internal/workflow/resume.go`).
@@ -341,9 +342,16 @@ From then on no cause cancels the release.
 From that commit until the teardown finishes, every start of a role of the issue waits for the teardown, a start queued before the teardown row included, such as a worker start whose admission slot comes while the teardown waits for its retry.
 Each later attempt of the teardown row asks the runtime again, until the runtime answers with no error, and then records the release in a record that names the release's mark (`pod_releases.issue_release_id`) and finishes its own steps.
 The release of a pod no claim owns takes only the pod its launcher read clean (`record.IssueRelease.PodUID`), so under the same launch turn the daemon first reads whether the runtime still holds that pod.
-Where it does not, the store is asked without a commit (`IssueRelease`), which cancels a release for two causes only, `overtaken` and `unauthorized` (`paused` is the workspace check's alone), and the daemon changes one answer of it:
-an answer that the release acts, for a mark that is neither committed nor recorded as having taken its pod, becomes a cancel with the cause `overtaken`, since the pod in the old pod's place is one no read showed clean.
-That cancel logs `outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled`, which tells it from an `overtaken` cancel that the store decided itself.
+A release whose workspace check read the disk then reads, under the same launch turn, the claims' machines on their published views (`issueStopViews`, `internal/daemon/idle.go`), and never waits on a decision.
+Where a machine of the issue's claims is in a decision at that reading, whatever the check read, the teardown takes nothing, commits nothing, and its row waits for its next attempt, logged as `outbox row waits` with `the release's teardown takes nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet`: that decision can be a pause's stop whose record has neither landed nor come to be owed.
+A stop that a machine owes the store covers the pod it names, the pod the teardown takes: the pod the launcher read, else the pod the runtime holds for the issue.
+The transaction that commits the release makes the one decision over the stops: it is handed the stops the machines owe, takes the release's mark for update and then the issue's pause lock, and reads the store's stopped rows after them (`CommitIssueRelease`, `PauseStopFence` in `internal/store/pause_stops.go`).
+A pause's stop takes the mark for share and then that lock, so a stop whose transaction commits before the commit's read is read, and one that commits after finds the release committed.
+Where a stop covers the pod, owed or committed as a row naming the pod or no pod before the commit, over a check that did not read every head of the disk clean, the commit cancels the release, commits nothing, and the cancel records the hold `pause_stopped_after_check`, since the check's read did not count a commit that the stopped role may have left on a head no working copy and no bookmark reaches.
+That cancel logs `outbox: a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk; the teardown takes nothing and the release is cancelled` ([Pausing a project](pausing-a-project.md#pausing-a-project) says what follows).
+Where the runtime no longer holds the pod the launcher read, the store is asked without a commit (`IssueRelease`), which cancels a release for two causes only, `overtaken` and `unauthorized` (`paused` is the workspace check's alone), and the daemon changes one answer of it:
+an answer that the release acts, for a mark that is neither committed nor recorded as having taken its pod, becomes a cancel for `overtaken`, since the pod in the old pod's place is one no read showed clean.
+That cancel logs `outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled`, with the pod the launcher read and the scope of the check's read (`workspaceReadScope`, `unrecorded` for a row that an earlier release wrote with no scope over its launcher's read), which tells it from an `overtaken` cancel that the store decided itself.
 Every other answer stands as the store gave it, with its own hold, recorded in `pod_holds` under the name the cancel's log line gives in its `hold` field:
 
 - a release that is over (a cancel or a finish took its mark) does nothing and records no hold;
@@ -365,7 +373,7 @@ While a committed release has not finished, the whole workflow of its issue wait
 
 So a Kubernetes step that keeps failing after the commit, such as the delete of a role Secret or of the Sandbox, stops the issue.
 Fix the cluster first.
-When the runtime's step succeeds, the next attempt of the teardown finishes the release, the daemon logs `outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake`, and every row the release held runs.
+When the runtime's step succeeds, the next attempt of the teardown finishes the release, the daemon logs `outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake`, or, for a release that a person's confirmation of a pod no path could read let through, `outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake`, and every row the release held runs.
 A record of the release that the database keeps refusing stops the issue until the teardown's first attempt at or past 15 minutes after the mark, with no step by hand: that attempt gives up on the record, finishes, and then logs the ERROR line that the steps of a release above name.
 
 If the step cannot succeed, end the release by hand.
@@ -425,9 +433,11 @@ If the jj query for origin tag targets fails, the read fails.
 Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git can still count as local work until the daemon's [bounded live check of origin](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) confirms it.
 Where the clone has a `.git/shallow` and work is still listed, the read checks that Git holds the whole history `origin`'s refs reach; where Git lacks part of it, the read fails, naming `git fetch --unshallow origin` in the clone, and the release declines as for any read that failed (`historyWhole`).
 The wake task of a release and the plugin's recreated-workspace notice say so in the same words (`internal/workflow/workspace-after-release.txt`).
+A pod in which a project's pause stopped a role is the exception: its release makes the launcher's read of every head of the disk, which counts such a side head and every commit that only Git reaches (`workspace.ReadAllWork`), and its decline tells no role ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 The daemon sends the read the final head of each of the issue's merged pull requests that the issue's record names (`store.Store.MergedHeads`): the merge snapshot's head, the head a start of a next change was written with, in a queued start or in a claim's pending task, and the head of each task's pull request that merged.
 The read leaves each such head and its ancestors out (`shimwire.WorkspaceWork.MergedHeads`), because a squash merge leaves a pull request's final head on no branch of `origin` once GitHub deletes the branch, while the clone keeps it visible, so a working copy left on it would read as work and keep the pod.
 A pod made below the contract entry `20261206024004_workspace-merged-heads` runs a shim and a launcher that ignore the heads and count such a head as work, so where the issue's record names a merged head the drift read gives that pod the kind `merged_heads`, which breaks, and its update round replaces it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+Such a pod that a stop of a project's pause covers is the exception: its round replaces it only over a clean read of every head of its disk, and its launcher counts the squash-merged head as work in that read too, so the round keeps the pod, its decline holds the next rounds back, and the pod stays until an act outside that rule takes it ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 A check whose merged heads the daemon cannot read from its store makes no read and declines as a read that failed.
 The read's answer names the working-copy commit and the commits it found, and the daemon takes an answer only where each is 40 lowercase hexadecimal digits:
 the ids come from the pod's jj, and the daemon writes them into the hold record, the decline's log line and the role's message.
@@ -465,7 +475,7 @@ A kept volume keeps the parts of that list that are on the volume: `$TMPDIR`, th
 Each role's home and a test Postgres are not on the volume, so they go with the pod there too.
 
 The release carries nothing out of a pod: a pod whose workspace holds work that origin does not hold stays, and [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) stays the operator's procedure for a pod that must go with such work in it.
-The release's read runs as a role's own process, with the configuration that role already has, where an operator's `kubectl exec` shell would read every role's credentials and obey configuration any role can write, which is why that procedure runs `tar` alone.
+The release's read runs as a role's own process, with the configuration that role already has, or as the pod's launcher, whose read of every head runs Git's plumbing under the guards [Pausing a project](pausing-a-project.md#pausing-a-project) lists, where an operator's `kubectl exec` shell would read every role's credentials and obey configuration any role can write, which is why that procedure runs `tar` alone.
 The release pushes nothing and brings no credential in.
 
 One setting governs both periods:
