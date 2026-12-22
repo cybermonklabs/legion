@@ -31,8 +31,8 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   refusal. `held_rule` proves it of the copy from `valid_report_advances`.
 - `merged_head_passing`: a valid completion at a merged pull request's head, whichever branch it merged into, passes,
   so clause 7 of `valid_report_advances` moves its task on.
-- `AppliesAtOwnHead` states the release over a step function: where the task stands at implementing with its
-  implementer's row holding a completion at the commit an own pull request event names, and that pull request applies
+- `AppliesAtOwnHead` states the release over a step function: where the task stands at implementing with its step's
+  row holding a completion at the commit an own pull request event names, and that pull request applies
   it (open, or merged into any branch), the task moves on as a report's move does. `applies_at_own_head` proves it of
   the copy from `pull_request_event_rule`.
 - `SettledRefusedRule` states the refusal over a step function: a current completion at implementing that rules 1 to
@@ -206,20 +206,18 @@ theorem merged_head_passing {s : State} {t : Core.Time} {r : Report} (hI : Case.
 
 /-- The held completion applies once a pull request stands at its own head, over a step function: where `T`, the
 task an own pull request event names (`PullRequestRules.Own`: its pull request is the one the state holds, INFRA-6532's
-slice S1), is judged (`PullRequestRules.Judged`: it stands at implementing, its steps not passed, and its implementer's
-row holds a completion) at the event's head, the tree does not linger and the pull request applies it (open, or
+slice S1), is judged (`PullRequestRules.Judged`: it stands at implementing, its steps not passed, and its step's row
+holds a completion) at the event's head, the tree does not linger and the pull request applies it (open, or
 merged, into any branch), `T` moves on as a report's move does, carrying that row's report, telling the owner
 phase-finished and ending the row's run (`PullRequestRules.moved`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
     PullRequestRules.namedTask s p = some ti →
-    PullRequestRules.Judged (s.tasks.getD ti default)
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
-    (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit = p.pullRequest.head →
+    PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
+    (stepRow s (s.tasks.getD ti default)).commit = p.pullRequest.head →
     s.lingers = false → PullRequestRules.Applies p.pullRequest →
     stepFn s (NewPullRequest t p) =
-      PullRequestRules.moved s t p ti (s.tasks.getD ti default)
-        (PullRequestRules.implementerRow s (s.tasks.getD ti default))
+      PullRequestRules.moved s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
 
 /-- The copy releases the held completion at its own head (`pull_request_event_rule`). -/
 theorem applies_at_own_head : AppliesAtOwnHead step := by
@@ -229,8 +227,7 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
   have hm : s.lingers = false ∧ PullRequestRules.Applies p.pullRequest := ⟨hl, hL⟩
-  have hS : ¬ PullRequestRules.SettledAt p.pullRequest
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit := by
+  have hS : ¬ PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit := by
     rintro (hc | ⟨-, hne⟩)
     · rcases hL with ⟨ho', -⟩ | hmg
       · rcases ho' with h | h <;> rw [hc] at h <;> exact absurd h (by decide)
@@ -258,8 +255,7 @@ theorem passed_holds : PassedHolds step := by
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
-  have hJ : ¬ PullRequestRules.Judged (s.tasks.getD ti default)
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)) := fun h => by
+  have hJ : ¬ PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) := fun h => by
     rw [h.2.1] at hp; exact absurd hp (by decide)
   rw [RoundRules.ite_f hown]
   simp only [hn]
@@ -269,7 +265,7 @@ theorem passed_holds : PassedHolds step := by
 
 /-- LEGION's rulings of 2026-12-18 16:29Z, 17:48Z and 20:12Z over a step function: a pull request that can change no
 more ends every hold. Where an own pull request event names `T`, which is held (`PullRequestRules.Judged`: it stands at
-implementing, its steps not passed, and its implementer's row holds a completion; a passed task holds none,
+implementing, its steps not passed, and its step's row holds a completion; a passed task holds none,
 `PassedHolds`), the tree does not linger, and the pull request is merged (into any branch) or closed without merging:
 where it is settled against the row's commit (`SettledAt`: closed, or merged at another head) and `T`'s work is on main
 (`WorkOnMain`: `T` on main, or the pull request merged to main), the hold ends by applying `T`'s step as work on main
@@ -281,20 +277,16 @@ a report's move does (`PullRequestRules.moved`). -/
 def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
     PullRequestRules.namedTask s p = some ti →
-    PullRequestRules.Judged (s.tasks.getD ti default)
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
+    PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
     s.lingers = false →
     (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) →
     stepFn s (NewPullRequest t p) =
-      if PullRequestRules.SettledAt p.pullRequest (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit
+      if PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit
       then
         if PullRequestRules.WorkOnMain (s.tasks.getD ti default) p then
-          PullRequestRules.onMainApplied s t p ti (s.tasks.getD ti default)
-            (PullRequestRules.implementerRow s (s.tasks.getD ti default))
-        else PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-          (PullRequestRules.implementerRow s (s.tasks.getD ti default))
-      else PullRequestRules.moved s t p ti (s.tasks.getD ti default)
-        (PullRequestRules.implementerRow s (s.tasks.getD ti default))
+          PullRequestRules.onMainApplied s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
+        else PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
+      else PullRequestRules.moved s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
 
 /-- The copy ends every hold at a merge or a close (`pull_request_event_rule`). -/
 theorem hold_ends_rule : HoldEndsRule step := by
@@ -306,14 +298,13 @@ theorem hold_ends_rule : HoldEndsRule step := by
   rw [RoundRules.ite_f hown]
   simp only [hn]
   rw [RoundRules.ite_t hJ]
-  by_cases hS : PullRequestRules.SettledAt p.pullRequest
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit
+  by_cases hS : PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit
   · rw [RoundRules.ite_t hS, RoundRules.ite_t hS, RoundRules.ite_t hl]
   · have hmg : p.pullRequest.state = PullRequestMerged := by
       rcases hm with h | h
       · exact h
       · exact absurd (Or.inl h) hS
-    have hh : (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit = p.pullRequest.head :=
+    have hh : (stepRow s (s.tasks.getD ti default)).commit = p.pullRequest.head :=
       Classical.byContradiction fun hne => hS (Or.inr ⟨hmg, fun h => hne h.symm⟩)
     have hA : s.lingers = false ∧ PullRequestRules.Applies p.pullRequest := ⟨hl, Or.inr hmg⟩
     rw [RoundRules.ite_f hS, RoundRules.ite_f hS, RoundRules.ite_t hh, RoundRules.ite_t hA]
@@ -430,17 +421,14 @@ theorem refused_entry (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : N
     (hn : PullRequestRules.namedTask s p = some ti) :
     Entry { s := PullRequestRules.recorded s p, effects := [], «at» := t } ti (reentered (s.tasks.getD ti default)) true
       default
-      (settledPullRequestWords (s.tasks.getD ti default).id
-        (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) default
+      (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit p.pullRequest)
+      default
       [{ (default : Effect) with
         kind := EffectEndStep,
-        step := { PullRequestRules.rowRun s (s.tasks.getD ti default)
-          (PullRequestRules.implementerRow s (s.tasks.getD ti default)) with
+        step := { PullRequestRules.rowRun s (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) with
             result := ResultFailed, returnedTo := (s.tasks.getD ti default).«at» } }]
-      (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-        (PullRequestRules.implementerRow s (s.tasks.getD ti default))).1
-      (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-        (PullRequestRules.implementerRow s (s.tasks.getD ti default))).2 := by
+      (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).1
+      (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).2 := by
   have hT : taskIndex s.tasks p.task = (ti, true) := by
     rw [PullRequestRules.taskIndex_eq]
     unfold PullRequestRules.namedTask at hn
@@ -452,12 +440,11 @@ theorem refused_entry (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : N
     rw [hid, hT]
   obtain ⟨-, -, -, hE⟩ := enters (B := { s := PullRequestRules.recorded s p, effects := [], «at» := t })
     (T' := reentered (s.tasks.getD ti default)) rfl hti hlt true default
-    (settledPullRequestWords (s.tasks.getD ti default).id
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) default
+    (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit p.pullRequest)
+    default
   have h := enters_extend [{ (default : Effect) with
     kind := EffectEndStep,
-    step := { PullRequestRules.rowRun s (s.tasks.getD ti default)
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)) with
+    step := { PullRequestRules.rowRun s (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) with
         result := ResultFailed, returnedTo := (s.tasks.getD ti default).«at» } }] hE
   unfold PullRequestRules.refused endHold
   dsimp only [Id.run, pure, bind]
@@ -471,14 +458,12 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
     (hn : PullRequestRules.namedTask s p = some ti)
     (hI : standing (s.tasks.getD ti default) = Implementing) :
     (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing ∧
-      HasNextMove (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-        (PullRequestRules.implementerRow s (s.tasks.getD ti default))).1
+      HasNextMove (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).1
         (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» ∧
-      ∃ g ∈ (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-          (PullRequestRules.implementerRow s (s.tasks.getD ti default))).2,
+      ∃ g ∈ (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).2,
         StartOf (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
-          (settledPullRequestWords (s.tasks.getD ti default).id
-            (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) g := by
+          (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit
+            p.pullRequest) g := by
   have hp : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing :=
     phase_of_standing hI
   have hp' : (stepAt (reentered (s.tasks.getD ti default)) (reentered (s.tasks.getD ti default)).«at»).1.phase =
@@ -509,8 +494,8 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
   have hE := enter_nextMove
     { s := { PullRequestRules.recorded s p with tasks := putTask s.tasks ti (reentered (s.tasks.getD ti default)) },
       effects := [], «at» := t } ti (reentered (s.tasks.getD ti default)) true default
-    (settledPullRequestWords (s.tasks.getD ti default).id
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) hti hget hhb hacc hmerge
+    (settledPullRequestWords (s.tasks.getD ti default).id (stepRow s (s.tasks.getD ti default)).commit p.pullRequest)
+    hti hget hhb hacc hmerge
   refine ⟨hp, ?_⟩
   unfold PullRequestRules.refused endHold
   dsimp only [Id.run, pure, bind]
@@ -525,10 +510,9 @@ branch, at another head), and `T`'s work not on main (LEGION 20:12Z: a task whos
 def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
     PullRequestRules.namedTask s p = some ti →
-    PullRequestRules.Judged (s.tasks.getD ti default)
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)) →
+    PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
     s.lingers = false →
-    PullRequestRules.SettledAt p.pullRequest (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit →
+    PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit →
     ¬ PullRequestRules.WorkOnMain (s.tasks.getD ti default) p →
     HasNextMove (stepFn s (NewPullRequest t p)).1 (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
 
