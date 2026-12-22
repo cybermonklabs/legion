@@ -194,6 +194,21 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 			// The head event does not carry a saved answer to the rerun's exact comparison.
 			move(readHead, moved, false)
 			clean(moved)
+			answer := func(read record.ForwardMergeRead, carries bool) {
+				t.Helper()
+				mustTake(t, "answer the recorded comparison", w.apply("review-forward-"+read.ID, intake.ForwardMergeComputed{
+					Issue: w.issue.Key, Read: read, Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "main-head",
+						From: read.From, To: read.Head, BaseMergesOnly: &carries, ConflictMerges: []string{}},
+				}))
+			}
+			// The comparison of the earlier pass can be ahead of the active review's
+			// read in the outbox. Answer it first: that range includes new work.
+			if prior := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number].ForwardRead; prior != nil && prior.Answer == nil {
+				if !prior.Carry || prior.From != original || prior.Head != moved {
+					t.Fatalf("unexpected prior comparison: %+v", prior)
+				}
+				answer(prior.ForwardMergeRead, false)
+			}
 			mark := lastOutboxID(t, w.pool)
 			report := reviewCompletionOfRun(w.issue.Key, rerun, readHead, "pass")
 			report.HandoffRecord = "review-rerun"
@@ -205,7 +220,8 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 				t.Fatalf("requesting the comparison replaced the active rerun: %+v", kept)
 			}
 			var queued record.ForwardMergeRead
-			for _, payload := range payloadsSince(t, w.pool, mark) {
+			payloads := payloadsSince(t, w.pool, mark)
+			for _, payload := range payloads {
 				if read, ok := payload.(record.ForwardMergeRead); ok && read.Carry && read.Task == work &&
 					read.Repo == pr.Repo && read.Number == pr.Number && read.From == readHead && read.Head == moved {
 					if queued.ID != "" {
@@ -215,12 +231,11 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 				}
 			}
 			if queued.ID == "" {
-				t.Fatalf("refused review did not queue a comparison from %s to %s", readHead, moved)
+				pull := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number]
+				t.Fatalf("refused review did not queue a comparison from %s to %s: held %+v, queued %+v",
+					readHead, moved, pull.ForwardRead, payloads)
 			}
-			mustTake(t, "answer the comparison asked by the review", w.apply("review-forward-"+queued.ID, intake.ForwardMergeComputed{
-				Issue: w.issue.Key, Read: queued, Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "main-head",
-					From: readHead, To: moved, BaseMergesOnly: &tc.carries, ConflictMerges: []string{}},
-			}))
+			answer(queued, tc.carries)
 
 			mark = lastOutboxID(t, w.pool)
 			got = w.apply("review-rerun", report)
