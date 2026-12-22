@@ -3,12 +3,12 @@
 # must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/unknown-nkey-refused
 --- a/packages/envoy/infra/core/layout_helpers_test.go
 +++ b/packages/envoy/infra/core/layout_helpers_test.go
-@@ -170,7 +170,7 @@
- 		return []string{fmt.Sprintf("stacks[%d]: authConf: %v", index, err)}, nil
+@@ -216,7 +216,7 @@
+ 		return []snapshotFinding{{Stack: index, Fault: snapshotUnparsed, Reason: err.Error()}}, nil
  	}
  	for k, u := range users {
 -		if u.NKey != "" && !known[u.NKey] {
 +		if !known[u.NKey] {
- 			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's user %d is no user, listener, session user or callout service user of the stack", index, k))
+ 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
  		}
  		publish := u.Publish

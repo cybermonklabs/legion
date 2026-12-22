@@ -3,13 +3,11 @@ package core_test
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The snapshot comparison refuses every static user that admits one of the four protected
@@ -24,11 +22,12 @@ import (
 // all four denies, and whose deployed entry leaves the hold barrier's out, is refused.
 // role-lease-key-reported: the passing user admits the three role-lease keys, and so does a second
 // stack's dispatchMachineId user's deployed entry; the comparison refuses neither and reports each
-// key of each, by stack and user index, with no name.
+// key of each, by stack and user index, with no name. Each finding is compared whole, against
+// subjects and keys written out here.
 func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 	t.Parallel()
-	required := core.RequiredDenySubjects()
 	const key = "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
+	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
 	// deployed is a stack whose one user, u, has the auth.conf entry publish under its key.
 	deployed := func(t *testing.T, u snapshotUser, publish core.Rules) snapshotStack {
 		t.Helper()
@@ -54,28 +53,28 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		publish := core.Rules{Allow: []string{">"}, Deny: deny}
 		return deployed(t, handWritten(publish), publish)
 	}
-	without := func(subject string) []string {
-		return slices.DeleteFunc(slices.Clone(required), func(s string) bool { return s == subject })
+	// admits is the one refusal of stack 0's user 0, which admits subjects.
+	admits := func(subjects ...string) []snapshotFinding {
+		return []snapshotFinding{{Stack: 0, Fault: snapshotAdmitsRequired, Entry: 0, Subjects: subjects}}
 	}
 	for _, row := range []struct {
 		name, admits string
 	}{
-		{"admits-hold-barrier", required[0]},
-		{"admits-mailbox-barrier", required[1]},
-		{"admits-first-form", required[2]},
-		{"missing-underscore-form", required[3]},
+		{"admits-hold-barrier", requiredDenies[0]},
+		{"admits-mailbox-barrier", requiredDenies[1]},
+		{"admits-first-form", requiredDenies[2]},
+		{"missing-underscore-form", requiredDenies[3]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			refusals, _ := compareSnapshotStack(0, stack(t, without(row.admits)))
-			require.Len(t, refusals, 1, "the comparison passed a user that admits %s", row.admits)
-			require.Contains(t, refusals[0], row.admits)
-			require.NotContains(t, refusals[0], "example-custom", "a refusal names an identity by its name")
+			require.Equal(t, admits(row.admits), refusals, "the comparison's refusal of a user that admits %s", row.admits)
+			require.NotContains(t, fmt.Sprint(refusals), "example-custom", "a refusal names an identity by its name")
 		})
 	}
 	t.Run("all-four-denies", func(t *testing.T) {
 		t.Parallel()
-		refusals, _ := compareSnapshotStack(0, stack(t, required))
+		refusals, _ := compareSnapshotStack(0, stack(t, requiredDenies))
 		require.Empty(t, refusals)
 	})
 	t.Run("unknown-nkey-refused", func(t *testing.T) {
@@ -90,35 +89,33 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
   ]
 }
 `})
-		require.Equal(t, []string{"stacks[0]: the auth.conf's user 0 is no user, listener, session user or callout service user of the stack"}, refusals)
+		require.Equal(t, []snapshotFinding{{Stack: 0, Fault: snapshotUnknownNKey, Entry: 0}}, refusals)
 	})
 	t.Run("built-user-judged-at-head", func(t *testing.T) {
 		t.Parallel()
 		head, ok := core.KindGrant(core.KindDispatch, built.DispatchMachineID, false)
 		require.True(t, ok)
-		barriers := required[:2]
+		barriers := requiredDenies[:2]
 		today := core.Rules{Allow: head.Publish.Allow, Deny: slices.DeleteFunc(slices.Clone(head.Publish.Deny), func(d string) bool { return slices.Contains(barriers, d) })}
 		require.Equal(t, barriers, core.AdmittedRequiredDenySubjects(&today), "the deployed entry admits both barriers")
 		refusals, _ := compareSnapshotStack(0, deployed(t, built, today))
 		require.Empty(t, refusals, "a builder-key user was judged from its deployed entry")
 		refusals, _ = compareSnapshotStack(0, deployed(t, handWritten(today), today))
-		require.Len(t, refusals, 1, "a hand-written user with the same deployed entry passed")
+		require.Equal(t, admits(barriers...), refusals, "the refusal of a hand-written user with the same deployed entry")
 	})
 	t.Run("hand-written-judged-as-deployed", func(t *testing.T) {
 		t.Parallel()
-		input := core.Rules{Allow: []string{">"}, Deny: required}
-		refusals, _ := compareSnapshotStack(0, deployed(t, handWritten(input), core.Rules{Allow: []string{">"}, Deny: without(required[0])}))
-		require.Len(t, refusals, 1, "a hand-written user was judged from its input")
-		require.Contains(t, refusals[0], required[0])
+		input := core.Rules{Allow: []string{">"}, Deny: requiredDenies}
+		refusals, _ := compareSnapshotStack(0, deployed(t, handWritten(input), core.Rules{Allow: []string{">"}, Deny: without(requiredDenies[0])}))
+		require.Equal(t, admits(requiredDenies[0]), refusals, "the refusal of a hand-written user judged from its deployed entry")
 	})
 	t.Run("role-lease-key-reported", func(t *testing.T) {
 		t.Parallel()
-		keys := strings.Join(natsgrant.RoleLeaseKeys(), ", ")
-		for i, s := range []snapshotStack{stack(t, required), deployed(t, built, core.Rules{Allow: []string{">"}, Deny: required})} {
+		for i, s := range []snapshotStack{stack(t, requiredDenies), deployed(t, built, core.Rules{Allow: []string{">"}, Deny: requiredDenies})} {
 			refusals, reports := compareSnapshotStack(i, s)
 			require.Empty(t, refusals, "a role-lease key refused stacks[%d]", i)
-			require.Equal(t, []string{fmt.Sprintf("stacks[%d]: the auth.conf's static user 0 admits the role-lease key %s", i, keys)}, reports)
-			require.NotContains(t, reports[0], "example-", "a report names an identity by its name")
+			require.Equal(t, []snapshotFinding{{Stack: i, Fault: snapshotAdmitsRoleLeaseKey, Entry: 0, Subjects: roleLeaseKeys}}, reports)
+			require.NotContains(t, fmt.Sprint(reports), "example-", "a report names an identity by its name")
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -788,10 +789,11 @@ func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 // Each hub, through its own path, refuses a user whose publish rules admit either stream barrier
 // or either flow-control form of the context records: a user that publishes > registers with an
 // explicit deny of all four, and without any one of them, or with a deny that covers only part of a
-// form, it is refused as a core.InputError naming users[<i>] and the subject it admits, never its
-// name. A user whose allow overlaps none of them registers, and so does a user that publishes >
-// with the four denies written out and no other, which admits each role-lease key: the hub
-// refuses no user over those keys.
+// form, it is refused as a core.InputError on users that names the user by its index, users[4],
+// never by its name, and names each subject the user admits and none it refuses. A user whose
+// allow overlaps none of them registers, and so does a user that publishes > with the four denies
+// written out and no other, which admits each role-lease key: the hub refuses no user over those
+// keys.
 func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 	t.Parallel()
 	required := core.RequiredDenySubjects()
@@ -853,9 +855,11 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 					}
 					require.Error(t, err, "a user admitting %q registered", row.refused)
 					requireInputError(t, err, "users")
-					require.ErrorContains(t, err, "users[4]: its publish rules admit "+strings.Join(row.refused, ", "))
+					require.ErrorContains(t, err, "users[4]", "the refusal does not name the user by its index")
 					for _, subject := range required {
-						if subject != row.refused[0] {
+						if slices.Contains(row.refused, subject) {
+							require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
+						} else {
 							require.NotContains(t, err.Error(), subject, "the refusal names a subject the user's rules refuse")
 						}
 					}

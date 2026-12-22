@@ -3,8 +3,8 @@
 # must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/built-user-judged-at-head
 --- a/packages/envoy/infra/core/layout_helpers_test.go
 +++ b/packages/envoy/infra/core/layout_helpers_test.go
-@@ -174,7 +174,7 @@
- 			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's user %d is no user, listener, session user or callout service user of the stack", index, k))
+@@ -220,7 +220,7 @@
+ 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
  		}
  		publish := u.Publish
 -		if rendered, ok := head[u.NKey]; ok {

@@ -3,7 +3,7 @@
 # must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/hand-written-judged-as-deployed
 --- a/packages/envoy/infra/core/layout_helpers_test.go
 +++ b/packages/envoy/infra/core/layout_helpers_test.go
-@@ -158,9 +158,6 @@
+@@ -204,9 +204,6 @@
  	head := map[string]*core.Rules{}
  	for _, in := range stack.inputs() {
  		known[in.nkey] = true

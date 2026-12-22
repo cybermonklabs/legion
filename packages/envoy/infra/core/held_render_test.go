@@ -41,9 +41,16 @@ func kindedRenderInput(t *testing.T) core.Authorization {
 	return a
 }
 
-// heldRenderInput is kindedRenderInput with three more explicit permissions users of no stop path
-// whose grants hold a JetStream request: a daemon configured through explicit permissions, the
-// measuring job's, and one that publishes >.
+// ackWriterGrant is the grant of an explicit permissions writer whose publish allow reaches the
+// acknowledgements alone, never the JetStream API: it acknowledges its own consumer's messages.
+func ackWriterGrant() natsgrant.Permissions {
+	return natsgrant.Permissions{Publish: []string{"$JS.ACK.ENVOY_NOTIFICATIONS.example-acker.>"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+// heldRenderInput is kindedRenderInput with four more explicit permissions users of no stop path
+// whose grants hold a JetStream request or an acknowledgement: a daemon configured through
+// explicit permissions, the measuring job's, one that publishes >, and one that publishes only
+// acknowledgements.
 func heldRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	a := kindedRenderInput(t)
@@ -54,6 +61,7 @@ func heldRenderInput(t *testing.T) core.Authorization {
 		{"example-explicit-daemon", explicitDaemonGrant()},
 		{"example-measure", natsgrant.Measure()},
 		{"example-operator", wildcardGrant()},
+		{"example-acker", ackWriterGrant()},
 	} {
 		user, _ := permissionsUser(t, u.name, u.grant)
 		a.Users = append(a.Users, user)
@@ -82,8 +90,10 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
 // and the auth service's, which overlaps neither, keep the release render's grants. Row
 // wildcard-allow: the user publishing > with the four protected denies is selected by overlap and
-// gets HeldAPI. Row unknown-kind: a user with no kind is refused as an InputError naming
-// heldRender and the user, and renders without Held.
+// gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
+// API request is selected too, and its held grant publishes HeldNoPublish alone and denies both. Row
+// unknown-kind: a user with no kind is refused as an InputError naming heldRender and the user,
+// and renders without Held.
 func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	t.Parallel()
 	a := heldRenderInput(t)
@@ -105,6 +115,9 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 		{"measure", "example-measure", natsgrant.HeldAPI},
 		{"edge", "example-edge", natsgrant.HeldAPI},
 		{"wildcard-allow", "example-operator", natsgrant.HeldAPI},
+		{"ack-writer", "example-acker", func(natsgrant.Permissions) natsgrant.Permissions {
+			return natsgrant.Permissions{Publish: []string{"_ENVOY_HELD.none"}, PublishDeny: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}
+		}},
 		{"listener", "example-listener", keeps},
 		{"listener-host", "example-listener-host", keeps},
 		{"webhook", "example-webhook", keeps},
@@ -177,9 +190,10 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 // The held render's pod-template annotations are the release render's with HeldRenderAnnotation
 // added, so applying the held render rolls the pods and applying the release render after it rolls
 // them back. Its deny-render annotation is its own text's deny digest: it differs from the release
-// render's on default, whose explicit permissions writers take HeldAPI's denies, and equals it on
-// marker-alone, a hub with no such writer, and on that hub at each step, where the held grants
-// change no deny.
+// render's on default, whose explicit permissions writers take HeldAPI's denies, and on
+// ack-writer, marker-alone's hub with one writer whose allow reaches the acknowledgements and no
+// JetStream API request; it equals it on marker-alone, a hub with no such writer, and on that hub
+// at each step, where the held grants change no deny.
 func TestTheHeldRenderRollsThePods(t *testing.T) {
 	t.Parallel()
 	markerAlone := func(t *testing.T) core.Authorization {
@@ -193,7 +207,10 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 		// denyChanges is whether the held grants add a deny.
 		denyChanges bool
 	}
-	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}}
+	ackWriter := markerAlone(t)
+	acker, _ := permissionsUser(t, "example-acker", ackWriterGrant())
+	ackWriter.Users = append(ackWriter.Users, acker)
+	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}, "ack-writer": {ackWriter, true}}
 	for _, step := range layoutSteps {
 		a := markerAlone(t)
 		a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}

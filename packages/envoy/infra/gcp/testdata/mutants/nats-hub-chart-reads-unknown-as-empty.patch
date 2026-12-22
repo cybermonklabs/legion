@@ -1,0 +1,14 @@
+# nats-hub-chart-reads-unknown-as-empty: the clustered hub reads a chart value it cannot see, an unknown or computed input, as an empty string, so the JetStream domain rule passes a merge it cannot read and the chart registers.
+# package: ./infra/gcp/
+# must fail: TestTheRendersCheckRefusesAJetStreamDomain/opaque-merge
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -257,7 +257,7 @@
+ 		}
+ 		return plain, nil
+ 	}
+-	return nil, fmt.Errorf("%s is %T, which is opaque until the chart renders it, so the JetStream domain rule cannot read it", path, value)
++	return "", nil
+ }
+ 
+ // clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port

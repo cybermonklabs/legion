@@ -688,7 +688,8 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 // (core.ChartJetStreamDomainRefusal), checked on the values it passes to the chart: the ordinary
 // values register, and values that set a domain by a merge into the jetstream block or into the
 // whole configuration, a patch that sets one, and a value still unknown before the chart renders
-// it are each refused, naming the path, with no chart registered.
+// it are each refused with no chart registered, naming the path, the domain where the rule reads
+// one, and for the unknown value its Go type, the one fact the rule has of it.
 func TestTheRendersCheckRefusesAJetStreamDomain(t *testing.T) {
 	t.Parallel()
 	config := func(values pulumi.Map) pulumi.Map { return values["config"].(pulumi.Map) }
@@ -710,7 +711,7 @@ func TestTheRendersCheckRefusesAJetStreamDomain(t *testing.T) {
 		}, []string{"config.jetstream.patch"}},
 		{"opaque-merge", func(values pulumi.Map) {
 			config(values)["merge"] = pulumi.Map{"$include": pulumi.String("auth.conf").ToStringOutput()}
-		}, []string{"config.merge.$include", "opaque"}},
+		}, []string{"config.merge.$include", "pulumi.StringOutput"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

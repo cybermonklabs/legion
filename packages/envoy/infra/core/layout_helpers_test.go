@@ -142,6 +142,50 @@ func (in snapshotInput) grant() (core.Permissions, bool) {
 	return core.KindGrant(in.kind, in.machineID, in.webhook)
 }
 
+// snapshotFault is what a snapshotFinding found.
+type snapshotFault string
+
+const (
+	// snapshotUnread is a stack left unread.
+	snapshotUnread snapshotFault = "unread"
+	// snapshotUnparsed is a stack whose auth.conf does not parse.
+	snapshotUnparsed snapshotFault = "unparsed"
+	// snapshotUnknownNKey is an auth.conf entry whose nkey no input of the stack names.
+	snapshotUnknownNKey snapshotFault = "unknown-nkey"
+	// snapshotAdmitsRequired is an auth.conf entry that admits a subject every static user is
+	// refused.
+	snapshotAdmitsRequired snapshotFault = "admits-required"
+	// snapshotAdmitsRoleLeaseKey is an auth.conf entry that admits a role-lease key.
+	snapshotAdmitsRoleLeaseKey snapshotFault = "admits-role-lease-key"
+)
+
+// snapshotFinding is one finding of compareSnapshotStack: the stack's index and what it found;
+// for an auth.conf entry, the entry's index and, for an entry that admits a subject, each subject
+// it admits; for an unread stack, its type and why; for an auth.conf that does not parse, the
+// parse error as Reason. It names an identity by stack and index alone, never by name, and String
+// is the line TestTheBarrierDenyHoldsOnASnapshot prints.
+type snapshotFinding struct {
+	Stack        int
+	Fault        snapshotFault
+	Entry        int
+	Subjects     []string
+	Type, Reason string
+}
+
+func (f snapshotFinding) String() string {
+	switch f.Fault {
+	case snapshotUnread:
+		return fmt.Sprintf("stacks[%d] (%s) is unread: %s", f.Stack, f.Type, f.Reason)
+	case snapshotUnparsed:
+		return fmt.Sprintf("stacks[%d]: authConf: %s", f.Stack, f.Reason)
+	case snapshotUnknownNKey:
+		return fmt.Sprintf("stacks[%d]: the auth.conf's user %d is no user, listener, session user or callout service user of the stack", f.Stack, f.Entry)
+	case snapshotAdmitsRequired:
+		return fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", f.Stack, f.Entry, strings.Join(f.Subjects, ", "))
+	}
+	return fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits the role-lease key %s", f.Stack, f.Entry, strings.Join(f.Subjects, ", "))
+}
+
 // compareSnapshotStack is the static comparison of the stack at index: each refusal of it, and each
 // report, naming identities by stack and index alone, never by name. A stack left unread is
 // refused. Each auth.conf entry with an nkey must be rendered from an input of the stack: a user,
@@ -152,9 +196,9 @@ func (in snapshotInput) grant() (core.Permissions, bool) {
 // deployed entries come from the builders of the release the stack pins. Each deployed entry that
 // admits a role-lease key (natsgrant.RoleLeaseKeys, by core.AdmittedSubjects' rule) is reported, by
 // stack, user index and key, and refused not.
-func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []string) {
+func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []snapshotFinding) {
 	if stack.Unread != "" {
-		return []string{fmt.Sprintf("stacks[%d] (%s) is unread: %s", index, stack.Type, stack.Unread)}, nil
+		return []snapshotFinding{{Stack: index, Fault: snapshotUnread, Type: stack.Type, Reason: stack.Unread}}, nil
 	}
 	known := map[string]bool{}
 	head := map[string]*core.Rules{}
@@ -169,21 +213,21 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 	}
 	users, err := core.ConfUsers([]byte(stack.AuthConf))
 	if err != nil {
-		return []string{fmt.Sprintf("stacks[%d]: authConf: %v", index, err)}, nil
+		return []snapshotFinding{{Stack: index, Fault: snapshotUnparsed, Reason: err.Error()}}, nil
 	}
 	for k, u := range users {
 		if u.NKey != "" && !known[u.NKey] {
-			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's user %d is no user, listener, session user or callout service user of the stack", index, k))
+			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
 		}
 		publish := u.Publish
 		if rendered, ok := head[u.NKey]; ok {
 			publish = rendered
 		}
 		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {
-			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", index, k, strings.Join(admitted, ", ")))
+			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotAdmitsRequired, Entry: k, Subjects: admitted})
 		}
 		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
-			reports = append(reports, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits the role-lease key %s", index, k, strings.Join(admitted, ", ")))
+			reports = append(reports, snapshotFinding{Stack: index, Fault: snapshotAdmitsRoleLeaseKey, Entry: k, Subjects: admitted})
 		}
 	}
 	return refusals, reports

@@ -4,12 +4,12 @@
 # must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/missing-underscore-form
 --- a/packages/envoy/infra/core/layout_helpers_test.go
 +++ b/packages/envoy/infra/core/layout_helpers_test.go
-@@ -179,7 +179,7 @@
+@@ -223,7 +223,7 @@
  		if rendered, ok := head[u.NKey]; ok {
  			publish = rendered
  		}
 -		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {
 +		if admitted := slices.DeleteFunc(core.AdmittedRequiredDenySubjects(publish), func(s string) bool { return !strings.HasSuffix(s, "barrier") }); len(admitted) > 0 {
- 			refusals = append(refusals, fmt.Sprintf("stacks[%d]: the auth.conf's static user %d admits %s", index, k, strings.Join(admitted, ", ")))
+ 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotAdmitsRequired, Entry: k, Subjects: admitted})
  		}
  		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
