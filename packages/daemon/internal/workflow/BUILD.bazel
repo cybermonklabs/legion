@@ -644,6 +644,8 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    # Each shard gets its own PostgreSQL server. The Go tests share one compiled binary.
+    shards = 10,  # keep
     # cpu:4: its Postgres server and its four parallel tests keep four CPUs busy, so it reserves all
     # four of a leg's runner. Alone on a native arm64 pod of 4 CPUs (build-arm-spot), uncached at
     # e8e1d26bdf25, it passed in 200.6, 213.2 and 205.3 s (runs 20261220T194737Z-e8e1d26bdf25-48b1,
@@ -707,15 +709,15 @@ go_test(
     ],
 )
 
-# The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close
-# cases and the workflow-regression cases for joining failed checks to an open change.
+# Each shard's check holds its test.xml to the cases assigned to it. The declaration holds both
+# the held-merge-close cases and the workflow-regression cases for joining failed checks to an open change.
 # keep
 required_cases_check(
     name = "held_merge_close_check",
     cases = "held-merge-close.json",
 )
 
-# The check over the real workflow declaration, with missing, skipped and filtered results.
+# The check over the real workflow declaration, including missing, skipped, filtered and sharded results.
 # keep
 harness_test(
     name = "workflow_required_cases_test",
