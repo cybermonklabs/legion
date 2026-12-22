@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
+import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 
 import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
@@ -432,17 +433,27 @@ test("a page with no build names none", async () => {
   expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
 });
 
-for (const kind of ["comment", "message"] as const) {
-  test(`a focused ${kind} read times only an Inbox press and preserves its answer`, async () => {
+// The readiness read alone sends no `Dispatch-Trees`: the early form draws no display tree of its
+// ask (`blockReadiness`), while the thread reads draw theirs.
+for (const kind of ["comment", "message", "readiness"] as const) {
+  test(`the Inbox's ${kind} read times only an Inbox press, preserves its answer, and asks for display trees only where they are drawn`, async () => {
     // `setRumUser` must answer a change for `identifyBrowserUser` below to end the visit the row
     // starts.
     const rumSpies = spyOnRum("changed");
     const originalURL = location.href;
     const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    const answer = (kind === "comment"
-      ? { comment: { id: "root" }, replies: [] }
-      : { message: { id: "root" }, replies: [] }) as unknown as CommentRead | MessageRead;
+    const answer: CommentRead | MessageRead | BlockReadiness =
+      kind === "comment"
+        ? ({ comment: { id: "root" }, replies: [] } as unknown as CommentRead)
+        : kind === "message"
+          ? ({ message: { id: "root" }, replies: [] } as unknown as MessageRead)
+          : {
+              admission: { state: "writable" },
+              ask: null,
+              document: "sha256:0",
+              node: { type: "ask" },
+            };
     const stub = scriptedFetch([
       () => Response.json(answer),
       () =>
@@ -457,10 +468,12 @@ for (const kind of ["comment", "message"] as const) {
     try {
       history.replaceState(null, "", "/");
       startBrowserVisit("/", "/", "inbox", undefined);
-      const read = (press?: NamedPress) =>
+      const read = (press?: NamedPress): Promise<unknown> =>
         kind === "comment"
           ? client.getComment("root", press)
-          : client.getMessage("CORE-1", "root", press);
+          : kind === "message"
+            ? client.getMessage("CORE-1", "root", press)
+            : client.blockReadiness("doc-1", "ask-1", 1, 1, undefined, press);
       expect(await read()).toEqual(answer);
       const press = beginNamedPress("dispatch.inbox.open", {
         isTrusted: true,
@@ -471,7 +484,11 @@ for (const kind of ["comment", "message"] as const) {
       expect(press).toBeDefined();
       expect(await read(press)).toEqual(answer);
       const route =
-        kind === "comment" ? "/api/v1/comments/{id}" : "/api/v1/issues/{key}/messages/{id}";
+        kind === "comment"
+          ? "/api/v1/comments/{id}"
+          : kind === "message"
+            ? "/api/v1/issues/{key}/messages/{id}"
+            : "/api/v2/artifacts/{id}/blocks/{block_id}/readiness";
       expect(press?.request?.fields).toMatchObject({
         request_id: "6b8adbc8-9422-4055-9250-4d858c646d17",
         request_route: route,
@@ -481,8 +498,16 @@ for (const kind of ["comment", "message"] as const) {
         stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
       ).toEqual([null, "1", null]);
       const path =
-        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root";
+        kind === "comment"
+          ? "/api/v1/comments/root"
+          : kind === "message"
+            ? "/api/v1/issues/CORE-1/messages/root"
+            : "/api/v2/artifacts/doc-1/blocks/ask-1/readiness?schema_creatable=1&schema_version=1";
       expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
+      const trees = kind === "readiness" ? null : "1";
+      expect(
+        stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Trees"))
+      ).toEqual([trees, trees, trees]);
     } finally {
       identifyBrowserUser(undefined);
       history.replaceState(null, "", originalURL);

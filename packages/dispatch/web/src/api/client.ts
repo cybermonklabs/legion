@@ -1695,22 +1695,25 @@ export class DispatchApiClient {
     );
   }
 
-  /** The reading pane opts in only for a cold read it started in response to a row press. */
+  /** The reading pane opts in only for a cold read it started in response to a row press.
+   *  `trees: false` sends no `Dispatch-Trees` header, as `get` takes it. */
   #inboxRead<P extends InboxPressRoute>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
     press: NamedPress | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    trees = true
   ): Promise<Json200<Op<P, "get">>> {
-    const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query, { signal });
     return this.exchange(
       routeUrl(pattern, params, query),
       { signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
-      timing
+      timeInboxRead(pattern, press),
+      undefined,
+      "exchange",
+      trees
     );
   }
 
@@ -2672,7 +2675,8 @@ export class DispatchApiClient {
    *  no room or socket: the block's node with its server-owned attributes (`invalid` among them),
    *  its entry of the text read's asks, the document state both come from, and the admission the
    *  document's socket would give a page of `schemaVersion` and `schemaCreatable`. A decision
-   *  question's press times it (`press`). */
+   *  question's press times it (`press`). It sends no `Dispatch-Trees`: the early form takes the
+   *  ask's answer as words (`askBlockFacts`), so no display tree of it is drawn from this read. */
   blockReadiness(
     artifactId: string,
     blockId: string,
@@ -2686,7 +2690,8 @@ export class DispatchApiClient {
       { block_id: blockId, id: artifactId },
       { schema_creatable: String(schemaCreatable), schema_version: String(schemaVersion) },
       press,
-      signal
+      signal,
+      false
     );
   }
 
