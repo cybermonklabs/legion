@@ -15,8 +15,9 @@
 -- trigger is live by then, so a write of a session the statement had already written would wait
 -- at its commit for the whole statement while holding its owner's row, and every other write on
 -- that owner would queue behind it. A committed batch holds such a key for one batch instead.
--- It is no subcommand an operator runs either: this release reads titles from session_titles
--- alone, so a process serving before the fill names every session stored before it by its id.
+-- It is no subcommand an operator runs either: this release names sessions from session_titles
+-- alone (delivery.ResolveSessionTitles), so a process serving before the fill names every session
+-- stored before it by its id.
 --
 -- session_id is the keyset cursor: the highest session id the pass has covered, in the order
 -- events_session_actor_created_at_idx keys them, and '' before its first batch, which sorts

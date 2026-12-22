@@ -13,7 +13,8 @@
 --                issue's own repository and a project's default repository are stored under
 --                (refs.ExternalRepo). Every writer and reader lowercases (delivery/branch.go,
 --                readBranchCommit and writeBranchCommit).
---   sha          the 40-hex commit asked about.
+--   sha          the commit asked about: 40 lowercase hex digits, or 64 for a commit of a
+--                SHA-256 repository.
 --   branch       the branch it was asked about, as GitHub names it ("main", "infra-138"), not
 --                lowercased: a git branch name is case-sensitive.
 --   on_branch    GitHub's answer. A yes is kept for good: a rewrite of a branch does not undo
