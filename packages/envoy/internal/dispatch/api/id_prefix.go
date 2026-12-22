@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -140,25 +141,29 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		// The caller is resolved once a request, and so are the projects its credential reads
-		// (withRequestViewer): every layer below and the handler read both.
-		r = r.WithContext(withRequestViewer(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}), actor))
-		// Who asks: the acting person decides which items a prefix may name at all, since an
-		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
-		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
-		// request through requestViewer, which answers every later read of them on the request
-		// from this one; and whether a direct message's first line is listed among the
-		// candidates: a person reads any, and a bearer the conversations the session it names in
-		// ?session= is in, the claim the message routes already read. A route the decoder reads
-		// names the session it decoded (requestSession, R4); every other route reads it off the
-		// raw query, as it always did.
-		who := actor.Recorded()
-		projects, err := s.requestViewer(r.Context())
+		// The caller is resolved once a request, and so is what it sees, carried on the request
+		// (requestViewerOf, withRequestViewer), which the sight gate behind and every read below
+		// read from this one: a prefix of a row the caller does not see is no candidate, so it
+		// matches nothing, as an id nobody holds does, and a prefix that row shares with one the
+		// caller sees names that one.
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		r, seen, resolved, err := s.requestViewerOf(r)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects}
+		// Who asks: the acting person decides which items a prefix may name at all, since an
+		// item reserved for another author is no candidate (refs.ResolvePrefix), and so does what
+		// the caller sees (refs.Viewer.Projects, the viewer read above); and whether a direct
+		// message's first line is listed among the candidates: a person reads any, and a bearer
+		// the conversations the session it names in ?session= is in, the claim the message routes
+		// already read. A route the decoder reads names the session it decoded (requestSession,
+		// R4); every other route reads it off the raw query, as it always did.
+		who := actor.Recorded()
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		if !resolved || viewerSeesEveryRow(seen) {
+			viewer.Projects = *model.ServerViewer
+		}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {
@@ -171,26 +176,17 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		if blockID != "" {
 			// A block id is unique within its document alone, so it is matched among the
 			// blocks of the document the {id} names, read under the id the step above left
-			// there. An {id} that is no document's names no blocks to match among, and the
-			// route answers for that {id} rather than for its block; so does the {id} of a
-			// document of a project the caller does not read (hiddenFromCaller), so that the
-			// lookup tells such a caller nothing of the document's blocks.
-			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
+			// there. An {id} that is no document's, or a document the caller does not see
+			// (documentRefKey holds it to access.DocumentClause, the one rule of a document's
+			// sight), names no blocks to match among, and the route answers for that {id} rather
+			// than for its block, so the lookup tells such a caller nothing of the document's
+			// blocks.
+			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Projects)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			var hidden map[string]bool
-			// The hidden set is read and keyed by the document's canonical id, whichever spelling
-			// the path wrote it in (postgresUUID).
-			canonical, spelled := postgresUUID(r.PathValue("id"))
-			if document != "" && spelled {
-				if hidden, err = s.hiddenFromCaller(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-			}
-			if document != "" && spelled && !hidden[canonical] {
+			if document != "" {
 				scope := refs.Scope{Document: document}
 				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
@@ -311,18 +307,24 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 }
 
 // documentRefKey is the ref_key of the document id names, the address refs.Scope holds a
-// document under; "" for an id that is no uuid or that no document has, which is an id the
-// route behind this is about to refuse anyway.
+// document under; "" for an id that is no uuid, that no document has, or whose document the
+// caller does not see (reads, by access.DocumentClause; one that reads every project, All, holds
+// none), which is an id the route behind this is about to refuse anyway.
 //
 // The id is the one this layer canonicalized a step earlier (canonicalizeUUIDPath), so it is
 // sent as it stands, and the parse here decides one thing only: whether the value is an id at
 // all, since a value that is none names no document.
-func (s *server) documentRefKey(ctx context.Context, id string) (string, error) {
+func (s *server) documentRefKey(ctx context.Context, id string, reads model.Viewer) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
+	statement, args := `select ref_key from artifacts a where a.id = $1::uuid`, []any{id}
+	if !reads.All {
+		statement += ` and ` + access.DocumentClause("a", "$2")
+		args = append(args, access.VisibilityArgument(reads))
+	}
 	var refKey string
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, id).Scan(&refKey); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}
