@@ -295,10 +295,10 @@ type Attestation struct {
 	Report     string
 }
 
-// NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs.
-// Only steps that attest the input in the current plan and do not read task count. A task's
-// own steps and steps of tasks that need it read its head, so it cannot hold their heads.
+// NeededAttestationHeads lists the heads an ancestry read compares alongside the join's inputs.
+// A pass counts only if the current plan still names the attesting step for the input and the
+// attester does not read task. The workflow holds only an implementing or merging task's join
+// to these heads. The set of compared inputs does not depend on that scope.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)

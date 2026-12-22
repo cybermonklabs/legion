@@ -1,0 +1,41 @@
+package treelock_test
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+func TestTreeLockFallbacksKeepOrEscalateScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code    string
+		attempt int
+		want    treelock.Kind
+		reason  treelock.Fallback
+		ok      bool
+	}{
+		{"LGT02", 1, treelock.KindTrees, "placement", true},
+		{"LGT02", 2, treelock.KindExclusive, "placement", true},
+		{"40P01", 1, treelock.KindTrees, "deadlock", true},
+		{"40001", 2, treelock.KindExclusive, "aborted", true},
+		{"LGT01", 1, treelock.KindExclusive, "fence", true},
+		{"LGT03", 1, treelock.KindExclusive, "unrecorded", true},
+		{"25P02", 1, treelock.KindExclusive, "aborted", true},
+		{"LGT02", 3, 0, "", false},
+		{"23505", 1, 0, "", false},
+	} {
+		scope, reason, ok := treelock.Next(treelock.ForTrees("A"), &pgconn.PgError{Code: tc.code}, tc.attempt)
+		if ok != tc.ok || (ok && (scope.Kind != tc.want || reason != tc.reason)) {
+			t.Errorf("%s attempt %d: scope %v, reason %q, retry %v; want %v, %q, %v", tc.code, tc.attempt, scope.Kind, reason, ok, tc.want, tc.reason, tc.ok)
+		}
+	}
+	if scope, reason, ok := treelock.Next(treelock.ForTrees("A"), treelock.ErrNeedsExclusive, 1); !ok || scope.Kind != treelock.KindExclusive || reason != "needs exclusive" {
+		t.Errorf("ErrNeedsExclusive: scope %v, reason %q, retry %v; want exclusive, \"needs exclusive\", true", scope.Kind, reason, ok)
+	}
+	if _, _, ok := treelock.Next(treelock.Exclusive(), &pgconn.PgError{Code: "LGT01"}, 1); ok {
+		t.Error("an exclusive scope refused LGT01 was retried, want no retry")
+	}
+}

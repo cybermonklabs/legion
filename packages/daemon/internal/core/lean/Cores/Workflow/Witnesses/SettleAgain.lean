@@ -67,7 +67,7 @@ def pre (joined : String) (t : Task) (rows : List Row) (evidence : List Attestat
 
 /-- The issue's own pull request's event at `hw`, for `w`. -/
 def passes : Event := NewPullRequest 4 {
-  task := "w", own := true, tells := false,
+  task := "w", tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }
 
 /-- `t` implements and passed, its join current at `u`'s and `w`'s passed heads, its own head read: the read compared
