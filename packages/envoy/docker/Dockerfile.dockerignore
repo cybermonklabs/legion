@@ -39,6 +39,11 @@ skills/AGENTS.md
 # Test fixtures are not compiled into the image's binaries or web assets.
 **/testdata/**
 
+# The design CSS scans product classes and emits the existing font, not its tests or subset tools.
+packages/design/src/**/*.test.ts
+packages/design/src/**/*.test.tsx
+packages/design/src/fonts/inter/subset*
+
 # Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/

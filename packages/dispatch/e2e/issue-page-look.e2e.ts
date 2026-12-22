@@ -134,7 +134,14 @@ test("project document code keeps the monospace face", async ({ page }) => {
   await page.goto(`/projects/CORE/documents/${notes.artifact.slug}`);
   const code = documentEditor(page).locator("code").filter({ hasText: "code sample" });
   await expect(code).toBeVisible();
-  expect(stackFamilies(await stackOf(code))[0]).toBe("ui-monospace");
+  expect(stackFamilies(await stackOf(code))).toEqual([
+    "SF Mono",
+    "Monaco",
+    "Cascadia Code",
+    "Consolas",
+    "Menlo",
+    "monospace",
+  ]);
 });
 
 // The row carries `@phone` for the first row's reason, and for one of the phone's own: at a phone

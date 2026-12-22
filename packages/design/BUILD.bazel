@@ -116,10 +116,18 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-# The listener image's web stage copies the theme alone (packages/envoy/docker/Dockerfile), so
-# //packages/envoy:smoke_image holds this file and no other of the package.
-exports_files(
-    ["src/theme.css"],
+# The sources copied by the listener image's web stage (its Dockerfile.dockerignore
+# excludes the same tests and font-subsetting tools).
+filegroup(
+    name = "image_web_srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = [
+            "src/**/*.test.ts",
+            "src/**/*.test.tsx",
+            "src/fonts/inter/subset*",
+        ],
+    ),
     visibility = ["//packages/envoy:__pkg__"],
 )
 

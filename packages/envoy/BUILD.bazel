@@ -297,7 +297,7 @@ step_test(
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
-        "//packages/design:src/theme.css",
+        "//packages/design:image_web_srcs",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",

@@ -52,8 +52,7 @@ COPY scripts/package.json scripts/package.json
 # is imported by packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx
 # packages from the root's. Every manifest is still copied above: the lockfile
 # resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
-# linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
-# nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
+# linked with no filter of its own. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
 # and the three packages are named @legion/dispatch-web, @legion/contracts and
 # @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
 # `Cannot find package 'spdx-expression-parse'`.
@@ -75,11 +74,9 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-# The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
-# `@import "@legion/design/theme.css"`), the one file of packages/design the build reads; the
-# manifest that resolves the name is copied above. The rest of the package, its checks and its
-# consumer page, is no input of this image.
-COPY packages/design/src/theme.css packages/design/src/theme.css
+# Tailwind scans the design sources and the theme loads the bundled Inter subset.
+# The font's manifest and licence beside it let the web build list Inter in its notices.
+COPY packages/design/src packages/design/src
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
