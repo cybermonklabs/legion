@@ -55,11 +55,11 @@ type Request struct {
 }
 
 // MaxWaitSeconds is the longest wait_seconds a register takes: the largest whole number of seconds
-// whose span, with an hour to spare for what the helper and its client add to it (the client's
-// 10 s for the answer, the helper's exchange bound), is still a time.Duration, about 292 years.
-// A longer wait wraps to a span that is negative or short, so the client refuses one outside 0 to
-// MaxWaitSeconds as a usage error and the helper answers it BAD_REQUEST.
-const MaxWaitSeconds = (math.MaxInt64 - int64(time.Hour)) / int64(time.Second)
+// whose span, with maxExchangeBound to spare for what the helper or its client adds to it (the
+// helper's exchange bound, the client's 10 s for the answer), is still a time.Duration, about 292
+// years. A longer wait wraps to a span that is negative or short, so the client refuses one outside
+// 0 to MaxWaitSeconds as a usage error and the helper answers it BAD_REQUEST.
+const MaxWaitSeconds = (math.MaxInt64 - int64(maxExchangeBound)) / int64(time.Second)
 
 // Response is the helper's one line. Code and Error are set only when OK is false, except that
 // a register reply carries the last broker error in Error while State is still "enrolling" (and
@@ -385,6 +385,11 @@ const DefaultBrokerCallBound = BrokerCallWait - 10*time.Second
 // connection that sends nothing holds a handler, and the helper's stop (Server.Serve), no longer
 // than this.
 const DefaultExchangeBound = 5 * time.Second
+
+// maxExchangeBound is the most of Server.ExchangeBound a connection takes. A register's deadline is
+// its wait plus the exchange bound, and the longest wait (MaxWaitSeconds) leaves this much of a
+// time.Duration for it.
+const maxExchangeBound = time.Hour
 
 // DefaultBrokerCallSlack is how long after an op's bound brokerCall's timer answers it.
 const DefaultBrokerCallSlack = time.Second

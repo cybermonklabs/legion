@@ -179,14 +179,13 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	return r
 }
 
-// exchangeUntilGiveUp gives a wall-clock rig the shared test give-up span for each exchange, at
-// most the hour Server.ExchangeBound takes, which a run with no deadline (-timeout 0) would pass.
+// exchangeUntilGiveUp gives a wall-clock rig the shared test give-up span for each exchange.
 // Counted from each handler's start, it ends after the rig's client calls, so a client held
 // between connect and write does not lose its call. A fake-clock rig keeps the five-second
 // default, whose deadlines only a move of the fake can end (registerWaits).
 func exchangeUntilGiveUp(t *testing.T, srv *Server) {
 	if srv.Clock == nil {
-		srv.ExchangeBound = min(testwait.UntilGiveUp(t), time.Hour)
+		srv.ExchangeBound = testwait.UntilGiveUp(t)
 	}
 }
 
@@ -333,9 +332,9 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 }
 
 // TestRegisterRefusesAWaitOutOfRange: a register's wait_seconds takes 0 to MaxWaitSeconds. One
-// outside it is answered BAD_REQUEST naming wait_seconds and the range, and registers nothing:
-// 2^62 s wraps to a span of exactly 0, which an unchecked helper takes as no wait, registering
-// the caller. A register with the longest wait in range registers the caller.
+// outside it is answered BAD_REQUEST naming wait_seconds and the range and never the value, and
+// registers nothing: 2^62 s wraps to a span of exactly 0, which an unchecked helper takes as no
+// wait, registering the caller. A register with the longest wait in range registers the caller.
 func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -345,16 +344,36 @@ func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
 	inRange := "0 to " + strconv.FormatInt(longest, 10)
 	for _, wait := range []int64{1 << 62, longest + 1, -1} {
 		resp := r.call(t, Request{Op: "register", WaitSeconds: int(wait)})
-		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, inRange) {
-			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range %s", wait, resp, inRange)
+		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, inRange) ||
+			strings.Contains(resp.Error, strconv.FormatInt(wait, 10)) {
+			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range %s, and not the value", wait, resp, inRange)
 		}
 	}
+	r.callerPID.Store(0)
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 0 {
+		t.Fatalf("sessions after registers with their waits out of range: %+v; want none", s.Sessions)
+	}
+	r.callerPID.Store(int64(child.Process.Pid))
 	if resp := r.call(t, Request{Op: "register", WaitSeconds: int(longest)}); !resp.OK {
-		t.Errorf("register with wait_seconds %d = %+v; want the caller registered", longest, resp)
+		t.Fatalf("register with wait_seconds %d = %+v; want the caller registered", longest, resp)
 	}
 	r.callerPID.Store(0)
 	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 1 {
-		t.Fatalf("sessions after registers with their waits out of range and one in range: %+v; want the one session", s.Sessions)
+		t.Fatalf("sessions after the register with the longest wait in range: %+v; want its one session", s.Sessions)
+	}
+}
+
+// TestTheLongestWaitWithAnyExchangeBoundIsASpan: a register's deadline is its wait plus the
+// exchange bound, so the longest wait plus the bound a server takes is a span longer than the wait,
+// whatever its ExchangeBound: a wall-clock rig's give-up span is a day under -timeout 0.
+func TestTheLongestWaitWithAnyExchangeBoundIsASpan(t *testing.T) {
+	t.Parallel()
+	longest := time.Duration(MaxWaitSeconds) * time.Second
+	for _, bound := range []time.Duration{0, time.Second, time.Hour, 24 * time.Hour, math.MaxInt64} {
+		s := &Server{ExchangeBound: bound}
+		if span := longest + s.exchangeBound(); span <= longest {
+			t.Errorf("the longest wait plus the exchange bound of a server whose ExchangeBound is %v wraps to %v", bound, span)
+		}
 	}
 }
 
