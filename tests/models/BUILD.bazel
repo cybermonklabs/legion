@@ -1,6 +1,6 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test", "step_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "step_test")
 
 # The row of .github/ci-tools.yaml the models command's validation reads: where an input family's
 # generator is the pinned quint, it takes Quint's version from the quint row
@@ -151,7 +151,7 @@ step_test(
 )
 
 # keep
-deadline_test(
+harness_test(
     name = "formal_model_agentsession_fork",
     size = "enormous",
     src = "matrix-leg.sh",
@@ -162,7 +162,7 @@ deadline_test(
     tags = ["exclusive-if-local"],
 )
 
-deadline_test(
+harness_test(
     name = "formal_model_agentsession_task_fence",
     size = "enormous",
     src = "matrix-leg.sh",
