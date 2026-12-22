@@ -50,6 +50,13 @@ func stubBroker(t *testing.T, firstLife time.Duration) (url string, trades *atom
 	return server.URL, trades
 }
 
+// halfLeft stands in for cipherclient.Client.RenewalAt on a token built by hand: half of what the
+// token has left as of now, the client's rule for an access token, and now for one already lapsed.
+func halfLeft(token *cipherclient.Token) time.Time {
+	now := time.Now()
+	return now.Add(max(token.Expiry.Sub(now), 0) / 2)
+}
+
 func connect(t *testing.T, url string, options ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
 	nc, err := nats.Connect(url, append([]nats.Option{nats.Timeout(10 * time.Second), nats.NoReconnect()}, options...)...)
@@ -131,8 +138,8 @@ func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	defer nc.Close()
 
 	// run lands each token the test sends it, as cipherclient.Client.Run lands each it trades,
-	// each living 15 minutes and renewed 5 minutes ahead of its expiry; the token the connection
-	// presented lives as long, so it outlives the first token's renewal.
+	// each living 15 minutes and renewed at its half life, 7.5 minutes on; the token the
+	// connection presented lives as long, so it outlives the first token's renewal.
 	landed, handled := make(chan string), make(chan struct{})
 	run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
 		for {
@@ -147,11 +154,10 @@ func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 			}
 		}
 	}
-	renewal := func(token *cipherclient.Token) time.Time { return token.Expiry.Add(-cipherclient.DefaultRenewBefore) }
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, renewal, presented), nc)
+	kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, halfLeft, presented), nc)
 	land := func(token string) {
 		t.Helper()
 		select {
@@ -183,7 +189,7 @@ func TestSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	identity := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(identity, []byte("pod-token"), 0o600))
 	// The presented token lives 7 minutes; the loop's first token lives 15 minutes and is renewed
-	// 5 minutes (DefaultRenewBefore) ahead of its expiry.
+	// at its half life, 7.5 minutes on (Client.RenewalAt).
 	brokerURL, trades := stubBroker(t, 7*time.Minute)
 	client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(brokerURL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: "ses_a"})
 	require.NoError(t, err)

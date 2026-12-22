@@ -514,13 +514,12 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // unanswered again, and opens, raises and updates no bucket it finds there: a create the server
 // answers "stream name already in use" is answered so, with no read or update of that stream
 // after it, whatever the server reports for the stream, so the run sends no STREAM.UPDATE on any
-// server version. announce is called before each create. When the lookup finds the bucket or the
-// create finds the stream already there (bus.ErrBucketExists), the run reads the stream again,
-// until the member answering holds it (judgeMadeBucket).
-// A cluster's answer without did_create shows the stream was already there. Another client made
-// it unless this run lost an earlier create answer (bus.ErrStreamCreateSent). In that case, this
-// run's own create may have made it. The run says the bucket is present when it matches, or stops
-// and names each difference. A clustered answer with did_create confirms this run made the
+// server version. announce is called before each create. When the lookup finds the bucket or
+// the create finds the stream already there (bus.ErrBucketExists), the run compares the current
+// configuration: it uses the stream info in a successful clustered create reply without
+// did_create, or reads the stream again if the reply did not include it (judgeMadeBucket).
+// Another client made the bucket unless this run lost an earlier create answer
+// (bus.ErrStreamCreateSent). A clustered answer with did_create confirms this run made the
 // bucket. A standalone server answers equal creates alike, so the run qualifies the created line.
 //
 // The server's version decides the stream a create makes (bus.CopiedBucketStreamConfig: its
@@ -631,12 +630,26 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		if errors.Is(err, bus.ErrStreamCreateSent) {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
 		}
-		missing, differences, readErr := judgeMadeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
+		var missing bool
+		var differences []string
+		var readErr error
+		readFailure := "the read again failed"
+		var reply *bus.BucketExistsReply
+		if errors.As(err, &reply) {
+			readFailure = "the create reply's configuration could not be checked"
+			var have jetstream.StreamConfig
+			have, readErr = reply.StreamConfig()
+			if readErr == nil {
+				differences, readErr = compareBucketConfig(have, version, bucket, replicas)
+			}
+		} else {
+			missing, differences, readErr = judgeMadeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
 		case readErr != nil:
-			stderrf(stderr, "envoy-infra buckets create: KV_%s %s (%v), and the read again failed: %v\n", bucket, maker, err, readErr)
+			stderrf(stderr, "envoy-infra buckets create: KV_%s %s (%v), and %s: %v\n", bucket, maker, err, readFailure, readErr)
 			return 1
 		case missing:
 			stderrf(stderr, "envoy-infra buckets create: KV_%s %s (%v), and the read again reports it missing\n", bucket, maker, err)
@@ -740,15 +753,20 @@ func judgeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, conn
 	if err != nil {
 		return false, nil, fmt.Errorf("read %s: %w", bucket, err)
 	}
+	differences, err = compareBucketConfig(have, version, bucket, replicas)
+	return false, differences, err
+}
+
+func compareBucketConfig(have jetstream.StreamConfig, version, bucket string, replicas int) ([]string, error) {
 	stream, ok := bus.CopiedBucketStreamConfig(bucket, replicas, version)
 	if !ok {
-		return false, nil, fmt.Errorf("read %s: no copied bucket's stream", bucket)
+		return nil, fmt.Errorf("compare %s: no copied bucket's stream", bucket)
 	}
 	want, err := asServed(stream)
 	if err != nil {
-		return false, nil, fmt.Errorf("read %s: %w", bucket, err)
+		return nil, fmt.Errorf("compare %s: %w", bucket, err)
 	}
-	return false, bucketDifferences(bucket, have, want), nil
+	return bucketDifferences(bucket, have, want), nil
 }
 
 // asServed is stream, a configuration nats.go's legacy API sends, as the server answers it: the

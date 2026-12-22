@@ -32,7 +32,8 @@ const presentedHashChars = 16
 // whatever a command put there, which may be text short enough that a dictionary turns its hash
 // back into it, so it is named by nothing.
 func (s *Server) presentedPlaceholder(password string) string {
-	if password == "" || placeholderInPrefixes(password, placeholderPrefixes(s.grants.AirlockRules())) != password {
+	word, _ := placeholder.MintedFromProxyPassword(password)
+	if word == "" && (password == "" || placeholderInPrefixes(password, placeholderPrefixes(s.grants.AirlockRules())) != password) {
 		return ""
 	}
 	return placeholder.Hash(password)[:presentedHashChars]

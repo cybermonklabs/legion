@@ -31,6 +31,7 @@ import * as issueDetail from "./features/issue/useIssueDetail";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import * as markdownEngine from "./features/refs/markdown-engine";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -914,6 +915,99 @@ test("a change between two tabs of a project keeps the project page mounted, sin
     listProjects.mockRestore();
     whoAmI.mockRestore();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+/** The app signed in as alice at `/projects/CORE/issues`, a route with no `markdown` flag, drawn
+ *  once its project heading is, and two frames on, with a spy on the Markdown engine's warm-up;
+ *  `done` takes it all down. */
+async function shellOnAProject() {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
+  const spies = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([
+      {
+        created_at: "2026-09-10T00:00:00Z",
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        gated_steps: [],
+        proven_sessions: false,
+      },
+    ]),
+    spyOn(api, "listProjectArtifacts").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterNavigate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const done = () => {
+    view.unmount();
+    warm.mockRestore();
+    for (const spy of spies) spy.mockRestore();
+    window.matchMedia = originalMatchMedia;
+  };
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    await act(async () => {
+      await nextFrame();
+      await nextFrame();
+    });
+  } catch (error) {
+    done();
+    throw error;
+  }
+  return { done, warm };
+}
+
+// The shell starts the Markdown engine's load after the first paint of a route whose first screen
+// draws Markdown (`markdown` in `route-data.ts`), and on no other route, which then downloads none
+// of it.
+test("a route without the markdown flag starts no warm-up", async () => {
+  const { done, warm } = await shellOnAProject();
+  try {
+    expect(warm).not.toHaveBeenCalled();
+  } finally {
+    done();
+  }
+});
+
+// A move inside the app to a flagged route starts the load as a first load of it does, once.
+test("a move inside the app to a flagged route starts one warm-up", async () => {
+  const { done, warm } = await shellOnAProject();
+  try {
+    await act(async () => {
+      await router.navigate?.(INBOX_PATH);
+    });
+    await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await nextFrame();
+      await nextFrame();
+    });
+    expect(warm).toHaveBeenCalledTimes(1);
+  } finally {
+    done();
   }
 });
 

@@ -4,9 +4,11 @@ go_library(
     name = "ci-size_lib",
     srcs = [
         "conditions.go",
+        "continueonerror.go",
         "invocations.go",
         "jobs.go",
         "main.go",
+        "rig.go",
         "tree.go",
         "workflows.go",
     ],

@@ -21,7 +21,7 @@ type listing struct {
 }
 
 // listedStore is one row as list prints it: its stream's name (topology.Store.Name); its kind,
-// stream or bucket; its owner; its rendered byte limit, message limit, age and copies
+// stream, key-value bucket or object store; its owner; its rendered byte limit, message limit, age and copies
 // (topology.Store.Config), a limit of -1 or 0 being none and an age of 0s none; and its declared
 // durables.
 type listedStore struct {
@@ -70,6 +70,9 @@ func list(args []string, stdout, stderr io.Writer) int {
 		kind := "stream"
 		if row.Bucket != nil {
 			kind = "bucket"
+		}
+		if row.Object != nil {
+			kind = "object"
 		}
 		consumers := make([]string, 0, len(row.Consumers))
 		for _, consumer := range row.Consumers {

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the seven items an initial fixed-mode apply must report, in table order.
+// madeLines are the changes an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -26,12 +26,16 @@ var madeLines = []string{
 	"made stream KV_legion_tasks",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+	"made stream ENVOY_INTAKE_DELIVERIES",
+	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
+	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
+	"made stream OBJ_envoy_intake_bodies",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
+//nolint:paralleltest // the ordered cases share cluster state.
 func TestTopologyCommandsOnARealHub(t *testing.T) {
-	// Not parallel: the ordered cases share cluster state.
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),
@@ -92,8 +96,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
-		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
+		fixedOnly := slices.Delete(slices.Clone(madeLines), 1, 2)
+		h.topology(t, "apply", service("topology"), "fresh").want(t, 0, fixedOnly...)
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -176,12 +180,8 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
-// names, and requires their settings. Those settings are literals here, not values read from
-// topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
-// and CI events streams' byte limits are the declared values, since each is sized from the
-// readings in topology/testdata. topology.Declared() must name exactly these five streams and this
-// one durable, so a table that grows or shrinks fails here too.
+// The legacy streams remain readable as jsread. Intake's settings must be inspected as admin,
+// not by making the serving grants broader. Read only the two measured byte limits from the table.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -237,19 +237,45 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
 		}},
+		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)
+			require.Equal(t, nats.InterestPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Zero(t, got.MaxAge)
+			require.Equal(t, 2*time.Minute, got.Duplicates)
+			require.EqualValues(t, 27<<30, got.MaxBytes)
+			require.EqualValues(t, 1_600_000, got.MaxMsgs)
+			require.EqualValues(t, 1<<20, got.MaxMsgSize)
+		}},
+		{bodyStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.True(t, got.AllowRollup)
+			require.True(t, got.AllowDirect)
+			require.Zero(t, got.MaxAge)
+			require.EqualValues(t, 3181<<20, got.MaxBytes)
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"clickhouse-ci"}}, durables,
-		"the durables topology.Declared() names")
+	require.Equal(t, map[string][]string{
+		"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"clickhouse-ci"},
+		intakeStream: {githubDurable, slackDurable},
+	}, durables, "the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
+	admin := h.open(t, user("admin"))
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
-			got := reader.stream(t, stream.name)
+			probe := reader
+			if stream.name == intakeStream || stream.name == bodyStream {
+				probe = admin
+			}
+			got := probe.stream(t, stream.name)
 			require.Equal(t, nats.FileStorage, got.Config.Storage, "storage")
 			require.Equal(t, 3, got.Config.Replicas, "replicas")
 			require.NotNil(t, got.Cluster)
@@ -274,6 +300,26 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	require.False(t, consumer.Config.MemoryStorage, "memory storage")
 	require.NotNil(t, consumer.Cluster)
 	require.Len(t, consumer.Cluster.Replicas, 2)
+	for _, row := range []struct {
+		name, filter string
+		unacked      int
+	}{
+		{githubDurable, "envoy.intake.deliveries.github.>", 1000},
+		{slackDurable, "envoy.intake.deliveries.slack.>", 100},
+	} {
+		var info nats.ConsumerInfo
+		admin.api(t, jsAPI+"CONSUMER.INFO."+intakeStream+"."+row.name, nil, &info)
+		require.Equal(t, row.name, info.Config.Durable)
+		require.Empty(t, info.Config.DeliverSubject)
+		require.Equal(t, row.filter, info.Config.FilterSubject)
+		require.Equal(t, nats.AckExplicitPolicy, info.Config.AckPolicy)
+		require.Equal(t, nats.DeliverAllPolicy, info.Config.DeliverPolicy)
+		require.Equal(t, 30*time.Second, info.Config.AckWait)
+		require.Equal(t, -1, info.Config.MaxDeliver)
+		require.Equal(t, row.unacked, info.Config.MaxAckPending)
+		require.Zero(t, info.Config.InactiveThreshold)
+		require.Equal(t, 3, info.Config.Replicas)
+	}
 }
 
 func stepDrift(t *testing.T, h *hub) {
@@ -619,9 +665,10 @@ func (h *hub) settle(t *testing.T, withConsumer bool) {
 	require.NoError(t, err)
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
-	}
-	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.ClickHouseCIDurable, 3)
-	if withConsumer {
-		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
+		for _, consumer := range row.Consumers {
+			if withConsumer || !consumer.FreshlyNamed {
+				testnats.AwaitConsumerCopies(t, js, row.Name(), consumer.Config.Durable, row.Config().Replicas)
+			}
+		}
 	}
 }

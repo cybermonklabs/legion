@@ -17,13 +17,14 @@ func (r *reconnects) ForceReconnect() error {
 	return nil
 }
 
-// landedAt is any fixed moment: the decision compares expiries with renewal moments alone.
+// landedAt is when each token lands, any fixed moment: the decision compares expiries with
+// renewal moments alone.
 var landedAt = time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// renewedAt stands in for cipherclient.Client.RenewalAt, which renews a token that lands with 15
-// minutes to live DefaultRenewBefore ahead of its expiry.
+// renewedAt stands in for cipherclient.Client.RenewalAt, which renews a token at its half life:
+// once half of what it had left when it landed, at landedAt, has passed.
 func renewedAt(token *cipherclient.Token) time.Time {
-	return token.Expiry.Add(-cipherclient.DefaultRenewBefore)
+	return landedAt.Add(token.Expiry.Sub(landedAt) / 2)
 }
 
 // The renewal loop trades on its first pass (cipherclient.Client.Run) just after the connection
@@ -57,7 +58,7 @@ func TestTheSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		// presented is the presented token's life; the loop's first token lives 15 minutes and is
-		// renewed 5 minutes before it lapses.
+		// renewed at its half life, 7.5 minutes on.
 		presented  time.Duration
 		reconnects int
 	}{
