@@ -654,10 +654,9 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 // A registration after a delete (a deregistration's, the sweep's or the reaper's, which all reach
 // SessionConsumers.Delete) creates the session's consumer again at the floor the delete recorded.
 // The held write of the deleted consumer's last ack must not reach it.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites).
 func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequestedMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once, and holds writes at that hook's hold points (HoldWrites).
 	forEachTopology(t, func(t *testing.T, topo forcedTopology) {
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
@@ -694,10 +693,9 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 // a raw delete of that consumer, which forcedorder's RemoveFromOutside confirms the cluster has
 // applied) creates it again at the start the session's own position proves. The removed consumer's
 // held write must not reach the new one.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites).
 func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once, and holds writes at that hook's hold points (HoldWrites).
 	forEachTopology(t, func(t *testing.T, topo forcedTopology) {
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
@@ -738,10 +736,9 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 // connection is back where they sent nothing (madeAgainOnceBack). Under a removal that does not
 // wait, the registration's read is sent and never answered, so it still fails the row, at the
 // shared wait's end rather than at the request's own.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the meta leader at that hook's MetaApply.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once, and holds the meta leader at that hook's MetaApply.
 	skipOnARefusedServer(t)
 	r := newForcedRig(t, forcedorder.Topologies[1])
 	ctx := testwait.Context(t)

@@ -97,9 +97,9 @@ const (
 // that registration answers 503. A read-failure log is not evidence of loss at the drop: the step-3
 // failure must survive even if the registration count is 0. The control still prints its count
 // once after all 960 registration answers, then fails.
+//
+//nolint:paralleltest // the held reconnect, nats.go's one-second reconnect wait, must end within sendRequestBudget's 3.5 s of each registration's arrival.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
-	// Not parallel: the held reconnect, nats.go's one-second reconnect wait, must end within
-	// sendRequestBudget's 3.5 s of each registration's arrival.
 	began := time.Now()
 	total := newHeldReconnectTimes()
 	var waits []heldReconnectWait

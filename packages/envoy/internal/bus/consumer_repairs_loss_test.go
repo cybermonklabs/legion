@@ -22,8 +22,9 @@ import (
 // bucket that create made, the read of the claim (repairStore.message) and the claim's write
 // (repairStore.write). A lost create or write may have landed: the repair made again finds the
 // bucket that create made, and the claim that write made, which is its own and which it renews.
+//
+//nolint:paralleltest // each row bounds the repair's answer to 100 ms after nats.go reports the drop.
 func TestARepairBucketCallLostWithItsConnectionEndsTheRepair(t *testing.T) {
-	// Not parallel: each row bounds the repair's answer to 100 ms after nats.go reports the drop.
 	for _, row := range []struct {
 		name string
 		// prefix is the subject of the request whose answer the hold withholds.

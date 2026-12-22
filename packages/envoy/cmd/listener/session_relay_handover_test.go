@@ -126,10 +126,9 @@ const handOverMessagesLate = "were not both sent to the next owner's session bef
 // slowest confirmation of a fence (30 + 5 + 1 + 1.9 s), counted from the hand-over's start. The
 // count is of the deliveries the proxy read on the old connection's kept server end to the old
 // pull's inbox, from the hand-over until both messages reach the next owner or the ack wait passes.
+//
+//nolint:paralleltest // a run that gives the message back to the old pull request waits out the consumer's ack wait, 60 s, and the old request must still stand at the server, inside the 30 s a pull request lasts, when the run hands it over.
 func TestAHandOverOfAPullLostToAnInPlaceReconnectLeavesNoMessageToTheAckWait(t *testing.T) {
-	// Not parallel: a run that gives the message back to the old pull request waits out the
-	// consumer's ack wait, 60 s, and the old request must still stand at the server, inside the
-	// 30 s a pull request lasts, when the run hands it over.
 	url := testnats.URL(t)
 	direct := testnats.Connect(t, url)
 	old := startHandOverListener(t, url, "old-owner-session-consumers")
@@ -312,8 +311,9 @@ const twoRelaysDeleted = "consumer deletes during their overlap, want none"
 // first pull request on a new connection after the reconnect, the last act of its restart. The
 // rig's ack wait is the consumers' bus.SessionConsumerAckWait, 60 s, above L + D + 1 s and the
 // slowest confirmation of a fence (30 + 5 + 1 + 1.9 s).
+//
+//nolint:paralleltest // a fence of a waiting request holds the session's messages about 35 s.
 func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceReconnect(t *testing.T) {
-	// Not parallel: a fence of a waiting request holds the session's messages about 35 s.
 	url := testnats.URL(t)
 	direct := testnats.Connect(t, url)
 	first := startHandOverListener(t, url, "first-relay-session-consumers")

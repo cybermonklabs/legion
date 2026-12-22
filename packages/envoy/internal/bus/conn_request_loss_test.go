@@ -20,8 +20,9 @@ import (
 // At the base, the page's nats.go request (RequestWithContext) waits through the drop, since
 // nats.go fails no request that waits for its reply when its connection drops, and each row waits
 // out its own bound, jetStreamPlaceWait, and fails at the loss's assertion.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAConsumerListWhosePageTheDropLostEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	for _, row := range connRequestRows {
 		t.Run(row.name, func(t *testing.T) {
 			uri, conn, proxy := row.conn(t)
@@ -42,8 +43,9 @@ func TestAConsumerListWhosePageTheDropLostEndsAtTheDrop(t *testing.T) {
 //
 // At the base, the read's nats.go request (RequestWithContext) waits through the drop, and each
 // row waits out its own bound, jetStreamPlaceWait, and fails at the loss's assertion.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAServedStreamConfigWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	stream := "KV_" + kvPlaceBucket
 	for _, row := range connRequestRows {
 		t.Run(row.name, func(t *testing.T) {
@@ -67,8 +69,9 @@ func TestAServedStreamConfigWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 //
 // At the base, requestStreamCreate's nats.go request (RequestWithContext) waits through the drop,
 // and each row waits out its wait, jetStreamPlaceWait, and fails at the loss's assertion.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestACopiedBucketsStreamCreateWhoseAnswerTheDropLostEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	config := &nats.StreamConfig{Name: "KV_" + kvPlaceBucket, Subjects: []string{subjectsPrefix(kvPlaceBucket) + ">"}, Storage: nats.MemoryStorage}
 	for _, row := range connRequestRows {
 		t.Run(row.name, func(t *testing.T) {

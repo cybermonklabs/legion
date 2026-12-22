@@ -282,9 +282,9 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 // its context before each pass past the first (ensureConnWithContext): the wait reads the
 // connection again at every event, ended context or not, its second pass's tick comes, and the row
 // fails at its check of one pass.
+//
+//nolint:paralleltest // it makes every read within a context wait for its answer, which every client in the process reads.
 func TestAReconnectWaitWhoseContextEndedAnswersThoughConnectionEventsKeepComing(t *testing.T) {
-	// Not parallel: it makes every read within a context wait for its answer, which every client in
-	// the process reads.
 	bus.WaitForEveryReadForTest(t)
 	f := newReconnectWaitFixture(t, "ended-wait-events")
 	ctx, cancel := context.WithCancel(testwait.Context(t))

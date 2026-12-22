@@ -143,10 +143,9 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 // The control is the same row at main a97cd59397 (and 44a1f1fb97): the confirm's read waits for
 // its budget, sessionConsumerCallTimeout (5 s), fails, and repairs nothing, so the registration
 // answers with the session holding no consumer.
+//
+//nolint:paralleltest // sendRequestBudget's 3.5 s from the registration's arrival must hold the create of the session's consumer, nats.go's one-second reconnect wait and the confirm's pass made again after it.
 func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnection(t *testing.T) {
-	// Not parallel: sendRequestBudget's 3.5 s from the registration's arrival must hold the create
-	// of the session's consumer, nats.go's one-second reconnect wait and the confirm's pass made
-	// again after it.
 	rig, hold, url, _ := heldReplyListener(t)
 	// The routes are put back on the real clock, which the rig holds (holdRouteBounds): a confirm
 	// read the drop does not end waits out the registration's budget, and only the clock ends that
@@ -226,8 +225,9 @@ const refusalWindow = 4 * time.Second
 // round trips of a registration, 2.5 s in all. The first 200 came 123 ms to 246 ms after the admit
 // in every run measured, at 5-minute loads of 500 to 950 on a 288-CPU box, so the bound stands ten
 // times over the slowest. Every other wait of the row is bounded by the test's deadline alone.
+//
+//nolint:paralleltest // the first registration must answer 200 within 2.5 s of the admit.
 func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t *testing.T) {
-	// Not parallel: the first registration must answer 200 within 2.5 s of the admit.
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))

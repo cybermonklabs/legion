@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -25,6 +27,9 @@ const (
 	// among the statements a hold sends.
 	TakeHold  = takeHold
 	RenewHold = renewHold
+	// SetHoldToken is a hold's token write (SetToken), so a test can send one with a guard of its
+	// choosing (TokenGuard).
+	SetHoldToken = setHoldToken
 	// ReadPeriod is the SQL statement that reads whether a period has been served.
 	ReadPeriod = readPeriod
 )
@@ -50,3 +55,11 @@ func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration
 
 // Run is WokenLoop.run, the loop with an Exclusive of the test's own in place of the real one.
 func (l WokenLoop) Run(ctx context.Context, exclusive ExclusiveFunc) { l.run(ctx, exclusive) }
+
+// TokenGuard is the ids of the writes h's next SetToken expects the row to record: the last one h
+// saw land, then each since whose commit ended with an error.
+func (h *Hold) TokenGuard() []uuid.UUID {
+	h.tokenMu.Lock()
+	defer h.tokenMu.Unlock()
+	return append([]uuid.UUID{h.write}, h.unanswered...)
+}

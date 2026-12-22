@@ -16,8 +16,9 @@ import (
 // flush, so the request is waiting for its reply; the hold then cuts the connection and refuses
 // every reconnect. The request answers ErrRequestLostWithConnection within 100 ms of nats.go's
 // report of the drop, while the connection is still down, rather than waiting out its own deadline.
+//
+//nolint:paralleltest // the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAnAPIRequesterRequestWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	subject := jsAPI("STREAM.INFO", topology.CIEventsStream)
 	client, hold := heldClient(t)
 	t.Cleanup(hold.Restore)

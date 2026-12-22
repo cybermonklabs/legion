@@ -30,7 +30,6 @@ go_test(
     name = "natsmem_test",
     srcs = [
         "natsmem_test.go",
-        "parallel_rule_test.go",
         "snapshot_loss_test.go",
     ],
     embed = [":natsmem_lib"],
@@ -38,7 +37,6 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],

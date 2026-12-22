@@ -60,9 +60,8 @@ func openingFor(conn *pgx.Conn, read bool) string {
 	return OpenWrite16
 }
 
+//nolint:paralleltest // testing.AllocsPerRun sets GOMAXPROCS for the whole process and counts the process's allocations, so a test running beside it would add its allocations to the count.
 func TestOpeningVersionParserRefusesWhatItCannotRead(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun sets GOMAXPROCS for the whole process and counts the
-	// process's allocations, so a test running beside it would add its allocations to the count.
 	for _, row := range []struct {
 		status string
 		want   openingVersion

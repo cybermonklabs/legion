@@ -103,8 +103,9 @@ func lastPullInbox(t *testing.T, consumer string, requests <-chan *natsgo.Msg) s
 // the server holds no subscription of the old session-consumer connection on the first pull's
 // inbox, so the restart's fence call (bus.SessionConsumers.Fence) reads no request waiting from it
 // and holds back no delivery.
+//
+//nolint:paralleltest // the message must reach the session within 500 ms of the reconnect.
 func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *testing.T) {
-	// Not parallel: the message must reach the session within 500 ms of the reconnect.
 	url := testnats.URL(t)
 	hub := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
@@ -265,10 +266,9 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // delivered nothing to the old pull's inbox on the connection the proxy kept. It runs in each
 // consumer-names mode, since the fresh mode restarts at the floor through a path of its own
 // (bus.SessionConsumers.RestartAtFloor's fresh form).
+//
+//nolint:paralleltest // each consumer-names mode holds its message about 35 s behind the restart's fence, and the old pull request must still stand at the server, inside the 30 s a pull request lasts (bus's sessionPullExpires), when the restart reads the consumer.
 func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing.T) {
-	// Not parallel: each consumer-names mode holds its message about 35 s behind the restart's
-	// fence, and the old pull request must still stand at the server, inside the 30 s a pull
-	// request lasts (bus's sessionPullExpires), when the restart reads the consumer.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(string(mode), func(t *testing.T) {
 			giveUp := testwait.Context(t)

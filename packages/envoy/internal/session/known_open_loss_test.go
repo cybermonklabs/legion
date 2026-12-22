@@ -32,8 +32,9 @@ import (
 // The negative control is the lookup sent with no watch of its connection (the refusal-reading
 // context's KeyValue unwatched): the attempt then holds repairMu through the drop until the
 // lookup's own wait ends, and the row fails at its check of the attempt's error.
+//
+//nolint:paralleltest // the attempt's end is bounded to 100 ms after nats.go's report of the drop.
 func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
-	// Not parallel: the attempt's end is bounded to 100 ms after nats.go's report of the drop.
 	url := testnats.URL(t)
 	hold := testnats.StartReplyHold(t, url)
 	t.Cleanup(hold.Restore)

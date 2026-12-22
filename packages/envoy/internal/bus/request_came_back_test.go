@@ -49,8 +49,9 @@ type cameBackAnswer struct {
 // The control is the code of c88e5ff8, where the request whose status read found the connection
 // reconnecting was sent with no watch: it went out on the connection that came back, and the
 // second drop left it to its own bound, so each row fails at its loss assertion.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestARequestSentOnTheConnectionThatCameBackEndsAtItsNextDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	const durable = "came-back"
 	for _, row := range []struct {
 		name    string

@@ -22,8 +22,9 @@ import (
 // At the base, snapshot's nats.go request (RequestWithContext) waits through the drop, since
 // nats.go fails no request that waits for its reply when its connection drops: the snapshot waits
 // out the test's give-up, and the test fails there.
+//
+//nolint:paralleltest // the row bounds the answer to 100 ms after nats.go reports the drop.
 func TestASnapshotWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the row bounds the answer to 100 ms after nats.go reports the drop.
 	const stream = "SNAPSHOT_LOST"
 	_, uri := testnats.Start(t)
 	// The admin, straight on the server, sees the snapshot request arrive.

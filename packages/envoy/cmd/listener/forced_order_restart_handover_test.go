@@ -55,9 +55,9 @@ const nextOwnerConnection = "next-owner-session-consumers"
 // hand-over naks (nats-server's processNak) and, once the pause ends, delivers each message again
 // in stream order as its first delivery. Delivery 1 and the consumer's unchanged creation time show
 // that the restart's RESET, not the naks, gave the messages back.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once.
 	// Unowned until holdFramesAtOneInstant has registered the session through it.
 	old, fake := newRelayRigUnownedOnFakeClock(t)
 	// The listener the session moves to: a second task of the same machine id on the same account

@@ -44,6 +44,13 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - A sign-in this machine cannot renew (no sign-in client, or another one than the person's) is passed over once it holds no live enrollment, and the machine trades as itself, as the Go `agent-secrets` chain does.
   Any answer of the broker but live or not live stops the trade, so a session never acts as the machine where the person's sign-in may still serve.
 
+- The token client trades again once half a token's life has passed, as the Go client does, and `testdata/renewal.json` holds both to that rule.
+  On a machine whose name lookups stall for minutes, half a life leaves the retry loop the other half to renew in, where the renewal at five minutes before the expiry left it five minutes.
+  While that token is live, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer: after a failed trade, the next lands before the token lapses where that wait and a trade the broker answers both fit in what the token has left (`#retried`).
+
+- The retry loop's trade sends its form as a stream of the form's bytes, framed by their length, because Bun reads a stream body only once the connection is open and the request's headers are written.
+  The stream pulls only when read, so a trade that runs out of time says whether the runtime began reading its body, and names an answer that never came back only where it did.
+
 ## Build and deploy
 
 It is private and never published, and has no build of its own: the plugins inline it in their bundles.

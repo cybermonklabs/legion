@@ -196,10 +196,9 @@ func createdTwice(names []string) string {
 // start and before its create left the session's record an open replace: another process's
 // registration must recover it, and every message after the floor arrive. The repair is the one
 // restart that creates (freshRestartAtFloor); a restart of a consumer inside the stream RESETs it.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderARestartKilledBeforeItsCreateDeliversEveryMessageAfterRecoveryInAnotherProcess(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, aRestartKilledBeforeItsCreate)
 }
 
@@ -240,10 +239,9 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 // Family 2. A creator paused inside its create while another process registers the same session:
 // the other process's answer stands, and when the paused creator finishes no name has been created
 // twice, and every message arrives from the one consumer the session keeps.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAPausedCreatorThatFinishesAfterAnotherProcessRegisteredCreatesNoNameTwice(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, aPausedCreator)
 }
 
@@ -296,10 +294,9 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 // Family 3. A replacement removed right after its publish, before any floor of its own was read:
 // the record's saved start governs, and every message after the predecessor's floor arrives. The
 // replacement is the past-end repair's (freshRestartAtFloor), the one restart that makes one.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAReplacementLostRightAfterItsPublishStartsAtTheSavedStart(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, aReplacementLostRightAfterItsPublish)
 }
 
@@ -338,11 +335,9 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 // control in the row: the consumer has no leader when the registration answers. A server whose
 // info answers a consumer no member has applied "not found" (forcedorder.InfoFindsAnUnappliedConsumer)
 // holds the other order at this site instead (aRegistrationWhoseHeldCandidateReadsAbsent).
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the new consumer's assignment at that hook's hold points (Hooks.Hold at MetaApply).
 func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once, and holds the new consumer's assignment at that hook's hold points
-	// (Hooks.Hold at MetaApply).
 	skipOnARefusedServer(t)
 	r := newForcedRig(t, forcedorder.Topologies[2])
 	ctx := testwait.Context(t)
@@ -495,10 +490,9 @@ func consumerLed(conn *natsgo.Conn, info *jetstream.ConsumerInfo) bool {
 // Family 4. A delete (a deregistration's, the sweep's, the reaper's) of a session whose consumer the
 // server already removed has no floor to read: it must not record one of 0, or none, and the next
 // registration must start no later than the first message the session has not acknowledged.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderADeleteOfAConsumerAlreadyGoneKeepsEveryUnacknowledgedMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, aDeleteOfAConsumerAlreadyGone)
 }
 
@@ -529,10 +523,9 @@ func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 // bucket recreated empty with no sentinel, a registration whose consumer is gone creates nothing
 // and runs no first-create rule. The control is a registration on the same process before the
 // loss, which creates its consumer.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderLostSelectionStateRefusesToCreate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, lostSelectionStateRefusesToCreate)
 }
 
@@ -603,10 +596,9 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 // no request updates the stream. The restart is the repair of a consumer past the stream's end,
 // the one restart that creates at the cap. The control is a raw create on the full cap, which the
 // server refuses.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, aFullCap)
 }
 
@@ -695,10 +687,9 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 
 // Family 8. Out-of-order acks with an earlier message still pending: a restart starts after the
 // floor, which the pending earlier message holds back, so it arrives again with the later ones.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderOutOfOrderAcksKeepTheEarlierPendingMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, outOfOrderAcks)
 }
 
@@ -741,10 +732,9 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 
 // Family 8. A saved start that retention has passed is raised to the stream's first sequence, as
 // today: the registration after a deregistration delivers what the stream still holds.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderASavedStartRetentionPassedStartsAtTheStreamsFirstSequence(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, aSavedStartRetentionPassed)
 }
 
@@ -794,10 +784,9 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 
 // Family 8. Long ids: 253 bytes are accepted, 254 refused with the server's 10102 answer as today,
 // and two 253-byte ids that share their first 250 bytes keep consumers and messages of their own.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderLongSessionIDsAreKeptApartAndRefusedAsToday(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once.
 	forEachTopology(t, longSessionIDs)
 }
 

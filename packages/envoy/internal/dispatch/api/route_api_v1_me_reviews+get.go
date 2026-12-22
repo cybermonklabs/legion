@@ -14,5 +14,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listMyReviews,
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.MyReviewsResponse{}, Params: myHistoryQuery{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: myReviewsRead{}, Params: myHistoryQuery{}},
 })

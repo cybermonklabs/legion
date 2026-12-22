@@ -30,8 +30,9 @@ import (
 // The negative control is a Rooms.Request whose wait does not end at its connection's close: it
 // waits on for a reply or a replacement, neither of which the frozen proxy lets through, answers
 // its deadline, and the row fails at its check of the answer.
+//
+//nolint:paralleltest // the loss is bounded to 100 ms after nats.go's report of the close.
 func TestARoomRequestWhoseConnectionIsClosedAnswersErrLostWithConnection(t *testing.T) {
-	// Not parallel: the loss is bounded to 100 ms after nats.go's report of the close.
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
 	t.Cleanup(proxy.Restore)

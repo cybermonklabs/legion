@@ -15,8 +15,9 @@ import (
 // (cmd/listener's runTakenRoleDrain) makes that read under the role's guard, and lets the guard go
 // to wait for the connection only once the read has answered. The read made again once the
 // connection is back answers the record the stream holds.
+//
+//nolint:paralleltest // the read's answer is bounded to 100 ms after nats.go reports the drop.
 func TestATakeoverRecordsReadWhoseReplyTheDropLostAnswersTheLoss(t *testing.T) {
-	// Not parallel: the read's answer is bounded to 100 ms after nats.go reports the drop.
 	const role, previous = "lost-takeover-read", "ses_lost_takeover_read"
 	client, proxy := jetStreamPlaceProxied(t)
 	subject := TakeoverSubject(role, previous, "attempt1")
