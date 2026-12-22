@@ -131,6 +131,10 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// Dispatch may already have moved the issue. The row must settle the reservation that
 	// prevents independent admission while the result is unknown.
 	record.OutboxKindTakeIn: keptByLeave,
+	// Dispatch may already have created the view; the receipt still needs settling.
+	record.OutboxKindSubWorkflowBind: keptByLeave,
+	// A containing merge is durable even when its issue leaves before the inclusion read.
+	record.OutboxKindSubWorkflowInclusion: keptByLeave,
 	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
@@ -232,6 +236,9 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
 		record.TakeInWrite{Operation: "9c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", Architect: claim.Token(treeRoleToken(t, "LEGION-100", claim.RoleArchitect))},
+		record.SubWorkflowBindRequest{Issue: waitRoot, Generation: waitGeneration, Task: "t1", BlockID: "block-t1"},
+		record.SubWorkflowInclusionRequest{Issue: waitRoot, Generation: waitGeneration, Repo: waitRepo, Number: waitRootNumber,
+			Head: headOne, MergeCommit: headTwo, Children: []string{"LEGION-209"}},
 		record.SuperviseRequest{Op: "suspend", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
 		record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},

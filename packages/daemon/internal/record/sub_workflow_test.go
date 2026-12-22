@@ -8,133 +8,193 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// declaringPlan puts version of the plan of issue at generation with one waiting task of each of
-// tasks, each with its own block id, as the plan that declares sub-workflows by them.
-func declaringPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, tasks ...string) {
-	t.Helper()
-	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner,
-		GivenBy: planOwner, GivenAt: planGivenAt}
-	rows := make([]PlanTask, len(tasks))
-	for i, task := range tasks {
-		rows[i] = PlanTask{Issue: issue, Generation: generation, Task: task, BlockID: "block-" + task, PlanVersion: version,
-			BlockText: "Deliver the work of the child.", State: TaskWaiting}
-	}
-	putPlan(t, tx, v, rows, nil)
-}
-
-// A binding stands while the declaring issue's current generation holds the declaring task: the
-// read gives it with that task's block id, by child, and with the binding of each issue above it,
-// so Supplier walks a nested child to the issue whose run holds the allocation. A version that
-// leaves a binding out takes it away, a generation that moves on without the plan leaves it out of
-// force, a carry brings it along, and a removed task takes its binding with it.
-//
-// The faults it catches: a read that gives only the asked child (its control: the read without its
-// recursive arm, under which the nested child's supplier is the child, not the root), a read that
-// ignores the generation (its control: the read without the join on issues, under which the binding
-// of generation 3 stands at generation 4), a write that keeps a binding the version leaves out (its
-// control: PutSubWorkflows without its delete), and a carry that leaves the binding behind (its
-// control: CarryPlan without its update of sub_workflows).
+// Omitting the binding update from CarryPlan strands the old generation's binding;
+// a read of the unrelated child checks that the fixture does not give every child a binding.
 func TestASubWorkflowBindingStandsWithTheTaskThatDeclaresIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx, records := context.Background(), NewStore()
-	root, child, grandchild, other := issueFixture("LEGION-500"), issueFixture("LEGION-501"), issueFixture("LEGION-502"), issueFixture("LEGION-503")
-	for _, member := range []*Issue{&child, &grandchild, &other} {
-		member.Tree = root.Key
-	}
-	child.Parent, grandchild.Parent, other.Parent = &root.Key, &child.Key, &root.Key
+	root, child := issueFixture("LEGION-500"), issueFixture("LEGION-501")
+	const view, unrelated = "LEGION-502", "LEGION-503"
 	gen := root.Generation
-	declared := SubWorkflow{Child: child.Key, Issue: root.Key, Generation: gen, Task: "f", BlockID: "block-f", Owner: "architect"}
-	nested := SubWorkflow{Child: grandchild.Key, Issue: child.Key, Generation: child.Generation, Task: "g", BlockID: "block-g", Owner: "architect"}
-	bindings := func(tx pgx.Tx, of ...Issue) map[string]SubWorkflow {
+	heads := map[string]string{"acme/widgets": "1111111111111111111111111111111111111111", "acme/tools": "2222222222222222222222222222222222222222"}
+	fence := map[string]SubWorkflowTaskFence{"work": {Place: StepPlace{Task: "work", Kind: PlaceStep, Place: 1},
+		Starts: 2, PassedHead: heads["acme/widgets"]}}
+	binding := SubWorkflow{Child: child.Key, Issue: root.Key, Generation: gen, Task: "f", BlockID: "block-f", Owner: "builder"}
+	viewBinding := SubWorkflow{Child: view, Issue: root.Key, Generation: gen, Task: "g", BlockID: "block-g", Owner: "builder", View: true, Revision: 42}
+	read := func(tx pgx.Tx, key string, want SubWorkflow) {
 		t.Helper()
-		got, err := records.SubWorkflows(ctx, tx, of)
+		got, bound, err := records.SubWorkflowOf(ctx, tx, key)
 		must(t, err)
-		return got
+		if bound != (want.Child != "") || !reflect.DeepEqual(got, want) {
+			t.Errorf("binding of %s = %+v, found %t; want %+v", key, got, bound, want)
+		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{root, child, grandchild, other} {
-			must(t, writeIssue(ctx, tx, records, issue))
-		}
-		declaringPlan(t, tx, root.Key, gen, 1, "f", "h")
-		declaringPlan(t, tx, child.Key, child.Generation, 1, "g")
-		must(t, records.PutSubWorkflows(ctx, tx, root.Key, gen, []SubWorkflow{
-			{Child: child.Key, Issue: root.Key, Generation: gen, Task: "f", Owner: "architect"},
-			{Child: other.Key, Issue: root.Key, Generation: gen, Task: "h", Owner: "architect"},
-		}))
-		must(t, records.PutSubWorkflows(ctx, tx, child.Key, child.Generation, []SubWorkflow{
-			{Child: grandchild.Key, Issue: child.Key, Generation: child.Generation, Task: "g", Owner: "architect"},
-		}))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		got := bindings(tx, grandchild)
-		if want := map[string]SubWorkflow{grandchild.Key: nested, child.Key: declared}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("SubWorkflows(%s) = %+v, want its binding and the binding of the child that declares it: %+v", grandchild.Key, got, want)
-		}
-		if supplier := Supplier(got, grandchild.Key); supplier != root.Key {
-			t.Fatalf("Supplier(%s) = %s, want %s, whose run holds the allocation", grandchild.Key, supplier, root.Key)
-		}
-		if got := bindings(tx, root); got != nil {
-			t.Fatalf("SubWorkflows(%s) = %+v, want none: no task binds the root", root.Key, got)
-		}
-		of, bound, err := records.SubWorkflowOf(ctx, tx, child.Key)
-		must(t, err)
-		if !bound || of != declared {
-			t.Fatalf("SubWorkflowOf(%s) = %+v, %t, want %+v", child.Key, of, bound, declared)
-		}
-	})
-
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutSubWorkflows(ctx, tx, root.Key, gen, []SubWorkflow{
-			{Child: child.Key, Issue: root.Key, Generation: gen, Task: "f", Owner: "architect"},
-		}))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if got := bindings(tx, other); got != nil {
-			t.Fatalf("SubWorkflows(%s) after a version that leaves its binding out = %+v, want none", other.Key, got)
-		}
-	})
-
-	inTx(t, st, func(tx pgx.Tx) {
-		root.Generation = gen + 1
 		must(t, writeIssue(ctx, tx, records, root))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if got := bindings(tx, child); got != nil {
-			t.Fatalf("SubWorkflows(%s) once %s moved to generation %d with no plan = %+v, want none", child.Key, root.Key, gen+1, got)
+		must(t, writeIssue(ctx, tx, records, child))
+		v := PlanVersion{Issue: root.Key, Generation: gen, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: root.Key, Generation: gen, Task: "f", BlockID: "block-f", Owner: "builder", PlanVersion: 1, State: TaskWaiting},
+			{Issue: root.Key, Generation: gen, Task: "g", BlockID: "block-g", Owner: "builder", PlanVersion: 1, State: TaskWaiting},
+			{Issue: root.Key, Generation: gen, Task: "needs-f", Needs: []string{"f"}, PlanVersion: 1, State: TaskWaiting},
+		}, nil)
+		v.Issue, v.Generation, v.Version = child.Key, child.Generation, 7
+		putPlan(t, tx, v, []PlanTask{{Issue: child.Key, Generation: child.Generation, Task: "work", PlanVersion: 7, State: TaskWaiting}}, nil)
+		must(t, records.PutSubWorkflows(ctx, tx, root.Key, gen, []SubWorkflow{binding}))
+		read(tx, child.Key, binding)
+		read(tx, unrelated, SubWorkflow{})
+		must(t, records.PutSubWorkflowBinding(ctx, tx, root.Key, gen, "g", view, 42))
+		must(t, records.PutSubWorkflowBinding(ctx, tx, root.Key, gen, "g", view, 31))
+		gotView, found, err := records.SubWorkflowForTask(ctx, tx, root.Key, gen, "g")
+		if err != nil || !found || !reflect.DeepEqual(gotView, viewBinding) {
+			t.Errorf("view by declaring task = %+v, %t, %v; want %+v", gotView, found, err, viewBinding)
+		}
+		changed, err := records.PutSubWorkflowReport(ctx, tx, child.Key, child.Generation, 7, heads, fence, nil)
+		must(t, err)
+		if changed {
+			t.Error("recorded a report before the reference started")
+		}
+		must(t, records.MarkSubWorkflowStarted(ctx, tx, child.Key))
+		for _, want := range []bool{true, false} {
+			changed, err := records.PutSubWorkflowReport(ctx, tx, child.Key, child.Generation, 7, heads, fence, nil)
+			must(t, err)
+			if changed != want {
+				t.Errorf("report changed = %t, want %t", changed, want)
+			}
+		}
+		must(t, records.PutSubWorkflows(ctx, tx, root.Key, gen, []SubWorkflow{binding}))
+		binding.Started, binding.ReportedGeneration, binding.ReportedVersion, binding.ReportedHeads = true, child.Generation, 7, heads
+		binding.ReportedTasks = fence
+		binding.ReportCurrent, binding.ReportRevision = true, 1
+		read(tx, child.Key, binding)
+		read(tx, view, viewBinding)
+		stored, err := records.Plan(ctx, tx, root.Key, gen)
+		must(t, err)
+		inputs, ready := stored.JoinInputs("needs-f")
+		wantInputs := map[string]string{"sub-workflow:f:acme/widgets": heads["acme/widgets"], "sub-workflow:f:acme/tools": heads["acme/tools"]}
+		if !ready || !reflect.DeepEqual(inputs, wantInputs) {
+			t.Errorf("join inputs = %v, ready %t; want %v from the child report", inputs, ready, wantInputs)
+		}
+		v.Version = 8
+		putPlan(t, tx, v, []PlanTask{{Issue: child.Key, Generation: child.Generation, Task: "work", PlanVersion: 8, State: TaskWaiting}}, nil)
+		stored, err = records.Plan(ctx, tx, root.Key, gen)
+		must(t, err)
+		if stale, ready := stored.JoinInputs("needs-f"); ready {
+			t.Errorf("join used stale inputs from child plan version 7: %v", stale)
 		}
 	})
-
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.CarryPlan(ctx, tx, root.Key, gen, gen+1, false)) })
-	carried := declared
-	carried.Generation = gen + 1
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := bindings(tx, child), map[string]SubWorkflow{child.Key: carried}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("SubWorkflows(%s) after the plan was carried = %+v, want %+v", child.Key, got, want)
-		}
-	})
-
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.DeleteTasks(ctx, tx, root.Key, gen+1, []string{"f"})) })
-	inTx(t, st, func(tx pgx.Tx) {
-		if _, bound, err := records.SubWorkflowOf(ctx, tx, child.Key); err != nil || bound {
-			t.Fatalf("SubWorkflowOf(%s) after its task was removed = bound %t, %v, want unbound", child.Key, bound, err)
-		}
+		root.Generation++
+		must(t, writeIssue(ctx, tx, records, root))
+		read(tx, child.Key, SubWorkflow{})
+		must(t, records.CarryPlan(ctx, tx, root.Key, gen, root.Generation, false))
+		binding.Generation, viewBinding.Generation = root.Generation, root.Generation
+		read(tx, child.Key, binding)
+		read(tx, view, viewBinding)
+		must(t, records.PutSubWorkflows(ctx, tx, root.Key, root.Generation, nil))
+		read(tx, child.Key, SubWorkflow{})
+		read(tx, view, viewBinding)
+		must(t, records.DeleteTasks(ctx, tx, root.Key, root.Generation, []string{"g"}))
+		read(tx, view, SubWorkflow{})
 	})
 }
 
-// Supplier walks a binding to the declaring issue until an issue no binding names, and stops at an
-// issue it has met, so a chain that loops answers an issue of the loop rather than running on. Its
-// control: Supplier without its seen set does not return for the loop.
-func TestSupplierWalksBindingsToTheIssueThatHoldsTheAllocation(t *testing.T) {
+// A same-head return changes the nested report's revision, not its stored
+// heads. Requiring only equal heads would keep the outer report usable.
+func TestANestedReportInvalidationFencesTheOuterJoin(t *testing.T) {
 	t.Parallel()
-	chain := map[string]SubWorkflow{"C": {Child: "C", Issue: "B"}, "B": {Child: "B", Issue: "A"}}
-	for _, tc := range []struct{ issue, want string }{{"C", "A"}, {"B", "A"}, {"A", "A"}, {"Z", "Z"}} {
-		if got := Supplier(chain, tc.issue); got != tc.want {
-			t.Errorf("Supplier(%s) = %s, want %s", tc.issue, got, tc.want)
+	ctx, records, st := context.Background(), NewStore(), migratedStore(t)
+	parent, child, grandchild := issueFixture("LEGION-510"), issueFixture("LEGION-511"), issueFixture("LEGION-512")
+	heads := map[string]string{"acme/widgets": "1111111111111111111111111111111111111111"}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{parent, child, grandchild} {
+			must(t, writeIssue(ctx, tx, records, issue))
+			v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+				ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+			tasks := []PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "part", BlockID: "part-block",
+				Owner: "builder", PlanVersion: 1, State: TaskWaiting}}
+			if issue.Key == parent.Key {
+				tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "needs-part",
+					PlanVersion: 1, State: TaskWaiting, Needs: []string{"part"}})
+			}
+			putPlan(t, tx, v, tasks, nil)
 		}
-	}
-	loop := map[string]SubWorkflow{"X": {Child: "X", Issue: "Y"}, "Y": {Child: "Y", Issue: "X"}}
-	if got := Supplier(loop, "X"); got != "Y" {
-		t.Errorf("Supplier(X) over a loop = %s, want Y, the last issue before X comes again", got)
-	}
+		for _, b := range []SubWorkflow{
+			{Issue: parent.Key, Generation: parent.Generation, Task: "part", Child: child.Key, Owner: "builder"},
+			{Issue: child.Key, Generation: child.Generation, Task: "part", Child: grandchild.Key, Owner: "builder"},
+		} {
+			must(t, records.PutSubWorkflows(ctx, tx, b.Issue, b.Generation, []SubWorkflow{b}))
+			must(t, records.MarkSubWorkflowStarted(ctx, tx, b.Child))
+		}
+		takeReport := func(issue Issue, fence map[string]SubWorkflowTaskFence, nested map[string]SubWorkflowNestedFence) {
+			t.Helper()
+			changed, err := records.PutSubWorkflowReport(ctx, tx, issue.Key, issue.Generation, 1, heads, fence, nested)
+			must(t, err)
+			if !changed {
+				t.Fatalf("the report of %s did not take a new revision", issue.Key)
+			}
+		}
+		attempt := SubWorkflowTaskFence{Place: StepPlace{Task: "part", Kind: PlaceStep, Place: 1}, Starts: 1, PassedHead: heads["acme/widgets"]}
+		takeReport(grandchild, map[string]SubWorkflowTaskFence{"part": attempt}, nil)
+		takeReport(child, nil, map[string]SubWorkflowNestedFence{"part": {Child: grandchild.Key, ReportRevision: 1}})
+		ready := func(want bool) {
+			t.Helper()
+			stored, err := records.Plan(ctx, tx, parent.Key, parent.Generation)
+			must(t, err)
+			inputs, got := stored.JoinInputs("needs-part")
+			if got != want || got && inputs["sub-workflow:part:acme/widgets"] != heads["acme/widgets"] {
+				t.Fatalf("outer join readiness = %t, inputs %v; want readiness %t", got, inputs, want)
+			}
+		}
+		ready(true)
+		for _, want := range []bool{true, false} {
+			raised, err := records.InvalidateSubWorkflowReport(ctx, tx, grandchild.Key)
+			must(t, err)
+			if raised != want {
+				t.Fatalf("invalidation raised revision %t, want %t", raised, want)
+			}
+		}
+		ready(false)
+		attempt.Starts++
+		takeReport(grandchild, map[string]SubWorkflowTaskFence{"part": attempt}, nil)
+		ready(false)
+		takeReport(child, nil, map[string]SubWorkflowNestedFence{"part": {Child: grandchild.Key, ReportRevision: 3}})
+		ready(true)
+	})
+}
+
+// A second delivery must not replace the first merge evidence; an unrelated
+// child's lookup must remain empty even after a merge is stored.
+func TestSubWorkflowMergeKeepsSourceAndResultingHeads(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		m := SubWorkflowMerge{Child: "LEGION-501", Generation: 3, Repo: "acme/widgets", Number: 41,
+			Head: "1111111111111111111111111111111111111111", MergeCommit: "2222222222222222222222222222222222222222",
+			RequiredHeads: map[string]string{"acme/widgets": "3333333333333333333333333333333333333333"}}
+		pending := m
+		pending.RequiredHeads = nil
+		must(t, records.PutSubWorkflowMerge(ctx, tx, pending))
+		gotPending, err := records.SubWorkflowMerges(ctx, tx, m.Child)
+		must(t, err)
+		if len(gotPending) != 1 || gotPending[0].Head != m.Head || len(gotPending[0].RequiredHeads) != 0 {
+			t.Fatalf("made inclusion evidence before the child reported: %+v", gotPending)
+		}
+		must(t, records.PutSubWorkflowMerge(ctx, tx, m))
+		replay := m
+		replay.Head = "4444444444444444444444444444444444444444"
+		must(t, records.PutSubWorkflowMerge(ctx, tx, replay))
+		got, err := records.SubWorkflowMerges(ctx, tx, m.Child)
+		must(t, err)
+		if !reflect.DeepEqual(got, []SubWorkflowMerge{m}) {
+			t.Errorf("containing merges = %+v; want the first evidence %+v", got, m)
+		}
+		other, err := records.SubWorkflowMerges(ctx, tx, "LEGION-502")
+		must(t, err)
+		if len(other) != 0 {
+			t.Errorf("unrelated child got merges %+v", other)
+		}
+	})
 }

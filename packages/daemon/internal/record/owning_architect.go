@@ -33,6 +33,60 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 	return token, nil
 }
 
+// TaskOwnerClaim resolves an executable task's owner without consulting a live session.
+func TaskOwnerClaim(project string, issue Issue, stored *StoredPlan, task string) (claim.Token, error) {
+	if stored == nil || task == "" {
+		return OwnerClaim(issue)
+	}
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return "", fmt.Errorf("the owner of %s task %s: task is not in the plan", issue.Key, task)
+	}
+	owner := subOwnerAgent(stored.Steps[row.Task])
+	if owner == "" && row.PartOf != "" {
+		owner = subOwnerAgent(stored.Steps[row.PartOf])
+		if owner == "" {
+			return "", fmt.Errorf("the owner of %s task %s: %s has no sub-owner agent", issue.Key, task, row.PartOf)
+		}
+	}
+	if owner == "" {
+		if row.Owner != "" && len(stored.Steps[row.Task]) == 0 {
+			return "", fmt.Errorf("the owner of %s task %s runs in the bound child, not on this task", issue.Key, task)
+		}
+		return OwnerClaim(issue)
+	}
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return "", err
+	}
+	return claim.AgentToken(token, issue.Key, owner)
+}
+
+func subOwnerAgent(steps []PlanStep) claim.Agent {
+	if len(steps) > 0 && claim.Role(steps[0].Role) == claim.RoleSubOwner {
+		return steps[0].Agent
+	}
+	return ""
+}
+
+func (p *StoredPlan) bindOwnerSteps() {
+	for _, task := range p.Tasks {
+		if task.Owner == "" && task.PartOf == "" {
+			continue
+		}
+		steps := p.Steps[task.Task]
+		agent := subOwnerAgent(steps)
+		if agent == "" && task.PartOf != "" {
+			agent = subOwnerAgent(p.Steps[task.PartOf])
+		}
+		for i := range steps {
+			if steps[i].PlanAgent().Owner() {
+				steps[i].OwnerAgent = agent
+			}
+		}
+	}
+}
+
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
 // at its issue's parent (OwningIssue's fromParent) rather than at the issue itself.
 // A child's close or status change is for the architect above it to act on: that architect

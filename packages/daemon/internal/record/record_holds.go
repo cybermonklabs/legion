@@ -136,7 +136,7 @@ func (p *StoredPlan) NeedsUnrecorded() bool {
 // its issue is not held and a merged pull request of it moves the issue on; an issue in verifying
 // or at done is left as it stands.
 func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
-	if stored == nil || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
+	if stored == nil || stored.PartsOnly || ChangeMerged(issue) || !stored.NeedsUnrecorded() {
 		return nil, false
 	}
 	if _, merges := stored.MergingTask(); merges {

@@ -2382,6 +2382,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindDispatchStatus:  false,
 		record.OutboxKindTakeIn:          false,
 		record.OutboxKindDispatchMessage: false,
+		// A view creation and a containing merge read name no role.
+		record.OutboxKindSubWorkflowBind:      false,
+		record.OutboxKindSubWorkflowInclusion: false,
 		// These publish metadata or a document to Dispatch, not to a role.
 		record.OutboxKindGatedStepsPublish:        false,
 		record.OutboxKindProjectControllerPublish: false,

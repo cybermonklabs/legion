@@ -115,6 +115,18 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
+		if heads, bound := p.SubWorkflowInputs[id]; bound {
+			if len(heads) == 0 {
+				return nil, false
+			}
+			for repo, head := range heads {
+				if head == "" {
+					return nil, false
+				}
+				inputs["sub-workflow:"+id+":"+repo] = head
+			}
+			continue
+		}
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
 			return nil, false
 		}

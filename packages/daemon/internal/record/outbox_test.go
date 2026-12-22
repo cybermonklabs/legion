@@ -534,7 +534,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass)
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindSubWorkflowBind, OutboxKindSubWorkflowInclusion)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -697,6 +697,11 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
 		// no turn, so a project's pause never holds it.
 		OutboxKindGatewayClass: "",
+
+		// Binding a view and reading a containing merge start no role.
+		OutboxKindSubWorkflowBind:      "",
+		OutboxKindSubWorkflowInclusion: "",
+
 		// The time of a worker's declared wait hands that worker the task of its wait's time, or
 		// wakes its released pod for it (workflow's waitDue): a wake of a role the pause stopped,
 		// which waits for the resume as each task, notice and wake of such a role does, so the wait
@@ -1917,6 +1922,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
+		{Kind: PartsDoneNotice, Summary: "Join the passed parts."},
 		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
 		// issue's project, as the validation requires (outbox.go NewOutboxRow, the Notice case's
 		// CoreObligationOwnerNotice branch); the adapter's carryTable enqueues it to the issue's

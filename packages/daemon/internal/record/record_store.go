@@ -22,9 +22,21 @@ type Store interface {
 	TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]struct{}, err error)
 	TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
 	TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error)
+	PutStagedPlanVersion(ctx context.Context, tx pgx.Tx, staged StagedPlanVersion) (bool, error)
+	StagedPlanVersion(ctx context.Context, tx pgx.Tx, operation string) (*StagedPlanVersion, error)
+	PendingStagedPlanVersion(ctx context.Context, tx pgx.Tx, issue string) (*StagedPlanVersion, error)
+	SettleStagedPlanVersion(ctx context.Context, tx pgx.Tx, operation, state, code, message string) error
+	CarryStagedPlanVersion(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	PutSubWorkflows(ctx context.Context, tx pgx.Tx, issue string, generation uint64, bindings []SubWorkflow) error
-	SubWorkflows(ctx context.Context, tx pgx.Tx, issues []Issue) (map[string]SubWorkflow, error)
 	SubWorkflowOf(ctx context.Context, tx pgx.Tx, child string) (SubWorkflow, bool, error)
+	SubWorkflowForTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (SubWorkflow, bool, error)
+	PutSubWorkflowBinding(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, child string, revision int64) error
+	MarkSubWorkflowStarted(ctx context.Context, tx pgx.Tx, child string) error
+	PutSubWorkflowReport(ctx context.Context, tx pgx.Tx, child string, generation uint64, version int, heads map[string]string,
+		tasks map[string]SubWorkflowTaskFence, nested map[string]SubWorkflowNestedFence) (bool, error)
+	InvalidateSubWorkflowReport(ctx context.Context, tx pgx.Tx, child string) (bool, error)
+	PutSubWorkflowMerge(ctx context.Context, tx pgx.Tx, merge SubWorkflowMerge) error
+	SubWorkflowMerges(ctx context.Context, tx pgx.Tx, child string) ([]SubWorkflowMerge, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.

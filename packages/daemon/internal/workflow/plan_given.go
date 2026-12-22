@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -125,6 +127,7 @@ type givenVersion struct {
 	steps      []record.PlanStep
 	unattested []plan.Refusal
 	warned     []plan.Refusal
+	partsOnly  bool
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
@@ -245,6 +248,17 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation), nil
 		}
 	}
+	binding, bound, err := e.store.SubWorkflowOf(ctx, tx, fact.Issue)
+	if err != nil {
+		return givenVersion{}, nil, err
+	}
+	if bound && !binding.View {
+		parent, err := e.store.Plan(ctx, tx, binding.Issue, binding.Generation)
+		if err != nil {
+			return givenVersion{}, nil, err
+		}
+		given.partsOnly = !parent.TaskMerges(binding.Task)
+	}
 	refusal, err := e.compareVersion(ctx, tx, &fact, &given)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -287,6 +301,13 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if given.taken {
 		return given, nil, nil
+	}
+	refused, err := e.subWorkflowRefusals(ctx, tx, fact.Issue, fact.Generation, fact.Plan)
+	if err != nil {
+		return givenVersion{}, nil, err
+	}
+	if len(refused) > 0 {
+		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
@@ -395,7 +416,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	// Before DeleteTasks and PutPlan: a retro with no open run names its end on the walk of the
 	// task that merges in the plan in force (nameRetroEnd).
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+		if merging, ok := given.stored.MergingTask(); ok && !slices.Contains(plan.MergingIn(fact.Plan.Tasks, given.partsOnly), merging) {
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
 			}
@@ -417,9 +438,6 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
-	if err := e.store.PutSubWorkflows(ctx, tx, fact.Issue, fact.Generation, subWorkflowRows(fact)); err != nil {
-		return writtenVersion{}, err
-	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
 	}
@@ -428,15 +446,99 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-func subWorkflowRows(fact intake.PlanGiven) []record.SubWorkflow {
-	var bindings []record.SubWorkflow
-	for _, task := range fact.Plan.Tasks {
-		if child := task.SubWorkflowChild(); child != "" {
-			bindings = append(bindings, record.SubWorkflow{Child: child, Issue: fact.Issue, Generation: fact.Generation,
-				Task: task.ID, Owner: task.SubOwnerRole()})
+func (e *Engine) subWorkflowRefusals(ctx context.Context, tx pgx.Tx, issue string, generation uint64, candidate plan.Plan) ([]plan.Refusal, error) {
+	var refused []plan.Refusal
+	var ancestors map[string]bool
+	var declarations map[string]string
+	for _, task := range candidate.Tasks {
+		child := task.SubWorkflowChild()
+		if child == "" {
+			continue
 		}
+		if ancestors == nil {
+			ancestors = make(map[string]bool)
+			declarations = make(map[string]string)
+			for key := issue; key != "" && !ancestors[key]; {
+				ancestors[key] = true
+				b, ok, err := e.store.SubWorkflowOf(ctx, tx, key)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					break
+				}
+				key = b.Issue
+			}
+		}
+		var reason string
+		switch {
+		case !claim.KeyOfProject(claim.ProjectOfKey(issue), child):
+			reason = fmt.Sprintf("%s belongs to project %s, whose work this daemon does not run", child, claim.ProjectOfKey(child))
+		case ancestors[child]:
+			reason = fmt.Sprintf("binding %s would make %s wait on itself through a sub-workflow", child, issue)
+		case declarations[child] != "":
+			reason = fmt.Sprintf("task %s already declares %s in this version", declarations[child], child)
+		default:
+			b, ok, err := e.store.SubWorkflowOf(ctx, tx, child)
+			if err != nil {
+				return nil, err
+			}
+			if ok && (b.Issue != issue || b.Task != task.ID || b.Generation != generation || b.View) {
+				reason = fmt.Sprintf("%s is already bound by task %s of %s", child, b.Task, b.Issue)
+			} else if !ok {
+				holder, err := e.subWorkflowLiveHolder(ctx, tx, child)
+				if err != nil {
+					return nil, err
+				}
+				if holder != "" {
+					reason = fmt.Sprintf("%s still has live work held by %s; hand over the work before binding it", child, holder)
+				}
+			}
+		}
+		if reason != "" {
+			refused = append(refused, plan.Refusal{Task: task.ID, Reason: fmt.Sprintf("Task %s: %s.", task.ID, reason)})
+			continue
+		}
+		declarations[child] = task.ID
 	}
-	return bindings
+	return refused, nil
+}
+
+func (e *Engine) subWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child string) (string, error) {
+	project, err := claim.ProjectToken(claim.ProjectOfKey(child))
+	if err != nil {
+		return "", err
+	}
+	stored, err := e.store.Issue(ctx, tx, child)
+	if err != nil {
+		return "", err
+	}
+	shown := dispatch.Issue{Key: child}
+	issue := record.Issue{Key: child, Project: claim.ProjectOfKey(child)}
+	if stored != nil {
+		issue = *stored
+	}
+	census := newTakeInCensus(shown, stored)
+	// Unlike a take-in, binding C does not move its tree or any of its neighbours.
+	census.seen[issue.Tree], census.cleaning[issue.Tree] = true, false
+	acquire := core.AcquireRequest{Issue: child}
+	if err := e.takeInHolders(ctx, tx, project, issue, shown, census, &acquire); err != nil {
+		return "", err
+	}
+	// A plan alone holds no live work; the binding uses the child's canonical plan.
+	acquire.PlannedBy = nil
+	if decision := core.Acquire(acquire); decision.Outcome == core.AcquireHeld {
+		return decision.Holder, nil
+	}
+	check, err := e.store.NewestOpenProductionCheck(ctx, tx, child)
+	if err != nil || check != nil {
+		return "its open production check", err
+	}
+	retro, err := e.store.OpenRetroOfIssue(ctx, tx, child)
+	if err != nil || retro != nil {
+		return "its open retro", err
+	}
+	return "", nil
 }
 
 // closeRemovedPullRequests deletes the row of the pull request of each task of fact's issue that
@@ -707,7 +809,7 @@ func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue)
 // given on it stay its own.
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
-		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given, fact.Plan)}
+		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given, fact.Plan), PartsOnly: given.partsOnly}
 	roles := plan.RolesOf(fact.Plan, d)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
@@ -720,12 +822,23 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
 			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
-			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
+			Owner: task.SubOwnerRole(), PartOf: task.PartOf, StepsByDefault: !task.NamesSteps(), State: record.TaskWaiting})
+		if task.IssueRef != "" && !task.NamesSteps() {
+			continue
+		}
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		line := planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))
+		if task.Owner != "" && task.IssueRef == "" {
+			steps = append(steps, record.PlanStep{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, Position: 1,
+				Role: string(claim.RoleSubOwner)})
+			for i := range line {
+				line[i].Position++
+			}
+		}
+		steps = append(steps, line...)
 	}
 	return version, tasks, steps
 }

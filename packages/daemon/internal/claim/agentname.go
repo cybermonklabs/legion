@@ -51,21 +51,26 @@ func agentNumber(name string) (prefix string, n int, ok bool) {
 
 // NumberedAgentRole is the role of roles whose numbered agent name is (NumberedAgentName, from
 // FirstAgentNumber), and false where it is none's: the rule read back, so a name an agent of an
-// issue's plan can take beside its role's own name is told from one no agent can take. Only a
-// role a claim of an issue can be on (IsRole) has agents of a plan: the controller's claim names
-// no agent of an issue, and no pod's role list holds the sub-owner. A role named so would share
-// its name with another role's agent, and an agent of each role would then hold one claim token. A
-// role is no numbered agent of itself: a name that is one of roles is read as the numbered agent of
-// another of them only.
+// issue's plan can take beside its role's own name is told from one no agent can take.
+// The sub-owner has numbered slots without being a role a deployment can define.
 func NumberedAgentRole(name string, roles []Role) (Role, bool) {
 	prefix, n, ok := agentNumber(name)
 	if !ok {
 		return "", false
 	}
 	for _, role := range roles {
-		if role != Role(name) && strings.HasPrefix(string(role), prefix) && NumberedAgentName(role, n) == Agent(name) && IsRole(role) {
+		if role != Role(name) && (IsRole(role) || role == RoleSubOwner) &&
+			strings.HasPrefix(string(role), prefix) && NumberedAgentName(role, n) == Agent(name) {
 			return role, true
 		}
 	}
 	return "", false
+}
+
+func IsSubOwnerAgent(name Agent) bool {
+	if name == Agent(RoleSubOwner) {
+		return true
+	}
+	prefix, n, ok := agentNumber(string(name))
+	return ok && prefix == string(RoleSubOwner) && NumberedAgentName(RoleSubOwner, n) == name
 }

@@ -199,6 +199,12 @@ func NewToken(project, issue string, role Role) (Token, error) {
 // NamedForRole is the claim a row names beside role: empty for the role's own token, and
 // token otherwise. project is already a ProjectToken.
 func (t Token) NamedForRole(project, issue string, role Role) (Token, error) {
+	if role == RoleSubOwner {
+		if _, _, err := ResolveSlot(project, issue, role, t); err != nil {
+			return "", err
+		}
+		return t, nil
+	}
 	own, err := NewToken(project, issue, role)
 	if err != nil || t == own {
 		return "", err
@@ -219,8 +225,12 @@ func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, e
 		return token, Agent(role), nil
 	}
 	prefix, slot, ok := named.Cut()
-	if claimProject, _ := splitClaimPrefix(prefix); !ok || claimProject != project {
+	claimProject, claimIssue := splitClaimPrefix(prefix)
+	if !ok || claimProject != project {
 		return "", "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
+	}
+	if role == RoleSubOwner && (!IsSubOwnerAgent(slot) || !strings.EqualFold(claimIssue, issue)) {
+		return "", "", fmt.Errorf("the sub-owner claim %s does not name a sub-owner of %s", named, issue)
 	}
 	return named, slot, nil
 }
@@ -228,8 +238,7 @@ func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, e
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language
-// reaches the same agent. It refuses names outside the role grammar and the names reserved
-// for the controller, the sub-owner and the pod itself (PodNames). project is already a ProjectToken.
+// reaches the same agent. project is already a ProjectToken.
 func AgentToken(project, issue string, agent Agent) (Token, error) {
 	if !projectToken.MatchString(project) {
 		return "", fmt.Errorf("claim token: project %q is not a project token", project)
@@ -246,9 +255,7 @@ func AgentToken(project, issue string, agent Agent) (Token, error) {
 
 // Cut splits a claim's token (agentToken) into the issue's part, `legion-<project>-<issue>`, which
 // every claim of the issue shares, and the name of the agent it ends in: everything after the
-// fourth "-", which can hold dashes of its own (`implementer-2`). ok is false for a token of any
-// other shape, such as the controller's, and for one ending in a reserved name: the controller,
-// the sub-owner or a name the pod uses for itself (PodNames).
+// fourth "-", which can hold dashes of its own (`implementer-2`).
 func (t Token) Cut() (issue string, agent Agent, ok bool) {
 	match := agentToken.FindStringSubmatch(string(t))
 	if match == nil || !isAgentName(Agent(match[2])) {
@@ -271,9 +278,15 @@ func (t Token) IssueKey() (string, bool) {
 	return strings.ToUpper(key), true
 }
 
-// isAgentName reports whether name can name an agent of an issue. It uses the role grammar
-// and excludes the same reserved names as IsRole.
+// A sub-owner has an agent token, never the token of a configurable role.
 func isAgentName(name Agent) bool {
+	if name == Agent(RoleSubOwner) {
+		return true
+	}
+	if suffix, numbered := strings.CutPrefix(string(name), string(RoleSubOwner)+"-"); numbered && suffix != "" &&
+		strings.IndexFunc(suffix, func(c rune) bool { return c < '0' || c > '9' }) < 0 {
+		return IsSubOwnerAgent(name)
+	}
 	return IsRole(Role(name))
 }
 

@@ -184,6 +184,9 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 // of a run with no plan rows — the name of role, as the role's own claim token names it.
 func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	if planned {
+		if step.OwnerAgent != "" {
+			return step.OwnerAgent
+		}
 		return step.AgentName()
 	}
 	return claim.Agent(role)
@@ -196,6 +199,9 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 // claim. A place without a plan step returns the canonical role name twice.
 // Design news uses the selected claim name. After a start, readers use the stored run's claim.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
+	if planned && step.OwnerAgent != "" {
+		return step.OwnerAgent, step.OwnerAgent
+	}
 	agent = PlaceAgent(step, planned, role)
 	if !planned || agent == "" || !step.OfAnotherRole {
 		return agent, agent
@@ -303,6 +309,9 @@ func PlaceRole(kind string, step PlanStep) claim.Role {
 		return claim.RoleImplementer
 	case PlaceStep:
 		if step.PlanAgent().Owner() {
+			if step.OwnerAgent != "" {
+				return claim.RoleSubOwner
+			}
 			return claim.RoleArchitect
 		}
 		return claim.Role(step.Role)
