@@ -420,31 +420,55 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨rg, rh⟩ := review_gate_clear hR
+  have hPlacement := hJ.placement
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+    simp only [site, fc] at l2
+    simp only [Case.attestingRow, Case.attestingPlace, Case.reviewGate, Case.reviewBasis, Case.decidesReview,
+      Case.late, fc, Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rg rh
+    have hAttestRound (st : Stepping) (kept : List Attestation) :
+        ((if s.attests then keepAttestations st (Case.index s r) r kept else st).s.tasks.getD
+          (Case.index s r) default).round = (st.s.tasks.getD (Case.index s r) default).round := by
+      split
+      · exact keepAttestations_keeps_round _ _ _ _
+      · rfl
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
-      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
+      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late, phaseOf,
+      endTask, Case.completedLinks, Case.attestingRow, Case.attestingPlace, Case.decidesReview]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
-    simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hPlacement, fc,
+      l1.1, l1.2, l3, l4, l5, l6, l7, l8, fwk, rg, rh]
+    by_cases hEnd : (Case.reportPhase s r == Reviewing ||
+        Case.reportPhase s r == StepPhase && reviewStep (stepAt (Case.task s r) (Case.place s r)).1) = true
+    · have hEpisode : Case.answeredRound s r = (Case.task s r).round := by
+        simp only [Case.answeredRound, fc, Bool.true_and, hEnd, ↓reduceIte]
+      simp only [Case.reportPhase] at hEnd
+      simp only [hEnd, ↓reduceIte, hEpisode, clearRound_fst, hAttestRound, closeOwed_keeps_tasks,
+        apply_ite Id.run, Id.run_pure]
+      try rfl
+    · have hEpisode : Case.answeredRound s r = 0 := by
+        simp only [Case.answeredRound, fc, Bool.true_and, hEnd, ↓reduceIte]
+      simp only [Case.reportPhase] at hEnd
+      simp only [hEnd, ↓reduceIte, hEpisode, apply_ite Id.run, Id.run_pure]
+      try rfl
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-      simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+    simp only [site, fc] at l2
+    simp only [Case.attestingRow, Case.attestingPlace, Case.reviewGate, Case.decidesReview, reviewRow,
+      Case.late, fc, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false,
+      Bool.true_and] at l3 l4 l7 l8 rg
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
-      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late, phaseOf, endTask]
+      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late, phaseOf,
+      endTask, Case.completedLinks, Case.attestingRow, Case.attestingPlace, Case.decidesReview]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-      hlf]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hPlacement, fc,
+      l1.1, l1.2, l3, l4, l5, l6, l7, l8, fwk, hlf, rg, reviewRow, reviewBasisRefusal, Case.answeredRound]
+    simp only [apply_ite Id.run, Id.run_pure, settleAnsweredRound_none]
     done
 
 /-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -3997,15 +4021,6 @@ end
 
 section
 variable {s : State} {t : Core.Time} {r : Report}
-
-theorem heldRow_mem (hc : Case.current s r = true) :
-    (if Case.stands s r = StepPhase then reviewedHead s (completedRow s t r) (Case.entry s r) r
-     else completedRow s t r) ∈ takenRows s t r := by
-  by_cases h : Case.stands s r = StepPhase
-  · simp only [takenRows, hc, h, and_self, ↓reduceIte]
-    exact mem_putRow_self _ _
-  · simp only [takenRows, hc, h, true_and, ↓reduceIte]
-    exact mem_putRow_self _ _
 
 theorem finish_of {out : State × List Effect} {E : Stepping} {endE : Effect}
     (h : out = finish s t r E endE) (ha : E.s.attests = false) (h0 : EndsNoRound s r E)

@@ -821,7 +821,7 @@ theorem keepAttestations_keeps_round (st : Stepping) (ti : Nat) (r : Report) (ke
     ((keepAttestations st ti r kept).s.tasks.getD ti default).round =
       (st.s.tasks.getD ti default).round := by
   unfold keepAttestations
-  simp only [Id.run_bind, Id.run_pure, id_run, id_bind, id_pure]
+  dsimp only [Id.run, pure, bind]
   generalize he : Id.run (forIn kept st fun a x =>
     pure (ForInStep.yield { x with s.evidence := putAttestation x.s.evidence a })) = x
   have hx : x.s.tasks = st.s.tasks := by
