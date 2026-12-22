@@ -1218,8 +1218,8 @@ can read; a task that merges reaches the merge's gate again only through a read 
 verifies (`aTaskVerifies`), the pass holds an eligible return instead (`waitVerifying`). An eligible rejoin with a
 nonempty line goes through `rejoinAttester`, which holds it while a task verifies. If none verifies, an unchanged gate
 snapshot stalls unless the pass has moved; on a stall the owner is told. A moved pass takes precedence over the stall.
-A task whose own pull request merged to main stays. If neither branch is selected, including when the line is empty, a
-due forward read (`forwardWaits`) is asked (`readForward`), once per step. -/
+A task whose own pull request merged to main stays. A due forward read (`forwardWaits`) is asked (`readForward`) after
+a stall's tell, or if neither branch is selected, including when the line is empty, once per step. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1235,6 +1235,8 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     else if rejoinsUnread s0 t && !u.line.isEmpty then
       if !aTaskVerifies s0.tasks && t.state == TaskRunning && !passMoved s0 t && gateSnapshotSame s0 t then
         st := tellGateStalled st t
+        if (forwardWaits s0 t).2 then
+          st := readForward st t (forwardWaits s0 t).1
       else
         st := rejoinAttester st (taskIndex st.s.tasks t.id).1 false
     else if (forwardWaits s0 t).2 then

@@ -5772,6 +5772,51 @@ func TestCarriedGateSnapshotStepAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestGateStallAsksForwardInSameStepAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, tc := range []struct {
+		name string
+		due  bool
+	}{
+		{name: "forward read due", due: true},
+		{name: "no forward read due"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
+			review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "review", Attests: true}
+			merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merge"}
+			s := workflow.State{Issue: "LEG-7", Attests: true, Tasks: []workflow.Task{
+				{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, PassedHead: "ha"},
+				{ID: "b", State: workflow.TaskDone, PassedHead: "hb", Needs: []string{"a"}},
+				{ID: "x", Line: []workflow.LineStep{review, merge}, At: 1, State: workflow.TaskRunning,
+					Wait: workflow.WaitAttestation, Needs: []string{"b"}, JoinedHead: "hx",
+					PullState: workflow.PullRequestOpen, PullHead: "hx",
+					GateSnapshot: workflow.GateSnapshot{Present: true, Head: "hx",
+						Compared: []workflow.Input{{Key: "a", Head: "ha"}, {Key: "b", Head: "hb"}}}},
+			}}
+			if tc.due {
+				s.Tasks[2].PullHead = "hy"
+			}
+			events := []workflow.Event{workflow.NewSettle(7), workflow.NewSettle(8)}
+			states, effects := goAnswers(s, events)
+			notice := func(e workflow.Effect) bool { return e.Kind == workflow.EffectNotice && e.Notice.Task == "x" }
+			forward := func(e workflow.Effect) bool { return e.Kind == workflow.EffectReadForward && e.Forward.Task == "x" }
+			if states[0].Tasks[0].State != workflow.TaskRunning || !slices.ContainsFunc(effects[0], notice) ||
+				slices.ContainsFunc(effects[0], forward) != tc.due {
+				t.Fatalf("unexpected two-pass gate result: task=%+v first=%+v second=%+v", states[0].Tasks[0], effects[0], effects[1])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatalf("gate stall forward read: %v", d)
+			}
+		})
+	}
+}
+
 func TestGateStalledNoticeAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
