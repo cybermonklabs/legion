@@ -407,10 +407,10 @@ func (s *server) beginMessageDeleteHolding(ctx context.Context, id string) (pgx.
 
 // beginArtifactHolding holds the owner ownerForArtifact names: the issue, or the document itself
 // for a project document. A document ctx marks as one its request's caller does not read
-// (hidesDocument) is read nothing of here either: the transaction begins holding nothing, and the
+// (hidesID) is read nothing of here either: the transaction begins holding nothing, and the
 // handler's own read by id answers it as a document Dispatch does not hold (loadArtifactRowByID).
 func (s *server) beginArtifactHolding(ctx context.Context, id string) (pgx.Tx, error) {
-	if parsed, err := uuid.Parse(id); err == nil && hidesDocument(ctx, parsed.String()) {
+	if hidesID(ctx, id) {
 		return s.beginHolding(ctx, owner{}.hold())
 	}
 	return s.beginOwnerReadHolding(ctx, `
