@@ -260,9 +260,12 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		reread: projectReleaseReread, poll: projectReleasePoll, retry: projectReleaseRetry, listPause: projectReleaseListPause,
 		now: time.Now, log: s.log,
 	}
-	if s.plan.releaseBoundClock != nil {
-		r.boundClock = s.plan.releaseBoundClock
+	if timing := s.plan.releaseTiming; timing.boundClock != nil {
+		r.boundClock = timing.boundClock
 		r.now = r.boundClock.Now
+	}
+	if interval := s.plan.releaseTiming.reread; interval > 0 {
+		r.reread = interval
 	}
 	if pods, ok := s.runtime.(runtime.ProjectPods); ok {
 		r.pods = pods
@@ -279,6 +282,14 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		}
 	}
 	return r
+}
+
+// projectReleaseTiming controls release waits in fixtures. The zero value
+// preserves the daemon's wall clock and normal store-read interval.
+type projectReleaseTiming struct {
+	boundClock  clock.Clock
+	deliveryNow func(claim.Token) time.Time
+	reread      time.Duration
 }
 
 // wallBound preserves the duration left on the release clock when handing a

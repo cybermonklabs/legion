@@ -118,7 +118,12 @@ func (m *projectMove) releaseRoleMessage(t *testing.T) {
 		return false
 	})
 	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{TakeTurn: true})
-	token := r.token(m.clean)
+	m.awaitMovedRole(t, r.token(m.clean))
+}
+
+func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
+	t.Helper()
+	r := m.rig
 	session := r.api.claim(token).Session
 	listener := notify.New(r.listener.url, "")
 	idleRigEventually(t, "the clean pod's restarted session to take its role", func() bool {
@@ -130,8 +135,15 @@ func (m *projectMove) releaseRoleMessage(t *testing.T) {
 func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
-	role := string(claim.RoleArchitect)
-	// The claim has returned, so there is no need to wait for a release hold or retry delay.
+	architect := m.clean
+	architect.role = claim.RoleArchitect
+	token := r.token(architect)
+	m.awaitMovedRole(t, token)
+	// This role gets no boot task. Once the listener reports its live holder,
+	// move that role's first-turn clock without putting it into a turn.
+	m.noticeReady.Store(&token)
+	defer m.noticeReady.Store(nil)
+	role := string(architect.role)
 	idleRigEventually(t, "the delivery reaching "+m.clean.name+"'s architect", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindNotice, "reason", moveDeliveryText)
 		return idleRigCount(r.agents.messages(m.clean.key, role), moveDeliveryText) > 0
