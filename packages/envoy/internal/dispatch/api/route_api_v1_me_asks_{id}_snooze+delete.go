@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Kind: "ask", NoNotFound: true},
+	SeenTarget:  SeenAsk,
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Shape:       routeShape{Status: http.StatusNoContent},
 })

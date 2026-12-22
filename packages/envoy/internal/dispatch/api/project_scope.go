@@ -193,30 +193,6 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-// projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
-func projectPathOf(pattern string) projectPath {
-	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
-		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
-		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
-		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
-		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
-		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
-		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
-		return projectPathResult
-	}
-	return projectPathNone
-}
-
 // secondProjectResolverFor is the resolver of a second project that a route's write is appended
 // to, beside the project of the object its path names, or nil for a route that writes one
 // project's objects alone. A retraction is appended to the result's check's issue, which a parent
@@ -228,12 +204,6 @@ func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
 		return projectOfRetractedCheck
 	}
 	return nil
-}
-
-// addresses answers whether pattern addresses the object prefix names: that object itself, or
-// anything under it.
-func addresses(pattern, prefix string) bool {
-	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
 }
 
 // projectOfIssue reads the project of the issue the path names and that project's visibility
@@ -473,7 +443,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
+		namesDocumentByID := readsDocumentByID(route)
 		if !addressed {
 			// Nothing mounts such a row: undecidableWrites names it and register refuses the
 			// table holding it. A project-scoped caller is refused it here all the same, so
@@ -646,8 +616,8 @@ func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Re
 }
 
 // addressesOneSession answers whether route is a write to the rows of the one session its path
-// names: the scopeSession rows whose path names a session (routeRow.SessionPath; a v1 route's
-// {session_id}).
+// names: the scopeSession routes whose path names a session (SessionPath, a route file's
+// routeDecl.SessionPath or a routeRow's column).
 func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }

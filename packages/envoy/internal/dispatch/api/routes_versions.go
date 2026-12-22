@@ -564,6 +564,12 @@ type routeRow struct {
 	// RefusesCut is a route that refuses every credential that carries a cut, since it holds no
 	// past answer (refuseLimitedToken): the live socket's mount.
 	RefusesCut bool
+	// SeenTarget is what the route's path names that withinSeenTarget holds to what its caller
+	// sees (routeDecl).
+	SeenTarget SeenTarget
+	// DocumentPath is the document the route's path names that withinSeenDocument holds to the
+	// projects its caller reads (routeDecl).
+	DocumentPath DocumentPath
 	// AbsentFields are the members the route's answer at a past time can leave out (routeDecl).
 	AbsentFields []asof.AbsentField
 	// Freshness and Deadline are the route's freshness and deadline classes.
@@ -631,6 +637,10 @@ type apiRoute struct {
 	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
 	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
 	storesNothing bool
+	// TestHook marks both mounts of a test hook (testHookRoutes), which the table serves only with
+	// Deps.TestHooksEnabled: its answer names no write's recipients (reportsWriteRecipients), and
+	// the OpenAPI document marks it (routeFactsOf).
+	TestHook bool
 	// columns marks the mount of a routeRow, whose Query, Body and Authorities the decoder and the
 	// authority gate read and hold (apiRoute.decoded). A route file's declaration - a /api/v1
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied
@@ -671,20 +681,23 @@ func (route apiRoute) shape() routeShape {
 }
 
 // v1Route is the apiRoute of a route file's declaration at its literal /api/v1 pattern, its
-// handler and its keyed hooks bound to s: its columns, and the facts the declaration and its
-// pattern hold for it copied into the columns a routeRow declares them in. For a /api/v1 route
-// these are the facts register has always read.
+// handler and its keyed hooks bound to s: its columns, and the facts the declaration holds for it
+// copied into the columns a routeRow declares them in. For a /api/v1 route these are the facts
+// register has always read.
 func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
 		Description: declaration.Description,
-		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Scope:       declaration.WriteClass, ProjectOf: declaration.ProjectOf, SessionPath: declaration.SessionPath,
+		OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
+		SeenTarget: declaration.SeenTarget, DocumentOwner: declaration.DocumentOwner, DocumentPath: declaration.DocumentPath,
+		RefuseKey: declaration.RefuseKey,
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -692,15 +705,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	case declaration.Handler != nil:
 		row.Handler = s.bound(declaration.Handler)
 	}
-	row.ProjectOf = projectPathOf(row.Pattern)
-	if strings.Contains(row.Pattern, "{session_id}") {
-		row.SessionPath = "session_id"
-	}
 	if declaration.Replay != nil {
 		row.Replay = declaration.Replay(s)
 	}
-	row.RefuseKey = declaration.RefuseKey
-	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{
 		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
 		handlerKey: declaration.HandlerKey,
@@ -714,21 +721,6 @@ func (declaration routeDecl) bodyLimit() routeBodyLimit {
 		return declaration.BodyLimit
 	}
 	return jsonBodyLimit
-}
-
-// documentOwnerOf is whose documents a /api/v1 pattern looks a document up among by its slug or
-// filename, read from its shape as projectPathOf reads the object a pattern names, which v1Route
-// copies onto a /api/v1 route's DocumentOwner column: an issue's under
-// /api/v1/issues/{key}/artifacts/{slug}, a project's under /api/v1/projects/{key}/artifacts/{slug},
-// each with anything under it.
-func documentOwnerOf(pattern string) documentOwnerKind {
-	switch {
-	case addresses(pattern, "/api/v1/issues/{key}/artifacts/{slug}"):
-		return DocumentOwnerIssue
-	case addresses(pattern, "/api/v1/projects/{key}/artifacts/{slug}"):
-		return DocumentOwnerProject
-	}
-	return DocumentOwnerNone
 }
 
 // mountRow is the apiRoutes of one routeRow: one at /api/v2, and one at /api/v1 first where its
@@ -756,6 +748,7 @@ func mountRow(row routeRow) []apiRoute {
 // at its /api/v2/_test path with the same facts, its declaration's.
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	atV1 := v1Route(s, hook)
+	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

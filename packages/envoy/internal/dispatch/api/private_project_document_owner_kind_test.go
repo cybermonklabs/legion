@@ -271,7 +271,7 @@ func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []apiRoute) {
 	}
 	walked := 0
 	for _, route := range routes {
-		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == premortemConvertRoute {
+		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") || route.DocumentPath == DocumentOfIssueNotHeld {
 			continue
 		}
 		walked++

@@ -268,7 +268,7 @@ func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRou
 			}
 		}
 		send(rig.private, unlistedPerson)
-		switch byID := readsDocumentByID(route, documentPathOf(route)); {
+		switch byID := readsDocumentByID(route); {
 		case byID && (ran != 1 || seen != rig.private.document || read != "no document"):
 			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's document ran the handler %d times with %q, whose read by id found %q, want once, finding no document",
 				name, ran, seen, read))
@@ -606,7 +606,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	compared, residuals := 0, 0
 	for sent, caller := range callers {
 		for index, route := range (&server{}).routes() {
-			if route.Method == http.MethodGet || !namesADocument(route) || caller.writesByIDAlone && !readsDocumentByID(route, documentPathOf(route)) {
+			if route.Method == http.MethodGet || !namesADocument(route) || caller.writesByIDAlone && !readsDocumentByID(route) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern

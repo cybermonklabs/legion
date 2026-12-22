@@ -8,8 +8,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/me/documents/{id}/read",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/me/documents/{id}/read", DocumentPath: DocumentByID,
 	Auth:        authAny,
 	Description: "The caller's last read version of a document {artifact_id, version, read_at}; version and read_at are null when they have read none.",
 	Handler:     (*server).getDocumentRead,

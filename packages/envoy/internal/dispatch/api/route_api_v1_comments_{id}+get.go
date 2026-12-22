@@ -12,8 +12,8 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/comments/{id}",
-	Auth:    authAny,
+	Pattern: "/api/v1/comments/{id}", ProjectOf: projectPathComment,
+	Auth: authAny,
 	Description: "Read one comment with its thread." +
 		" With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read " +
 		"replaced_session for its confirmed role handover. Pending settlement returns a retryable 503. A principal " +

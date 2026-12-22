@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -136,19 +135,19 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 
 // seenTargetOf is the resolver of whether a caller sees what route's path names, which
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
-// see; nil for a route it does not hold. An ask its path names by the {id} - of a route whose {id}
-// is an ask's (idRoute.Kind), of a mark of an ask or of its thread, and of a thread's read mark,
-// whose {id} is a thread's root and so an ask's where it names an ask - is marked by its id
-// (markedByID). An issue the {key} of a comment's create names is marked by its key
-// (markPathKeyHidden), and the comment write's reads of the issue answer it as a key no issue has
-// (issueStatus, requireIssueV2).
+// see, by what the route's declaration states it names (SeenTarget); nil for a route that states
+// none. An ask its path names by the {id} - of an ask's route, of a thread's read mark, whose {id}
+// is a thread's root and so an ask's where it names an ask, and of a mark of an ask or of its
+// thread - is marked by its id (markedByID). An issue the {key} of a comment's create names is
+// marked by its key (markPathKeyHidden), and the comment write's reads of the issue answer it as a
+// key no issue has (issueStatus, requireIssueV2).
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
-	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	switch route.SeenTarget {
+	case SeenCommentIssue:
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
-	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
+	case SeenAsk, SeenThread:
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case SeenMarkedAsk:
 		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
 	}
 	return nil, nil
@@ -172,14 +171,14 @@ func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 
 // missingAskAnswer writes what route answers an ask that does not exist, from its declaration: 204
 // where it answers no 404 for an id it does not hold (idRoute.NoNotFound) and on a thread's read
-// mark, which writes nothing for a thread its caller holds no row of; a mark's 404 of its kind,
-// ASK_NOT_FOUND or THREAD_NOT_FOUND; and every other route's declared 404 (idRoute.NotFound). Its
-// words are the /api/v2 ask read's (askNotFoundV2).
+// mark (SeenThread), which writes nothing for a thread its caller holds no row of; a mark's 404 of
+// its kind (SeenMarkedAsk), ASK_NOT_FOUND or THREAD_NOT_FOUND; and every other route's declared 404
+// (idRoute.NotFound). Its words are the /api/v2 ask read's (askNotFoundV2).
 func missingAskAnswer(route apiRoute) http.HandlerFunc {
 	switch {
-	case route.IDs != nil && route.IDs.NoNotFound, holdsSegments(route.Pattern, "/me/threads/{id}"):
+	case route.SeenTarget == SeenThread, route.IDs != nil && route.IDs.NoNotFound:
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case route.SeenTarget == SeenMarkedAsk:
 		return func(w http.ResponseWriter, r *http.Request) {
 			code := apicode.AskNotFound
 			if r.PathValue("kind") == "thread" {

@@ -864,13 +864,13 @@ func openAPIIndirect(t reflect.Type) reflect.Type {
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
 // and every answer it gives.
-func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operation, error) {
+func (e *openAPIEmitter) operation(route apiRoute) (*openapi31.Operation, error) {
 	name := route.Method + " " + route.Pattern
 	shape := route.shape()
 	operation := &openapi31.Operation{}
 	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
-	facts := routeFactsOf(route, hook)
+	facts := routeFactsOf(route)
 	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
 
 	parameters, err := e.parameters(route, shape)
@@ -1189,10 +1189,10 @@ func mountedPolicy(route apiRoute) Policy {
 	return policy
 }
 
-// routeFactsOf is route's RouteFacts, hook marking a test hook's route.
-func routeFactsOf(route apiRoute, hook bool) RouteFacts {
+// routeFactsOf is route's RouteFacts.
+func routeFactsOf(route apiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == apiV2, Decoded: route.decoded(), TestHook: hook,
+		Method: route.Method, V2: route.Version == apiV2, Decoded: route.decoded(), TestHook: route.TestHook,
 		ApproveStates: route.ApproveStates, List: routeIndexListOf(route), Position: routeIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
 		AddressesSessions: addressesOneSession(route) || addressesSessions(route.Body),

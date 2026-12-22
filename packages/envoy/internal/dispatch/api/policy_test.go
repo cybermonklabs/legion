@@ -36,7 +36,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
-		"DelegationRead": true,
+		"DelegationRead": true, "SeenTarget": true, "DocumentPath": true,
 	}
 	excluded := map[string]string{
 		"Description":          "the declaration's prose",
@@ -53,6 +53,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Delegation":           "stamped by applyDelegationPolicy",
 		"DelegationState":      "stamped by applyDelegationPolicy",
 		"storesNothing":        "computed by routes() across rows",
+		"TestHook":             "marked by testHookRoutes on a hook's two mounts",
 		"columns":              "which kind of declaration mounted the route",
 		"ref":                  "the declaration's reference",
 		"handlerKey":           "the declaration's handler key, which binds its handler",
@@ -249,4 +250,36 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 				response.Code, response.Body.String(), recorder.runs, cut)
 		}
 	}
+}
+
+// routeFromPolicy is the apiRoute of a route served at method and pattern, the whole pattern it is
+// mounted at, under policy p, with its query, its body and the Go type of its success answer: every
+// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission and
+// applyDelegationPolicy the delegation grant. Its handler, description, successor and keyed hooks
+// are the declaration's own and no part of it.
+func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
+	row := routeRow{
+		Method: method, Pattern: pattern, Auth: p.Auth, VariesOnAsks: p.VariesOnAsks,
+		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
+		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes,
+		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
+		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
+		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
+		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
+		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
+		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
+		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
+		SeenTarget: p.SeenTarget, DocumentPath: p.DocumentPath,
+	}
+	if out != nil {
+		row.Shape.Response = reflect.New(out).Elem().Interface()
+	}
+	row.BodyLimit = row.bodyLimit()
+	version := apiV1
+	if strings.HasPrefix(pattern, versionPrefix(apiV2)+"/") || pattern == versionPrefix(apiV2) {
+		version = apiV2
+	}
+	return apiRoute{routeRow: row, Version: version, ResultsScope: p.ResultsScope}
 }

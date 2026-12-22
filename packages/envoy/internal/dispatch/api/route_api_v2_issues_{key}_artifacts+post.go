@@ -6,7 +6,7 @@ import (
 
 var routePostIssuesKeyArtifacts = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentsOfIssue,
 		Description: "Upload an issue document or file. " + artifactUploadText + " " + artifactUploadPreconditionText +
 			" " + artifactUploadRoleText + " " + artifactUploadAnswerText + " " + artifactUploadRefusals("") +
 			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +

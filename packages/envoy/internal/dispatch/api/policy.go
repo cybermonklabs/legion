@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -94,6 +93,12 @@ type Policy struct {
 	RefusesCut bool
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is spooled.
 	RefusesClosedOwner bool
+	// SeenTarget is what the route's path names that withinSeenTarget holds to what its caller
+	// sees.
+	SeenTarget SeenTarget
+	// DocumentPath is the document the route's path names that withinSeenDocument holds to the
+	// projects its caller reads.
+	DocumentPath DocumentPath
 	// AbsentFields are the members an answer at a past time can leave out, each a JSON Pointer
 	// with its reason, which the as_of layer and the description read.
 	AbsentFields []asof.AbsentField
@@ -104,6 +109,63 @@ type Freshness int
 
 // Deadline is how long a route's request may run. Its zero value is every route's today.
 type Deadline int
+
+// SeenTarget is what a route's path names that withinSeenTarget holds to what its caller sees, so
+// that one its caller does not see answers as one that does not exist. Its zero value is a route
+// the layer does not hold.
+type SeenTarget int
+
+const (
+	// SeenNothing is a route withinSeenTarget does not hold.
+	SeenNothing SeenTarget = iota
+	// SeenCommentIssue is the issue a comment's create names by its {key}.
+	SeenCommentIssue
+	// SeenAsk is the ask its {id} names; a missing one gets the route's IDs answer.
+	SeenAsk
+	// SeenThread is the thread its {id} names by its root, an ask's id where it names an ask; a
+	// missing one gets 204, since the route writes nothing for a thread its caller holds no row of.
+	SeenThread
+	// SeenMarkedAsk is the ask, or its thread, that a mark names by its {kind} and {id}; a missing
+	// one gets the 404 of its kind.
+	SeenMarkedAsk
+)
+
+// DocumentPath is the document a route's path names that withinSeenDocument holds to the projects
+// its caller reads, and what the route answers for one that does not exist. Its zero value is a
+// route that names none.
+type DocumentPath int
+
+const (
+	// DocumentPathNone is a route whose path names no document.
+	DocumentPathNone DocumentPath = iota
+	// DocumentByID is the stored document its {id} names, which the handler reads by that id; a
+	// missing one gets the route's IDs answer.
+	DocumentByID
+	// DocumentRoom is the live room of the document its {id} names, which a test hook reads in this
+	// process's memory; a missing one gets the route's IDs answer.
+	DocumentRoom
+	// DocumentMark is the document a mark names by its {kind} and {id}, which the handler holds to
+	// exist by that id; a missing one gets the route's IDs answer.
+	DocumentMark
+	// DocumentsOfIssue is the documents of the issue its {key} names; a missing issue gets
+	// ISSUE_NOT_FOUND.
+	DocumentsOfIssue
+	// DocumentsOfProject is the documents of the project its {key} names; a missing project gets
+	// PROJECT_NOT_FOUND.
+	DocumentsOfProject
+	// DocumentOfIssueBySlug is the document its {slug} names among the documents of the issue its
+	// {key} names; a missing one gets the refusal of a slug the issue holds no document under.
+	DocumentOfIssueBySlug
+	// DocumentOfProjectBySlug is the document its {slug} names among the documents of the project
+	// its {key} names; a missing one gets the refusal of a slug the project holds no document under.
+	DocumentOfProjectBySlug
+	// DocumentsOfIssueListed is the documents of the issue its {key} names, listed: an issue that
+	// does not exist lists none.
+	DocumentsOfIssueListed
+	// DocumentOfIssueNotHeld is the document its {slug} names among the documents of the issue its
+	// {key} names, refused ARTIFACT_NOT_FOUND naming both where no row holds it.
+	DocumentOfIssueNotHeld
+)
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
 func (p Policy) WithDefaults(defaults Policy) Policy {
@@ -118,12 +180,13 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 }
 
 // operationOnlyFields are the fields of a Policy that only a route's own declaration states: no
-// module default may set one, since each decides who a route admits or, NoRequestKey, whether
-// register keys it, and the approve-only admission comes from the approve list alone.
+// module default may set one, since each decides who a route admits, SeenTarget and DocumentPath
+// what it shows a caller of a private project, or, NoRequestKey, whether register keys it, and the
+// approve-only admission comes from the approve list alone.
 var operationOnlyFields = []string{
 	"Auth", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
-	"Delegation", "DelegationState", "DelegationRead",
+	"Delegation", "DelegationState", "DelegationRead", "SeenTarget", "DocumentPath",
 }
 
 // defaultRefusals names each field of a module's default Policy that only a route's own
@@ -154,17 +217,17 @@ func (row routeRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
+		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead, SeenTarget: row.SeenTarget,
+		DocumentPath: row.DocumentPath,
 	}
 }
 
-// policy is the Policy the route file's declaration states, with the facts its /api/v1 pattern
-// decides read off the pattern as v1Route reads them.
+// policy is the Policy the route file's declaration states.
 func (declaration routeDecl) policy() Policy {
-	policy := Policy{
+	return Policy{
 		Auth: declaration.Auth, OAuthScopes: declaration.OAuthScopes, Read: declaration.Read,
-		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
-		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
+		Scope: declaration.WriteClass, ProjectOf: declaration.ProjectOf, SessionPath: declaration.SessionPath,
+		DocumentOwner: declaration.DocumentOwner, IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
 		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
 		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
@@ -174,11 +237,8 @@ func (declaration routeDecl) policy() Policy {
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
 		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
+		SeenTarget: declaration.SeenTarget, DocumentPath: declaration.DocumentPath,
 	}
-	if strings.Contains(declaration.Pattern, "{session_id}") {
-		policy.SessionPath = "session_id"
-	}
-	return policy
 }
 
 // admitsDelegation reports whether a delegation-only token gets past the limited-token gate of a
@@ -187,35 +247,4 @@ func (declaration routeDecl) policy() Policy {
 func (p Policy) admitsDelegation(method string) bool {
 	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
 		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
-}
-
-// routeFromPolicy is the apiRoute of a route served at method and pattern, the whole pattern it is
-// mounted at, under policy p, with its query, its body and the Go type of its success answer: every
-// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission and
-// applyDelegationPolicy the delegation grant. Its handler, description, successor and keyed hooks
-// are the declaration's own and no part of it.
-func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
-	row := routeRow{
-		Method: method, Pattern: pattern, Auth: p.Auth, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
-		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
-		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes,
-		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
-		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
-		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
-		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
-		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
-		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
-		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
-		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
-	}
-	if out != nil {
-		row.Shape.Response = reflect.New(out).Elem().Interface()
-	}
-	row.BodyLimit = row.bodyLimit()
-	version := apiV1
-	if strings.HasPrefix(pattern, versionPrefix(apiV2)+"/") || pattern == versionPrefix(apiV2) {
-		version = apiV2
-	}
-	return apiRoute{routeRow: row, Version: version, ResultsScope: p.ResultsScope}
 }

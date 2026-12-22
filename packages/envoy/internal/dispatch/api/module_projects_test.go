@@ -59,7 +59,8 @@ var _ = AddGoingMutatingRoutesWithNoTool([]string{
 var _ = AddRoutesNoSeedAnswers(map[string]string{
 	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
-	"GET /api/v2/projects/{key}/exclusion-roster":    "a configured read-only broker service, which the probe's person is not",
+	// Served at /api/v2 alone; it answers a configured read-only broker service alone.
+	"GET /api/v2/projects/{key}/exclusion-roster": "a configured read-only broker service, which the probe's person is not",
 })
 
 var _ = AddTourRefusals(map[string][]tourRefusal{

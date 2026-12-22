@@ -235,6 +235,36 @@ func addressedWrites() []addressedWrite {
 	}
 }
 
+// projectPathOf is the object a /api/v1 prefix of addressedWrites names, read from its shape as
+// each /api/v1 route file declares it (routeDecl.ProjectOf): the issue of /api/v1/issues/{key},
+// the project of /api/v1/projects/{key}, and the artifact, ask, comment, message or check result
+// of /api/v1/<kind>/{id}, each with anything under it.
+func projectPathOf(pattern string) projectPath {
+	switch {
+	case addresses(pattern, "/api/v1/issues/{key}"):
+		return projectPathIssue
+	case addresses(pattern, "/api/v1/projects/{key}"):
+		return projectPathProject
+	case addresses(pattern, "/api/v1/artifacts/{id}"):
+		return projectPathArtifact
+	case addresses(pattern, "/api/v1/asks/{id}"):
+		return projectPathAsk
+	case addresses(pattern, "/api/v1/comments/{id}"):
+		return projectPathComment
+	case addresses(pattern, "/api/v1/messages/{id}"):
+		return projectPathMessage
+	case addresses(pattern, "/api/v1/results/{id}"):
+		return projectPathResult
+	}
+	return projectPathNone
+}
+
+// addresses answers whether pattern addresses the object prefix names: that object itself, or
+// anything under it.
+func addresses(pattern, prefix string) bool {
+	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
+}
+
 // unexercisedProjectAddresses names, sorted, every mounted project write, a mutating row classed
 // scopeProject, whose pattern addresses no prefix one of writes names: an address the check
 // resolves a project through that no write drives. The composed routes are in the order of the

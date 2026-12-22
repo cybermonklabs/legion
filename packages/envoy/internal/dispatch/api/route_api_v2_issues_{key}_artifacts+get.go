@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentsOfIssue,
 		Read:         artifactIncludeRead,
 		VariesOnAsks: true,
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + artifactRowText +

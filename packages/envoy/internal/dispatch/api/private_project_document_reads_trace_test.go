@@ -295,12 +295,11 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 	s := &server{}
 	answered := map[string]string{}
 	for _, route := range s.routes() {
-		of := documentPathOf(route)
-		if !readsDocumentByID(route, of) {
+		if !readsDocumentByID(route) {
 			continue
 		}
 		ran := 0
-		hidden := withMountedRoute(route, loneCRWarner{}, s.hiddenDocumentAnswer(route, of, func(w http.ResponseWriter, _ *http.Request) {
+		hidden := withMountedRoute(route, loneCRWarner{}, s.hiddenDocumentAnswer(route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
 		}))

@@ -7,8 +7,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/agents/{session_id}/messages",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/agents/{session_id}/messages", SessionPath: "session_id",
 	Auth:        authAny,
 	Description: "A session's conversations, newest activity first. Issue messages are listed only when the caller may read the issue's project.",
 	Handler:     (*server).listAgentMessages,

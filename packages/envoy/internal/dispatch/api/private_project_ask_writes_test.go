@@ -330,15 +330,23 @@ func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseReco
 	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
 }
 
-// namesAskByPath is whether route's path names an ask, its thread or its issue: a route whose {id}
-// is an ask's (idRoute.Kind), a mark of any kind, whose {id} names an ask or its thread under
-// those kinds, a thread's read mark, whose {id} is a thread's root, and a comment's create on an
-// issue, which takes a reply in an ask's thread.
+// namesAskByPath is whether route names an ask, its thread or its issue: each route that states
+// what withinSeenTarget holds it to (SeenTarget), and each whose own path and id kind name one, so
+// a route that names one and declares nothing is walked too: a route whose {id} is an ask's
+// (idRoute.Kind), a mark of any kind, whose {id} names an ask or its thread under those kinds, a
+// thread's read mark, whose {id} is a thread's root, and a comment's create on an issue, which
+// takes a reply in an ask's thread.
 func namesAskByPath(route apiRoute) bool {
-	return route.IDs != nil && route.IDs.Kind == "ask" ||
+	return route.SeenTarget != SeenNothing ||
+		route.IDs != nil && route.IDs.Kind == "ask" ||
 		holdsSegments(route.Pattern, "/marks/{kind}/{id}") ||
 		holdsSegments(route.Pattern, "/me/threads/{id}") ||
 		route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments")
+}
+
+// holdsSegments is whether pattern holds part as whole path segments.
+func holdsSegments(pattern, part string) bool {
+	return strings.Contains(pattern+"/", part+"/")
 }
 
 // TestARequestForAPrivateProjectsAskAnswersAsAMissingOne: each request that names an ask

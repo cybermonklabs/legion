@@ -7,13 +7,14 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/asks/{id}/followers",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/asks/{id}/followers", ProjectOf: projectPathAsk,
 	Auth:        authAny,
 	Description: "List the sessions an ask's answer and replies reach.",
 	Handler:     (*server).listAskFollowers,
 	Successor:   deletedFor(http.MethodGet, "/asks/{id}?include=thread"),
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	SeenTarget:  SeenAsk,
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: askFollowersRead{}},
 })

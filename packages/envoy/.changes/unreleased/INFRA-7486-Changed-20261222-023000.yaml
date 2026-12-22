@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's routes declare the facts their paths used to decide: what the hidden-target layer holds
+  to what its caller sees (`SeenTarget`: an ask, a thread, a mark's ask or a comment create's issue),
+  what document the hidden-document layer holds to the projects its caller reads and how a missing
+  one answers (`DocumentPath`), and on a `/api/v1` route file the object whose project its write
+  belongs to (`ProjectOf`), whose documents it looks a slug up among (`DocumentOwner`) and the
+  session its path names (`SessionPath`). Both mounts of a test hook carry their own mark, which the
+  write-recipients layer and the OpenAPI document read. No server layer, `v1Route` or the OpenAPI
+  emitter matches a route's pattern or name to choose what it does. No answer, OpenAPI document or
+  route index changes.
+time: 2026-12-22T02:30:00Z
+custom:
+    Issue: INFRA-7486

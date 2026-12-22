@@ -5,8 +5,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodDelete,
-	Pattern:     "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	Method:  http.MethodDelete,
+	Pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ProjectOf: projectPathProject,
 	Auth:        authAny,
 	Description: "Remove one architecture source of a project and the components it projected; every other source's components stay.",
 	Handler:     (*server).deleteArchitectureSource,

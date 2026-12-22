@@ -10,7 +10,7 @@ import (
 // openAPIOperationCodes are the refusal codes route's operation lists, by name, each with its
 // status, as the document writes them (v2Extensions).
 func openAPIOperationCodes(route apiRoute) map[string]any {
-	return RefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+	return RefusalCodes(mountedPolicy(route), routeFactsOf(route))
 }
 
 // TestProjectScopeIsListedOnTheProjectChecksRowsAndNotOnAProjectInBodyRow: PROJECT_SCOPE is what
