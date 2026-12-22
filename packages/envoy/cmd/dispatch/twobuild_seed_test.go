@@ -161,7 +161,7 @@ func tableRowCounts(t *testing.T, conn *pgx.Conn) map[string]int64 {
 		select c.relname
 		from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
+		where n.nspname = 'public' and c.relkind = 'r' and not c.relispartition
 		  and c.relname <> 'text_trees_legacy' and c.relname !~ '^text_trees_v[0-9]+$'
 	`)
 	if err != nil {
