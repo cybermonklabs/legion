@@ -27,8 +27,6 @@ var (
 	CredentialsFilePrincipal = credentialsFilePrincipal
 	CredentialsFileRefusal   = credentialsFileRefusal
 	LoadCredentialsFile      = loadCredentialsFile
-	CallPermissions          = gcpCallPermissions
-	Permissions              = gcpPermissions
 )
 
 // CheckSettingsForTest is checkSettingsKMSKeyName over the settings s.

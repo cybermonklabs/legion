@@ -189,7 +189,6 @@ var awsPermission = regexp.MustCompile(`[Nn]ot authorized to perform:? ([a-z0-9-
 // caller's behalf: a create checks both on the key it is given, and a PutSecretValue that repeats
 // a version's value decrypts it to compare (Secrets Manager's "Secret encryption and decryption").
 // A create tags the secret it makes, so it needs secretsmanager:TagResource too.
-// TestEveryCallTheFormsMakeHasItsPermissions holds that every method of secretsAPI and stsAPI is here.
 var awsCallPermissions = map[string][]string{
 	"ListSecrets":               {"secretsmanager:ListSecrets"},
 	"DescribeSecret":            {"secretsmanager:DescribeSecret"},

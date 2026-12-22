@@ -9,9 +9,6 @@ var (
 	Words         = awsWords
 	FileName      = awsFileName
 
-	CallPermissions = awsCallPermissions
-	Permissions     = awsPermissions
-
 	StoreOn         = storeOn
 	WriterClientsOn = writerClientsOn
 )

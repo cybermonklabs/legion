@@ -10,9 +10,8 @@
 // its ID, run the store contract and the writer contract on it against its fake. Only the
 // store's own package tree, this registry and the test-support packages (a name ending in test)
 // may import the store or its ServiceSDKs(). A store with a live service puts its live tests
-// behind a tag of its own and runs them with scripts/store-live-check.sh <id>. This package's
-// tests hold each of these rules, and cmd/cipher's onEachStore needs a rig for the new store in
-// that package's own storeRigs.
+// behind a tag of its own and runs them with scripts/store-live-check.sh <id>.
+// cmd/cipher's onEachStore needs a rig for the new store in that package's storeRigs.
 package backends
 
 import (

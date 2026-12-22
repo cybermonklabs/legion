@@ -126,8 +126,7 @@ var gcpPermission = regexp.MustCompile(`Permission '([a-z]{1,64}(?:\.[a-zA-Z]{1,
 // AddSecretVersion and an AccessSecretVersion also use the agent-secrets key, through Secret
 // Manager's own service agent, not the caller: its refusal names that agent's missing Cloud KMS
 // permission, which the key's grant gives. TestIamPermissions needs no permission: it answers which
-// of the ones it names the caller holds. TestEveryCallTheFormsMakeHasItsPermissions holds that every
-// method the forms call is here.
+// of the ones it names the caller holds.
 var gcpCallPermissions = map[string][]string{
 	"ListSecrets":         {"secretmanager.secrets.list"},
 	"GetSecret":           {"secretmanager.secrets.get"},
