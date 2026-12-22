@@ -335,7 +335,8 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
-# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go, in eight workers ordered by the
+# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go. Ten worker processes overlap
+# external waits on eight reserved CPUs. The runner starts files in the order given by the
 # committed test-timings.json (timeouts and preloads from bunfig.toml), in a copy that holds no other
 # test file. The same run refreshes the copy's timings for its own files, which the runner keeps as
 # an undeclared output for updating the committed entries. It runs in the sandbox on its own nats
@@ -349,7 +350,7 @@ bun_test(
     timeout = "eternal",
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = ["--parallel=8", "--update-timings"],
+    bun_args = ["--parallel=10", "--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 1800,
     git_index = "objects",

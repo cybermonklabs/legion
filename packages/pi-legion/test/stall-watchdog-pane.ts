@@ -667,6 +667,19 @@ export async function childOf(pane: StallPane, pidFile: string): Promise<number>
   return pid;
 }
 
+/** Drives the same real wedge in every launch whose host has no abort method. */
+export async function startWedgedExitPane(name: string, stateDir: string, pidFile: string) {
+  const pane = await startPane({
+    name,
+    stateDir,
+    denyAbort: true,
+    gate: pidFile,
+    reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
+  });
+  await childOf(pane, pidFile);
+  return pane;
+}
+
 /** The records of one kind this launch wrote. */
 export function ofKind<K extends StallWatchRecord["kind"]>(
   records: readonly StallWatchRecord[],
