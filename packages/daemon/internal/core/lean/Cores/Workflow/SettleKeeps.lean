@@ -434,10 +434,17 @@ theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   kept_unfold [Workflow.enter]
   repeat' kept_step
 
-theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
-    Kept a (moveOn st ti c n w) := by
-  kept_unfold [Workflow.moveOn]
+/-- Go's `moveOnWithApproval` (`core/workflow/step.go:332-359` at c2101c3a): the bind of an approval it may emit
+(`EffectBindApproval`) writes no field `Kept` reads. -/
+theorem Kept.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Kept a st) : Kept a (moveOnWithApproval st ti c n w head pull) := by
+  kept_unfold [Workflow.moveOnWithApproval]
   repeat' kept_step
+
+/-- Go's `moveOn` (`core/workflow/step.go:328-330` at c2101c3a): `moveOnWithApproval` binding no approval. -/
+theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
+    Kept a (moveOn st ti c n w) :=
+  Kept.moveOnWithApproval h
 
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]

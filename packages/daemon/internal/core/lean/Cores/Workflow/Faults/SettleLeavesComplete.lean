@@ -12,7 +12,7 @@ namespace Workflow.Faults.SettleLeavesComplete
 
 open Workflow SettleAttest
 
-/-- `settleAttestations` without `finishAttested`. -/
+/-- `settleAttestations`' pass (`settlePass`, at c2101c3a) without `finishAttested`. -/
 def settleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -33,18 +33,26 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+          (!row.decision.person || row.commit != "" || row.record != "")) then
+      continue
+    if step.phase == Merging && !t.reruns.isEmpty then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    let pull := if ran then entry.pullRequest else t.pullNumber
+    let approvedHead :=
+      if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+      else ""
+    st := moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                                     body := row.report } ended worked approvedHead pull
   return st
 
 /-- On `completeCase` the rule makes the passed task done; the fault leaves it passed. -/

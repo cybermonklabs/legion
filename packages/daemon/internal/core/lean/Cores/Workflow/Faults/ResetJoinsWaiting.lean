@@ -26,10 +26,13 @@ namespace Workflow.Faults.ResetJoinsWaiting
 
 open Workflow Workflow.ResetRerun Workflow.Faults.ResetReruns
 
-/-- `resetApproval` before 095e77b9: the stale steps run again wherever the task stands. -/
+/-- `resetApproval` before 095e77b9: the stale steps run again wherever the task stands; the reset clears the whole
+approval, as the copy's does since c2101c3a. -/
 def resetAnywhere (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
   if !st.s.pullRequest.approval.yes then st
-  else rerunAgain { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale newCommit
+  else
+    rerunAgain { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } ti why
+      stale newCommit
 
 /-- Task `a` rejoined (`rejoinAttester`): at its first attesting place 2, waiting for its join, no reruns; its approval
 still reads yes (the rejoin leaves the approval as it is). -/

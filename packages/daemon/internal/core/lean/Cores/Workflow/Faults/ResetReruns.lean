@@ -43,11 +43,14 @@ def here (yes : Bool) (reruns : List Int64) (runs : List Run) (owed : List Owed)
 /-- The runs of the first pass: the implementer's, the tester's and the reviewer's, each of entry 1. -/
 def runs : List Run := [run "a" 1 Implementer 1, run "a" 2 Tester 1, run "a" 3 Reviewer 1]
 
-/-- The reset of the approval through a rerun function. -/
+/-- The reset of the approval through a rerun function: the copy's `resetApproval` (at c2101c3a: the whole approval
+cleared, the reruns run only at the merge) with `rerun` in place of `rerunAgain`. -/
 def resetWith (rerun : Stepping → Nat → String → List Int64 → Bool → Stepping) (st : Stepping) (ti : Nat)
     (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
   if !st.s.pullRequest.approval.yes then st
-  else rerun { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale newCommit
+  else
+    let reset := { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
+    if standing (st.s.tasks.getD ti default) == Merging then rerun reset ti why stale newCommit else reset
 
 def dismissed : String := "a review was dismissed"
 

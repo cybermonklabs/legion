@@ -91,19 +91,21 @@ def changed (old : PullRequest) (p : PullRequestEvent) : Approval :=
     { yes := false, head := "" }
   else old.approval
 
+/-- The task's own pull request as an event of it takes the state's place, before any reset (`gatePull`, `changeOn`):
+the event's, with the fields the core alone writes kept from `old`. -/
+def taken (old : PullRequest) (p : PullRequestEvent) : PullRequest :=
+  { p.pullRequest with approval := old.approval, resetWhy := old.resetWhy, mergerTold := old.mergerTold,
+                       seenAt := old.seenAt, seenId := old.seenId }
+
 theorem gatePull_approval (old : PullRequest) (p : PullRequestEvent) :
     (gatePull old p).approval = changed old p := by
-  have hr : resetBy (.change old { p.pullRequest with approval := old.approval, resetWhy := old.resetWhy,
-      mergerTold := old.mergerTold, seenAt := old.seenAt, seenId := old.seenId } p.newWork) =
-      resetBy (.change old p.pullRequest p.newWork) := rfl
   unfold gatePull changed
-  dsimp only
-  rw [hr]
-  cases resetBy (.change old p.pullRequest p.newWork) with
-  | none => rfl
-  | some w =>
-    obtain ⟨why, b⟩ := w
+  simp only [resetBy_change]
+  by_cases hc : (p.newWork && p.pullRequest.head != old.head &&
+      !(old.approval.yes && old.approval.head != "" && p.pullRequest.head == old.approval.head)) = true
+  · simp only [hc, ↓reduceIte, Option.isSome_some, Bool.true_and]
     cases old.approval.yes <;> rfl
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte, Option.isSome_none, Bool.false_and]
 
 theorem gatePull_mergerTold (old : PullRequest) (p : PullRequestEvent) :
     (gatePull old p).mergerTold = old.mergerTold := by
@@ -284,7 +286,7 @@ theorem noReviewerStep_zero {l : List LineStep} (h : noReviewerStep l) :
   · rename_i hs
     rw [stepOf_zero { (default : Task) with line := l, «at» := a } ha] at hs
     simp at hs
-  · simpa using ha
+  · simpa [CaseRules.places] using ha
 
 /-! ## The writers, in the frame -/
 
@@ -387,12 +389,10 @@ theorem carry_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : Stri
     (hm : HoldOr m0 st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
     Ak ⟨if carries st.s ti p = true then { yes := true, head := st.s.pullRequest.head } else st.s.pullRequest.approval,
       m0, L⟩
-      (carryLegacyApproval { st with s.pullRequest := { p.pullRequest with approval := st.s.pullRequest.approval,
-        resetWhy := st.s.pullRequest.resetWhy, mergerTold := st.s.pullRequest.mergerTold,
-        seenAt := st.s.pullRequest.seenAt, seenId := st.s.pullRequest.seenId } } ti st.s.pullRequest.head) := by
+      (carryLegacyApproval { st with s.pullRequest := taken st.s.pullRequest p } ti st.s.pullRequest.head) := by
   generalize hA : (if carries st.s ti p = true then ({ yes := true, head := st.s.pullRequest.head } : Approval)
     else st.s.pullRequest.approval) = A
-  unfold carryLegacyApproval
+  unfold carryLegacyApproval taken
   dsimp only
   split
   · next hg =>
@@ -800,9 +800,7 @@ theorem changeOn_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : S
     split
     · rename_i hw
       have hr : resetBy (.change st.s.pullRequest p.pullRequest p.newWork) =
-          resetBy (.change st.s.pullRequest { p.pullRequest with approval := st.s.pullRequest.approval,
-            resetWhy := st.s.pullRequest.resetWhy, mergerTold := st.s.pullRequest.mergerTold,
-            seenAt := st.s.pullRequest.seenAt, seenId := st.s.pullRequest.seenId } true) := by
+          resetBy (.change st.s.pullRequest (taken st.s.pullRequest p) true) := by
         rw [hw]; rfl
       unfold changed
       rw [hr]

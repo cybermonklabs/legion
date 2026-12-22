@@ -45,6 +45,13 @@ theorem finishesStill_settle {s : State} {t : Core.Time} {r : Report} {st : Step
 theorem finishesStill_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Still s t r st) :
     FinishesStill s t r (report.settleStep st) := ⟨st, h, rfl⟩
 
+/-- `report`'s tail since S3's Go c2101c3a where its completion answered no round episode (Go
+`core/workflow/step.go:293-299`): the settle, inlined, once the close of an answered episode 0 is read away. -/
+theorem finishesStill_settled {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Still s t r st) :
+    FinishesStill s t r
+      (pure ((settleAttestations st).s, (settleAttestations st).effects) : Id (State × List Effect)).run :=
+  ⟨st, h, rfl⟩
+
 theorem Still.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : Still s t r st) (hq : Quiet f) : Still s t r (emit st f).2 := Still.plain f hq h
 
@@ -148,8 +155,14 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
     Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, f0,
     g1, g2, g3, l1,
     l3, l4, l5, l6, l7, l8', fwk, m1, m2, m3, m4, m5, m6, m7]
+  -- Since c2101c3a the report ends with the `answered` close of the round episode a reviewer's completion cleared; off
+  -- the review step that episode is 0 (`answeredRound`), so the close reads away.
+  try simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
   repeat' (with_reducible apply finishesStill_ite)
-  all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
+  all_goals first
+    | with_reducible apply finishesStill_settle
+    | with_reducible apply finishesStill_settle'
+    | with_reducible apply finishesStill_settled
   all_goals repeat' still_step
   all_goals (apply Pre.base'; rfl)
 

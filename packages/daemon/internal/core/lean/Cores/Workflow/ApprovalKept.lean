@@ -350,7 +350,7 @@ elab "ak_step" : tactic => do
       else if u.isAppOf ``Workflow.Task.mk || u.isLet || u.headBeta != u then `(tactic| dsimp only)
       else if u.isAppOf ``List.getD then
         `(tactic| first | exact Ak.lineOk_getD (by assumption) | exact linesOk_getD (by assumption) |
-          apply Ak.lineOk_getD)
+          apply Ak.lineOk_getD | apply linesOk_getD)
       else if u.isAppOf ``ForIn.forIn then `(tactic| apply lineOk_forIn)
       else if u.isAppOf ``ite || u.isAppOf ``dite || isMatcherCore env (u.getAppFn.constName?.getD .anonymous) then
         `(tactic| split)

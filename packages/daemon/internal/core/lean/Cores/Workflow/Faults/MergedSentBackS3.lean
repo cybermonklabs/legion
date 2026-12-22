@@ -12,7 +12,10 @@ answer on the input's not-on-main twin, with the merge written back into it: the
 - `reviewReturns` (`reviewOn` at the merge): task `a` stands at its merge, its own pull request merged to main, and its
   approval reads yes. The review App requests changes after the round. The plant returns `a` to its implementation
   step (place 1) and counts the return. The fixed copy tells the reviewer that the failure is main's (LEGION
-  2026-12-18 07:39Z, S3 rule 1: a request for changes on work already on main passes the step; 15:32Z).
+  2026-12-18 07:39Z, S3 rule 1: a request for changes on work already on main passes the step; 15:32Z). Since c2101c3a
+  the copy's `reviewOn` has no branch for a review outside a round, and `roundEvent` refuses such a review whatever the
+  merge (`Faults/ReviewOutsideRoundDecides.lean`): the plant's answer is that deleted branch's return on the twin
+  (`oldReviewReturn`), and the copy keeps `a` at its merge on the twin too.
 - `rerunReturns` (`report` at a rerun): task `a` stands at its merge, its own pull request merged to main, and its tester
   (place 2) runs again in place there. The tester fails. The plant returns `a` to place 1 and counts the return. The fixed
   copy passes the rerun (`rerunPassed`, LEGION 15:32Z (b): "its step passes" at a rerun means that run passes).
@@ -54,8 +57,27 @@ theorem review_contract : Rows.Contract (atMergeOf PullRequestMerged) := by
   unfold Rows.Contract Rows.ImplementsAtSteps
   decide +kernel
 
-/-- The copy's answer on the not-on-main twin, the merge written back. -/
-def reviewOut : State × List Effect := merged (step (atMergeOf PullRequestOpen) reviewEv)
+/-- 896d456b's answer to a request for changes after the round at the merge, through its `reviewOn`'s branch for a
+review outside a round, which c2101c3a deleted: the review consumed, the approval reset, the reruns cleared, and the
+task returned from its merge as its merger's run fails; then the round's settle (`roundAfter`), as its `roundEvent` ran
+it. The rest is the copy's functions at c2101c3a. -/
+def oldReviewReturn (s : State) (at_ : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  let ti := (taskIndex s.tasks p.task).1
+  let t := s.tasks.getD ti default
+  let rv := p.review
+  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st := { st with s.pullRequest := seenBy st.s.pullRequest rv }
+  let st := startApproval st default rv
+  let merger := (entryRun st.s.runs t.id t.«at» Merger).1
+  let st := clearReruns st ti
+  let st := returnWork st ti 0 default rv.body default
+    { (default : StepRecord) with task := t.id, place := t.«at», role := Merger, claim := merger.claim,
+                                  entry := merger.entry }
+  let st := roundAfter st ti byOtherReview
+  (st.s, st.effects)
+
+/-- 896d456b's answer on the not-on-main twin, the merge written back. -/
+def reviewOut : State × List Effect := merged (oldReviewReturn (atMergeOf PullRequestOpen) 300 reviewEv.pullRequest)
 
 def reviewReturns (s : State) (e : Event) : State × List Effect :=
   if s = atMergeOf PullRequestMerged ∧ e = reviewEv then reviewOut else step s e
@@ -63,10 +85,15 @@ def reviewReturns (s : State) (e : Event) : State × List Effect :=
 theorem review_at : reviewReturns (atMergeOf PullRequestMerged) reviewEv = reviewOut := by
   simp only [reviewReturns, and_self, ↓reduceIte]
 
-/-- The twin: on work not on main the copy returns `a` to place 1, its count of returns 1. -/
+/-- The twin: on work not on main the 896d456b branch returns `a` to place 1, its count of returns 1; since c2101c3a the
+copy keeps `a` at its merge there too, a review outside a round changing nothing. Restated for c2101c3a (old form: the
+copy's own answer on the twin, `step (atMergeOf PullRequestOpen) reviewEv`, at place 1 with its count of returns 1;
+c2101c3a's `roundEvent` refuses that review, the planted fault `Faults/ReviewOutsideRoundDecides.lean`). -/
 theorem twin_review :
-    ((step (atMergeOf PullRequestOpen) reviewEv).1.tasks.getD 0 default).«at» = 1 ∧
-    ((step (atMergeOf PullRequestOpen) reviewEv).1.tasks.getD 0 default).pass = 1 := by
+    ((oldReviewReturn (atMergeOf PullRequestOpen) 300 reviewEv.pullRequest).1.tasks.getD 0 default).«at» = 1 ∧
+    ((oldReviewReturn (atMergeOf PullRequestOpen) 300 reviewEv.pullRequest).1.tasks.getD 0 default).pass = 1 ∧
+    ((step (atMergeOf PullRequestOpen) reviewEv).1.tasks.getD 0 default).«at» = 3 ∧
+    ((step (atMergeOf PullRequestOpen) reviewEv).1.tasks.getD 0 default).pass = 0 := by
   decide +kernel
 
 /-- The plant fires: it sends `a`, merged to main, back to place 1, its count of returns 1. -/

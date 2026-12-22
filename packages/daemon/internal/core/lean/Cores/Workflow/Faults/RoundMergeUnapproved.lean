@@ -65,6 +65,81 @@ theorem control_merge : MergeOnlyOnYes Workflow.tellMerger := tellMerger_merges_
 theorem control_merge_here : (Workflow.tellMerger unapproved 0).s.pullRequest.mergerTold = "hold@h2" := by
   decide +kernel
 
+/-! ## The old texts of G2 that S3's Go c2101c3a made false, on the copy
+
+The plants that put back the old behaviour are `Faults/MergerHoldsWithoutReviewer.lean` (the merger held on a line
+with no reviewer's step) and `Faults/LegacyApprovalDropped.lean` (no legacy carry). -/
+
+open Workflow.Rows.Fixtures (task issue run implementer)
+
+/-- Implement (1) and merge (2): no reviewer's step. -/
+def unreviewedLine : List LineStep := [implementer, merger]
+
+/-- Task `a` at its merge on `unreviewedLine`, its own pull request open at `h2`, the approval reading no. -/
+def unreviewed : Stepping :=
+  stepping { issue [task "a" unreviewedLine 2] [run "a" 1 Implementer 1] with
+             pullRequest := pull "h2" MergeStateClean }
+
+/-- `MergeOnlyOnYes` through `MergeMay` before c2101c3a: the approval reads yes, no exception. -/
+def MergeOnlyOnYesOld (tell : Stepping → Nat → Stepping) : Prop :=
+  ∀ st ti, (tell st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head →
+    st.s.pullRequest.mergerTold ≠ "merge@" ++ st.s.pullRequest.head →
+    st.s.pullRequest.approval.yes = true ∧ (st.s.tasks.getD ti default).reruns = []
+
+/-- G2 (1)'s old `MergeMay` is false of the copy (Go `core/workflow/approval.go:150` and `:156` at c2101c3a): a line
+with no reviewer's step merges on no. -/
+theorem merge_may_old_false : ¬ MergeOnlyOnYesOld Workflow.tellMerger := fun h => by
+  have hx : (Workflow.tellMerger unreviewed 0).s.pullRequest.mergerTold = "merge@" ++ unreviewed.s.pullRequest.head ∧
+      unreviewed.s.pullRequest.mergerTold ≠ "merge@" ++ unreviewed.s.pullRequest.head ∧
+      unreviewed.s.pullRequest.approval.yes = false := by
+    decide +kernel
+  have e := (h unreviewed 0 hx.1 hx.2.1).1
+  rw [hx.2.2] at e
+  cases e
+
+/-- `tellMerger_told`'s old text is false of the copy on the same state: neither the old mark nor `hold`. -/
+theorem tellMerger_told_old_false :
+    ¬ ∀ st ti, (Workflow.tellMerger st ti).s.pullRequest.mergerTold = st.s.pullRequest.mergerTold ∨
+      (Workflow.tellMerger st ti).s.pullRequest.mergerTold =
+        (if (st.s.pullRequest.approval.yes && (st.s.tasks.getD ti default).reruns.isEmpty) = true then "merge"
+         else "hold") ++ "@" ++ st.s.pullRequest.head := fun h => by
+  have e := h unreviewed 0
+  revert e
+  decide +kernel
+
+/-- A person's approval of `h2` on the reviewer's row. -/
+def approvedH2 : ReviewDecision :=
+  { (default : ReviewDecision) with state := DecisionApproved, head := "h2", person := true }
+
+/-- Task `a` at its merge with no saved approval (a pre-upgrade task), the reviewer's row approving `h2`. -/
+def legacy : Stepping := stepping (withRow (atMerge (approval false)) approvedH2)
+
+/-- A forward move of `acme/app#7` to `h3`, no new work (a merge of main). -/
+def forward : PullRequestEvent :=
+  { task := "a", pullRequest := { pull "h3" MergeStateClean with base := "main" }, tells := false }
+
+/-- `ChangeKeeps` before c2101c3a: a change that is no reset event leaves the approval as it was, no exception. -/
+def ChangeKeepsOld (chg : Stepping → Nat → PullRequestEvent → Stepping) : Prop :=
+  ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
+    resetBy (.change st.s.pullRequest p.pullRequest p.newWork) = none →
+    (chg st ti p).s.pullRequest.approval = st.s.pullRequest.approval
+
+/-- G2 (3)'s old text is false of the copy (Go `carryLegacyApproval`, `core/workflow/approval.go:531-550`, called at
+`:512-514`): the forward move carries the pre-upgrade approval to yes at `h2`. -/
+theorem change_keeps_old_false : ¬ ChangeKeepsOld changeOn := fun h => by
+  have e := h legacy 0 forward (by decide +kernel) (by decide +kernel)
+  revert e
+  decide +kernel
+
+/-- `changeOn_own`'s old text is false of the copy on the same move: the old right side leaves the approval no. -/
+theorem changeOn_own_old_false :
+    ¬ ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
+      changeOn st ti p = Workflow.tellMerger (resetOn (ownTaken st p) ti
+        (.change st.s.pullRequest (ownTaken st p).s.pullRequest p.newWork)) ti := fun h => by
+  have e := congrArg (fun x : Stepping => x.s.pullRequest.approval) (h legacy 0 forward (by decide +kernel))
+  revert e
+  decide +kernel
+
 /-- info: 'Workflow.Faults.RoundMergeUnapproved.fires_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires_merge
 /--
@@ -77,5 +152,23 @@ info: 'Workflow.Faults.RoundMergeUnapproved.refutes_merge' depends on axioms: [p
 info: 'Workflow.Faults.RoundMergeUnapproved.control_merge_here' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms control_merge_here
+/--
+info: 'Workflow.Faults.RoundMergeUnapproved.merge_may_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms merge_may_old_false
+/--
+info: 'Workflow.Faults.RoundMergeUnapproved.tellMerger_told_old_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms tellMerger_told_old_false
+/--
+info: 'Workflow.Faults.RoundMergeUnapproved.change_keeps_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms change_keeps_old_false
+/--
+info: 'Workflow.Faults.RoundMergeUnapproved.changeOn_own_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms changeOn_own_old_false
 
 end Workflow.Faults.RoundMergeUnapproved

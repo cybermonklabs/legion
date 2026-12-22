@@ -381,6 +381,10 @@ elab "adds_step" : tactic => withMainContext do
       else if c == ``Workflow.moveOn then
         `(tactic| refine AddsOwes.moveOn
           (by first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption) ?_)
+      -- Since c2101c3a `moveOn` is `moveOnWithApproval` binding no approval, and `settlePass` binds one.
+      else if c == ``Workflow.moveOnWithApproval then
+        `(tactic| refine AddsOwes.moveOnWithApproval
+          (by first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption) ?_)
       else do
         let lemma := mkIdent (Name.str `Workflow.AddsOwes c.componentsRev.head!.toString)
         `(tactic| apply $lemma)
@@ -521,13 +525,20 @@ theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row)
   repeat' split
   all_goals (intro hc; exact absurd hc (by simp only [ResultStopped, ResultPassed, ResultFailed]; decide))
 
-theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
+/-- Go's `moveOnWithApproval` (`core/workflow/step.go:332-359` at c2101c3a): the bind of an approval
+(`EffectBindApproval`) is no run-end effect and owes nothing. -/
+theorem AddsOwes.moveOnWithApproval {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) :
+    AddsOwes a (moveOnWithApproval x ti c n w head pull) := by
   have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by
     show ResultPassed ≠ ResultStopped
     decide
-  ok_unfold [Workflow.moveOn]
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' adds_step
+
+theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) :=
+  AddsOwes.moveOnWithApproval hw h
 
 /-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by

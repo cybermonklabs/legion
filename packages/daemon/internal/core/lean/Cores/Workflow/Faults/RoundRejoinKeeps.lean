@@ -18,8 +18,9 @@ namespace Workflow.Faults.RoundRejoinKeeps
 
 open Workflow Workflow.MergeKept Workflow.Rows.Fixtures
 
-/-- The copy's `rejoinAttester` before 16:54Z: the task's reruns kept. The rest follows the copy, the end of an open
-round obligation included (INFRA-6532 spec R7, revised 2026-12-19). -/
+/-- The copy's `rejoinAttester` before 16:54Z: the task's reruns kept. The rest follows the copy at c2101c3a, the end of
+an open round obligation (kind `ObligationRound`, INFRA-6532 spec R7, revised 2026-12-19) and the clear of the rejoined
+round included. -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -32,11 +33,12 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if t.round != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectMoot
-      moot := { kind := "round", subject := roundSubject st.s.issue t.id, episode := t.round,
+      moot := { kind := ObligationRound, subject := roundSubject st.s.issue t.id, episode := t.round,
                 by_ := Core.NoLongerWanted } }).2
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
                 joinAttempt := t.joinAttempt + 1, round := 0 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
     kind := EffectJoin
     join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,

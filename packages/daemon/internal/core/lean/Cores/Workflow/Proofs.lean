@@ -2368,13 +2368,57 @@ theorem moveOn_off {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : St
         (emit (enter { L with s.tasks := st.s.tasks.set ti T' } T' false c "" n) e).2 := by
   intro T e L
   dsimp only [L]
-  unfold moveOn
+  unfold moveOn moveOnWithApproval
   rw [passAttested_off h]
   simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, putTask, getD_set_self_proof hi,
     mootOwed_leaves, forgetRunningAgent_tasks, Leaves_tasks, Leaves_attests, List.set_set, doneState, h,
-    Bool.false_and]
+    Bool.false_and, bne_self_eq_false]
   dsimp only [T, e, workedEnd]
   split <;> rfl
+
+/-- The approval a move on binds (`EffectBindApproval`, Go `core/workflow/step.go:344-346` at c2101c3a): the task, the
+approved head, the review run's entry and the pull request it approved. -/
+def bindOf (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Effect :=
+  { (default : Effect) with
+    kind := EffectBindApproval, bind := { task := T.id, head, entry := w.entry, pullRequest := pull } }
+
+/-- `st` once a move on binds the approval of `head` (`bindOf`): nothing where `head` is empty. The bind writes no
+task, row or pull request. -/
+def binds (st : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Stepping :=
+  if (head != "") = true then (emit st (bindOf T head w pull)).2 else st
+
+theorem binds_empty (st : Stepping) (T : Task) (w : StepRecord) (pull : Int64) : binds st T "" w pull = st := by
+  simp only [binds, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+
+/-- The bind writes no task, row, run, owed task or key: only the effect allocator and its effect. -/
+theorem binds_s (st : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) :
+    ∃ L, (binds st T head w pull).s = { st.s with lastEffect := L } := by
+  unfold binds
+  split
+  · exact ⟨_, rfl⟩
+  · exact ⟨st.s.lastEffect, rfl⟩
+
+theorem binds_at (st : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) :
+    (binds st T head w pull).«at» = st.«at» := by
+  unfold binds
+  split <;> rfl
+
+/-- On a plan that does not attest, a move on that binds an approval (`moveOnWithApproval`) is the bind, then the move
+on (Go `core/workflow/step.go:332-359` at c2101c3a: the gate holds nothing there). -/
+theorem moveOnWithApproval_off {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : st.s.attests = false) (hi : ti < st.s.tasks.length) :
+    moveOnWithApproval st ti c n w head pull =
+      moveOn (binds st (st.s.tasks.getD ti default) head (workedEnd w) pull) ti c n w := by
+  have hb : (binds st (st.s.tasks.getD ti default) head (workedEnd w) pull).s.attests = false := by
+    unfold binds; split <;> exact h
+  unfold moveOn moveOnWithApproval
+  rw [passAttested_off h, passAttested_off hb]
+  by_cases hh : (head != "") = true
+  · simp only [binds, hh, ↓reduceIte, Bool.false_eq_true, bne_self_eq_false, Id.run_bind, Id.run_pure,
+      getD_set_self_proof hi, workedEnd]
+    try rfl
+  · simp only [binds, hh, ↓reduceIte, Bool.false_eq_true, bne_self_eq_false, Id.run_bind, Id.run_pure]
+    try rfl
 
 
 theorem enter_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
@@ -2988,8 +3032,8 @@ theorem emitAll_eq (st : Stepping) (es : List Effect) :
     · rw [h2]
       simp [emit_eq, unId]
 
-theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.attests = false) :
-    returnAttested st ti c = (false, st) := by
+theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} {reason : String} (h : st.s.attests = false) :
+    returnAttested st ti c reason = (false, st) := by
   unfold returnAttested
   simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
 
@@ -3015,7 +3059,7 @@ theorem LeavesFor_tasks (B : Stepping) (T : Task) (d : Int64) : (LeavesFor B T d
 (doc.go "To return"), from the stepping it leaves its place in (`LeavesFor`). Restated for Go 3b377c07 (old form: `T₂`
 without `state := TaskRunning`). -/
 theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
+    {n : Notice} {w : StepRecord} (h : returnAttested st ti c reason = (false, st))
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
@@ -3051,9 +3095,14 @@ theorem rejectedAttestation_merged {st : Stepping} {t : Task} {row : Row} (hm : 
   simp [hm]
 
 /-- A round settled at the reviewer's completion opens the round (`roundOpens`). -/
-theorem roundOpens_completion (st : Stepping) (ti : Nat) (w : StepRecord) :
-    roundOpens st ti byCompletion w = openRound st ti w := by
+theorem roundOpens_completion (st : Stepping) (ti : Nat) :
+    roundOpens st ti byCompletion = openRound st ti := by
   simp [roundOpens]
+
+/-- The report a rejected round's return carries (Go `core/workflow/review.go:429-432` at c2101c3a): none where the
+reviewer's row holds neither commit nor record (a GitHub rejection before the reviewer's report), else `c`. -/
+def rejectCarried (row : Row) (c : Handoff) : Handoff :=
+  if (row.commit == "" && row.record == "") = true then (default : Handoff) else c
 
 theorem settleRound_rejected {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : st.s.attests = false)
@@ -3061,8 +3110,8 @@ theorem settleRound_rejected {st : Stepping} {ti : Nat} {row : Row} {by_ : Strin
     (hrr : reviewRerun (st.s.tasks.getD ti default) = false)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
     settleRound st ti row by_ at' c n w =
-      returnWork st ti 0 c (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w := by
-  unfold settleRound
+      returnWork st ti 0 (rejectCarried row c) (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w := by
+  unfold settleRound rejectCarried
   simp only [hr, hm, hrr, rejectedAttestation_off h hm, beq_self_eq_true, ↓reduceIte, Bool.not_true,
     Bool.false_eq_true, Id.run_pure, Id.run_bind]
 
@@ -3129,25 +3178,29 @@ theorem settleRound_rerunRejected {st : Stepping} {ti : Nat} {row : Row} {by_ : 
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundRejected) :
     settleRound st ti row by_ at' c n w =
       if (rejectedAttestation st (st.s.tasks.getD ti default) row).1 = true then
-        returnWork (clearReruns (rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti) ti 0 c
-          (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w
+        returnWork (clearReruns (rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti) ti 0
+          (rejectCarried row c) (reviewRound st.s (st.s.tasks.getD ti default) row at').body n w
       else roundOpens (tellRejection (rejectedAttestation st (st.s.tasks.getD ti default) row).2
-        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other by_) ti by_ w := by
-  unfold settleRound
+        (st.s.tasks.getD ti default) row (reviewRound st.s (st.s.tasks.getD ti default) row at').other by_) ti by_ := by
+  unfold settleRound rejectCarried
   simp only [hr, hm, hrr, beq_self_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, Bool.false_eq_true]
   generalize rejectedAttestation st (st.s.tasks.getD ti default) row = p
   obtain ⟨b, st'⟩ := p
   cases b <;> rfl
 
+/-- An approved round of a task that runs no review step again at its merge, on a plan that does not attest: the task
+moves on and binds the approval of the decision's head to its own pull request (`moveOnWithApproval`, Go
+`core/workflow/review.go:443` at c2101c3a). Old form, before c2101c3a: `moveOn st ti c n w`. -/
 theorem settleRound_approved {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : st.s.attests = false)
     (hrr : reviewRerun (st.s.tasks.getD ti default) = false)
     (hr : (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundApproved) :
-    settleRound st ti row by_ at' c n w = moveOn st ti c n w := by
+    settleRound st ti row by_ at' c n w =
+      moveOnWithApproval st ti c n w row.decision.head st.s.pullRequest.number := by
   unfold settleRound
   simp only [hr, hrr, approveAttestation_off h, beq_self_eq_true, ↓reduceIte, Bool.not_true, Bool.false_eq_true,
     Id.run_pure, Id.run_bind, reduceCtorEq]
-  rfl
+  try rfl
 
 /-- A task standing at its review step runs no review step again at its merge. -/
 theorem reviewRerun_of_reviewing {T : Task} (h : standing T = Reviewing) : reviewRerun T = false := by
@@ -3205,6 +3258,10 @@ theorem emit_unId (st : Stepping) (e : Effect) :
   simp [emit_eq, unId]
 
 /-- The round reads no effect counter. -/
+theorem roundOfK_last (s : State) (r : Report) (x : State) (L k : Core.EffectID) :
+    roundOfK s r { x with lastEffect := L } k = roundOfK s r x k := rfl
+
+/-- The round reads no effect counter. -/
 theorem roundOf_last (s : State) (t : Core.Time) (r : Report) (x : State) (L : Core.EffectID) :
     roundOf s t r { x with lastEffect := L } = roundOf s t r x := rfl
 
@@ -3225,16 +3282,32 @@ theorem putTask_round_twice (l : List Task) (k : Nat) (x y : Int64) :
     rw [List.set_set]
   · rw [putTask_out h, putTask_out h]
 
-/-- The round `roundOf` reads, read where the round of the report's task alone was written, reads as before. -/
-theorem roundOf_round (x : State) (k : Int64) :
-    roundOf s t r { x with tasks := (putTask x.tasks (Case.index s r)
-      { x.tasks.getD (Case.index s r) default with round := k }) } = roundOf s t r x := by
+/-- The round's guard reads no task's round: where the round of the report's task alone was written, the round at the
+episode `k` reads as before. -/
+theorem roundOfK_round (x : State) (j k : Int64) :
+    roundOfK s r { x with tasks := (putTask x.tasks (Case.index s r)
+      { x.tasks.getD (Case.index s r) default with round := j }) } k = roundOfK s r x k := by
   by_cases hlt : Case.index s r < x.tasks.length
-  · unfold roundOf
+  · unfold roundOfK
     dsimp only
     rw [getD_putTask_self hlt]
     rfl
   · rw [putTask_out hlt]
+
+/-- `roundOf`, read where the round of the report's task was written `k`, is the round at the episode `k`: the open of
+the episode the task holds. -/
+theorem roundOf_round (x : State) (k : Int64) (hlt : Case.index s r < x.tasks.length) :
+    roundOf s t r { x with tasks := (putTask x.tasks (Case.index s r)
+      { x.tasks.getD (Case.index s r) default with round := k }) } = roundOfK s r x k := by
+  unfold roundOf
+  simp only [getD_putTask_self hlt]
+  exact roundOfK_round x k k
+
+/-- Whether the round asks one reads no episode. -/
+theorem roundOfK_nil (s : State) (r : Report) (x : State) (j k : Core.EffectID) :
+    roundOfK s r x j = [] ↔ roundOfK s r x k = [] := by
+  unfold roundOfK
+  split <;> simp
 
 /-- The guard `openRound` asks its round under and `endRound` keeps an open round under (INFRA-6532 spec R7, revised
 2026-12-19): the task at `ti` runs, waits for nothing, is owed to no one (`roundDue`), and its round stands and does not
@@ -3348,11 +3421,11 @@ theorem emitAll_app (st : Stepping) (es : List Effect) :
       simp [emit_eq]
     · simp [h2, unId]
 
-/-- The round `openRound` asks from `X` for the task at `ti`, the run `w`: one under its guard (`roundGuard`: the task
-runs, waits for nothing, is owed to no one, and its round stands and does not wait on GitHub; INFRA-6532 spec R7,
-revised 2026-12-19); none otherwise. -/
-def roundList (X : Stepping) (ti : Nat) (w : StepRecord) : List Effect :=
-  if roundGuard X ti = true then [roundEffect (X.s.tasks.getD ti default) w] else []
+/-- The round `openRound` asks from `X` for the task at `ti`: one under its guard (`roundGuard`: the task runs, waits
+for nothing, is owed to no one, and its round stands and does not wait on GitHub; INFRA-6532 spec R7, revised
+2026-12-19), since c2101c3a the generic `EffectOpen` of kind `round` (`roundEffect`); none otherwise. -/
+def roundList (X : Stepping) (ti : Nat) : List Effect :=
+  if roundGuard X ti = true then [roundEffect X.s (X.s.tasks.getD ti default)] else []
 
 theorem roundGuard_emitAll (X : Stepping) (l : List Effect) (ti : Nat) :
     roundGuard (emitAll X l) ti = roundGuard X ti := by
@@ -3366,12 +3439,12 @@ def withRound (X : Stepping) (ti : Nat) (k : Int64) : Stepping :=
   { X with s.tasks := putTask X.s.tasks ti { X.s.tasks.getD ti default with round := k } }
 
 /-- The round `openRound` writes: the round effect's id where it asks one, else the round as it was. -/
-def roundIdOf (X : Stepping) (ti : Nat) (w : StepRecord) : Int64 :=
-  if roundList X ti w = [] then (X.s.tasks.getD ti default).round else X.s.lastEffect + 1
+def roundIdOf (X : Stepping) (ti : Nat) : Int64 :=
+  if roundList X ti = [] then (X.s.tasks.getD ti default).round else X.s.lastEffect + 1
 
 /-- `openRound` emits `roundList` and records the round effect's id, if any, as the task's round. -/
-theorem openRound_emitAll (X : Stepping) (ti : Nat) (w : StepRecord) :
-    openRound X ti w = withRound (emitAll X (roundList X ti w)) ti (roundIdOf X ti w) := by
+theorem openRound_emitAll (X : Stepping) (ti : Nat) :
+    openRound X ti = withRound (emitAll X (roundList X ti)) ti (roundIdOf X ti) := by
   unfold openRound roundIdOf roundList roundGuard
   dsimp only
   split
@@ -3394,26 +3467,26 @@ theorem roundGuard_withRound {X : Stepping} {ti : Nat} (hlt : ti < X.s.tasks.len
 
 /-- The round's wait on GitHub ends no round obligation after the round `openRound` asks: where it asks one, the round
 still runs unanswered (its guard holds); where it asks none, the round is as it was. -/
-theorem endsNoRound_openRound {X : Stepping} {w : StepRecord}
-    (h : Case.stands s r = Reviewing → roundList X (Case.index s r) w = [] →
+theorem endsNoRound_openRound {X : Stepping}
+    (h : Case.stands s r = Reviewing → roundList X (Case.index s r) = [] →
       (X.s.tasks.getD (Case.index s r) default).round = 0) :
-    EndsNoRound s r (withRound (emitAll X (roundList X (Case.index s r) w)) (Case.index s r)
-      (roundIdOf X (Case.index s r) w)) := by
+    EndsNoRound s r (withRound (emitAll X (roundList X (Case.index s r))) (Case.index s r)
+      (roundIdOf X (Case.index s r))) := by
   intro hv
-  obtain ⟨⟨L, hL⟩, -, -⟩ := emitAll_eq X (roundList X (Case.index s r) w)
+  obtain ⟨⟨L, hL⟩, -, -⟩ := emitAll_eq X (roundList X (Case.index s r))
   by_cases hlt : Case.index s r < X.s.tasks.length
-  · have hlt2 : Case.index s r < (emitAll X (roundList X (Case.index s r) w)).s.tasks.length := by
+  · have hlt2 : Case.index s r < (emitAll X (roundList X (Case.index s r))).s.tasks.length := by
       rw [hL]; exact hlt
-    have hg : ((withRound (emitAll X (roundList X (Case.index s r) w)) (Case.index s r)
-        (roundIdOf X (Case.index s r) w)).s.tasks.getD (Case.index s r) default).round =
-        roundIdOf X (Case.index s r) w := by
+    have hg : ((withRound (emitAll X (roundList X (Case.index s r))) (Case.index s r)
+        (roundIdOf X (Case.index s r))).s.tasks.getD (Case.index s r) default).round =
+        roundIdOf X (Case.index s r) := by
       unfold withRound
       dsimp only
       rw [getD_putTask_self hlt2]
     rw [hg, roundGuard_withRound hlt2, roundGuard_emitAll]
-    by_cases hl : roundList X (Case.index s r) w = []
+    by_cases hl : roundList X (Case.index s r) = []
     · have h0 := h hv hl
-      have hk : roundIdOf X (Case.index s r) w = 0 := by
+      have hk : roundIdOf X (Case.index s r) = 0 := by
         unfold roundIdOf
         rw [if_pos hl]
         exact h0
@@ -3425,8 +3498,8 @@ theorem endsNoRound_openRound {X : Stepping} {w : StepRecord}
         · assumption
         · exact absurd rfl hl
       simp [hgd]
-  · have hlt' : ¬ Case.index s r < (withRound (emitAll X (roundList X (Case.index s r) w)) (Case.index s r)
-        (roundIdOf X (Case.index s r) w)).s.tasks.length := by
+  · have hlt' : ¬ Case.index s r < (withRound (emitAll X (roundList X (Case.index s r))) (Case.index s r)
+        (roundIdOf X (Case.index s r))).s.tasks.length := by
       unfold withRound
       dsimp only
       rw [hL]
@@ -3437,7 +3510,7 @@ theorem endsNoRound_openRound {X : Stepping} {w : StepRecord}
 theorem roundOf_nil {s : State} {t : Core.Time} {r : Report} (h : Case.stands s r ≠ Reviewing) :
     roundOf s t r = fun _ => [] := by
   funext x
-  unfold roundOf
+  unfold roundOf roundOfK
   simp [h]
 
 theorem tail_app (st : Stepping) (h0 : EndsNoRound s r st) :
@@ -4255,7 +4328,7 @@ theorem takenR_off (h : Case.stands s r ≠ Reviewing) : takenR s t r = taken0 s
   simp [takenR, h]
 
 theorem takenR_rev (h : Case.stands s r = Reviewing) :
-    takenR s t r = clearRound (taken0 s t r) (Case.index s r) := by
+    takenR s t r = roundCleared (taken0 s t r) (Case.index s r) := by
   simp [takenR, h]
 
 theorem takenR_getD (hlt : Case.index s r < s.tasks.length) :
@@ -4270,7 +4343,7 @@ theorem takenR_getD (hlt : Case.index s r < s.tasks.length) :
 theorem takenR_ids : (takenR s t r).s.tasks.map (·.id) = s.tasks.map (·.id) := by
   unfold takenR
   split
-  · exact (clearRound_tasks (taken0 s t r) (Case.index s r)).ids
+  · exact (roundCleared_tasks (taken0 s t r) (Case.index s r)).ids
   · rfl
 
 theorem takenR_length : (takenR s t r).s.tasks.length = s.tasks.length := by
@@ -4305,7 +4378,7 @@ theorem roundTask_targetOf (rt : Int64) : targetOf (roundTask s r) rt = targetOf
 
 /-- The review round reads no task's round, on the taken step with the task's round cleared. -/
 theorem reviewRound_clear (row : Row) (at' : Core.Time) :
-    reviewRound (clearRound (taken0 s t r) (Case.index s r)).s { Case.task s r with round := 0 } row at' =
+    reviewRound (roundCleared (taken0 s t r) (Case.index s r)).s { Case.task s r with round := 0 } row at' =
       reviewRound s (Case.task s r) row at' := rfl
 
 /-- The review round reads no task's round: on the taken step with the task's round cleared it reads as on the input. -/

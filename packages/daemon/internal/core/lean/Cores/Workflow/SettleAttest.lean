@@ -13,7 +13,8 @@ the settle may move; `settle_moves` here is the rule, that frame and `AttestRule
 
 The copy's loop reads each task's join in the task list `finishAttested` left, and its row in the rows the moves
 before it left. Both read what the input holds: the join readers read only ids, needs, lines, heads and whether steps
-passed (`view`), which making a task done keeps, and a move writes rows of the task it moves only (`rowsOf_moveOn`).
+passed (`view`), which making a task done keeps, and a move writes rows of the task it moves only
+(`rowsOf_moveOnWithApproval`: since S3's Go c2101c3a a move may first bind an approval, `bindFrom`, which writes no row).
 -/
 
 namespace Workflow
@@ -729,13 +730,14 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     · exact fin (h2 hh hc) rfl
   · exact fin (h1 hh) rfl
 
-/-- A move on of task `j` keeps every other task's rows. -/
-theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) {id : String}
-    (hid : (st.s.tasks.getD j default).id ≠ id) : RowsOf id st (moveOn st j c n w) := by
+/-- A move on of task `j`, whatever approval it binds (`moveOnWithApproval`, Go `core/workflow/step.go:332-359` at
+c2101c3a), keeps every other task's rows: the bind writes no row. -/
+theorem rowsOf_moveOnWithApproval (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hd : String) (pl : Int64) (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) {id : String}
+    (hid : (st.s.tasks.getD j default).id ≠ id) : RowsOf id st (moveOnWithApproval st j c n w hd pl) := by
   obtain ⟨hF, -⟩ := passAttested_frame st j
   have hR := passAttested_rows st j
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   generalize passAttested st j = p at hF hR ⊢
   obtain ⟨held, st1⟩ := p
@@ -746,33 +748,43 @@ theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : 
     have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     have hid1 : (st1.s.tasks.getD j default).id = (st.s.tasks.getD j default).id := getD_id hF.1.2.2.1 j
     generalize hT : st1.s.tasks.getD j default = T at hid1
-    have hMt := (same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).1
-    have hMr := rows_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hMt hMr ⊢
-    have hR2 : st2.s.rows = st.s.rows := hMr.trans hR
-    have hl2 : j < st2.s.tasks.length := by rw [hMt]; exact hl1
-    have hN2 : (st2.s.tasks.map (·.id)).Nodup := by rw [hMt]; exact hN1
-    have hT2 : st2.s.tasks.getD j default = T := by rw [hMt, hT]
+    -- The approval's bind, where there is one, emits an effect and writes no task and no row.
     split
-    · refine RowsOf.of_eq ?_
-      simp only [emit, rows_tellEnded, rows_forget]
-      exact hR2
-    · have hti : (taskIndex st2.s.tasks ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
-        show (taskIndex st2.s.tasks T.id).1 = j
-        rw [← hT2, taskIndex_nodup hN2 hl2]
-      obtain ⟨-, -, -, hE⟩ := enters (B := st2) (i := j) (T' := { T with «at» := T.«at» + 1 })
-        (by rw [hT2]) hti hl2 false c "" n
-      refine (RowsOf.of_eq hR2).trans ?_
-      show RowsOf id st2 (emit (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n) _).2
-      refine (fun p r => ?_)
-      show rowOf (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n).s.rows id p r = rowOf st2.s.rows id p r
-      exact entry_rows hE hl2 (by show T.id ≠ id; rw [hid1]; exact hid) p r
+    all_goals
+      generalize hMo : mootOwed _ (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2
+      have hMt : st2.s.tasks = st1.s.tasks := by
+        rw [← hMo]; exact (same_mootOwed _ _ _).1
+      have hR2 : st2.s.rows = st.s.rows := by
+        rw [← hMo]; exact (rows_mootOwed _ _ _).trans hR
+      have hl2 : j < st2.s.tasks.length := by rw [hMt]; exact hl1
+      have hN2 : (st2.s.tasks.map (·.id)).Nodup := by rw [hMt]; exact hN1
+      have hT2 : st2.s.tasks.getD j default = T := by rw [hMt, hT]
+      split
+      · refine RowsOf.of_eq ?_
+        simp only [emit, rows_tellEnded, rows_forget]
+        exact hR2
+      · have hti : (taskIndex st2.s.tasks ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
+          show (taskIndex st2.s.tasks T.id).1 = j
+          rw [← hT2, taskIndex_nodup hN2 hl2]
+        obtain ⟨-, -, -, hE⟩ := enters (B := st2) (i := j) (T' := { T with «at» := T.«at» + 1 })
+          (by rw [hT2]) hti hl2 false c "" n
+        refine (RowsOf.of_eq hR2).trans ?_
+        show RowsOf id st2 (emit (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n) _).2
+        refine (fun p r => ?_)
+        show rowOf (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n).s.rows id p r = rowOf st2.s.rows id p r
+        exact entry_rows hE hl2 (by show T.id ≠ id; rw [hid1]; exact hid) p r
   · simp only [↓reduceIte]
     split
     · exact RowsOf.of_eq hR
     · exact RowsOf.of_eq hR
+
+/-- A move on of task `j` that binds no approval keeps every other task's rows. -/
+theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) {id : String}
+    (hid : (st.s.tasks.getD j default).id ≠ id) : RowsOf id st (moveOn st j c n w) :=
+  rowsOf_moveOnWithApproval st j c n w "" 0 hj hN hid
 
 /-- A map of the rows that keeps each row's key and leaves each row of task `id` as it is leaves the row of `id` that
 `rowOf` finds. -/
@@ -831,20 +843,22 @@ theorem workedEnd_ending (s : State) (t : Task) (p : Phase) (row : Row) (entry :
     workedEnd (endingOf s t p row entry).2 = { (endingOf s t p row entry).2 with result := ResultPassed } := by
   simp [workedEnd, endingOf_result]
 
-/-- A move on of a task waiting for its attestation is held at the merge's gate, still waiting, or ends its step. -/
-theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hw : (st.s.tasks.getD j default).wait = WaitAttestation) :
+/-- A move on of a task waiting for its attestation, whatever approval it binds, is held at the merge's gate, still
+waiting, or ends its step. -/
+theorem moveOnWithApproval_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (hd : String)
+    (pl : Int64) (hj : j < st.s.tasks.length) (hw : (st.s.tasks.getD j default).wait = WaitAttestation) :
     ((passAttested st j).1 = true ∧
-      ((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧ GateRead (st.s.tasks.getD j default) ∧
+      ((moveOnWithApproval st j c n w hd pl).s.tasks.getD j default).wait = WaitAttestation ∧
+      GateRead (st.s.tasks.getD j default) ∧
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
-        ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
-    (passAttested st j).1 = false ∧ ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧
+        ((moveOnWithApproval st j c n w hd pl).s.tasks.getD j default).state ≠ TaskPassed)) ∨
+    (passAttested st j).1 = false ∧ ∃ l, (moveOnWithApproval st j c n w hd pl).effects = st.effects ++ l ∧
       ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step = workedEnd w := by
   have hH := (passAttested_frame st j).2
   have hM := passAttested_held_gate st j
   have hG := grows_passAttested st j
   have hwt : ((st.s.tasks.getD j default).wait == WaitAttestation) = true := by rw [hw]; rfl
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   rw [hwt]
   generalize passAttested st j = p at hH hM hG ⊢
@@ -863,10 +877,19 @@ theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
         kind := EffectEndStep, step := workedEnd w } : Effect)
       exact ⟨l, hl, _, hf, rfl, rfl⟩
     generalize st1.s.tasks.getD j default = T
+    -- The approval's bind, where there is one, emits an effect before the place's owed starts are mooted.
     split
-    · exact fin _ (hG.trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
-        ((grows_with_tasks _ _).trans (grows_tellEnded _ _)))))
-    · exact fin _ (hG.trans ((grows_mootOwed _ _ _).trans ((grows_with_tasks _ _).trans (grows_enter _ _ _ _ _ _))))
+    all_goals
+      split
+      all_goals first
+        | exact fin _ (hG.trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
+            ((grows_with_tasks _ _).trans (grows_tellEnded _ _)))))
+        | exact fin _ (hG.trans ((grows_mootOwed _ _ _).trans ((grows_with_tasks _ _).trans
+            (grows_enter _ _ _ _ _ _))))
+        | exact fin _ (hG.trans ((grows_emit _ _).trans ((grows_mootOwed _ _ _).trans
+            ((grows_forgetRunningAgent _ _).trans ((grows_with_tasks _ _).trans (grows_tellEnded _ _))))))
+        | exact fin _ (hG.trans ((grows_emit _ _).trans ((grows_mootOwed _ _ _).trans
+            ((grows_with_tasks _ _).trans (grows_enter _ _ _ _ _ _)))))
   · dsimp only
     simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true]
     left
@@ -963,30 +986,96 @@ theorem movesFrom_congr {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : 
     MovesFrom s B k c e w s2 e2 :=
   hs ▸ he ▸ h
 
-/-- A move on the gate lets through is a `MovesFrom` of the stepping the pass leaves, on a plan that attests as that
-stepping does. -/
-theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) {s : State}
-    (hsB : (passAttested x j).2.s.attests = s.attests) (hj : j < x.s.tasks.length)
-    (hN : (x.s.tasks.map (·.id)).Nodup) (h : (passAttested x j).1 = false) :
-    MovesFrom s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
-  have hm := moveOn_through (c := c) (n := n) (w := w) h
-  have hids : (passAttested x j).2.s.tasks.map (·.id) = x.s.tasks.map (·.id) := (passAttested_frame x j).1.1.2.2.1
-  generalize (passAttested x j).2 = B at hm hids hsB
+/-- A bound stepping (`bindFrom`) reads only the id of the task it binds. -/
+theorem bindFrom_id {B : Stepping} {T T' : Task} {head : String} {w : StepRecord} {pull : Int64} (h : T.id = T'.id) :
+    bindFrom B T head w pull = bindFrom B T' head w pull := by
+  unfold bindFrom
+  rw [h]
+
+/-- A move on that binds no approval binds nothing. -/
+theorem bindFrom_empty (B : Stepping) (T : Task) (w : StepRecord) (pull : Int64) : bindFrom B T "" w pull = B := by
+  unfold bindFrom
+  simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
+
+/-- The bind writes no task. -/
+theorem bindFrom_tasks (B : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) :
+    (bindFrom B T head w pull).s.tasks = B.s.tasks := rfl
+
+/-- The bind keeps whether the plan attests. -/
+theorem bindFrom_attests (B : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) :
+    (bindFrom B T head w pull).s.attests = B.s.attests := rfl
+
+/-- `moveOn_through` (`Proofs.lean`) for a move on that may bind an approval (Go `moveOnWithApproval`,
+`core/workflow/step.go:332-359` at c2101c3a): a pass the gate lets through first binds the approval (`bindFrom`, nothing
+where `hd` is empty), then leaves the task's place (`Leaves`), then finishes the task or enters its next step, its run
+ending as `w` says. -/
+theorem moveOnWithApproval_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {hd : String} {pl : Int64} (h : (passAttested st ti).1 = false) :
+    let B := bindFrom (passAttested st ti).2 ((passAttested st ti).2.s.tasks.getD ti default) hd (workedEnd w) pl
+    let T := B.s.tasks.getD ti default
+    let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
+    let L := Leaves B T.id T.«at»
+    moveOnWithApproval st ti c n w hd pl =
+      if T.«at» + 1 > Int64.ofNat T.line.length then
+        (emit (tellEnded { forgetRunningAgent L T.id with
+          s.tasks := B.s.tasks.set ti { T with state := doneState B.s T } } n) e).2
+      else
+        (emit (enter { L with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n) e).2 := by
+  unfold moveOnWithApproval
+  generalize passAttested st ti = p at h ⊢
+  obtain ⟨held, P⟩ := p
+  simp only at h
+  subst h
+  simp only [Id.run_bind, Bool.false_eq_true, ↓reduceIte, mootOwed_leaves]
+  dsimp only [bindFrom, workedEnd]
+  by_cases hh : (hd != "") = true
+  · simp only [hh, ↓reduceIte]
+    by_cases hl : (P.s.tasks.getD ti default).«at» + 1 > Int64.ofNat (P.s.tasks.getD ti default).line.length
+    · simp only [hl, ↓reduceIte, putTask, forgetRunningAgent_tasks, Leaves_tasks]
+      all_goals rfl
+    · simp only [hl, ↓reduceIte, putTask, Leaves_tasks]
+      all_goals rfl
+  · simp only [hh, Bool.false_eq_true, ↓reduceIte]
+    by_cases hl : (P.s.tasks.getD ti default).«at» + 1 > Int64.ofNat (P.s.tasks.getD ti default).line.length
+    · simp only [hl, ↓reduceIte, putTask, forgetRunningAgent_tasks, Leaves_tasks]
+      all_goals rfl
+    · simp only [hl, ↓reduceIte, putTask, Leaves_tasks]
+      all_goals rfl
+
+/-- A move on the gate lets through, whatever approval it binds, is a `MovesFrom` of the stepping the pass leaves once
+the approval is bound (`bindFrom`, of the task `T` the pass leaves at `j`), on a plan that attests as that stepping
+does. -/
+theorem moveOnWithApproval_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (hd : String)
+    (pl : Int64) (T : Task) {s : State} (hsB : (passAttested x j).2.s.attests = s.attests)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) (h : (passAttested x j).1 = false)
+    (hid : ((passAttested x j).2.s.tasks.getD j default).id = T.id) :
+    MovesFrom s (bindFrom (passAttested x j).2 T hd (workedEnd w) pl) j c n w (moveOnWithApproval x j c n w hd pl).s
+      (moveOnWithApproval x j c n w hd pl).effects := by
+  rw [← bindFrom_id hid]
+  have hm := moveOnWithApproval_through (c := c) (n := n) (w := w) (hd := hd) (pl := pl) h
+  have hids : (bindFrom (passAttested x j).2 ((passAttested x j).2.s.tasks.getD j default) hd (workedEnd w)
+      pl).s.tasks.map (·.id) = x.s.tasks.map (·.id) := (passAttested_frame x j).1.1.2.2.1
+  have hsB' : (bindFrom (passAttested x j).2 ((passAttested x j).2.s.tasks.getD j default) hd (workedEnd w)
+      pl).s.attests = s.attests := hsB
+  generalize bindFrom (passAttested x j).2 ((passAttested x j).2.s.tasks.getD j default) hd (workedEnd w) pl = B
+    at hm hids hsB'
   rw [hm]
   have hlB : j < B.s.tasks.length := by rw [length_of_ids hids]; exact hj
   have hNB : (B.s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN
   unfold MovesFrom
   dsimp only
   split
-  · rename_i hd
+  · rename_i hlast
     have hD : doneState B.s (B.s.tasks.getD j default) = doneState s (B.s.tasks.getD j default) := by
       unfold doneState
-      rw [hsB]
-    refine ⟨fun _ => ?_, fun h => absurd hd h⟩
+      rw [hsB']
+    refine ⟨fun _ => ?_, fun h => absurd hlast h⟩
     rw [hD, forgetRunningAgent_left]
     simp only [emit_eq, tellEnded_spec]
     exact ⟨rfl, rfl⟩
-  · rename_i hd
+  · rename_i hlast
     have hti : (taskIndex B.s.tasks ({ B.s.tasks.getD j default with
         «at» := (B.s.tasks.getD j default).«at» + 1 } : Task).id).1 = j := by
       show (taskIndex B.s.tasks (B.s.tasks.getD j default).id).1 = j
@@ -995,7 +1084,7 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       (i := j) (T' := { B.s.tasks.getD j default with «at» := (B.s.tasks.getD j default).«at» + 1 }) rfl hti hlB
       false c "" n
     simp only [Leaves_tasks] at he
-    refine ⟨fun h => absurd h hd, fun _ => ?_⟩
+    refine ⟨fun h => absurd h hlast, fun _ => ?_⟩
     generalize enter { Leaves B (B.s.tasks.getD j default).id (B.s.tasks.getD j default).«at» with
       s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
@@ -1003,6 +1092,16 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     have hx := enters_extend [endStepOf (workedEnd w)] he
     rw [emit_eq]
     exact hx
+
+/-- A move on the gate lets through that binds no approval is a `MovesFrom` of the stepping the pass leaves
+(`MergedGate.lean` reads it). -/
+theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) {s : State}
+    (hsB : (passAttested x j).2.s.attests = s.attests) (hj : j < x.s.tasks.length)
+    (hN : (x.s.tasks.map (·.id)).Nodup) (h : (passAttested x j).1 = false) :
+    MovesFrom s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
+  have hm := moveOnWithApproval_moves x j c n w "" 0 ((passAttested x j).2.s.tasks.getD j default) hsB hj hN h rfl
+  rw [bindFrom_empty] at hm
+  exact hm
 
 /-! ## The rounds that make tasks done -/
 
@@ -1416,10 +1515,11 @@ theorem passedFrom_attests (X : Stepping) (k : Nat) : (passedFrom X k).s.attests
   · exact keeps4_attests (roundsFrame_gateRead X k).1.1
   · rfl
 
-/-- A move on the gate lets through keeps the time of the pass it starts from. -/
-theorem moveOn_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : (passAttested x j).1 = false) : (moveOn x j c n w).«at» = (passAttested x j).2.«at» := by
-  rw [moveOn_through h]
+/-- A move on the gate lets through, whatever approval it binds, keeps the time of the pass it starts from. -/
+theorem moveOnWithApproval_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {hd : String} {pl : Int64} (h : (passAttested x j).1 = false) :
+    (moveOnWithApproval x j c n w hd pl).«at» = (passAttested x j).2.«at» := by
+  rw [moveOnWithApproval_through h]
   dsimp only
   split
   · simp only [emit_eq, tellEnded_spec, forgetRunningAgent_left]
@@ -1535,19 +1635,23 @@ theorem passAttested_attests (st : Stepping) (j : Nat) : (passAttested st j).2.s
     · split <;> exact hR
   · split <;> rfl
 
-theorem moveOn_attests (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
-    (moveOn st j c n w).s.attests = st.s.attests := by
+/-- A move on, whatever approval it binds, keeps whether the plan attests. -/
+theorem moveOnWithApproval_attests (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hd : String) (pl : Int64) : (moveOnWithApproval st j c n w hd pl).s.attests = st.s.attests := by
   have hP := passAttested_attests st j
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   generalize passAttested st j = p at hP ⊢
   obtain ⟨held, st1⟩ := p
   dsimp only at hP ⊢
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
+    -- The approval's bind, where there is one, keeps whether the plan attests.
     split
-    · simp only [emit, tellEnded_attests, forgetRunningAgent_attests]; rw [mootOwed_eq]; exact hP
-    · simp only [emit, enter_attests]; rw [mootOwed_eq]; exact hP
+    all_goals
+      split
+      · simp only [emit, tellEnded_attests, forgetRunningAgent_attests]; rw [mootOwed_eq]; exact hP
+      · simp only [emit, enter_attests]; rw [mootOwed_eq]; exact hP
   · simp only [↓reduceIte]
     split
     · simp only [emit]; exact hP
@@ -1560,7 +1664,7 @@ theorem settleBody_attests (settled : State) (t : Task) (x : Stepping) :
   dsimp only [Id.run, pure, bind] at hy
   repeat' split at hy
   all_goals (injection hy with hy; subst hy)
-  all_goals first | rfl | exact rejoin_attests _ _ | exact moveOn_attests _ _ _ _ _
+  all_goals first | rfl | exact rejoin_attests _ _ | exact moveOnWithApproval_attests _ _ _ _ _ _ _
 
 theorem settleStep_attests (settled : State) (t : Task) (x : Stepping) :
     (settleStep settled t x).s.attests = x.s.attests :=
@@ -1580,9 +1684,13 @@ theorem settleAt_attests (st : Stepping) (j : Nat) : (settleAt st j).s.attests =
 
 /-- doc.go lines 551-561 for the task `T` at index `k` of `st`, its move read on the stepping `X` its settle reached it
 with: `T` is the task there, its pass is recorded (`passedFrom X k`: where the merge's gate is read, the gate read on
-`X`; then `T`'s wait left; as `AttestFrame` keeps the rest), and from there `T` moves on on `st`'s plan (`MovesFrom`),
-carrying its row's report, the phase-finished notice and its run as the step it left reads them; the settle's effects
-`outEffs` go on from the move's, and its task `outT` is the moved task, or that task made done from passed. -/
+`X`; then `T`'s wait left; as `AttestFrame` keeps the rest), the approval its move binds is bound (`bindFrom`: at a
+review step on an approval, the decision's head and the pull request its run names, `settleHead`, `settlePull`; Go
+`core/workflow/attest.go:1095-1107` at c2101c3a), and from there `T` moves on on `st`'s plan (`MovesFrom`), carrying
+its row's report, the phase-finished notice and its run as the step it left reads them; the settle's effects `outEffs`
+go on from the move's, and its task `outT` is the moved task, or that task made done from passed. Restated for S3's Go
+c2101c3a (old form: `MovesFrom st.s B k …`, from the pass recorded with no bind), false where the settle moves a review
+step on an approval, which binds it first (`Faults/ApprovalUnbound.lean`, `Faults/SettleBindsTaskPull.lean`). -/
 def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
@@ -1590,7 +1698,8 @@ def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Pr
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   let B := passedFrom X k
   ∃ s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-    MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
+    MovesFrom st.s (bindFrom B T (settleHead st X T) (workedEnd ending.2) (settlePull X T)) k
+      (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
 /-- What the settle did by `x` to task `k` of `st` that goes back or moves on. -/
@@ -1709,11 +1818,12 @@ theorem rejoin_noop (x : Stepping) (n : Nat)
   subst hok
   simp
 
-theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
-    (hb : (passAttested x n).1 = true) (hw : (x.s.tasks.getD n default).wait = WaitAttestation) :
-    moveOn x n c e w = (passAttested x n).2 := by
+/-- A move on the merge's gate holds, whatever approval it would bind, is the gate's pass alone: it binds nothing. -/
+theorem moveOnWithApproval_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : StepRecord) (hd : String)
+    (pl : Int64) (hb : (passAttested x n).1 = true) (hw : (x.s.tasks.getD n default).wait = WaitAttestation) :
+    moveOnWithApproval x n c e w hd pl = (passAttested x n).2 := by
   have hwt : ((x.s.tasks.getD n default).wait == WaitAttestation) = true := by rw [hw]; rfl
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   rw [hwt]
   generalize passAttested x n = p at hb ⊢
@@ -1724,10 +1834,13 @@ theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : Ste
 
 /-- doc.go lines 551-569 for the task `T` at index `k` of the settle's input `st` that waits at a step whose work stands,
 from the stepping `X` to `Y`: where the merge's gate is not read, or opens on `X`, its pass is recorded (`passedFrom X
-k`: where the gate is read, the gate read on `X`; then `T`'s wait left) and it moves on from there on `st`'s plan
-carrying its row's report, the step it left ended, at `X`'s time (`MovesFrom`); where the gate is read and shut on `X`,
-the pass is held: the gate read on `X`, nothing else moves and nothing else is told, then `T` waits for attestation,
-which withdraws the starts still owed at its place (LEGION, 2026-12-16 17:05Z; `HeldMove`). -/
+k`: where the gate is read, the gate read on `X`; then `T`'s wait left), the approval its move binds is bound
+(`bindFrom`, `settleHead`, `settlePull`; Go `core/workflow/attest.go:1095-1107` at c2101c3a), and it moves on from there
+on `st`'s plan carrying its row's report, the step it left ended, at `X`'s time (`MovesFrom`); where the gate is read
+and shut on `X`, the pass is held: the gate read on `X`, nothing else moves and nothing else is told, then `T` waits
+for attestation, which withdraws the starts still owed at its place (LEGION, 2026-12-16 17:05Z; `HeldMove`). Restated
+for S3's Go c2101c3a (old form: `MovesFrom st.s B k …`, from the pass recorded with no bind), false where the settle
+moves a review step on an approval (`Faults/ApprovalUnbound.lean`, `Faults/SettleBindsTaskPull.lean`). -/
 def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
@@ -1735,7 +1848,8 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let B := passedFrom X k
   ((¬ GateRead T ∨ GateOpensAt X k) →
     AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
-      MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
+      MovesFrom st.s (bindFrom B T (settleHead st X T) (workedEnd ending.2) (settlePull X T)) k
+        (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
   (GateRead T → ¬ GateOpensAt X k →
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
@@ -2009,19 +2123,20 @@ theorem movesFrom_other {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : 
     rw [hX, getD_set_other hj]
     rfl
 
-/-- A move on of a task waiting for its attestation leaves every other task, or, where the merge's gate is read,
-leaves it as the gate's rounds on the stepping at the move leave it. -/
-theorem moveOn_other (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
-    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+/-- A move on of a task waiting for its attestation, whatever approval it binds, leaves every other task, or, where the
+merge's gate is read, leaves it as the gate's rounds on the stepping at the move leave it. -/
+theorem moveOnWithApproval_other (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : StepRecord) (hd : String)
+    (pl : Int64) (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
     (hw : (x.s.tasks.getD j default).wait = WaitAttestation) {k : Nat} (hk : k ≠ j) :
-    (moveOn x j c e w).s.tasks.getD k default = x.s.tasks.getD k default ∨
+    (moveOnWithApproval x j c e w hd pl).s.tasks.getD k default = x.s.tasks.getD k default ∨
     (GateRead (x.s.tasks.getD j default) ∧
-      (moveOn x j c e w).s.tasks.getD k default = (finishAttested x).s.tasks.getD k default) := by
+      (moveOnWithApproval x j c e w hd pl).s.tasks.getD k default = (finishAttested x).s.tasks.getD k default) := by
   have hP := passAttested_other x j hw hk
   cases hb : (passAttested x j).1
-  · rw [movesFrom_other (moveOn_moves x j c e w (s := x.s) (passAttested_attests x j) hj hN hb) hk]
+  · rw [movesFrom_other (moveOnWithApproval_moves x j c e w hd pl _ (s := x.s) (passAttested_attests x j) hj hN hb
+      rfl) hk, bindFrom_tasks]
     exact hP
-  · rw [moveOn_held x j c e w hb hw]
+  · rw [moveOnWithApproval_held x j c e w hd pl hb hw]
     exact hP
 
 theorem DoneInv.start (st : Stepping) : DoneInv st (finishAttested st) := by
@@ -2049,13 +2164,14 @@ theorem DoneInv.rejoin {st x : Stepping} {n : Nat} (h : DoneInv st x) (hn : n < 
 theorem DoneInv.move {st x : Stepping} {n : Nat} (h : DoneInv st x) (hX : x = settleAt st n)
     (hxn : x.s.tasks.getD n default = st.s.tasks.getD n default) (hm : MovesOn st.s (st.s.tasks.getD n default))
     (hn : n < st.s.tasks.length) (hxl : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (c : Handoff) (e : Notice) (w : StepRecord) : DoneInv st (moveOn x n c e w) := by
+    (c : Handoff) (e : Notice) (w : StepRecord) {head : String} {pull : Int64} :
+    DoneInv st (moveOnWithApproval x n c e w head pull) := by
   intro k hd hnd
   by_cases hkn : k = n
   · subst hkn
     exact Or.inr (Or.inl hm)
   · have hw : (x.s.tasks.getD n default).wait = WaitAttestation := by rw [hxn]; exact hm.1.2.1
-    rcases moveOn_other x n c e w hxl hN hw hkn with h1 | ⟨hg, h1⟩
+    rcases moveOnWithApproval_other x n c e w head pull hxl hN hw hkn with h1 | ⟨hg, h1⟩
     · rw [h1] at hd
       exact h k hd hnd
     · refine Or.inr (Or.inr ⟨n, hn, Ne.symm hkn, hm, by rw [← hxn]; exact hg, ?_⟩)
@@ -2349,13 +2465,13 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             have hsx : (x.s.tasks.getD n default).state ≠ TaskPassed := by rw [hxU, hr]; exact running_ne_passed'
             have hwx : (x.s.tasks.getD n default).wait = WaitAttestation := by rw [hxU]; exact hw
             obtain ⟨hHeld, hPass⟩ := passAttested_waiting x n hxl hxa hwx hsx
-            obtain ⟨hF, -⟩ := moveOn_frame x n _ _ _ hxl hxN
+            obtain ⟨hF, -⟩ := moveOnWithApproval_frame x n _ _ _ _ _ hxl hxN
             have hmv : MovesOn st.s T := moves_of_r2
               ⟨hr, hw, hj, ho, stands_of_r1 (Bool.eq_false_iff.mpr hr1)⟩ (lets_of_r3 (Bool.eq_false_iff.mpr hr3))
               (notHeld_of_r4 (Bool.eq_false_iff.mpr hr4)) (Bool.eq_false_iff.mpr hr2)
             refine hQ.step (move_step hQ.1 hSx hxl hxN (by rw [hU, hUT]; exact hr) (by rw [hU, hUT]; exact hw) _ _ _
                 (by rw [hU, hUT]; exact (endingOf_fields _ _ _ _ _).1))
-              hF (fun k hk hkl => rowsOf_moveOn x n _ _ _ hxl hxN (hRk k hk hkl)) hdn
+              hF (fun k hk hkl => rowsOf_moveOnWithApproval x n _ _ _ _ _ hxl hxN (hRk k hk hkl)) hdn
               (hGood _ (fun c _ => ?_) (fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩)) hyAt
               (hStep _ (fun c => ?_) (fun _ => ?_) (fun _ hm => absurd hmv hm))
               (DoneInv.move hQ.2.2.2.2.2.2 hXat (hxU.trans hT.symm) (by rw [hT]; exact hmv) hnst hxl hxN _ _ _)
@@ -2372,7 +2488,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   rcases g with g | g
                   · exact absurd gr g
                   · exact absurd g ng
-              rcases moveOn_ends x n _ _ _ hxl hwx with ⟨hb, -⟩ | ⟨-, l, hl, f, hf, hk, hs⟩
+              rcases moveOnWithApproval_ends x n _ _ _ _ _ hxl hwx with ⟨hb, -⟩ | ⟨-, l, hl, f, hf, hk, hs⟩
               · rw [hh] at hb; exact absurd hb Bool.false_ne_true
               · refine ⟨⟨mx ++ l, by rw [hl, hmx, List.append_assoc], f, List.mem_append_right _ hf, hk, ?_⟩, ?_⟩
                 · obtain ⟨e1, e2, e3, e4, e5⟩ := endingOf_fields x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
@@ -2384,20 +2500,22 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   rw [← hXat, hT]
                   have hpf := passAttested_passedFrom x n hxa hwx hh
                   obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
-                  have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
+                  have hmv := moveOnWithApproval_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
                     (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                       (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
                     (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
-                      (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
-                    ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
+                      (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2
+                    (settleHead st x T) (settlePull x T) T (s := st.s)
+                    ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh (by rw [hPass hh, hxU])
                   dsimp only [rowHandoff] at hmv
                   rw [hpf] at hAF hmv
                   refine ⟨_, _, hxU, hAF, ?_, hmv, ⟨[], ?_⟩, Or.inl ?_⟩
                   · rw [← hpf, hPass hh, hxU]
-                  · rw [List.append_nil]; congr 2; simp only [bne_iff_ne, ne_eq, ite_not]
-                  · congr 4; simp only [bne_iff_ne, ne_eq, ite_not]
+                  · rw [List.append_nil]
+                    congr 2 <;> first | rfl | simp only [bne_iff_ne, ne_eq, ite_not]
+                  · congr 4 <;> first | rfl | simp only [bne_iff_ne, ne_eq, ite_not]
             · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, by rw [hXat]; exact g2⟩
-              rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
+              rcases moveOnWithApproval_ends x n _ _ _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
               · exact ⟨h1, h3 hsx⟩
               · rw [hb] at hb'; exact Bool.noConfusion hb'
             · exfalso
@@ -2418,22 +2536,25 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                     · exact absurd g ng
                 have hpf := passAttested_passedFrom x n hxa hwx hh
                 obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
-                have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
+                have hmv := moveOnWithApproval_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
                   (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                     (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
                   (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
-                    (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
-                  ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
+                    (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2
+                  (settleHead st x T) (settlePull x T) T (s := st.s)
+                  ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh (by rw [hPass hh, hxU])
                 rw [hpf] at hAF hmv
-                refine ⟨hAF, by rw [← hpf, hPass hh, hxU], by rw [moveOn_at_through hh, hpf, passedFrom_at], ?_⟩
-                refine movesFrom_congr hmv ?_ ?_ <;> congr 2 <;> simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
+                refine ⟨hAF, by rw [← hpf, hPass hh, hxU], by rw [moveOnWithApproval_at_through hh, hpf, passedFrom_at],
+                  ?_⟩
+                refine movesFrom_congr hmv ?_ ?_ <;> congr 2 <;>
+                  first | rfl | simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
               · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, g2⟩
-                rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
+                rcases moveOnWithApproval_ends x n _ _ _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
                 · refine ⟨?_, h1, h3 hsx, ?_⟩
-                  · rw [moveOn_held x n _ _ _ hb hwx]
+                  · rw [moveOnWithApproval_held x n _ _ _ _ _ hb hwx]
                     obtain ⟨M, hF, hP, -⟩ := passAttested_held hxl hb
                     exact ⟨M, hF, hP⟩
-                  · rw [moveOn_held x n _ _ _ hb hwx]
+                  · rw [moveOnWithApproval_held x n _ _ _ _ _ hb hwx]
                     exact held_writes x n hwx hb
                 · rw [hb] at hb'; exact Bool.noConfusion hb'
 
@@ -2520,6 +2641,33 @@ theorem grows_rejoin (x : Stepping) (n : Nat) : Grows x (rejoinAttester x n) := 
     · exact (((grows_mootOwed _ _ _).trans (grows_with_tasks _ _)).trans (grows_clearRejoinedRound _ _ _ _)).trans
         (grows_emit _ _)
 
+/-- A move on, whatever approval it binds, only adds effects. -/
+theorem grows_moveOnWithApproval (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (hd : String)
+    (pl : Int64) : Grows st (moveOnWithApproval st ti c n w hd pl) := by
+  have hg := grows_passAttested st ti
+  unfold moveOnWithApproval
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested st ti = p at hg
+  obtain ⟨held, st1⟩ := p
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    all_goals
+      split
+      all_goals first
+        | exact hg.trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
+            ((grows_with_tasks _ _).trans ((grows_tellEnded _ _).trans (grows_emit _ _)))))
+        | exact hg.trans ((grows_mootOwed _ _ _).trans ((grows_with_tasks _ _).trans
+            ((grows_enter _ _ _ _ _ _).trans (grows_emit _ _))))
+        | exact hg.trans ((grows_emit _ _).trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
+            ((grows_with_tasks _ _).trans ((grows_tellEnded _ _).trans (grows_emit _ _))))))
+        | exact hg.trans ((grows_emit _ _).trans ((grows_mootOwed _ _ _).trans ((grows_with_tasks _ _).trans
+            ((grows_enter _ _ _ _ _ _).trans (grows_emit _ _)))))
+  · simp only [↓reduceIte]
+    split
+    · exact hg.trans (grows_emit _ _)
+    · exact hg
+
 theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
     ∀ y, settleBody settled t x = ForInStep.yield y → Grows x y := by
   intro y hy
@@ -2530,7 +2678,7 @@ theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
   all_goals first
     | exact Grows.refl _
     | exact grows_rejoin _ _
-    | (obtain ⟨m, hm, -⟩ := keeps_moveOn 0 x _ _ _ _; exact ⟨m, hm⟩)
+    | exact grows_moveOnWithApproval _ _ _ _ _ _ _
 
 theorem grows_settleAt (st : Stepping) (j : Nat) : Grows (finishAttested st) (settleAt st j) := by
   unfold settleAt
@@ -2569,9 +2717,9 @@ merge's gate.
 
 doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves the settle made before it: the stepping
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
-(`MovedOn`: its pass recorded, it leaves its place as lines 551-557 say, carrying its row's report) and its step
-ends with its row's claim and record; where the gate is read and shut there, `T` still waits for attestation, not
-passed.
+(`MovedOn`: its pass recorded, the approval of a review step's approved row bound, it leaves its place as lines 551-557
+say, carrying its row's report) and its step ends with its row's claim and record; where the gate is read and shut
+there, `T` still waits for attestation, not passed.
 
 The fifth clause is the making done read whole: the rounds of lines 651-652 repeated until a round makes none
 (`finishedTasks`), a task one of them makes done is that done task at the end. The sixth is the ask of lines 320-322
@@ -2792,8 +2940,10 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
 #guard_msgs in #print axioms step_before_first_step
 /-- info: 'Workflow.SettleAttest.gateOpensAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gateOpensAt_iff
-/-- info: 'Workflow.SettleAttest.moveOn_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_other
+/--
+info: 'Workflow.SettleAttest.moveOnWithApproval_other' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms moveOnWithApproval_other
 /-- info: 'Workflow.SettleAttest.DoneInv.move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms DoneInv.move
 
@@ -2883,7 +3033,7 @@ theorem movedOn_last_wait {st : Stepping} {j : Nat} {outT : Task} {effs : List E
   generalize passedFrom (settleAt st j) j = B at h3 h4
   unfold MovesFrom at h4
   dsimp only at h4
-  rw [h3] at h4
+  rw [bindFrom_tasks, h3] at h4
   have hs := (h4.1 hl).1
   have hw : (s'.tasks.getD j default).wait = "" := by
     rw [hs]
@@ -2979,7 +3129,8 @@ that implements nothing goes back to its first attesting place and its join is a
 current and it is passed or idle, or where it waits at a step whose work stands and that work failed or requested
 changes or its join is no longer current; any other task waiting at a step whose work stands moves on where the
 merge's gate, read on the stepping at its move, is not read or opens: its step ends with its row's claim and record
-and it leaves its place as a move does (`MovedOn`); where that gate is read and shut, it still waits for attestation.
+and it leaves its place as a move does, after binding a review step's approval (`MovedOn`, since S3's Go c2101c3a);
+where that gate is read and shut, it still waits for attestation.
 The chain of the pass's steps (`SettleChain`) states each step whole, so this relation fixes the pass's output
 (`SettleDetermined.settle_moves_determines`): it holds of the copy's pass and of nothing else
 (`SettleDetermined.settle_moves_is_the_copy`).
@@ -3079,8 +3230,10 @@ info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, 
 #guard_msgs in #print axioms SettleAttest.rowsOf_moveOn
 /-- info: 'Workflow.SettleAttest.entry_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.entry_rows
-/-- info: 'Workflow.SettleAttest.moveOn_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_ends
+/--
+info: 'Workflow.SettleAttest.moveOnWithApproval_ends' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms SettleAttest.moveOnWithApproval_ends
 /-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.rejoin_exact
 /--
@@ -3171,8 +3324,10 @@ info: 'Workflow.SettleAttest.roundsFrame_mergeAttested' depends on axioms: [prop
 #guard_msgs in #print axioms SettleAttest.passedFrom_at
 /-- info: 'Workflow.SettleAttest.passedFrom_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.passedFrom_attests
-/-- info: 'Workflow.SettleAttest.moveOn_at_through' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_at_through
+/--
+info: 'Workflow.SettleAttest.moveOnWithApproval_at_through' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms SettleAttest.moveOnWithApproval_at_through
 /-- info: 'Workflow.SettleAttest.movesFrom_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.movesFrom_congr
 /-- info: 'Workflow.SettleAttest.entryOutput_unique' does not depend on any axioms -/

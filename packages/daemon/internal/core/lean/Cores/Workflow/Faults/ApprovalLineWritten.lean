@@ -28,8 +28,8 @@ open Workflow Workflow.Witnesses.Round
 /-- The planted writer: the task at `ti` written back with its reviewer's step given the implementer's role. -/
 def unreview (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
-  { st with s.tasks := putTask st.s.tasks ti
-      { t with line := t.line.map fun step => if step.role == Reviewer then { step with role := Implementer } else step } }
+  let line := t.line.map fun step => if step.role == Reviewer then { step with role := Implementer } else step
+  { st with s.tasks := putTask st.s.tasks ti { t with line } }
 
 /-- A writer of the stepping keeps every frame `Ak` holds before it. -/
 def KeepsFrame (w : Stepping → Nat → Stepping) : Prop :=

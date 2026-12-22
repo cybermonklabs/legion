@@ -340,6 +340,39 @@ def rowHandoff (p : Phase) (row : Row) : Handoff :=
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
     body := row.report }
 
+/-- The pull request a settle's move on of `T` binds an approval to (Go `core/workflow/attest.go:1095-1107` at
+c2101c3a), read on the stepping `X` the settle reached `T` with: the one the step's run names (`Run.pullRequest`), the
+task's preferred one (`pullNumber`) only where no run is found. -/
+def settlePull (X : Stepping) (T : Task) : Int64 :=
+  if (entryRun X.s.runs T.id T.«at» (stepAt T T.«at»).1.role).2 then
+    (entryRun X.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.pullRequest
+  else T.pullNumber
+
+/-- The head a settle's move on of `T` binds (Go `core/workflow/attest.go:1095-1107` at c2101c3a): at a review step
+whose work was neither failed nor sent back, the head its row's approving decision names, where that approval names a
+pull request (`settlePull` above 0); else none, and the move binds nothing. -/
+def settleHead (st X : Stepping) (T : Task) : String :=
+  if (stepAt T T.«at»).1.phase == Reviewing &&
+      !((stepRow st.s T).verdict == VerdictFail || (stepRow st.s T).decision.state == DecisionChangesRequested) &&
+      (stepRow st.s T).decision.state == DecisionApproved && settlePull X T > 0 then
+    (stepRow st.s T).decision.head
+  else ""
+
+/-- The stepping `B` once a move on binds the approval of `head` to the pull request `pull` (`EffectBindApproval`, Go
+`core/workflow/step.go:344-346` at c2101c3a): the bind of `T`, the approved head, the run's entry (`w.entry`) and that
+pull request, numbered after `B`'s last effect; nothing where `head` is empty. It writes no task, row, run or owed
+task, so each of those reads `B`'s. -/
+def bindFrom (B : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) : Stepping :=
+  { s := { B.s with lastEffect := if (head != "") = true then B.s.lastEffect + 1 else B.s.lastEffect },
+    effects :=
+      if (head != "") = true then
+        B.effects ++
+          [{ (default : Effect) with
+              id := B.s.lastEffect + 1, kind := EffectBindApproval,
+              bind := { task := T.id, head := head, entry := w.entry, pullRequest := pull } }]
+      else B.effects,
+    «at» := B.«at» }
+
 /-! ## The ancestry read the rounds ask -/
 
 /-- doc.go lines 320-322, the ancestry read of `t`'s head: its Task, join Attempt, and the Position and Entry of its
