@@ -158,6 +158,9 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 		reads = append(reads, served.read(t, target))
 	}
 	after := prioritiesReadStatementTimes(t, corpus.database, ids)
+	if _, err := served.store.Pool.Exec(context.Background(), "set plan_cache_mode = auto"); err != nil {
+		t.Fatal(err)
+	}
 	served.requirePlansRun(t, statements, prioritiesReadWarmReads+prioritiesReadReads)
 
 	// The database's time of a read is the time its statements took over the reads, which
