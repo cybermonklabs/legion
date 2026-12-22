@@ -141,7 +141,7 @@ func copyTopic(t *testing.T, event string, decoded map[string]any, body []byte) 
 	if !ok {
 		t.Fatalf("the delivery names no repository: %s", body)
 	}
-	return CICopySubject(owner, repo, event, copyToken(event, body))
+	return contracts.GithubCICopySubject(owner, repo, event, copyToken(event, body))
 }
 
 // repairOf is the CI-lane message of a repair answer built from in (contracts.GithubCIRepairEnvelope)

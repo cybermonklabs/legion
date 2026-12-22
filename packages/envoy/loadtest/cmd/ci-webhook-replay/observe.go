@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // notificationStream is the stream the listener stores each CI copy on.
@@ -71,7 +73,7 @@ func copyFromMessage(subject string, data []byte, seq uint64) copyLine {
 		c.Invalid = fmt.Sprintf("the envelope's topic %q is not its subject", envelope.Topic)
 	case c.GUID == "":
 		c.Invalid = "the envelope names no source_event_id"
-	case envelope.DedupeKey != "github-ci."+c.GUID:
+	case envelope.DedupeKey != contracts.GithubCICopyDedupeKey(c.GUID):
 		c.Invalid = fmt.Sprintf("the envelope's dedupe key %q is not github-ci.<source_event_id>", envelope.DedupeKey)
 	}
 	if c.Kind == "check_run" {

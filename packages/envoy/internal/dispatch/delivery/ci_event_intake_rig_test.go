@@ -192,7 +192,7 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 func ciEnvelope(kind, delivery, body string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID: "event-" + delivery, Source: "github", SourceEventID: delivery,
-		Topic: ciCopySubject(kind), DedupeKey: "github-ci." + delivery,
+		Topic: ciCopySubject(kind), DedupeKey: contracts.GithubCICopyDedupeKey(delivery),
 		IssuedAt: 1, PayloadSummary: kind, Payload: body, TraceID: "trace-" + delivery,
 	}
 }
@@ -201,7 +201,7 @@ func ciCopySubject(kind string) string {
 	if kind == contracts.GithubCIRepair {
 		return contracts.GithubCIRepairSubject("octo-org", "octo-repo")
 	}
-	return contracts.GithubSubject("octo-org", "octo-repo", "ci."+kind+".completed")
+	return contracts.GithubCICopySubject("octo-org", "octo-repo", kind, "completed")
 }
 
 // publish stores item on the stream under its message id, as the listener's publish does, and
