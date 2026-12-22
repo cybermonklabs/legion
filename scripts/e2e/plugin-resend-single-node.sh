@@ -462,7 +462,7 @@ snapshot() {
   claims_json >"$dir/claims.json" 2>&1 || true
   # One line per task: the prompts holding its task's text, the turns of its claim's session that
   # read the withheld text instead, and the session files holding its task's text.
-  for task in x-noask x-wrong y-wait y-drop y-old y-noask; do
+  for task in x-silent x-wrong y-wait y-drop y-old y-noask; do
     issue=${issue_y:-}
     [[ $task == x-* ]] && issue=${issue_x:-}
     printf '%s\t%s\t%s\t%s\n' "$task" "$(prompts_of "$task")" "$(withheld_of "$issue" "$task")" "$(files_of "$task" | tr '\n' ' ')"
@@ -577,21 +577,23 @@ write_omp_wrapper
 # Controls first. Issue X on B0, whose silence sweep runs at worker_silence_minutes (6):
 #   x-wrong   the faults file drops x-ghost's first task, a task no plan has: x-wrong's first task
 #             reaches its agent (the wrong-target control of the seam).
-#   x-noask   first task dropped, on the noask profile (the plugin never asks): B0's sweep sends it
-#             its task unsolicited, so case B's no-unsolicited-delivery assertion fails on B0.
+#   x-silent  first task withheld, on the older (pre-PR 1) plugin pair, which neither asks for its
+#             task nor reminds a worker whose turn ended: B0's sweep sends it its task unsolicited,
+#             so case B's no-unsolicited-delivery assertion fails on B0. (An agent on the noask
+#             profile is no use here: PR 1's reminder still runs its turns, so it is never silent.)
 begin control-b0
 daemon_start daemon_b0 "$legion_b0" b0
 plan_x=$(plan_of "$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')" \
-  "$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')" "$(task_block x-join 'Join.' x-wrong x-noask)")
+  "$(task_block x-silent 'Reply with one line that says TASK-RECEIVED x-silent, and call no tool.')" "$(task_block x-join 'Join.' x-wrong x-silent)")
 create_issue "single-node controls" "$plan_x"
 issue_x=$opened_key
-write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-noask\"}],
-  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}]}"
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-silent\"}],
+  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}]}"
 register_plan_and_gate
-for task in x-wrong x-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_x" "$task"; done
+for task in x-wrong x-silent; do until_true 1200 "$task's claim to have a session" launched "$issue_x" "$task"; done
 snapshot x-launched
 x_launch=$SECONDS
-until [ "$(prompts_of x-noask)" -ge 1 ] || [ $((SECONDS - x_launch)) -ge $(((silence_minutes + 10) * 60)) ]; do sleep 15; done
+until [ "$(prompts_of x-silent)" -ge 1 ] || [ $((SECONDS - x_launch)) -ge $(((silence_minutes + 20) * 60)) ]; do sleep 15; done
 snapshot x-after-silence
 
 # Issue Y, opened on B0 with the plugin's first timer far off (LEGION_STALL_RESUME_MS is the
@@ -612,8 +614,8 @@ plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"decla
   "$(task_block y-join 'Join.' y-wait y-drop y-old y-noask)")
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
-write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-old\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
-  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"},
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-old\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
+  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"},
   {issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"},
   {issue:\"$issue_y\",plan_task:\"y-old\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}]}"
 register_plan_and_gate
@@ -633,7 +635,7 @@ snapshot c-control-b0-restart
 # longer pinned or dropped, so B2's boot step may give it its task.
 begin swap-b2
 old_claim=$(claim_of "$issue_y" y-old) old_session=$(session_of "$old_claim") drop_claim=$(claim_of "$issue_y" y-drop) drop_session=$(session_of "$drop_claim")
-write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
   plugin_pins:[{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}]}"
 daemon_stop
 unset LEGION_STALL_RESUME_MS
@@ -652,14 +654,14 @@ grep -hF 'api: answered a claim' "$evidence"/logs/daemon_*.log >"$evidence/captu
 grep -hF 'stagefault:' "$evidence"/logs/daemon_*.log >"$evidence/captures/stagefault.jsonl" || true
 grep -hiF 'silent' "$evidence"/logs/daemon_*.log >"$evidence/captures/silence-lines.jsonl" || true
 receipts_of() { grep -F "\"$1\"" "$evidence/captures/receipts.jsonl" | grep -c '"delivery"' || true; }
-x_noask=$(claim_of "$issue_x" x-noask)
+x_silent=$(claim_of "$issue_x" x-silent)
 [ "$(prompts_of x-wrong)" -ge 1 ] && ! grep -qF '"x-wrong"' "$evidence/captures/stagefault.jsonl" &&
   verdict wrong-tgt PASS "a drop of x-ghost hit no other task: x-wrong's first task reached its agent ($(files_of x-wrong | head -n1))" ||
   verdict wrong-tgt FAIL "x-wrong's prompt count $(prompts_of x-wrong); seam lines naming x-wrong: $(grep -cF '"x-wrong"' "$evidence/captures/stagefault.jsonl")"
-if [ "$(prompts_of x-noask)" -ge 1 ] && [ "$(receipts_of "$x_noask")" -eq 0 ]; then
-  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_noask) got its task unsolicited (sweep), so no-unsolicited-delivery fails"
+if [ "$(prompts_of x-silent)" -ge 1 ] && [ "$(receipts_of "$x_silent")" -eq 0 ]; then
+  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep), so no-unsolicited-delivery fails"
 else
-  verdict control-B HOLDS "B0 sent x-noask no task in the window (prompts $(prompts_of x-noask), receipts $(receipts_of "$x_noask")): the control did not fail"
+  verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(prompts_of x-silent), receipts $(receipts_of "$x_silent")): the control did not fail"
 fi
 drop_now=$(session_of "$(claim_of "$issue_y" y-drop)")
 if [ "$(prompts_of y-drop)" -ge 1 ] && [ "$drop_now" = "$drop_session" ] && grep -qF "$drop_claim" "$evidence/captures/receipts.jsonl"; then
