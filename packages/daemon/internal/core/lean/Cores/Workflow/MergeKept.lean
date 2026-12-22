@@ -341,6 +341,24 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
       KeepsMerge ((returnWork (clearReruns X ti) ti rt c' reason n w).s.tasks.getD ti default) :=
     fun X rt c' reason hX => Or.inr (returnWork_cleared X ti rt c' reason n w (by rw [hX]; exact hN)
       (by rw [hX]; exact hti))
+  -- Since main's a9cc8390 the attester whose input is held for a verifying then waits for it (`waitVerifying`), which
+  -- writes its wait alone.
+  have backV : ∀ (X : Stepping) (rt : Int64) (c' : Handoff) (reason : String), X.s.tasks = st.s.tasks →
+      KeepsMerge ((waitVerifying (returnWork (clearReruns X ti) ti rt c' reason n w) ti).s.tasks.getD ti default) := by
+    intro X rt c' reason hX
+    have hb := returnWork_cleared X ti rt c' reason n w (by rw [hX]; exact hN) (by rw [hX]; exact hti)
+    generalize returnWork (clearReruns X ti) ti rt c' reason n w = Y at hb ⊢
+    right
+    unfold waitVerifying
+    split
+    · exact hb
+    · show ((putTask Y.s.tasks ti { Y.s.tasks.getD ti default with wait := WaitVerifying }).getD ti default).reruns = []
+      unfold putTask
+      rcases Nat.lt_or_ge ti Y.s.tasks.length with hi | hi
+      · rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+        exact hb
+      · rw [List.set_eq_of_length_le hi]
+        exact hb
   unfold settleRound
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -349,6 +367,7 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
     | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _ _)
     | with_reducible exact keepP _ _ rfl
     | with_reducible exact back _ _ _ _ hrt
+    | with_reducible exact backV _ _ _ _ hrt
     | (with_reducible refine keepO _ _ ?_; rw [tellRejection_tasks, hrt]; done)
     | (with_reducible refine keepO _ _ ?_; rw [tellStuck_tasks]; done)
     | (with_reducible refine keepO _ _ ?_; rw [hat]; done)

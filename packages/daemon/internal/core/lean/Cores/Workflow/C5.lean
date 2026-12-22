@@ -175,8 +175,8 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
 only where the event's cause is not `review`, at which the core keeps the state's pull request and writes only its
 approval, the merger's mark and the reviews it consumed (LEGION's Q5; the restatement INFRA-6532 S3's owner approved on
 2026-12-18); since c2101c3a nor where it is the expiry of a deferred merge-state read (`CauseDeferredReviewExpired`),
-which writes no pull request either: it only tells why a standing round is stuck (`roundEvent`,
-`tellDeferredReviewExpired`). A proof invariant of `Ok` alone: no C5 statement reads it. -/
+which writes no pull request either: it ends the reviewer's row's wait and tells why a standing round is stuck
+(`roundEvent`, `deferredReviewExpired`). A proof invariant of `Ok` alone: no C5 statement reads it. -/
 def EventPull (s : State) (e : Event) : PullRequest :=
   if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest && e.pullRequest.cause != CauseReview &&
       e.pullRequest.cause != CauseDeferredReviewExpired
@@ -1952,15 +1952,18 @@ theorem Ok.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : S
   · exact Ok.tellStuckMergeState h
   · exact Ok.stuckRound h
 
-/-- Go's `tellDeferredReviewExpired` (`core/workflow/review.go:461-466` at c2101c3a): the expiry of a deferred
-merge-state read tells the owner why the round is stuck (`tellStuck`), and moves no task. -/
-theorem Ok.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Ok s e A st) :
-    Ok s e A (tellDeferredReviewExpired st t row at') := by
-  unfold Workflow.tellDeferredReviewExpired
+/-- Go's `deferredReviewExpired` (`core/workflow/review.go:461-480` at 08819779), which replaced c2101c3a's
+`tellDeferredReviewExpired`: the expiry of the wait for GitHub's merge state ends the wait the reviewer's row holds (a
+write of the rows alone), then tells the owner why the round is stuck (`tellStuck`), and moves no task. -/
+theorem Ok.deferredReviewExpired {st : Stepping} {t : Task} {pr : PullRequest} {at' : Core.Time} (h : Ok s e A st) :
+    Ok s e A (deferredReviewExpired st t pr at') := by
+  unfold Workflow.deferredReviewExpired
   dsimp only
   split
-  · exact Ok.tellStuck h
   · exact h
+  · split
+    · exact Ok.tellStuck (ok_write h h.lines fun hp => hp)
+    · exact ok_write h h.lines fun hp => hp
 
 /-- The round's answer that moves no task: the round opens at the reviewer's completion (`roundOpens`, LEGION
 2026-12-17 23:07Z; c2101c3a `review.go:452-457`). -/
@@ -4515,10 +4518,11 @@ theorem Ok.roundAfter {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st
        · exact hr.settlesAt h.settings.1
        · exact hr.settlesAt h.settings.1)
 
-/-- S3: the widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read only tells the owner
-why a standing round is stuck (`tellDeferredReviewExpired`); else nothing at a review or a fact only the round reads
-where no round stands or is held (`roundOnly`), the gate's own at implementing, else the review event or the change,
-then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: since 08819779 the expiry of a deferred merge-state read ends the wait the
+reviewer's row holds and tells the owner why a standing round is stuck (`deferredReviewExpired`, with no guard in
+`roundEvent`); else nothing at a review or a fact only the round reads where no round stands or is held
+(`roundOnly`), the gate's own at implementing, else the review event or the change, then the round, which a passed task
+on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e.pullRequest.cause ≠ "") :
     Good s e (roundEvent s t e.pullRequest).2 := by
   unfold roundEvent
@@ -4530,12 +4534,10 @@ theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e
     split
     · rename_i hdef
       have hdef' : e.pullRequest.cause = CauseDeferredReviewExpired := by simpa using hdef
-      split
-      · have h0 : Ok s e s.applied { s, effects := [], «at» := t } :=
-          ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-            by simp [PullAs, EventPull, hdef'], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
-        exact (Ok.tellDeferredReviewExpired h0).good
-      · exact good_nil
+      have h0 : Ok s e s.applied { s, effects := [], «at» := t } :=
+        ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
+          by simp [PullAs, EventPull, hdef'], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
+      exact (Ok.deferredReviewExpired h0).good
     rename_i hndef
     have hd : e.pullRequest.cause ≠ CauseDeferredReviewExpired := by simpa using hndef
     split

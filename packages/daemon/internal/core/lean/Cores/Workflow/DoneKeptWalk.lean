@@ -621,12 +621,13 @@ theorem KeepsPast.tellStuck {a x : Stepping} {t : Task} {row : Row} {r : Round} 
   unfold Workflow.tellStuck
   exact kp_ite (KeepsPast.tellStuckMergeState h) (KeepsPast.stuckRound h)
 
-/-- The expiry of a deferred merge-state read tells the owner of a stuck round (`tellDeferredReviewExpired`, Go
-`core/workflow/review.go:461-466` at c2101c3a), and writes no task. -/
-theorem KeepsPast.tellDeferredReviewExpired {a x : Stepping} {t : Task} {row : Row} {at' : Core.Time}
-    (h : KeepsPast a x) : KeepsPast a (tellDeferredReviewExpired x t row at') := by
-  unfold Workflow.tellDeferredReviewExpired
-  exact kp_ite (KeepsPast.tellStuck h) h
+/-- The expiry of a deferred merge-state read (`deferredReviewExpired`, Go `core/workflow/review.go:461-480` at
+08819779): the reviewer's row written without its wait, then the owner told of a stuck round (`tellStuck`); it writes
+no task. -/
+theorem KeepsPast.deferredReviewExpired {a x : Stepping} {t : Task} {pr : PullRequest} {at' : Core.Time}
+    (h : KeepsPast a x) : KeepsPast a (deferredReviewExpired x t pr at') := by
+  ok_unfold [Workflow.deferredReviewExpired]
+  repeat' kp_step
 
 theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
     (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (holdRetro x ti t hold n) := by

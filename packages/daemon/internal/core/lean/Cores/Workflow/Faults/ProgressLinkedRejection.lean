@@ -149,48 +149,61 @@ def rejectedAttestationS2 (st : Stepping) (t : Task) (row : Row) : Bool × Stepp
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- `settleRound` (`Step.lean:446-467`) over the rejection's judge `rejected` and what a rejection that returns nothing
-tells, `tell`: the copy's are `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`); s2's (324e7d84) are
-`rejectedAttestationS2` and nothing (its `return st`). Every exit that moves no task opens the round (`openRound`,
-LEGION 2026-12-17 23:07Z, case (ii)), a later rule than row 8's, which the plant keeps. -/
+/-- `settleRound` (`Step.lean:908-947`, the merged copy) over the rejection's judge `rejected` and what a rejection
+that returns nothing tells, `tell`: the copy's are `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`);
+s2's (324e7d84) are `rejectedAttestationS2` and nothing (its `return st`). Every exit that moves no task opens the
+round at the reviewer's completion (`roundOpens`, LEGION 2026-12-17 23:07Z, case (ii)), a later rule than row 8's,
+which the plant keeps, as it keeps S3's rules of work on main, of a rerun at the merge, of the stuck round's tell
+(`tellStuck`) and of an approval's binding (c2101c3a), and a9cc8390's hold of the attester for a verifying. -/
 def settleRoundWith (rejected : Stepping → Task → Row → Bool × Stepping)
-    (tell : Stepping → Task → Row → Nat → Stepping) (st : Stepping) (ti : Nat) (row : Row) (before : Round)
+    (tell : Stepping → Task → Row → Nat → String → Stepping) (st : Stepping) (ti : Nat) (row : Row) (by_ : String)
     («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
+    if onMain t then
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
+      if reviewRerun t then
+        return rerunPassed told ti (rolePlace t Reviewer) worked
+      return moveOn told ti carried ended worked
     let (returns, st') := rejected st t row
     st := st'
     if !returns then
-      return openRound (tell st t row r.other) ti worked
-    return returnWork st ti 0 carried r.body ended worked
+      return roundOpens (tell st t row r.other by_) ti by_
+    if reviewRerun t then
+      st := clearReruns st ti
+    let carried := if row.commit == "" && row.record == "" then (default : Handoff) else carried
+    st := returnWork st ti 0 carried r.body ended worked
+    return if by_ != byCompletion && heldInput st.s ti then waitVerifying st ti else st
   else if r.outcome == .roundApproved then
+    if reviewRerun t then
+      return rerunPassed st ti (rolePlace t Reviewer) worked
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return openRound st ti worked
-    return moveOn st ti carried ended worked
+      return roundOpens st ti by_
+    return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return openRound (tellStuckMergeState st t row r) ti worked
-    return openRound (stuckRound st t row before r) ti worked
-  return openRound st ti worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- s2's rule in `settleRound`: s2's rejection judge, and a rejection that returns nothing tells no one (s2's
 `return st`, `Step.lean:414-415` at 324e7d84). -/
-def settleRoundS2 : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping :=
-  settleRoundWith rejectedAttestationS2 fun st _ _ _ => st
+def settleRoundS2 : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping :=
+  settleRoundWith rejectedAttestationS2 fun st _ _ _ _ => st
 
 theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection = settleRound := by
-  funext st ti row before at_ carried ended worked
+  funext st ti row by_ at_ carried ended worked
   rfl
 
-/-- `report` (`Step.lean:601-767`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
-`settleRound` (`reportWith_copy`). -/
+/-- `report` (`Step.lean:1836-2039`, the merged copy) over `attOf`, `tellLate` and `round` in place of
+`attestationOf`, `tellLateReview` and `settleRound` (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
-    (round : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping)
+    (round : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping)
     (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -247,9 +260,11 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
+  let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
+    entry.given
   if reported == stands && !reportPlaced s t place r then
     return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -281,7 +296,6 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
-  let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
@@ -323,24 +337,36 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
+  let phase := if rerun then (stepAt t place).1.phase else stands
+  let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
-    st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  let mut answeredRound : Core.EffectID := 0
+  if phase == Planning || phase == Retro then
+    st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
+  else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
+    else if rerun then
+      st := rerunPassed st ti place worked
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
+  else if phase == Testing || phase == StepPhase then
+    if phase == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
+      st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
-  else if stands == Reviewing then
-    st := round st ti row before «at» carried ended worked
+      if rerun && onMain t then
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
+  else if phase == Reviewing then
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := round st' ti row byCompletion «at» carried ended worked
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -348,8 +374,16 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
   if deferred then
-    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
+  st := settleAttestations st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
+                 outcome := Core.Answered } }).2
+  return (st.s, st.effects)
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st
@@ -362,15 +396,15 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:1024-1035`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
-and `settleRound`. -/
+/-- `step` (`Step.lean:2387-2398`) over `rep` in place of `report`, the only caller of `attestationOf`,
+`tellLateReview` and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
   if e.kind == EventReport then rep s e.«at» e.report
   else if e.kind == EventDelivered then
     let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
+  else if e.kind == EventPullRequest then pullRequestStep s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settle s e.«at»
@@ -563,13 +597,14 @@ theorem planted2_staleOwnEvidence : Close.StaleOwnEvidence planted2 := by decide
 
 /-- The control, restated for #10082: the copy's step (row 8 fixed) meets the first fact's contract; on the reviewer's
 report it writes no fail of `a`, tells the reviewer that the failure is main's (`tellRejection`, a role message), opens
-the round (`openRound`) and asks `a`'s read. `c` stays idle at its reviewing step, its run open and its report taken:
-the configuration of the SHARED stall `ReviewRoundOpen` (`ProgressClose.lean`). On b66fed97 the round's notice was its
-next move (M7); #10082 owes no round notice, so the copy's result leaves `c` with no next move, and the same fact is a
-control of that stall (`Stalls`, `ProgressStalls.lean`): it refutes guarantee 1 for the copy's step. -/
+the round (`openRound`; since c2101c3a the generic `EffectOpen` of kind `round`, where `EffectRound` stood before,
+`Faults/RoundOpenRouted.lean`) and asks `a`'s read. `c` stays idle at its reviewing step, its run open and its report
+taken: the configuration of the SHARED stall `ReviewRoundOpen` (`ProgressClose.lean`). On b66fed97 the round's notice
+was its next move (M7); #10082 owes no round notice, so the copy's result leaves `c` with no next move, and the same
+fact is a control of that stall (`Stalls`, `ProgressStalls.lean`): it refutes guarantee 1 for the copy's step. -/
 theorem control_reviewRoundOpen :
     FactActs step 210 [] [] b1 [] acts1 ∧
-      (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound, EffectReadInputs] ∧
+      (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectOpen, EffectReadInputs] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       Close.ReviewRoundOpen copied1 (copied1.tasks.getD 1 default) ∧
       Stalls.Stalls b1 acts1 210 [] [] (copied1.tasks.getD 1 default) :=

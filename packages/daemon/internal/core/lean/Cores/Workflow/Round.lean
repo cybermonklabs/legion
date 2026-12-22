@@ -323,8 +323,8 @@ theorem rerunStart_pr (st : Stepping) (view : Task) (step : LineStep) (claim rea
   · exact holdRerun_pr _ _ _ _ _
   · exact enterReady_pr _ _ _ _ _ _ _ _ _ _
 
-theorem oweRerun_pr (st : Stepping) (ti : Nat) (why : String) :
-    (oweRerun st ti why).s.pullRequest = st.s.pullRequest := by
+theorem oweRerun_pr (st : Stepping) (ti : Nat) :
+    (oweRerun st ti).s.pullRequest = st.s.pullRequest := by
   unfold oweRerun
   dsimp only
   split
@@ -340,18 +340,25 @@ theorem tellMerger_approval (st : Stepping) (ti : Nat) :
   repeat' split
   all_goals rfl
 
-/-- A reset's rerun leaves the approval as it read. -/
+/-- A reset's rerun leaves the approval as it read: it binds the merge's pull request, writes the reruns and the
+starts, and tells the merger. -/
 theorem rerunAgain_approval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
     (rerunAgain st ti why stale newCommit).s.pullRequest.approval = st.s.pullRequest.approval := by
-  have key : ∀ (c : Bool) (X : Stepping),
-      (if c = true then oweRerun X ti why else X).s.pullRequest.approval = X.s.pullRequest.approval := by
-    intro c X
+  have hbind : ∀ X : Stepping, (bindMergePull X ti).s.pullRequest = X.s.pullRequest := by
+    intro X
+    unfold bindMergePull
+    dsimp only
+    split <;> rfl
+  have hruns : ∀ X : Stepping, (bindReruns X ti why stale newCommit).s.pullRequest = X.s.pullRequest := by
+    intro X
+    unfold bindReruns
+    dsimp only
     split
     · rw [oweRerun_pr]
-    · rfl
+      exact supersedeReruns_pr _ _
+    · exact supersedeReruns_pr _ _
   unfold rerunAgain
-  simp only [tellMerger_approval, key]
-  exact congrArg (·.approval) (supersedeReruns_pr _ _)
+  rw [tellMerger_approval, hruns, hbind]
 
 /-- A reset leaves the approval reading no: it sets no where the approval reads yes, and leaves one that reads no. -/
 theorem resetApproval_reads_no (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
@@ -706,12 +713,12 @@ theorem rerunStart_owes (st : Stepping) (view : Task) (step : LineStep) (claim r
     exact waitAgent_owes _ _ _ _ _
   · exact enterReady_owes _ _ _ _ _ hm
 
-theorem oweRerun_owes (st : Stepping) (ti : Nat) (why : String) (p : Int64)
+theorem oweRerun_owes (st : Stepping) (ti : Nat) (p : Int64)
     (hp : (st.s.tasks.getD ti default).reruns.head? = some p)
     (hok : (stepAt (st.s.tasks.getD ti default) p).2 = true)
     (hstand : standing (st.s.tasks.getD ti default) = Merging)
     (hm : (stepAt (st.s.tasks.getD ti default) p).1.phase ≠ Merging) :
-    ∃ f ∈ (oweRerun st ti why).effects,
+    ∃ f ∈ (oweRerun st ti).effects,
       (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) ∧ f.owe.task = (st.s.tasks.getD ti default).id ∧
         f.owe.place = p := by
   unfold oweRerun
@@ -719,15 +726,34 @@ theorem oweRerun_owes (st : Stepping) (ti : Nat) (why : String) (p : Int64)
   exact rerunStart_owes _ { st.s.tasks.getD ti default with «at» := p } _ _ _ hm
 
 /-- The rerun owed once a task `u`, written at `ti`, has stale steps. -/
-theorem oweRerun_put (st : Stepping) (ti : Nat) (why : String) (u : Task) (p : Int64)
+theorem oweRerun_put (st : Stepping) (ti : Nat) (u : Task) (p : Int64)
     (hti : ti < st.s.tasks.length) (hp : u.reruns.head? = some p) (hok : (stepAt u p).2 = true)
     (hstand : standing u = Merging) (hm : (stepAt u p).1.phase ≠ Merging) :
-    ∃ f ∈ (oweRerun { st with s.tasks := putTask st.s.tasks ti u } ti why).effects,
+    ∃ f ∈ (oweRerun { st with s.tasks := putTask st.s.tasks ti u } ti).effects,
       (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) ∧ f.owe.task = u.id ∧ f.owe.place = p := by
   have hu : (putTask st.s.tasks ti u).getD ti default = u := putTask_getD_same hti
-  have h := oweRerun_owes { st with s.tasks := putTask st.s.tasks ti u } ti why p
+  have h := oweRerun_owes { st with s.tasks := putTask st.s.tasks ti u } ti p
     (by simp only [hu, hp]) (by simp only [hu, hok]) (by simp only [hu, hstand]) (by simpa only [hu] using hm)
   simpa only [hu] using h
+
+/-- Binding the merge's pull request writes back the task at `ti` with its merge bound, or leaves it: its id, place,
+line, state and reruns stand either way. -/
+theorem bindMergePull_getD (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) :
+    (bindMergePull st ti).s.tasks.getD ti default = st.s.tasks.getD ti default ∨
+      (bindMergePull st ti).s.tasks.getD ti default = boundToOwn (st.s.tasks.getD ti default) := by
+  unfold bindMergePull
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · exact Or.inr (putTask_getD_same hti)
+
+theorem bindMergePull_length (st : Stepping) (ti : Nat) :
+    (bindMergePull st ti).s.tasks.length = st.s.tasks.length := by
+  unfold bindMergePull
+  dsimp only
+  split
+  · rfl
+  · simp [putTask]
 
 /-- G4 (INFRA-6532 R7, "Every wait has a time limit"; R13, "That step runs again at the new head while the task stays
 at its merge"; LEGION 2026-12-17 23:31Z, points 1-3): an approval that resets while its task waits at its merge with
@@ -737,15 +763,38 @@ theorem resetApproval_owes_rerun : ResetOwesRerun resetApproval := by
   dsimp only
   intro hti hstand hre hyes hp hok hm
   rw [Rows.resetApproval_merging hyes hstand]
-  unfold rerunAgain
-  simp only [hp, hre, List.contains_nil, Bool.false_and, Bool.not_false, Bool.or_true, ↓reduceIte]
+  unfold rerunAgain bindReruns
   apply exists_tellMerger
-  obtain ⟨f, hf, hk, htask, hplace⟩ := oweRerun_put
-    (supersedeReruns { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
-      (st.s.tasks.getD ti default)) ti why
-    { st.s.tasks.getD ti default with reruns := joinReruns (st.s.tasks.getD ti default) stale } p
-    (by rw [Rows.supersedeReruns_tasks]; exact hti) hp hok hstand hm
-  exact ⟨f, hf, hk, by rw [htask], hplace⟩
+  generalize hY : bindMergePull { st with s.pullRequest.approval := { yes := false, head := "" },
+      s.pullRequest.resetWhy := why } ti = Y
+  have hYt : Y.s.tasks.getD ti default = st.s.tasks.getD ti default ∨
+      Y.s.tasks.getD ti default = boundToOwn (st.s.tasks.getD ti default) := by
+    rw [← hY]
+    exact bindMergePull_getD _ ti hti
+  have hYlen : ti < Y.s.tasks.length := by
+    rw [← hY, bindMergePull_length]
+    exact hti
+  have hid : (Y.s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := by
+    rcases hYt with h | h <;> rw [h]
+  have hruns : (Y.s.tasks.getD ti default).reruns = [] := by
+    rcases hYt with h | h <;> rw [h] <;> exact hre
+  have hstand' : standing (Y.s.tasks.getD ti default) = Merging := by
+    rcases hYt with h | h <;> rw [h] <;> exact hstand
+  have hjoin : joinReruns (Y.s.tasks.getD ti default) stale = joinReruns (st.s.tasks.getD ti default) stale := by
+    rcases hYt with h | h <;> rw [h] <;> rfl
+  have hok' : (stepAt (Y.s.tasks.getD ti default) p).2 = true := by
+    rcases hYt with h | h <;> rw [h] <;> exact hok
+  have hm' : (stepAt (Y.s.tasks.getD ti default) p).1.phase ≠ Merging := by
+    rcases hYt with h | h <;> rw [h] <;> exact hm
+  dsimp only
+  simp only [hjoin, hp, hruns, List.contains_nil, Bool.false_and, Bool.not_false, Bool.or_true, ↓reduceIte]
+  obtain ⟨f, hf, hk, htask, hplace⟩ := oweRerun_put (supersedeReruns Y (Y.s.tasks.getD ti default)) ti
+    { withoutReruns (Y.s.tasks.getD ti default) with
+      reruns := joinReruns (st.s.tasks.getD ti default) stale, rerunWhy := why } p
+    (by rw [Rows.supersedeReruns_tasks]; exact hYlen) (by simpa using hp)
+    (by simpa [withoutReruns] using hok') (by simpa [withoutReruns] using hstand')
+    (by simpa [withoutReruns] using hm')
+  exact ⟨f, hf, hk, by rw [htask]; simpa [withoutReruns] using hid, hplace⟩
 
 /-- The exits of the settle that move no task, where it opens the round at the reviewer's completion (`roundOpens`,
 LEGION 2026-12-17 23:07Z, site ii): a round open or stuck (on the merge state or another cause), an approval whose
@@ -1429,7 +1478,7 @@ theorem Adds.rerunStart {a x : Stepping} {view : Task} {step : LineStep} {claim 
   frame_unfold [Workflow.rerunStart]
   repeat' frame_step
 
-theorem Adds.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : Adds a x) : Adds a (oweRerun x ti why) := by
+theorem Adds.oweRerun {a x : Stepping} {ti : Nat} (h : Adds a x) : Adds a (oweRerun x ti) := by
   frame_unfold [Workflow.oweRerun]
   repeat' frame_step
 
@@ -2121,6 +2170,10 @@ theorem settleRound_keeps_merged_work : SettleKeepsMergedWork settleRound := by
 #guard_msgs in #print axioms oweRerun_owes
 /-- info: 'Workflow.Round.oweRerun_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweRerun_put
+/-- info: 'Workflow.Round.bindMergePull_getD' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms bindMergePull_getD
+/-- info: 'Workflow.Round.bindMergePull_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms bindMergePull_length
 /-- info: 'Workflow.Round.resetApproval_owes_rerun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetApproval_owes_rerun
 /-- info: 'Workflow.Round.settleRound_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/

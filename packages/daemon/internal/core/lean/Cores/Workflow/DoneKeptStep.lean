@@ -331,9 +331,10 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
-/-- S3: the widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read tells the owner of a
-stuck round only (`tellDeferredReviewExpired`, which writes no task); nothing at a review or a fact only the round reads
-where no round stands or is held (`roundOnly`), else the review event or the change, which make no task done
+/-- S3: the widened `pull_request` event: since 08819779 the expiry of a deferred merge-state read ends the reviewer's
+row's wait and tells the owner of a stuck round only (`deferredReviewExpired`, which writes no task); nothing at a
+review or a fact only the round reads where no round stands or is held (`roundOnly`), else the review event or the
+change, which make no task done
 (`din_reviewOn`, `din_changeOn`), then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION
 2026-12-17 22:52Z). -/
 theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
@@ -347,9 +348,7 @@ theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
     split
-    · split
-      · exact pastOut_of (KeepsPast.tellDeferredReviewExpired (KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl))
-      · exact pastOut_same hN []
+    · exact pastOut_of (KeepsPast.deferredReviewExpired (KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl))
     split
     · exact pastOut_same hN []
     split

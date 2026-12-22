@@ -831,9 +831,9 @@ theorem pullRequestEvent_kept (s : State) (t : Core.Time) (p : PullRequestEvent)
     simp only [hf, Bool.false_eq_true, ↓reduceIte]
     exact ⟨rfl, fun _ => Or.inl (Or.inl rfl), linesOk_self s⟩
 
-/-- The expiry of a deferred merge-state read (`CauseDeferredReviewExpired`) keeps the approval: it tells the owner
-why a standing round is stuck, and changes nothing else (Go `roundEvent`, `core/workflow/approval.go:609-616` at
-c2101c3a). -/
+/-- The expiry of the wait for GitHub's merge state (`CauseDeferredReviewExpired`) keeps the approval: it ends the
+wait the reviewer's row holds and tells the owner why a round stands stuck, and changes nothing else (Go `roundEvent`,
+`core/workflow/approval.go:718-722` at 08819779, through `deferredReviewExpired`). -/
 theorem roundEvent_expiry (s : State) (t : Core.Time) (p : PullRequestEvent) (hx : p.cause = CauseDeferredReviewExpired) :
     KeptAs ⟨s.pullRequest.approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩ (roundEvent s t p) := by
   have h0 : Ak ⟨s.pullRequest.approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩
@@ -846,9 +846,7 @@ theorem roundEvent_expiry (s : State) (t : Core.Time) (p : PullRequestEvent) (hx
       exact ⟨rfl, fun _ => Or.inl (Or.inl rfl), linesOk_self s⟩
     · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hx,
         beq_self_eq_true]
-      split
-      · exact keptAs_of (Ak.tellDeferredReviewExpired h0)
-      · exact ⟨rfl, fun _ => Or.inl (Or.inl rfl), linesOk_self s⟩
+      exact keptAs_of (Ak.deferredReviewExpired h0)
 
 /-- The widened event of a change (any cause but a review or the expiry of a deferred read, `roundEvent`) that the
 round's guard does not skip (`roundSkips`): the gate's own event at implementing, else `changeOn` and the round's

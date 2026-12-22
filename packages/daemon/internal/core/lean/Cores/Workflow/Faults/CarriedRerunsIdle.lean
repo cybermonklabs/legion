@@ -27,10 +27,11 @@ namespace Workflow.Faults.CarriedRerunsIdle
 open Workflow Workflow.MergeProgress Workflow.Faults.ResetReruns
 open Workflow.Rows.Fixtures (run)
 
-/-- The copy's `settle` before ee7c1f79: no pass starts a carried rerun. -/
+/-- The copy's `settle` before ee7c1f79: no pass starts a carried rerun; the rest as the merged copy's (main's
+`releaseVerifying` first, 9b985062). -/
 def settleOld (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- The old settle's pass: none. -/

@@ -50,6 +50,8 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+      return .yield (rejoinAttester st ti true)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && !onMain t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
@@ -80,7 +82,8 @@ def guardSettle (st : Stepping) : Stepping :=
 /-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
 def guardStep (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (guardSettle st) none)))
+  let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns (guardSettle
+    (releaseVerifying st)) none))))
   (st.s, st.effects)
 
 /-! ## The states -/

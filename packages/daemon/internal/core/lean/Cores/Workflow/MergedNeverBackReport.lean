@@ -634,8 +634,9 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
-/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: since c2101c3a the expiry of a
-deferred merge-state read tells the owner of a stuck round only (`tellDeferredReviewExpired`, which writes no task);
+/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: since 08819779 the expiry of a
+deferred merge-state read ends the reviewer's row's wait and tells the owner of a stuck round only
+(`deferredReviewExpired`, which writes no task);
 nothing at a review or a fact only the round reads where no round stands or is held (`roundOnly`); at implementing the
 gate's own event; elsewhere the review event or the change, then the round after it, which skips a passed task on main
 (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z), so the round reads the reference's `Low` of its task. -/
@@ -655,9 +656,7 @@ theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc :
   have hti := hfound rfl
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
-  · split
-    · exact mout_keeps (t := t) (KeepsMerged.tellDeferredReviewExpired hk)
-    · exact mout_same hN []
+  · exact mout_keeps (t := t) (KeepsMerged.deferredReviewExpired hk)
   split
   · exact mout_same hN []
   split

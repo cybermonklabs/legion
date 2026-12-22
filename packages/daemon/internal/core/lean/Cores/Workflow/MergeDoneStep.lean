@@ -591,8 +591,9 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
-/-- S3's widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read tells the owner of a
-stuck round only (`tellDeferredReviewExpired`, which writes no task); nothing at a review or a fact only the round reads
+/-- S3's widened `pull_request` event: since 08819779 the expiry of a deferred merge-state read ends the reviewer's row's
+wait and tells the owner of a stuck round only (`deferredReviewExpired`, which writes no task); nothing at a review or a
+fact only the round reads
 where no round stands or is held (`roundOnly`); at implementing the gate's own event; elsewhere the review event or the
 change, then the round after it, which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
@@ -611,9 +612,7 @@ theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   have hti := hfound rfl
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
-  · split
-    · exact mainOut_of (t := t) (KeepsMain.tellDeferredReviewExpired hk)
-    · exact mainOut_same hc hm []
+  · exact mainOut_of (t := t) (KeepsMain.deferredReviewExpired hk)
   split
   · exact mainOut_same hc hm []
   split

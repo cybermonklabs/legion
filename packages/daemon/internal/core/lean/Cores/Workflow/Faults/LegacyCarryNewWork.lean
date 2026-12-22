@@ -31,18 +31,15 @@ def roundEventChange (chg : Stepping → Nat → PullRequestEvent → Stepping) 
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
   let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
-    p.review.claim == Workflow.reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
-    p.review.submitted > row.completed + answerSkew
+    p.review.claim == Workflow.reviewerClaim s t && p.review.claim != "" && p.review.submitted != 0 &&
+    (row.completed == 0 || p.review.submitted > row.completed + answerSkew)
   let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else chg st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
@@ -54,9 +51,16 @@ theorem copy_is_roundEvent : roundEventChange changeOn = roundEvent := by
   funext s at_ p
   rfl
 
-/-- The step with the widened pull-request event `roundEventChange chg`; every other event is the copy's. -/
+/-- The step with the widened pull-request event `roundEventChange chg`; every other event is the copy's. The step
+reads the replacement's reset first (`resetForReplacement`, Go `approval.go:752-772` at 08819779), as
+`pullRequestStep` does. -/
 def stepChange (chg : Stepping → Nat → PullRequestEvent → Stepping) (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEventChange chg s e.«at» e.pullRequest
+  if e.kind == EventPullRequest && e.pullRequest.cause != "" then
+    let selected := taskIndex s.tasks e.pullRequest.task
+    let st : Stepping := { s, effects := [], «at» := e.«at» }
+    let st := if selected.2 then resetForReplacement st selected.1 else st
+    let out := roundEventChange chg st.s e.«at» e.pullRequest
+    (out.1, st.effects ++ out.2)
   else step s e
 
 /-- The copy's `changeOn` whose head move carries the legacy approval whether or not the move carries new work. -/

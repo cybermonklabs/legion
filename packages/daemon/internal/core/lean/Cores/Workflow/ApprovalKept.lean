@@ -52,6 +52,15 @@ pr.Approval.Yes)`, Go `core/workflow/approval.go:156` at c2101c3a). -/
 def MarkOk (m0 : String) (lines : List (List LineStep)) (m : String) : Prop :=
   HoldOr m0 m ∨ (∃ h, m = "merge" ++ "@" ++ h) ∧ ∃ l ∈ lines, noReviewerStep l
 
+/-- A mark that is `MarkOk` of `m1`, itself `MarkOk` of `m0`, is `MarkOk` of `m0` (`pullRequestStep` runs the
+replacement's reset before the event, each telling the merger). -/
+theorem markOk_trans {m0 m1 m2 : String} {lines : List (List LineStep)} (h1 : MarkOk m0 lines m1)
+    (h2 : MarkOk m1 lines m2) : MarkOk m0 lines m2 := by
+  rcases h2 with (h | h) | h
+  · exact h ▸ h1
+  · exact Or.inl (Or.inr h)
+  · exact Or.inr h
+
 /-- What a walk keeps of the own pull request and the tasks: its approval, the merger's mark it started from, and the
 lines of the tasks it started from. -/
 structure Frame where
@@ -604,12 +613,16 @@ theorem Ak.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : S
   unfold Workflow.tellStuck
   exact ak_ite (Ak.tellStuckMergeState h) (Ak.stuckRound h)
 
-/-- The expiry of a deferred merge-state read tells the owner (`tellDeferredReviewExpired`, Go
-`core/workflow/review.go:461-466` at c2101c3a): no pull request. -/
-theorem Ak.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Ak A st) :
-    Ak A (tellDeferredReviewExpired st t row at') := by
-  unfold Workflow.tellDeferredReviewExpired
-  exact ak_ite (Ak.tellStuck h) h
+/-- The expiry of the wait for GitHub's merge state (`deferredReviewExpired`, Go `core/workflow/review.go:461-480` at
+08819779, which replaced `tellDeferredReviewExpired`): it writes the reviewer's row and tells the owner where the round
+stands stuck; no pull request, and no task. -/
+theorem Ak.deferredReviewExpired {st : Stepping} {t : Task} {pr : PullRequest} {at' : Core.Time} (h : Ak A st) :
+    Ak A (deferredReviewExpired st t pr at') := by
+  unfold Workflow.deferredReviewExpired
+  dsimp only
+  split
+  · exact h
+  · exact ak_ite (Ak.tellStuck h) h
 
 theorem Ak.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ak A st) :
     Ak A (approveAttestation st t row).2 := by
@@ -747,7 +760,7 @@ theorem Ak.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim rea
   ok_unfold [Workflow.rerunStart]
   repeat' ak_step
 
-theorem Ak.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ak A st) : Ak A (oweRerun st ti why) := by
+theorem Ak.oweRerun {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (oweRerun st ti) := by
   ok_unfold [Workflow.oweRerun]
   repeat' ak_step
 
@@ -760,11 +773,33 @@ theorem Ak.supersedeReruns {st : Stepping} {t : Task} (h : Ak A st) : Ak A (supe
   ok_unfold [Workflow.supersedeReruns]
   repeat' ak_step
 
-/-- A reset's rerun writes the reruns, the starts and the merger's mark (`tellMerger`): it keeps the approval. -/
+/-- A task bound to its own pull request at its merge (`bindMergePull`, Go `core/workflow/approval.go:286-294` at
+08819779) is written back on its own line. -/
+theorem Ak.bindMergePull {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (bindMergePull st ti) := by
+  unfold Workflow.bindMergePull
+  refine ak_ite h ?_
+  exact Ak.writeTask h (Ak.lineOk_getD (i := ti) h)
+
+/-- The join of the stale steps (`bindReruns`) writes the task's reruns back on its own line, and owes the first
+again: it keeps the approval. -/
+theorem Ak.bindReruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Ak A st) : Ak A (bindReruns st ti why stale newCommit) := by
+  have hv : LineOk A.lines (st.s.tasks.getD ti default).line := Ak.lineOk_getD (i := ti) h
+  unfold Workflow.bindReruns
+  dsimp only
+  refine ak_ite (Ak.oweRerun ?_) ?_
+  all_goals
+    refine Ak.writeTask (Ak.supersedeReruns h) ?_
+    split
+    · exact hv
+    · exact hv
+
+/-- A reset's rerun binds the merge's pull request, writes the reruns and the starts, and tells the merger
+(`tellMerger`): it keeps the approval. -/
 theorem Ak.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : Ak A st) : Ak A (rerunAgain st ti why stale newCommit) := by
-  ok_unfold [Workflow.rerunAgain]
-  repeat' ak_step
+  unfold Workflow.rerunAgain
+  exact Ak.tellMerger (Ak.bindReruns (Ak.bindMergePull h))
 
 theorem Ak.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ak A st) : Ak A (afterEntry st t step) := by
   ok_unfold [Workflow.afterEntry]
@@ -786,6 +821,29 @@ theorem Ak.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Noti
 
 theorem Ak.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ak A st) :
     Ak A (moveOn st ti c n w) := Ak.moveOnWithApproval h
+
+/-- The hold of a task for the verifying (`waitVerifying`, Go `core/workflow/attest.go:1273-1285` at 62f305f0) writes
+that task's wait back at its own index: its line stands. -/
+theorem Ak.waitVerifying {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (waitVerifying st ti) := by
+  unfold Workflow.waitVerifying
+  refine ak_ite h ?_
+  exact Ak.writeTask h (Ak.lineOk_getD (i := ti) h)
+
+/-- The hold of the inputs a return would send back while a task verifies (`holdInputs`): each one waits for the
+verifying where it can go back, and no line is written. -/
+theorem Ak.holdInputs {st : Stepping} : ∀ {ids : List String}, Ak A st → Ak A (holdInputs st ids)
+  | [], h => h
+  | id :: ids, h => by
+    unfold Workflow.holdInputs
+    dsimp only
+    refine Ak.holdInputs (ids := ids) ?_
+    exact ak_ite h (Ak.waitVerifying h)
+
+/-- The settle's release of the tasks held for a verifying (`releaseVerifying`, Go `core/workflow/attest.go:1287-1307`
+at 62f305f0) writes each held task's wait back at its own index. -/
+theorem Ak.releaseVerifying {st : Stepping} (h : Ak A st) : Ak A (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' ak_step
 
 theorem Ak.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ak A st) : Ak A (returnInput st id place why c) := by
@@ -1045,7 +1103,7 @@ theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : Appr
 
 theorem settle_approvalKept (s : State) (t : Core.Time) : ApprovalKept s (settle s t) :=
   approvalKept_of (Ak.returnLacking (Rows.oweCarriedReruns_induct _ (Ak.joinCarried (Ak.releaseHeldRetro
-    (Ak.endOverRuns (Ak.settleAttestations (ak_init s t))))) (fun _ _ _ hx => Ak.oweRerun hx)))
+    (Ak.endOverRuns (Ak.settleAttestations (Ak.releaseVerifying (ak_init s t)))))) (fun _ _ _ hx => Ak.oweRerun hx)))
 
 theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : ApprovalKept s (settleStart s t p) :=
   approvalKept_of (Ak.endOverRuns (ak_init s t))

@@ -586,14 +586,17 @@ theorem Stays.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ 
 theorem Stays.tellStuck {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Stays id x) :
     Stays id (tellStuck x t row r by_) := Stays.tasks h (C5Reach.tellStuck_tasks x t row r by_)
 
-/-- Go's `tellDeferredReviewExpired` (`core/workflow/review.go:461-466` at c2101c3a) writes no task. -/
-theorem Stays.tellDeferredReviewExpired {x : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Stays id x) :
-    Stays id (tellDeferredReviewExpired x t row at') := by
-  unfold Workflow.tellDeferredReviewExpired
+/-- Go's `deferredReviewExpired` (`core/workflow/review.go:461-480` at 08819779) writes the reviewer's row and tells
+(`tellStuck`): no task. -/
+theorem Stays.deferredReviewExpired {x : Stepping} {t : Task} {pr : PullRequest} {at' : Core.Time} (h : Stays id x) :
+    Stays id (deferredReviewExpired x t pr at') := by
+  unfold Workflow.deferredReviewExpired
   dsimp only
   split
-  · exact Stays.tellStuck h
   · exact h
+  · split
+    · exact Stays.tellStuck (Stays.mk h rfl)
+    · exact Stays.mk h rfl
 
 theorem Stays.tellRejection {x : Stepping} {t : Task} {row : Row} {o : Nat} {b : String} (h : Stays id x) :
     Stays id (tellRejection x t row o b) := Stays.tasks h (tellRejection_tasks x t row o b)
@@ -1501,10 +1504,20 @@ theorem stays_refuse {X : Stepping} {status : Int64} {code w : String} (h : Stay
   unfold refuse
   exact h
 
+/-- The answered close of the round episode a report cleared (Go `core/workflow/step.go:293-299` at c2101c3a) is an
+effect alone. -/
+theorem stays_closeAnswered {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h : Stays id X) :
+    StaysOut id (closeAnswered s t r X) := by
+  unfold closeAnswered
+  dsimp only
+  split
+  · exact Stays.emit h
+  · exact h
+
 theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s.tasks)
     (hN : (s.tasks.map (·.id)).Nodup) : StaysOut id (report s t r) := by
   have ha : Stays id { s, effects := [], «at» := t } := hS
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact stays_refuse ha
   · rw [report_noRun h]
@@ -1530,6 +1543,10 @@ theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact stays_refuse (ms_ite (ms_ite (Stays.emit ha) (Stays.owe ha)) ha)
+  -- S1's rule 9a (main's c705268a): a report of a place its task does not stand at changes nothing.
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]
+    exact stays_refuse ha
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact stays_refuse (Stays.spend ha)
@@ -1538,8 +1555,9 @@ theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s
   · have hti : Case.index s r < s.tasks.length := (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1
     obtain ⟨a, -, hk⟩ := reachAt_reached hN hti (reachAt_afterTaken s t r)
     have hNA : ((afterTaken s t r).s.tasks.map (·.id)).Nodup := hk.nodup
+    -- Since c2101c3a the report closes the round episode it answered last (`closeAnswered`), an effect alone.
     rw [report_afterTaken h]
-    exact Stays.settleAttestations (Stays.afterTaken hS) hNA
+    exact stays_closeAnswered (Stays.settleAttestations (Stays.afterTaken hS) hNA)
 
 theorem free_of_standing {l : List Task} {i : Nat} {p : Phase} (hS : StaysIn id l)
     (hst : standing (l.getD i default) = p)
@@ -1576,9 +1594,10 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
        simp_all)
 
 set_option maxHeartbeats 1000000 in
-/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`), else the review event or the change, from the input's tasks (`AllAt`), then the round, which a passed task
-on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: since 08819779 the expiry of a deferred merge-state read ends the reviewer's
+row's wait and tells (`deferredReviewExpired`, no task); nothing at a fact only the round reads where no round stands or
+is held (`roundOnly`), else the review event or the change, from the input's tasks (`AllAt`), then the round, which a
+passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
@@ -1587,6 +1606,8 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
   split
   · exact hS
   · split
+    · exact Stays.deferredReviewExpired (x := { s, effects := [], «at» := t }) hS
+    split
     · exact hS
     split
     · exact stays_pullRequestEvent hS

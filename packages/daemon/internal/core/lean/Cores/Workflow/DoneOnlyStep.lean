@@ -742,8 +742,9 @@ theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String
     | exact hT _ (NoNew.same h rfl rfl).reached
     | exact hT _ h.reached
 
-/-- S3: the widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read tells the owner of a
-stuck round only (`tellDeferredReviewExpired`, which writes no task and no evidence); nothing at a review or a fact only
+/-- S3: the widened `pull_request` event: since 08819779 the expiry of a deferred merge-state read ends the reviewer's
+row's wait and tells the owner of a stuck round only (`deferredReviewExpired`, which writes no task and no evidence);
+nothing at a review or a fact only
 the round reads where no round stands or is held (`roundOnly`), else the review event or the change, then the round,
 which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
@@ -758,9 +759,7 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
     split
-    · split
-      · exact doneOut_keeps h0 (KeepsDone.tellDeferredReviewExpired hk0)
-      · exact doneOut_same hN []
+    · exact doneOut_keeps h0 (KeepsDone.deferredReviewExpired hk0)
     split
     · exact doneOut_same hN []
     split

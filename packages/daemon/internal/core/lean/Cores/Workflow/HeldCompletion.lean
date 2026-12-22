@@ -216,10 +216,11 @@ reads (`roundOnly`) or the expiry of a deferred merge-state read, has the rule's
 (`PullRequestRules.outcome`): the implementing gate's own event (no cause) by `pull_request_event_rule`, and S3's widened
 event by `roundEvent`, which hands a change of the pull request of a task at implementing to the implementing gate
 (`pullRequestEvent`, `PullRequestRules.pullRequestEvent_eq`). A review event goes to the round (`reviewOn`) only where a
-round stands or is held, and a fact only the round reads changes nothing at implementing (`round_only_keeps`), nor does
-the expiry (`expiry_at_implementing`). Restated for Go 9025f0e6 (old form: no premise `hro`) and for S3's Go c2101c3a
-(old form: no premise `hx`): `roundEvent` answers the expiry first (`core/workflow/approval.go:609-616`), which tells
-only of a standing round, and no task at implementing stands in one (`Faults/ExpiryActsAsChange.lean`). -/
+round stands or is held, and a fact only the round reads changes nothing at implementing (`round_only_keeps`); the
+expiry moves no task (`expiry_at_implementing`). Restated for Go 9025f0e6 (old form: no premise `hro`) and for S3's Go
+c2101c3a (old form: no premise `hx`): `roundEvent` answers the expiry first, which since 08819779 ends the wait the
+reviewer's row holds and tells only of a stuck round (`deferredReviewExpired`, `core/workflow/approval.go:718-722`;
+`Faults/ExpiryActsAsChange.lean`). -/
 theorem step_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hn : PullRequestRules.namedTask s p = some ti) (hI : standing (s.tasks.getD ti default) = Implementing)
     (hc : p.cause ≠ CauseReview) (hro : roundOnly p.cause = false) (hx : p.cause ≠ CauseDeferredReviewExpired) :
@@ -248,7 +249,7 @@ applies it (open, or merged, into any branch), `T` moves on as a report's move d
 telling the owner phase-finished and ending the row's run (`PullRequestRules.moved`). Restated for Go 9025f0e6 (old
 form: no premise `roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`).
 Restated for S3's Go c2101c3a (old form: no premise `p.cause ≠ CauseDeferredReviewExpired`): the expiry of a deferred
-merge-state read is no gate event either and changes nothing at implementing (`expiry_at_implementing`;
+merge-state read is no gate event either and moves no task (`expiry_at_implementing`;
 `Faults/ExpiryActsAsChange.lean`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
@@ -916,23 +917,37 @@ theorem round_only_at_implementing (s : State) (t : Core.Time) (p : PullRequestE
     (hI : standing (s.tasks.getD ti default) = Implementing) : step s (NewPullRequest t p) = (s, []) :=
   round_only_keeps s t p ti hn hro (ReviewAtImplementing.roundStands_off hI) (ReviewAtImplementing.roundHeld_off hI)
 
-/-- S3's Go c2101c3a: the expiry of a deferred merge-state read (`CauseDeferredReviewExpired`) of a task at
-implementing changes nothing. `roundEvent` answers the expiry first, and tells only of a round that stands
-(`core/workflow/approval.go:609-616`); no task at implementing stands in one (`roundStands_off`). The companion of the
-premise `p.cause ≠ CauseDeferredReviewExpired` of `AppliesAtOwnHead`, `PassedHolds`, `HoldEndsRule` and
-`NextMoveAfterEnd`. -/
+/-- The writes of the expiry of a deferred merge-state read (`deferredReviewExpired`, Go `core/workflow/review.go:461-480`
+at 08819779): the reviewer's row without its wait, and the tell of a stuck round (`tellStuck`), no task. -/
+theorem deferredReviewExpired_tasks (st : Stepping) (t : Task) (pr : PullRequest) (at' : Core.Time) :
+    (deferredReviewExpired st t pr at').s.tasks = st.s.tasks := by
+  unfold deferredReviewExpired
+  dsimp only
+  split
+  · rfl
+  · split
+    · exact C5Reach.tellStuck_tasks _ _ _ _ _
+    · rfl
+
+/-- S3's Go 08819779: the expiry of a deferred merge-state read (`CauseDeferredReviewExpired`) moves no task, at
+implementing as anywhere. `roundEvent` answers the expiry first (`core/workflow/approval.go:718-722`): it ends the wait
+the reviewer's row holds on the event's pull request and tells only of a stuck round (`deferredReviewExpired`). The
+companion of the premise `p.cause ≠ CauseDeferredReviewExpired` of `AppliesAtOwnHead`, `PassedHolds`, `HoldEndsRule`
+and `NextMoveAfterEnd`. Restated for 08819779 (old form, c2101c3a: at implementing `step s (NewPullRequest t p) =
+(s, [])`): the expiry now writes the reviewer's row back without its wait wherever the task stands, so the state is
+not kept where the row held the wait (`Faults/ExpiryKeepsWait.lean`). -/
 theorem expiry_at_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
-    (hn : PullRequestRules.namedTask s p = some ti) (hx : p.cause = CauseDeferredReviewExpired)
-    (hI : standing (s.tasks.getD ti default) = Implementing) : step s (NewPullRequest t p) = (s, []) := by
+    (hn : PullRequestRules.namedTask s p = some ti) (hx : p.cause = CauseDeferredReviewExpired) :
+    (step s (NewPullRequest t p)).1.tasks = s.tasks := by
   have he : (NewPullRequest t p).pullRequest.cause ≠ "" := by
     show p.cause ≠ ""
     rw [hx]; decide
   rw [pull_request_round_event s (NewPullRequest t p) rfl he]
-  show roundEvent s t p = (s, [])
-  have hrs : roundStands (s.tasks.getD ti default) = false := ReviewAtImplementing.roundStands_off hI
+  show (roundEvent s t p).1.tasks = s.tasks
   unfold roundEvent
-  simp only [Id.run, id_pure, taskIndex_named hn, hx, beq_self_eq_true, hrs, Bool.not_true, Bool.and_false,
-    Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run, id_pure, taskIndex_named hn, hx, beq_self_eq_true, Bool.not_true, Bool.false_eq_true,
+    ↓reduceIte]
+  exact deferredReviewExpired_tasks _ _ _ _
 
 /-! ## The table cases -/
 

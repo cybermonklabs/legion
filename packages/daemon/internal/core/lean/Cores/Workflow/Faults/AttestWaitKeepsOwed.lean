@@ -180,8 +180,9 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- The copy's `pullRequestEvent` with `moveOnOld`: the pull request the gate keeps (`gatePull`), the merger told off
-implementing (`tellMerger`), a passed task on main moved by nothing. -/
+/-- The copy's `pullRequestEvent` (merged: `Step.lean:1203-1250`) with `moveOnOld`: the pull request the gate keeps
+(`gatePull`), the merger told off implementing (`tellMerger`), a passed task moved by nothing, the row of the step the
+task stands at (`stepRow`, main's 86d67ff9), and a pull request that can change no more ending the hold. -/
 def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
     return (s, [])
@@ -194,17 +195,28 @@ def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Sta
     st := tellMerger st ti
     return (st.s, st.effects)
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
+  if stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
-  if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+  if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
+    if !s.lingers then
+      if onMain t || mergedToMain pr then
+        let (word, _) := handoffOf Implementing
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+                                       head := row.commit, verdict := row.verdict, summary := row.summary,
+                                       body := row.report } ended worked (mainHead t pr)
+      else
+        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+  else if row.commit == pr.head then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnOld st ti { word, version := row.version, role := row.role, session := row.session,
                                head := row.commit, verdict := row.verdict, summary := row.summary,
