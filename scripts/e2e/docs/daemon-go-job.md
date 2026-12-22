@@ -97,9 +97,21 @@ The NATS server is the client's build of the nats-server the tested tree's `pack
 The pod has no Docker, so where the tested tree holds `packages/envoy/internal/testnats/cmd/natsimage`, the runner builds that NATS image helper and sets `LEGION_TEST_NATS_IMAGE_HELPER` to it and `TESTNATS_SERVER_<release>` to the absolute path of that nats-server, `<release>` being the version it announces.
 The helper runs that nats-server as a process and waits for the server to publish its listener URLs.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row; the build uses `CGO_ENABLED=0`, so the binary runs on the worker image whatever its C library.
-Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
-Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
-Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
+Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
+The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
+The cluster gives the build pod its regional bucket in `BUILD_IO_BUCKET`.
+The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` and a `.sha256-<digest>` suffix.
+A regional upload sets Custom-Time.
+Before downloading a regional snapshot or module archive, the pod tries to renew that generation's Custom-Time, then downloads the same generation.
+A failed upload or renewal does not prevent the pod from using verified bytes.
+The NATS server and jj regional copies use their source object names followed by `.sha256-<digest>`.
+On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
+After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
+If the submitted snapshot or module generation's download fails, the pod pins the current generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
+The pod stops without a cache-miss marker if either source download succeeds but its digest differs.
+If neither source generation is readable before tests start, the pod writes a cache-miss marker.
+The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
+If the client cannot pin the replacement inputs, it exits 3 without a verdict.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.
@@ -161,7 +173,8 @@ The client waits for the Job to complete before it reports the final failed-pod 
 The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
 A nonzero test-container exit that is not a disruption fails the Job without retry.
-The client prints the failed Job's reason and message and exits 3.
+The client prints the failed Job's reason and message.
+It exits 3 unless the Job meets the cache-miss replay conditions above.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or a refusal before it uploads the run's inputs (the prepush strace recorder refusals above among them), 3 when the Job cannot provide evidence, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.

@@ -13,16 +13,19 @@
 # is idempotent for the same bytes, and the attestation, else no pin of that digest ever passes.
 #
 # Each case runs the workflow's own text, read with PyYAML, through run-jobs.py (written below):
-# the outputs of ref and nats_hub_build, then nats_hub_publish with its needs. Each step those
-# outputs name runs as written, but for nats_hub_build's archive step, which runs Bazel: the case
-# gives its digest output, and the artifact that job uploads is the case's archive. Every step of
+# ref, whose steps hold the run to the release commit release.yaml's gate admitted, then
+# nats_hub_build's outputs, then nats_hub_publish with its needs. Each step runs as written, but
+# for nats_hub_build's archive step, which runs Bazel: the case gives its digest output, and the
+# artifact that job uploads is the case's archive. A job whose need did not succeed is skipped,
+# as GitHub skips one. Every step of
 # nats_hub_publish whose `if:` holds runs in order: a `run:` step as written, under `bash -e`
 # with stand-in skopeo and gh first on PATH, and the three actions the job takes as the runner
 # describes below. An `if:` must be one expression, written whole or as one `${{ }}`, that is a
 # conjunction, `&&` outside quotes and parentheses, of `<context> == '<text>'`,
 # `<context> != '<text>'`, `success()` and `always()` terms, compared as GitHub compares strings,
 # ignoring case. Any other construct, a top-level `||` among them, makes the runner exit 3, naming
-# it, rather than guess. tree_tested is a reusable workflow; the case gives its tested output.
+# it, rather than guess. The workflow is one release.yaml calls: the case gives the run's ref,
+# GITHUB_WORKFLOW_REF (the caller's workflow) and the release_sha input.
 #
 # The stand-in skopeo keeps the registry of one image: `copy --all --preserve-digests
 # oci-archive:<file> docker://<image>:<tag>` stores the file as the index manifest under its
@@ -82,6 +85,8 @@ sha=4f1c2b7d9e0a3c5b6d8e7f9a1b2c3d4e5f6a7b8c
 # The commit of an earlier main run, which attested the digest when it pushed it.
 earlier_sha=a0cbcf0fde5ac203a00f6d768b640f6591987774
 signer="https://github.com/$repo/.github/workflows/release-envoy-infra.yaml"
+# The workflow that calls release-envoy-infra.yaml once its gate admits a tested main commit.
+caller="$repo/.github/workflows/release.yaml@refs/heads/main"
 # The index manifest the case's archive carries, and its digest.
 manifest='{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
 digest="sha256:$(printf '%s' "$manifest" | sha256sum | cut -d' ' -f1)"
@@ -274,8 +279,10 @@ def top_level_conjuncts(raw):
 
 workflow_path, state = sys.argv[1], sys.argv[2]
 given = os.environ
-jobs = yaml.safe_load(open(workflow_path, encoding="utf-8"))["jobs"]
+workflow = yaml.safe_load(open(workflow_path, encoding="utf-8"))
+jobs = workflow["jobs"]
 run_ref, sha, repository = given["RUN_REF"], given["RUN_SHA"], given["RUN_REPOSITORY"]
+workflow_ref, release_sha = given["RUN_WORKFLOW_REF"], given["RUN_RELEASE_SHA"]
 runner_temp = os.path.join(state, "runner-temp")
 workspace = os.path.join(state, "workspace")
 STEP_KEYS = {"name", "id", "if", "env", "run", "uses", "with"}
@@ -299,9 +306,10 @@ def context(needs, steps, env):
             "server_url": "https://github.com",
             "actor": "release-actor",
         },
+        "inputs": {"release_sha": release_sha},
         "needs": needs,
         "steps": steps,
-        "env": env,
+        "env": {**WORKFLOW_ENV, **env},
         "secrets": {"GITHUB_TOKEN": "stand-in-token"},
         "runner": {"temp": runner_temp},
     }
@@ -362,6 +370,11 @@ def holds(ctx, cond):
     return result
 
 
+# The workflow-level env, which every job and step sees under its own.
+WORKFLOW_ENV = {}
+WORKFLOW_ENV = resolved(context({}, {}, {}), workflow.get("env"))
+
+
 def read_outputs(path):
     outputs, lines = {}, open(path, encoding="utf-8").read().split("\n")
     i = 0
@@ -390,6 +403,7 @@ def run_step(ctx, step, label):
         "VERIFY_FAULT": given.get("VERIFY_FAULT", ""),
         "GITHUB_OUTPUT": output,
         "GITHUB_REF": run_ref,
+        "GITHUB_WORKFLOW_REF": workflow_ref,
         "GITHUB_SHA": sha,
         "GITHUB_REPOSITORY": repository,
         "GITHUB_SERVER_URL": "https://github.com",
@@ -430,6 +444,7 @@ def run_action(ctx, step):
         if given.get("ATTEST_FAULT"):
             print(f"    | Error: {given['ATTEST_FAULT']}")
             return 1
+        # A called workflow's certificate names that workflow, not its caller, as the signer.
         identity = f"https://github.com/{repository}/.github/workflows/{os.path.basename(workflow_path)}@{run_ref}"
         with open(os.path.join(state, "attestations"), "a", encoding="utf-8") as attestations:
             attestations.write("|".join([repository, subject, "user", identity, run_ref, sha, "github-hosted"]) + "\n")
@@ -447,12 +462,44 @@ def label_of(step):
 STEP_OUTPUT = re.compile(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.[A-Za-z0-9_-]+\s*\}\}")
 
 
-def job_outputs(name, given_steps):
-    """The outputs of a job with no needs and no if:, running each step they name that the case
-    does not give."""
+def needs_of(name, results):
+    """The job's needs, each one run already; Unreadable for one that was not."""
+    needs = jobs[name].get("needs", [])
+    needs = [needs] if isinstance(needs, str) else needs
+    unknown = [n for n in needs if n not in results]
+    if unknown:
+        raise Unreadable(f"{name}'s needs {unknown}")
+    return needs
+
+
+def run_checks(name, results):
+    """A job of run: steps alone and no outputs, as ref is: success where every step exits 0."""
     job = jobs[name]
-    if "needs" in job or "if" in job:
-        raise Unreadable(f"{name}'s needs or if:, which a job whose outputs the case reads lacks")
+    if "if" in job or job.get("outputs") or any("run" not in step or "if" in step for step in job["steps"]):
+        raise Unreadable(f"{name}, which is not a job of unconditional run: steps with no outputs")
+    if any(results[n][0] != "success" for n in needs_of(name, results)):
+        print(f"{name}: skipped")
+        return "skipped", {}
+    ctx = context({}, {}, resolved(context({}, {}, {}), job.get("env")))
+    for step in job["steps"]:
+        label = label_of(step)
+        rc, _ = run_step(ctx, step, label)
+        if rc != 0:
+            print(f"{name}: failed at {label}")
+            return "failure", {}
+    print(f"{name}: succeeded")
+    return "success", {}
+
+
+def job_outputs(name, given_steps, results):
+    """The outputs of a job with no if:, running each step they name that the case does not give;
+    skipped where one of its needs did not succeed."""
+    job = jobs[name]
+    if "if" in job:
+        raise Unreadable(f"{name}'s if:, which a job whose outputs the case reads lacks")
+    if any(results[n][0] != "success" for n in needs_of(name, results)):
+        print(f"{name}: skipped")
+        return "skipped", {}
     ctx = context({}, dict(given_steps), {})
     for output, expression in (job.get("outputs") or {}).items():
         match = STEP_OUTPUT.fullmatch(str(expression))
@@ -478,10 +525,7 @@ def job_outputs(name, given_steps):
 
 def run_publish(results):
     job = jobs["nats_hub_publish"]
-    names = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
-    unknown = [n for n in names if n not in results]
-    if unknown:
-        raise Unreadable(f"nats_hub_publish's needs {unknown}")
+    names = needs_of("nats_hub_publish", results)
     needs = {n: {"result": results[n][0], "outputs": results[n][1]} for n in names}
     ctx = context(needs, {}, {})
     cond = job.get("if")
@@ -489,7 +533,7 @@ def run_publish(results):
     if not holds(ctx, cond) or (not passed and "always()" not in str(cond)):
         print("nats_hub_publish: skipped")
         return 0
-    ctx["env"] = resolved(ctx, job.get("env"))
+    ctx["env"] = {**WORKFLOW_ENV, **resolved(ctx, job.get("env"))}
     print("nats_hub_publish: runs")
     for step in job["steps"]:
         label = label_of(step)
@@ -515,11 +559,11 @@ def run_publish(results):
 
 
 try:
-    results = {
-        "ref": job_outputs("ref", {}),
-        "tree_tested": ("success", {"tested": given["RUN_TESTED"]}),
-        "nats_hub_build": job_outputs("nats_hub_build", {"archive": {"outputs": {"digest": given["RUN_DIGEST"]}}}),
-    }
+    results = {}
+    results["ref"] = run_checks("ref", results)
+    results["nats_hub_build"] = job_outputs(
+        "nats_hub_build", {"archive": {"outputs": {"digest": given["RUN_DIGEST"]}}}, results
+    )
     sys.exit(run_publish(results))
 except Unreadable as error:
     print(f"run-jobs.py cannot read {error}")
@@ -541,8 +585,9 @@ new_state() {
   printf '%s' "$2" > "$work/state/attestations"
 }
 
-# run_once [<ref>] [<tested>]: one run of the workflow at <ref> (refs/heads/main by default) over
-# the state the runs before it left, tree_tested giving <tested> (true by default), with
+# run_once [<ref>] [<caller>] [<release sha>]: one run of the workflow at <ref> (refs/heads/main by
+# default), called from <caller> (release.yaml on main by default) with release_sha <release sha>
+# (this commit by default), over the state the runs before it left, with
 # $verify_fault and $attest_fault as the faults. Leaves rc, out (the runner's transcript, every
 # step's output in it) and calls (each stand-in call and action, in order).
 verify_fault=""
@@ -552,7 +597,8 @@ run_once() {
   set +e
   out=$(PATH="$work/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \
     STAND_IN_STATE="$work/state" STAND_IN_IMAGE="$image" VERIFY_FAULT="$verify_fault" ATTEST_FAULT="$attest_fault" \
-    RUN_REF="${1:-refs/heads/main}" RUN_TESTED="${2:-true}" RUN_SHA="$sha" RUN_REPOSITORY="$repo" RUN_DIGEST="$digest" \
+    RUN_REF="${1:-refs/heads/main}" RUN_WORKFLOW_REF="${2:-$caller}" RUN_RELEASE_SHA="${3:-$sha}" \
+    RUN_SHA="$sha" RUN_REPOSITORY="$repo" RUN_DIGEST="$digest" \
     python3 "$work/run-jobs.py" "$workflow" "$work/state" 2>&1)
   rc=$?
   set -e
@@ -640,12 +686,16 @@ done
 verify_fault=""
 
 echo
-echo "Case 8: a run of another ref, or of a tree no passing CI run tested"
-for run in "refs/heads/feature true" "refs/heads/main false" "refs/heads/Main true"; do
-  read -r ref tested <<<"$run"
+echo "Case 8: a run ref refuses: another ref, another caller, or another commit than the gate admitted"
+other_sha=0123456789abcdef0123456789abcdef01234567
+for run in "refs/heads/feature $caller $sha" "refs/heads/Main $caller $sha" \
+  "refs/heads/main $repo/.github/workflows/release-envoy-infra.yaml@refs/heads/main $sha" \
+  "refs/heads/main $repo/.github/workflows/release.yaml@refs/heads/feature $sha" \
+  "refs/heads/main $caller $other_sha"; do
+  read -r ref by release <<<"$run"
   new_state held ""
-  run_once "$ref" "$tested"
-  report "$ref, tested=$tested: the run pushes nothing and attests nothing" "0|false|false"
+  run_once "$ref" "$by" "$release"
+  report "$ref, called by ${by#"$repo/"}, release_sha ${release:0:8}: ref fails, and the run pushes nothing and attests nothing" "0|false|false"
   check "  and asks gh nothing" "$(is "$(contains "$calls" '^gh ')" false)"
 done
 
@@ -669,15 +719,33 @@ check "a job if: with a top-level ||: exit 3, naming it, and no step runs" \
   "$(is "$rc|$(contains "$out" "^run-jobs.py cannot read the if: .*top-level ||")|$(contains "$calls" '^skopeo copy\|^attest')" "3|true|false")"
 
 echo
-echo "Case 10: one release of a ref at a time"
-concurrency=$(python3 -c '
-import sys, yaml
-workflow = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
-print(workflow.get("concurrency"))
-print(sorted(name for name, job in workflow["jobs"].items() if "concurrency" in job))
-' "$workflow")
-check "the workflow's one group per ref, never cancelled, and no job in a group of its own" \
-  "$(is "$concurrency" "{'group': 'release-envoy-infra-\${{ github.ref }}', 'cancel-in-progress': False}"$'\n''[]')"
+echo "Case 10: release.yaml's gated call runs one release at a time and grants the publish its scopes"
+# release.yaml's workflow concurrency holds every gated main release in one group, never cancelled,
+# so this called workflow carries none of its own. A called workflow's job holds no scope its caller
+# does not grant, so the infra job must grant each write scope nats_hub_publish declares.
+caller_file="$(dirname "$workflow")/release.yaml"
+gate=$(python3 - "$workflow" "$caller_file" <<'PY'
+import sys
+
+import yaml
+
+called = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+caller = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
+calls = [name for name, job in caller["jobs"].items() if job.get("uses") == "./.github/workflows/release-envoy-infra.yaml"]
+print("calls:", calls)
+print("own concurrency:", called.get("concurrency"), sorted(n for n, j in called["jobs"].items() if "concurrency" in j))
+print("caller cancels:", (caller.get("concurrency") or {}).get("cancel-in-progress"))
+wanted = {k for k, v in called["jobs"]["nats_hub_publish"]["permissions"].items() if v == "write"}
+granted = set()
+if calls:
+    granted = {k for k, v in (caller["jobs"][calls[0]].get("permissions") or {}).items() if v == "write"}
+print("publish scopes not granted:", sorted(wanted - granted))
+PY
+)
+want="calls: ['infra']"$'\n''own concurrency: None []'$'\n''caller cancels: False'$'\n''publish scopes not granted: []'
+check "one job of release.yaml calls the workflow, which has no concurrency of its own, under release.yaml's, never cancelled, granting every scope nats_hub_publish holds" \
+  "$(is "$gate" "$want")"
+[ "$gate" = "$want" ] || printf '%s\n' "$gate"
 
 echo
 echo "---"

@@ -91,11 +91,15 @@ harness_test(
 # nats-hub-publish.test.sh: .github/workflows/release-envoy-infra.yaml's nats_hub_publish job,
 # run from the workflow's own text with stand-in skopeo and gh, leaves :index's digest alone only
 # where the attestation agent-infra's legion-pins accepts verifies, and otherwise pushes and attests
-# it. It reads the workflow with the declared PyYAML; no case reaches the network.
+# it, and only on the release commit release.yaml's gate admitted; release.yaml's call grants the
+# job its scopes. It reads both workflows with the declared PyYAML; no case reaches the network.
 tool_harness_test(
     name = "nats_hub_publish_test",
     src = "nats-hub-publish.test.sh",
-    data = ["//:.github/workflows/release-envoy-infra.yaml"],
+    data = [
+        "//:.github/workflows/release.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+    ],
     tags = ["block-network"],
     tools = ["pyyaml"],
 )

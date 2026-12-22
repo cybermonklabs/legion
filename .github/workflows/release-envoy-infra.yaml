@@ -8,14 +8,14 @@ name: Release envoy-infra
 # Nothing is committed: a Go module carries no version file, so the tag alone records the version,
 # which the plugin's schema and `envoy-infra --version` carry.
 #
-# On main it also publishes the nats-hub image (//bazel/images/nats-hub), the NATS image the
-# clustered hub is to run: the stock nats:2.15.4-alpine with its nats-server replaced by the
-# nats-server fork's release that the Go modules replace nats-server with. nats_hub_build builds
-# it and its test with Bazel on every run. The build is reproducible, so the image's digest moves
-# only when one of its inputs does: nats_hub_publish, from a tested main tree, pushes a digest that
-# carries no attestation of this workflow's main build yet to ghcr.io/cybermonklabs/legion/ci under
-# the tag nats-hub-sha-<commit> and attests it, so a deployment pins the digest and verifies it
-# against this workflow's signing identity.
+# It also publishes the nats-hub image (//bazel/images/nats-hub), the NATS image the clustered hub
+# is to run: the stock nats:2.15.4-alpine with its nats-server replaced by the nats-server fork's
+# release that the Go modules replace nats-server with. nats_hub_build builds it and its test with
+# Bazel at the release commit. The build is reproducible, so the image's digest moves only when one
+# of its inputs does: nats_hub_publish pushes a digest that carries no attestation of this
+# workflow's main build yet to ghcr.io/cybermonklabs/legion/ci under the tag nats-hub-sha-<commit>
+# and attests it, so a deployment pins the digest and verifies it against this workflow's signing
+# identity.
 on:
   workflow_call:
     inputs:
@@ -353,11 +353,11 @@ jobs:
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v$VERSION" "${assets[@]}"
 
-  # Builds the nats-hub image for linux/amd64 and linux/arm64 and runs its test, and hands
-  # nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel and the rules
-  # MODULE.bazel pins, so it holds no write scope and no secret. A dispatch from another branch
-  # builds it and pushes nothing.
+  # Builds the nats-hub image for linux/amd64 and linux/arm64 at the release commit and runs its
+  # test, and hands nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel
+  # and the rules MODULE.bazel pins, so it holds no write scope and no secret.
   nats_hub_build:
+    needs: ref
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -367,6 +367,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bazel
       # The image's server announces the release the Go modules replace nats-server with, and the
@@ -395,14 +396,14 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   # Pushes nats_hub_build's archive as it is, by tag, to the digest that job recorded, reads the
-  # registry's copy back, and attests that digest: on main, from a tree a passing CI run tested, and
-  # only where the digest carries no attestation a deployment's pin check accepts yet, so a commit
-  # that leaves the image's inputs alone pushes no tag and no attestation. It runs only gh, skopeo,
-  # sha256sum and the pinned actions below, so the scopes it holds never meet the code
-  # nats_hub_build runs.
+  # registry's copy back, and attests that digest: after ref holds the run to the release commit
+  # release.yaml's gate admitted, and only where the digest carries no attestation a deployment's
+  # pin check accepts yet, so a commit that leaves the image's inputs alone pushes no tag and no
+  # attestation. It runs only gh, skopeo, sha256sum and the pinned actions below, so the scopes it
+  # holds never meet the code nats_hub_build runs. release.yaml's infra job, which calls this
+  # workflow, grants it each of them.
   nats_hub_publish:
-    needs: [ref, tree_tested, nats_hub_build]
-    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
+    needs: [ref, nats_hub_build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # packages: write pushes to ghcr.io; id-token and attestations: write are for the image's

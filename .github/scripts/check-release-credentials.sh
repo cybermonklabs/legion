@@ -1037,7 +1037,8 @@ def check_production() -> None:
                 problem(RELEASE, line, "tree_tested must call the same-commit read-only intake for a main arrival, dispatch or relevant CI completion")
         for name, file, cap in (
             ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"}),
-            ("infra", INFRA, {"attestations", "contents", "id-token"}),
+            # packages: release-envoy-infra.yaml's nats_hub_publish pushes the nats-hub image.
+            ("infra", INFRA, {"attestations", "contents", "id-token", "packages"}),
         ):
             if not (found := required_job(RELEASE, name, "must publish inside release-production")):
                 continue

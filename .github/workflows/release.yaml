@@ -120,7 +120,7 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
+    packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
@@ -187,10 +187,13 @@ jobs:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     uses: ./.github/workflows/release-envoy-infra.yaml
+    # packages: write is for release-envoy-infra.yaml's nats_hub_publish, which pushes the nats-hub
+    # image to ghcr.io; a called workflow's job holds no scope its caller does not grant.
     permissions:
       attestations: write
       contents: write
       id-token: write
+      packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
 
