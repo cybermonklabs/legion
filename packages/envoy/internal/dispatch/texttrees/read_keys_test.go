@@ -103,9 +103,15 @@ func TestEachStatementOfAReadOfStoredTreesStaysWithinItsPages(t *testing.T) {
 	for n := 0; n < stored; n += every {
 		keys = append(keys, Key{Sum: sha256.Sum256(fmt.Appendf(nil, "stored text %d", n)), Mode: pmdoc.DisplayBody})
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree)
-		select sha256(convert_to('stored text ' || n, 'UTF8')), $1, $2, '{"type":"doc"}'
-		from generate_series(0, $3 - 1) n`, int16(pmdoc.DisplayBody), pmdoc.DisplayTreeVersionNow(), stored); err != nil {
+	// text_trees is partitioned by version, so the rows go in as a store puts them: through the
+	// insert that makes the version's partition first (store.InsertTextTrees).
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := store.InsertTextTrees(ctx, database.Pool, version, func(ctx context.Context) error {
+		_, err := database.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree)
+			select sha256(convert_to('stored text ' || n, 'UTF8')), $1, $2, '{"type":"doc"}'
+			from generate_series(0, $3 - 1) n`, int16(pmdoc.DisplayBody), version, stored)
+		return err
+	}); err != nil {
 		t.Fatalf("store the trees: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `analyze text_trees`); err != nil {
