@@ -58,6 +58,20 @@ else
     declared_cases+="$item,"
   done
 fi
+only=$(mktemp -d "$TEST_TMPDIR/no-git.XXXXXXXX")
+python3 - "$only" <<'PY'
+import os, pathlib, sys
+for directory in os.get_exec_path():
+    if not os.path.isdir(directory):
+        continue
+    for tool in pathlib.Path(directory).iterdir():
+        dst = pathlib.Path(sys.argv[1], tool.name)
+        if tool.name != 'git' and not dst.is_symlink() and tool.is_file() and os.access(tool, os.X_OK):
+            dst.symlink_to(tool.absolute())
+PY
+export PATH=$only
+if command -v git; then exit 1; fi
+echo 'control: Git not on PATH'
 tools=(bun jj jq tar awk python3)
 [[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" ]] || tools+=(git go)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
