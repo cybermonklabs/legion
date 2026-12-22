@@ -146,6 +146,7 @@ type maskedBand struct{ masked, below int }
 func maskedBands() []maskedBand {
 	return []maskedBand{
 		{masked: assignmentPlanContract, below: assignmentsContract},                                // no assignment left to take `plan` from
+		{masked: entryNumber(experimentOwnerPlanSelectionContract), below: assignmentsContract},     // no assignment left to take `ownerPlanSelected` from
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)}, // no reading left to take `working.oldest` from
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},            // the member rebuilt from its place and length, so no `waitingOn` left
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},      // no `dispatchCredential` left to take `liveLaunchesComplete` from
@@ -232,9 +233,8 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 func TestANarrowedBodySaysSo(t *testing.T) {
 	// A caller one contract below the mark is below that narrowing and below every row of
 	// stateNarrowings above it, so its request writes one line for each of them but
-	// assignmentPlanContract's, which finds no assignment left to take `plan` from
-	// (narrowingsExpected), the mark's own first, since the table is applied lowest contract first
-	// and the line below names the keys of that one arm.
+	// the assignment child bands, which find no assignment left after the whole field is removed
+	// (narrowingsExpected). The mark's own line is first, since the table is applied lowest contract first.
 	t.Run("a caller below the contract is told nothing, and the log says what was taken", func(t *testing.T) {
 		const remote = statePodAddr + ":41000"
 		state := narrowingState(t)
@@ -617,9 +617,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// The assignments narrowing is a row of the table like every other, so a caller below it is
 	// told what it lost: a caller one contract below assignmentsContract stands below that row and
-	// every row above it, so the log holds those rows' lines and nothing else, less the line of
-	// assignmentPlanContract's row, which finds no assignment left to take `plan` from
-	// (narrowingsExpected). This subtest does not catch a strip applied beside the loop, because
+	// every row above it, so the log holds those rows' lines and nothing else, except for the
+	// bands that take fields from the assignments already removed (narrowingsExpected).
+	// This subtest does not catch a strip applied beside the loop, because
 	// it reads both its expectation and its answer from stateNarrowings; the subtest below, which
 	// names the line as a literal, is what catches that.
 	t.Run("the narrowings above a caller write their own lines", func(t *testing.T) {
