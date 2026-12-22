@@ -174,9 +174,9 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // that protects step_sign_offs, the fence on shared_return_reports and the blocker merge
 // acceptances its triggers guard. The step-run migration changes step_starts in place, so each old
 // row keeps its start and end commits, and record.Run reads them. A rollback to main first removes
-// the blocker merge tables, the fence on shared_return_reports and the tree fence, then rolls back
-// the other migrations in reverse order. When the step-run way back folds
-// step_starts to the latest run of each place, the commits still stand.
+// the attestation block identity, the blocker merge tables, the fence on shared_return_reports
+// and the tree fence, then rolls back the other migrations in reverse order. When the step-run
+// way back folds step_starts to the latest run of each place, the commits still stand.
 // Both the second rollback and the roll forward preserve those commits. A rollback past the
 // step commits drops both columns; rolling forward again keeps the runs and claims but they
 // name no commit.
@@ -264,9 +264,10 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	sharedReturnReportsFenceWayBack := wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
-			wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
-			wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+		execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
+			blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack,
+			wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
+			wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
 			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
@@ -284,7 +285,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
+	execAll(t, store, wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
+		blockerMergeWayBack, sharedReturnReportsFenceWayBack, fenceWayBack)
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
