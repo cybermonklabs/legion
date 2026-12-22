@@ -108,3 +108,80 @@ describe("remove_envoy", () => {
     expect(r.err).toContain("unknown");
   });
 });
+
+// The agents' stop and the GitHub read-back, against stand-ins: tmux answers as TMUX_ANSWER says,
+// and gh lists the issue's refs as the file REFS holds at each call. The other teardown parts are
+// stubs that hold.
+function agentsPart(
+  call: string,
+  settings: Record<string, string>,
+  env: Record<string, string> = {}
+) {
+  const bin = mkdtempSync(join(dir, "agents-bin-"));
+  const run = mkdtempSync(join(dir, "run-"));
+  writeFileSync(join(run, "cleanup.json"), JSON.stringify({ issue: "SN1-1", pulls: [] }));
+  writeFileSync(
+    join(bin, "tmux"),
+    `#!/bin/sh
+for a in "$@"; do case $a in list-panes) case $TMUX_ANSWER in broken) echo "lost server" >&2; exit 1 ;; gone) echo "no server running on /x" >&2; exit 1 ;; *) exit 0 ;; esac ;; has-session|list-sessions) [ "$TMUX_ANSWER" = broken ] && exit 0; exit 1 ;; esac; done
+exit 0
+`,
+    { mode: 0o755 }
+  );
+  // gh's matching-refs list answers the next line of REFS at each call (empty past its end).
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/bin/sh
+n=$(cat "$REFS.n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n >"$REFS.n"
+sed -n "\${n}p" "$REFS" | tr '|' '\\n'
+`,
+    { mode: 0o755 }
+  );
+  const refs = join(bin, "refs");
+  writeFileSync(refs, env.REFS_LINES ?? "\n\n");
+  const assigned = Object.entries(settings)
+    .map(([name, value]) => `${name}='${value}'`)
+    .join("\n");
+  const script = `set -Eeuo pipefail
+work='${dir}' evidence='${dir}' repo=acme/smoke run_dirs=('${run}') ptoken=sn1 compose_project=p
+relay_pid= daemon_pid= dispatch_pid= dispatch_identity_issuer_pid= dispatch_broker_pid= daemon_keeper_pid=
+teardown_done= teardown_status=0 profile_agent='${dir}/none'
+${assigned}
+${["stop_agents", "github_read_back", "remove_run_github", "teardown"].map(fn).join("\n")}
+stop_pid() { :; }; stop_marked_processes() { return 0; }; release_nats_host() { :; }; runner_in() { return 0; }
+remove_envoy() { return 0; }; remove_postgres() { return 0; }
+status=0
+${call} || status=$?
+echo "status $status"`;
+  const out = Bun.spawnSync(["bash", "-c", script], {
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      TMUX_ANSWER: env.TMUX_ANSWER ?? "gone",
+      REFS: refs,
+    },
+  });
+  return { out: out.stdout.toString(), err: out.stderr.toString() };
+}
+
+describe("the agents' stop and the GitHub read-back", () => {
+  test("a pane list that fails while the run's tmux server answers fails the stop", () => {
+    const r = agentsPart("stop_agents", {}, { TMUX_ANSWER: "broken" });
+    expect(r.out).toContain("status 1");
+    expect(r.err).toContain("pane");
+  });
+
+  test("a run whose tmux server is gone has no pane to stop", () => {
+    expect(agentsPart("stop_agents", {}, { TMUX_ANSWER: "gone" }).out).toContain("status 0");
+  });
+
+  test("a branch a late writer makes after the first read-back fails the teardown, read back after the sweep", () => {
+    // The first read-back finds no ref; one appears before the second.
+    const r = agentsPart("teardown", {}, { REFS_LINES: "\nrefs/heads/legion/SN1-1.left\n" });
+    expect(r.out).toContain("status 1");
+    expect(r.err).toContain("legion/SN1-1.left");
+  });
+
+  test("a teardown whose read-backs both find nothing holds", () => {
+    expect(agentsPart("teardown", {}, { REFS_LINES: "\n\n" }).out).toContain("status 0");
+  });
+});

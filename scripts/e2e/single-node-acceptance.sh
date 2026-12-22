@@ -131,17 +131,27 @@ done
 
 # ---- teardown ------------------------------------------------------------------------------------
 # stop_agents stops what can write to the test repository: the relay, the daemon and every pane,
-# each pane's process group first (tmux makes it the pane's own), so an agent's git push in flight
-# ends before the GitHub read-back rather than at the sweep after it.
+# each pane's process group first (tmux makes it the pane's own). A pane list that fails while the
+# run's tmux server still answers, or a pane group that survives KILL, fails it. A command an agent
+# runs in a session of its own (docs/lib/own-group.md) outlives its pane's group until the sweep,
+# so the teardown reads GitHub back again after the sweep (github_read_back).
 stop_agents() {
   local -a panes=()
-  local pane
+  local pane listed survived=''
   stop_pid "$relay_pid"
   relay_pid=
   stop_pid "$daemon_pid"
   daemon_pid=
   [ -n "$ptoken" ] || return 0
-  mapfile -t panes < <(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" list-panes -a -F '#{pane_pid}' 2>/dev/null || true)
+  if ! listed=$(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" list-panes -a -F '#{pane_pid}' 2>&1); then
+    if TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" has-session >/dev/null 2>&1; then
+      printf "the run's tmux server answers, but its panes could not be listed: %s\n" "$listed" >&2
+      return 1
+    fi
+    listed=
+  fi
+  # Only a process id above 1: `kill -- -1` would signal every process of the user.
+  mapfile -t panes < <(grep -E '^[0-9]+$' <<<"$listed" | awk '$1 > 1' || true)
   for pane in "${panes[@]}"; do kill -TERM -- "-$pane" 2>/dev/null || true; done
   for _ in $(seq 20); do
     for pane in "${panes[@]}"; do kill -0 -- "-$pane" 2>/dev/null && break; pane=; done
@@ -149,23 +159,39 @@ stop_agents() {
     sleep 0.5
   done
   for pane in "${panes[@]}"; do kill -KILL -- "-$pane" 2>/dev/null || true; done
+  for pane in "${panes[@]}"; do
+    if kill -0 -- "-$pane" 2>/dev/null; then
+      printf "pane process group %s survived KILL\n" "$pane" >&2
+      survived=1
+    fi
+  done
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  [ -z "$survived" ]
 }
 
 # remove_run_github runs each issue's cleanup in the shared runner (staging-run.ts cleanup), which
 # closes the pull requests and deletes the branches the issue's manifest owns and refuses any other,
-# and then reads back that GitHub holds none of the issue's branches and that each of its pull
-# requests is closed. A cleanup, a list or a read that fails fails it.
+# and then reads GitHub back (github_read_back). A cleanup that fails fails it.
 remove_run_github() {
-  local dir key listed owned number state failed=0
+  local dir failed=0
   for dir in "${run_dirs[@]}"; do
     if [ ! -f "$dir/cleanup.json" ] && ! runner_in "$dir" cleanup --abort >>"$evidence/logs/cleanup.log" 2>&1; then
       printf 'the runner could not clean up %s (logs/cleanup.log)\n' "$dir" >&2
       failed=1
-      continue
     fi
-    if ! key=$(jq -er .issue "$dir/cleanup.json"); then
-      printf '%s/cleanup.json names no issue\n' "$dir" >&2
+  done
+  github_read_back || failed=1
+  return "$failed"
+}
+
+# github_read_back reads back on GitHub that each of the run's issues holds no branch and that each
+# pull request its cleanup named is closed, naming each it finds. A run directory with no cleanup
+# record, a list or a read that fails fails it.
+github_read_back() {
+  local dir key listed owned number state failed=0
+  for dir in "${run_dirs[@]}"; do
+    if ! key=$(jq -er .issue "$dir/cleanup.json" 2>/dev/null); then
+      printf '%s holds no cleanup record naming its issue\n' "$dir" >&2
       failed=1
       continue
     fi
@@ -267,7 +293,7 @@ teardown() {
   teardown_done=1
   rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
-  stop_agents
+  stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
@@ -286,6 +312,8 @@ teardown() {
     [ "$attempt" = 3 ] || sleep 10
   done
   [ "$swept" = 0 ] || { failed=1; echo "teardown: the run's processes were not all stopped (above)" >&2; }
+  # A writer that outlived its pane's group ended at the sweep; what it wrote before then shows now.
+  github_read_back || { failed=1; echo "teardown: GitHub holds the run's objects after the sweep (above)" >&2; }
   remove_envoy || { failed=1; echo "teardown: compose project $compose_project was not all removed (above)" >&2; }
   remove_postgres || { failed=1; echo "teardown: the Postgres container was not removed (above)" >&2; }
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null

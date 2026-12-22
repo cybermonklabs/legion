@@ -18,7 +18,7 @@ A run passes when:
 
 - exactly two pull requests merged into the default branch, one `left`'s and one `combine`'s.
   GitHub also closes `right`'s pull request as merged when `combine`'s merge lands: the daemon joins `right`'s head into `combine`'s branch, so that merge carries `right`'s join commit onto the default branch.
-  A merged pull request whose merge commit another merged pull request's head holds, recorded at or after that other merge, is that merge's and counts as no merge of its own; `left`'s merge, which `combine`'s head holds too, came before `combine`'s;
+  GitHub's record of the merges onto the default branch (its `pr_merge` activity) names only merges made there, so a merged pull request whose merge commit that record does not name is another merge's and counts as no merge of its own, whatever its time; a record that cannot be read is `UNKNOWN`;
 
 - `left`'s merge holds exactly `runs/<KEY>/left.txt`, and `combine`'s exactly `right.txt` and `combine.txt`;
 

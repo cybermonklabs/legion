@@ -5,6 +5,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { nextPage } from "./daemon-writes";
 
 export type Step = {
   task: string;
@@ -38,9 +39,11 @@ export type Evidence = {
   steps: Step[];
   merges: Merge[];
   // Whether a merged head holds a merge commit, keyed `<merge commit>..<head>`: GitHub's compare of
-  // each default-branch merge of left with each default-branch merge of combine. A pair not read
-  // has no key.
+  // each default-branch merge with each other's head. A pair not read has no key.
   ancestry: Record<string, boolean>;
+  // The merge commits GitHub records as merges onto the default branch (its pr_merge activity), or
+  // undefined where that record was not read.
+  mergedOnDefault: string[] | undefined;
   checks: Check[];
 };
 
@@ -71,18 +74,19 @@ export function judge(e: Evidence): string[] {
   if (!e.steps.length) throw new Unknown("no Dispatch step records");
   if (!e.defaultBranch) throw new Unknown("no default branch");
   const onDefault = e.merges.filter((m) => m.base === e.defaultBranch);
+  if (e.mergedOnDefault === undefined)
+    throw new Unknown(`GitHub's record of the merges onto ${e.defaultBranch} was not read`);
+  const recorded = new Set(e.mergedOnDefault);
   // GitHub closes a pull request as merged when another merge brings its merge commit onto the
   // default branch: the daemon joins right's head into combine's branch, so combine's merge carries
-  // that join, and right's pull request reads as merged at that time. Such a pull request is that
-  // merge's, not a merge of its own; left's merge, which combine's head also holds, came before.
+  // that join, and right's pull request reads as merged at that time. GitHub's record of the merges
+  // onto the default branch names only the merges made there, so a pull request whose merge commit
+  // it does not name is carried by another merge, whatever their times.
+  const carried = onDefault.filter((m) => !recorded.has(m.mergeCommit));
   const carrier = (m: Merge) =>
     onDefault.find(
-      (n) =>
-        n.number !== m.number &&
-        e.ancestry[`${m.mergeCommit}..${n.head}`] === true &&
-        Date.parse(m.mergedAt) >= Date.parse(n.mergedAt)
+      (n) => n.number !== m.number && e.ancestry[`${m.mergeCommit}..${n.head}`] === true
     );
-  const carried = onDefault.filter((m) => carrier(m) !== undefined);
   const merged = onDefault.filter((m) => !carried.includes(m));
   check(
     merged.length === 2,
@@ -237,8 +241,8 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     });
   }
   // Each default-branch merge's merge commit against each other default-branch merge's head: the
-  // judge reads from them which merges GitHub records through another, and whether combine's head
-  // holds left's merge.
+  // judge reads from them whether combine's head holds left's merge, and which merge carried a
+  // carried one.
   const ancestry: Record<string, boolean> = {};
   const onDefault = merges.filter((m) => m.base === default_branch);
   for (const m of onDefault.filter((pull) => pull.mergeCommit))
@@ -256,8 +260,42 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     steps,
     merges,
     ancestry,
+    mergedOnDefault: await mergesOnto(repo, default_branch, onDefault),
     checks: checksOf(results),
   };
+}
+
+type Activity = { after: string; timestamp: string };
+
+// mergesOnto is the merge commits GitHub's activity of branch records as merges made there
+// (activity_type pr_merge), read newest first, page by page through each page's Link cursor, until
+// a page ends a minute before the earliest of MERGES, or undefined where a page cannot be read or
+// the record runs past 100 pages.
+async function mergesOnto(
+  repo: string,
+  branch: string,
+  merges: Merge[]
+): Promise<string[] | undefined> {
+  if (!merges.length) return [];
+  const from = Math.min(...merges.map((m) => Date.parse(m.mergedAt))) - 60_000;
+  const after: string[] = [];
+  let path = `repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&activity_type=pr_merge&direction=desc&per_page=100`;
+  for (let pages = 0; pages < 100; pages++) {
+    const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60_000,
+    });
+    const [status, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    if (status !== 0) return undefined;
+    const split = out.search(/\r?\n\r?\n/);
+    const rows = JSON.parse(out.slice(split).trim()) as Activity[];
+    after.push(...rows.map((row) => row.after));
+    const next = nextPage(path, /^link:\s*(.*)$/im.exec(out.slice(0, split))?.[1] ?? "");
+    if (!next || rows.some((row) => Date.parse(row.timestamp) < from)) return after;
+    path = next;
+  }
+  return undefined;
 }
 
 if (import.meta.main) {

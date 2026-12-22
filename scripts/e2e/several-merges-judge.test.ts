@@ -53,6 +53,8 @@ function run(): Evidence {
       },
     ],
     ancestry: { [`${leftMerge}..${combineHead}`]: true },
+    // GitHub's record of the merges onto main (pr_merge activity): left's and combine's.
+    mergedOnDefault: [leftMerge, "d".repeat(40)],
     checks: [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" }],
   };
 }
@@ -93,7 +95,33 @@ describe("judge", () => {
       head: "8".repeat(40),
     });
     e.ancestry = { ...e.ancestry, [`${"7".repeat(40)}..${combineHead}`]: false };
+    e.mergedOnDefault = [...(e.mergedOnDefault ?? []), "7".repeat(40)];
     expect(() => judge(e)).toThrow("expected two merges");
+  });
+
+  test("right merged on its own in the same second as combine, combine's head holding it, is a third merge", () => {
+    // The timestamps tie and combine's head holds right's merge commit, as for a carried merge; the
+    // default branch's merge record still names right's merge, so it is a merge of its own.
+    const rightMerge = "6".repeat(40);
+    const e = run();
+    e.merges.push({
+      number: 12,
+      task: "right",
+      mergedAt: "2026-12-22T06:50:00Z",
+      base: "main",
+      paths: [`runs/${issue}/right.txt`],
+      mergeCommit: rightMerge,
+      head: "8".repeat(40),
+    });
+    e.ancestry = { ...e.ancestry, [`${rightMerge}..${combineHead}`]: true };
+    e.mergedOnDefault = [...(e.mergedOnDefault ?? []), rightMerge];
+    expect(() => judge(e)).toThrow("expected two merges");
+  });
+
+  test("a run whose default branch's merge record was not read is UNKNOWN", () => {
+    const e = run();
+    e.mergedOnDefault = undefined;
+    expect(() => judge(e)).toThrow(Unknown);
   });
 
   test("the one-merge control: a run with left's merge alone removed fails", () => {
