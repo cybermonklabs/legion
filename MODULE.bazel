@@ -681,17 +681,6 @@ bun_install(
     package_json = "//packages/daemon:docker/codegraph/package.json",
 )
 
-# The Bun install cache of the TypeScript legion-carry's specifier pass runs
-# (tools/moves/internal/tsbridge), from that directory's own package.json and bun.lock, which the
-# carry_typescript tool names in BUN_INSTALL_CACHE_DIR (bazel/tools/defs.bzl).
-bun_cache = use_repo_rule("//bazel/bun:repositories.bzl", "bun_cache")
-
-bun_cache(
-    name = "carry_typescript",
-    bun = "@bun//:bun",
-    package_json = "//tools/moves/internal/tsbridge:package.json",
-)
-
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
@@ -820,13 +809,6 @@ change_base(
     name = "ci_images_base",
     paths = [".github/ci-images.yaml"],
 )
-
-# The git history TestRegistryMoves reads, in a repository keyed on the commits its run names in
-# REGISTRY_MODE, REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA (tools/moves/registry/history.bzl), so
-# //tools/moves/registry:registry_test reads it in the sandbox and its key holds those commits.
-registry_history = use_repo_rule("//tools/moves/registry:history.bzl", "registry_history")
-
-registry_history(name = "registry_history")
 
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
 # tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,

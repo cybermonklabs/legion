@@ -50,15 +50,6 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
-    # The Bun install cache of the TypeScript legion-carry's specifier pass installs
-    # (tools/moves/internal/tsbridge: `bun install --frozen-lockfile` from that directory's
-    # bun.lock), which MODULE.bazel's bun_cache fetched: BUN_INSTALL_CACHE_DIR names it, and
-    # with-tools.sh copies it into a writable directory of the test's own first, so that install
-    # reads no registry.
-    "carry_typescript": struct(
-        dirs = {"BUN_INSTALL_CACHE_DIR": "@carry_typescript//:cache/.root"},
-        data = ["@carry_typescript//:cache"],
-    ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),

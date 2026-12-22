@@ -182,10 +182,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
   A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
 
-- `carry_typescript` declares `@carry_typescript//:cache`, the Bun install cache of `tools/moves/internal/tsbridge`'s own `package.json` and `bun.lock`, which `bun_cache` (`bazel/bun/repositories.bzl`) fills with the same frozen, script-free install.
-  The specifier pass of `legion-carry` runs `bun install --frozen-lockfile` from that lock itself; the wrapper copies the cache, links followed, into a writable directory of the test's own and names it `BUN_INSTALL_CACHE_DIR`, so that install reads no registry, and Bun checks each package against the lock's integrity.
-  A test that needs only the bridge's TypeScript names `bun_checkout` and `source_tree` rather than this tool, and `testrepo.RequireBun` gives the bridge the workspace install's TypeScript (`tsbridge.Provide`).
-
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.

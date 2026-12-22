@@ -324,7 +324,10 @@ func launch(bun, dir, modules string) (*Bridge, error) {
 
 // install returns the directory that holds the bridge's TypeScript under node_modules: the
 // user's cache directory's legion-carry/typescript-<hash of bun.lock>, installed there with
-// `bun install --frozen-lockfile` where it lacks the typescript.js the bridge loads (place).
+// `bun install --frozen-lockfile` where it lacks the typescript.js the bridge loads. The install
+// runs in a staging directory beside it, renamed into place once it finished, so the directory
+// is there only once an install finished; a directory something emptied since is removed and
+// installed again. Where a concurrent install renamed its own first, that one is used.
 func install(ctx context.Context, bun string) (string, error) {
 	manifest, err := embedded.ReadFile("package.json")
 	if err != nil {
@@ -334,77 +337,62 @@ func install(ctx context.Context, bun string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := cacheDir(lock)
+	cache, err := os.UserCacheDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("tsbridge: the cache directory for the bridge's TypeScript: %w", err)
 	}
-	err = place(dir, func(staging string) error {
-		if err := os.WriteFile(filepath.Join(staging, "package.json"), manifest, 0o644); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(staging, "bun.lock"), lock, 0o644); err != nil {
-			return err
-		}
-		cmd := exec.CommandContext(ctx, bun, "install", "--frozen-lockfile")
-		cmd.Dir = staging
-		stderr := &tail{}
-		cmd.Stderr = stderr
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("tsbridge: bun install --frozen-lockfile of the bridge's TypeScript: %w", ctx.Err())
-			}
-			return fmt.Errorf("tsbridge: bun install --frozen-lockfile of the bridge's TypeScript in %s %s: %s", staging, exitText(err), stderr)
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return dir, nil
-}
-
-// place makes dir, a cache directory of the bridge's TypeScript, hold an install where it lacks the
-// typescript.js the bridge loads: fill writes the install into a staging directory beside dir,
-// renamed into place once fill finished, so dir is there only once an install finished. A dir
-// that lacks the file is removed first: one something emptied since, or one whose link names an
-// install that lost the file or is gone. Where a concurrent place renamed its own first, that one
-// is kept.
-func place(dir string, fill func(staging string) error) error {
+	sum := sha256.Sum256(lock)
+	dir := filepath.Join(cache, "legion-carry", "typescript-"+hex.EncodeToString(sum[:8]))
 	if installed(dir) {
-		return nil
+		return dir, nil
 	}
-	// The rename below cannot replace a directory that holds anything. A concurrent place may
-	// rename its own into place at any time, so only a directory that is there and still lacks
-	// the file is removed. os.RemoveAll removes a link and not what it names, so the install a
-	// link names is left alone.
+	// A directory without the file holds a broken install, and the rename below cannot replace a
+	// directory that holds anything. A concurrent install may rename its own into place at any
+	// time, so only a directory that is there and still lacks the file is removed.
 	switch _, err := os.Lstat(dir); {
 	case errors.Is(err, os.ErrNotExist):
 		// No install is there, so nothing is removed.
 	case err != nil:
-		return err
+		return "", err
 	case installed(dir):
-		return nil
+		return dir, nil
 	default:
 		if err := os.RemoveAll(dir); err != nil {
-			return fmt.Errorf("tsbridge: remove the broken install of the bridge's TypeScript: %w", err)
+			return "", fmt.Errorf("tsbridge: remove the broken install of the bridge's TypeScript: %w", err)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	staging, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".staging-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	// After the rename, staging is gone and this removes nothing.
 	defer func() { _ = os.RemoveAll(staging) }()
-	if err := fill(staging); err != nil {
-		return err
+	if err := os.WriteFile(filepath.Join(staging, "package.json"), manifest, 0o644); err != nil {
+		return "", err
 	}
-	if err := os.Rename(staging, dir); err != nil && !installed(dir) {
-		return fmt.Errorf("tsbridge: put the installed TypeScript in place: %w", err)
+	if err := os.WriteFile(filepath.Join(staging, "bun.lock"), lock, 0o644); err != nil {
+		return "", err
 	}
-	return nil
+	cmd := exec.CommandContext(ctx, bun, "install", "--frozen-lockfile")
+	cmd.Dir = staging
+	stderr := &tail{}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("tsbridge: bun install --frozen-lockfile of the bridge's TypeScript: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("tsbridge: bun install --frozen-lockfile of the bridge's TypeScript in %s %s: %s", staging, exitText(err), stderr)
+	}
+	if err := os.Rename(staging, dir); err != nil {
+		if installed(dir) {
+			return dir, nil
+		}
+		return "", fmt.Errorf("tsbridge: put the installed TypeScript in place: %w", err)
+	}
+	return dir, nil
 }
 
 // typescriptJS is the path of the TypeScript module the bridge loads from the install in dir.
@@ -416,76 +404,6 @@ func typescriptJS(dir string) string {
 func installed(dir string) bool {
 	_, err := os.Stat(typescriptJS(dir))
 	return err == nil
-}
-
-// cacheDir is the directory that holds the install of the bridge's TypeScript for the lockfile
-// lock: the user's cache directory's legion-carry/typescript-<hash of lock>.
-func cacheDir(lock []byte) (string, error) {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("tsbridge: the cache directory for the bridge's TypeScript: %w", err)
-	}
-	sum := sha256.Sum256(lock)
-	return filepath.Join(cache, "legion-carry", "typescript-"+hex.EncodeToString(sum[:8])), nil
-}
-
-// Provide gives the bridge the TypeScript of an install that already exists: modules is a
-// node_modules directory whose typescript is the version this directory's package.json pins. It
-// links that typescript into the cache directory the bridge loads its TypeScript from (place), so
-// no bridge started afterwards runs `bun install` from npm's registry. A cache that already holds
-// an install keeps it; one whose link names an install that lost the typescript.js the bridge
-// loads, or is gone, gets the new link. A test that runs without the network gives it the
-// workspace's declared install (testrepo.RequireBun).
-func Provide(modules string) error {
-	manifest, err := embedded.ReadFile("package.json")
-	if err != nil {
-		return err
-	}
-	var pin struct {
-		Dependencies map[string]string `json:"dependencies"`
-	}
-	if err := json.Unmarshal(manifest, &pin); err != nil {
-		return fmt.Errorf("tsbridge: read the bridge's package.json: %w", err)
-	}
-	want := pin.Dependencies["typescript"]
-	typescript, err := filepath.Abs(filepath.Join(modules, "typescript"))
-	if err != nil {
-		return err
-	}
-	raw, err := os.ReadFile(filepath.Join(typescript, "package.json"))
-	if err != nil {
-		return fmt.Errorf("tsbridge: the TypeScript of the install %s: %w", modules, err)
-	}
-	var got struct {
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		return fmt.Errorf("tsbridge: read the package.json of %s: %w", typescript, err)
-	}
-	if want == "" || got.Version != want {
-		return fmt.Errorf("tsbridge: the install %s holds typescript %q, and the bridge's package.json pins %q", modules, got.Version, want)
-	}
-	lock, err := embedded.ReadFile("bun.lock")
-	if err != nil {
-		return err
-	}
-	dir, err := cacheDir(lock)
-	if err != nil {
-		return err
-	}
-	return place(dir, func(staging string) error {
-		js := filepath.Join(typescript, "lib", "typescript.js")
-		if _, err := os.Stat(js); err != nil {
-			return fmt.Errorf("tsbridge: the install %s holds no %s: %w", modules, js, err)
-		}
-		if err := os.Mkdir(filepath.Join(staging, "node_modules"), 0o755); err != nil {
-			return err
-		}
-		if err := os.Symlink(typescript, filepath.Join(staging, "node_modules", "typescript")); err != nil {
-			return fmt.Errorf("tsbridge: link the install's TypeScript into the cache: %w", err)
-		}
-		return nil
-	})
 }
 
 // exitText says how a command that failed with err ended: "exited N", or err itself where it

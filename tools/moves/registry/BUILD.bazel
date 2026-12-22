@@ -1,34 +1,25 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# TestRegistryMoves checks the range its run names in REGISTRY_MODE, REGISTRY_HEAD_SHA and
-# REGISTRY_BASE_SHA (a local run without a mode checks HEAD against origin/main) in a copy of
-# @registry_history, the git history of that range, which Bazel fetches with those values from its
-# client environment (history.bzl), so the test's environment holds none of them. The check reads
-# whole trees at the commits it names, so the key holds those commits, and the target runs again
-# on every new head. CI_COMPARISON_KIND=none skips the check against a base (registry_test.go says
-# why). go runs a go_decl_extract map's go list, jj answers gitx.Open's `jj root`, and bun with
-# carry_typescript runs a map's TypeScript pass. report_test.go runs history.sh itself, to hold the
-# test to each state history.sh writes and to check maps in the repository it writes.
+# TestRegistryMoves reads the checkout's git history, so it runs outside the sandbox, in the
+# directory its test file's link resolves to (TestMain). A move's map reaches the target through
+# its all_files. REGISTRY_MODE, REGISTRY_HEAD_SHA and REGISTRY_BASE_SHA name the CI check's mode
+# and range; a local run without a mode checks HEAD against origin/main. History between the commits
+# is not a declared input, so the target stays outside the cache. CI_COMPARISON_KIND=none skips
+# the check against a base (registry_test.go says why).
 go_test(
     name = "registry_test",
     srcs = [
-        "offline_install_test.go",
         "registry_test.go",
         "report_test.go",
     ],
-    data = [
-        "history.sh",
-        "@registry_history//:history",
-    ],  # keep
     deadline = 900,  # keep
-    env = {"REGISTRY_HISTORY_FACTS": "$(rlocationpath @registry_history//:history)"},  # keep
-    tools = [
-        "bun",
-        "carry_typescript",
-        "go",
-        "jj",
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "REGISTRY_BASE_SHA",
+        "REGISTRY_HEAD_SHA",
+        "REGISTRY_MODE",
     ],  # keep
+    tags = ["no-sandbox"],  # keep
     deps = [
         "//tools/internal/testcheckout",
         "//tools/moves/internal/check",
@@ -36,26 +27,5 @@ go_test(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
-        "//tools/moves/internal/tsbridge",
-    ],
-)
-
-# Job test-arm64: history.sh, the reader of history.bzl's repository, over scratch repositories:
-# each mode's commits, boundary commits, shallow list and files, every git command the check runs
-# answering as in the source, a merged-range entry of three parents whose parents' and merge
-# bases' files git merge-tree of any two reads, the same bytes over two runs, a partial clone's
-# one-batch fetch, a commit the checkout lacks fetched from its origin with nothing of the checkout
-# written, a colocated jj workspace whose HEAD git moved, each git read that fails written as unset
-# with the command that reads the history again, and the states that read no git.
-tool_harness_test(
-    name = "history_test",
-    src = "history.test.sh",
-    data = [
-        "history.sh",
-        "//.github/scripts:test-lib.sh",
-    ],
-    tools = [
-        "jj",
-        "jq",
     ],
 )

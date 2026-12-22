@@ -376,12 +376,7 @@ For each added map, it applies that map to the head's merge-base tree with the b
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`.
-Under Bazel the test reads no checkout: the repository rule `registry_history` (`tools/moves/registry/history.bzl`) takes those two, `REGISTRY_BASE_SHA` and `CI_COMPARISON_KIND` from Bazel's client environment, and writes the commits the check reads into a git repository of their own, which the test opens.
-So in head mode the test checks the head the run names wherever the checkout stands, and Bazel serves its result from the cache only for the same commits.
-With no mode, `bazel test //tools/moves/registry:registry_test` checks `HEAD` (jj's `@-` in a jj workspace) against `origin/main`, and Bazel reads the history again when git moves either; `REGISTRY_MODE=head REGISTRY_BASE_SHA=<commit> REGISTRY_HEAD_SHA=<commit> bazel test //tools/moves/registry:registry_test` names a range instead.
-In a colocated jj workspace where a git command moved `HEAD` after jj last ran, the test fails and says to run a jj command first, such as `jj status`, so that jj takes git's `HEAD` as `@-`; Bazel then reads the history again.
-A jj workspace with no git directory gives Bazel nothing to watch, so there `bazel fetch --force --repo=@registry_history` reads the history again.
+CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
 On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
