@@ -1,6 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -73,12 +72,7 @@ _DELIVERY_OMP = [
     "extensions/tmux-place-omp.test.ts",
 ]
 
-# Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the
-# Oh My Pi lanes', with LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts
-# on the NATS image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the
-# target loads and starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is
-# cached. src/skills-guard.test.ts's agent row reads the declared omp tool's binary, whose path
-# with-tools.sh sets in LEGION_TEST_OMP.
+# The reply-grant rows run their own configured NATS server from the declared binary.
 # resources:memory: its processes held 2,034 MB at once (run 50601219288's test-x86_64 (8), its
 # leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
@@ -92,17 +86,17 @@ bun_test(
     data = _TEST_DATA + _PACKS,
     env = {
         "LEGION_E2E": "1",
-        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
     },
-    images = ["//bazel/images:ci_nats_2_10"],
     overlay = API_GENERATED,
     script = "test:main",
     tags = [
-        "requires-docker",
         "resources:memory:2300",
         "x86_64",
     ],
-    tools = ["omp"],
+    tools = [
+        "nats_servers",
+        "omp",
+    ],
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
@@ -164,16 +158,7 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# The session-stall suites of this package, and the role takeover smoke below, start the natsd,
-# fixturebuckets and listener of //packages/envoy:envoy_stack_binaries, which each holds in its
-# data: the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs the
-# host go. None reads the bundle in its own copy of the tree, so the runner copies none of its
-# binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
-# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
-# test's key. Each runs outside the sandbox, as the session-stall suites of //packages/envoy-client
-# do, so the natsd of every stack on the runner claims its loopback address in the one claim
-# directory under /tmp.
+# The live suites start the declared stack binaries on loopback inside their sandbox.
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
 _STALL_ENV = {
@@ -200,13 +185,9 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     overlay = API_GENERATED,
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tools = ["envoy_stack"],
 )
 
 # Job test-arm64: role topics across a relaunch (the test:main script on
@@ -218,12 +199,8 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tools = ["envoy_stack"],
 )
 
 # Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
@@ -231,25 +208,25 @@ bun_test(
 # //packages/envoy:envoy_stack_binaries, as test/envoy-stack.ts does, and drives each row with real
 # clients: Oh My Pi Envoy extension instances (scripts/role-takeover/omp-client.ts, this package's
 # extensions/envoy.ts) and the Claude Code channel server (packages/claude-envoy/bin/envoy-channel.ts);
-# it needs bun, curl and jq on PATH and the install's nats package. It runs outside the sandbox, as
-# the suites above do. Unlike them it has no row that skips: it starts its stack on every run, so it reads neither
-# LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
+# it uses Bun, the declared jq executable, and curl for local HTTP requests.
 bun_script_test(
     name = "smoke_role_takeover",
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
     ],
-    data = _STALL_DATA + ["//packages/claude-envoy:channel_server"],
+    data = _STALL_DATA + [
+        "//packages/claude-envoy:channel_server",
+        "//packages/contracts:daemon_api_fixtures",
+    ],
     deadline = 900,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "envoy_stack",
+        "jq",
     ],
 )
 
