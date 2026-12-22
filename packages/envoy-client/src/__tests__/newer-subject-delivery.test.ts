@@ -252,6 +252,8 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         repository: { full_name: "acme/widgets" },
         workflow_run: {
           id: 1,
+          head_sha: "0123456789abcdef0123456789abcdef01234567",
+          run_attempt: 1,
           path: ".github/workflows/check.yml",
           status: "completed",
           pull_requests: [],
