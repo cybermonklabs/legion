@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -54,7 +56,23 @@ func TestANewNeedOfARunningTaskHoldsItsNextStepUntilTheNeedIsDone(t *testing.T) 
 
 	joinEnds(t, pool, engine, root.Key, "a")
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(starts) != 1 {
-		t.Fatalf("a's tester starts once b is done and a's join ended = %+v, want one", starts)
+		var dump []string
+		for _, q := range []string{
+			`select kind || ' ' || payload::text from outbox where issue = $1 order by id`,
+			`select task || ' ' || kind || ' ' || place || ' ' || starts || ' ' || run || ' ' || role from step_starts where issue = $1 order by task, place, starts`,
+			`select task || ' ' || state || ' ' || position || ' wait=' || step_wait || ' joins=' || joins_needs::text from plan_tasks where issue = $1 order by task`,
+		} {
+			rows, err := pool.Query(t.Context(), q, root.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			dump = append(dump, got...)
+		}
+		t.Fatalf("a's tester starts once b is done and a's join ended = %+v, want one; state:\n%s", starts, strings.Join(dump, "\n"))
 	}
 	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskRunning || a.Place != stepPlace(2) || a.JoinsNeeds {
 		t.Fatalf("a after its join = %s at %+v, joins needs %v; want running at its tester's step 2, the mark cleared", a.State, a.Place, a.JoinsNeeds)
