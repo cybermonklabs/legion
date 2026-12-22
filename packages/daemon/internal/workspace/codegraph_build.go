@@ -60,7 +60,7 @@ const warmBuildName = "legion-warm.build"
 // build that would end the same way again, and "exit N" names a non-zero status: the build ended
 // itself under the cap and took nothing down, and the one exit this repository knows not to repeat
 // (CodeGraph 1.6.4's `database is locked` when a role's `status` meets a whole-repository build,
-// docs/kubernetes.md) is one of them, so an exit holds only once warmExitsHeld came in a row.
+// docs/kubernetes/anatomy-of-a-sandbox-pod.md) is one of them, so an exit holds only once warmExitsHeld came in a row.
 const (
 	warmOutcomeRunning   = "running"
 	warmOutcomeKilled    = "killed"

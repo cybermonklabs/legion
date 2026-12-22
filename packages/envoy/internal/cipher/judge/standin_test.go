@@ -167,20 +167,6 @@ func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	return d
 }
 
-// askField sets one field of the ask this stand-in answers with, and askAnswerField one field of
-// that ask's answer, so a test says only how its own case differs from an answered ask.
-func (d *dispatchStandIn) askField(name string, value any) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.ask["ask"].(map[string]any)[name] = value
-}
-
-func (d *dispatchStandIn) askAnswerField(name string, value any) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.ask["ask"].(map[string]any)["answer"].(map[string]any)[name] = value
-}
-
 func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.Path, r.Header.Get("Authorization")})
@@ -222,18 +208,6 @@ func (d *dispatchStandIn) got() []dispatchCall {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]dispatchCall(nil), d.calls...)
-}
-
-// askReads is how many ask reads this stand-in got, which is what a test of a shared secret —
-// whose approver is nobody — reads to see that the judge asked Dispatch about no ask at all.
-func (d *dispatchStandIn) askReads() int {
-	reads := 0
-	for _, call := range d.got() {
-		if strings.HasPrefix(call.path, "/api/v1/asks/") {
-			reads++
-		}
-	}
-	return reads
 }
 
 // modelStandIn is a model endpoint speaking Chat Completions: it answers each call with the same

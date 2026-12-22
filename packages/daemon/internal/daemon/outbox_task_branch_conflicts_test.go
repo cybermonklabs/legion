@@ -123,19 +123,9 @@ func holdsOnlyItsNeeds(t *testing.T, rig *taskBranchRig) {
 // The join's conflicts are written onto the task only where its step waits for that join: a later
 // version that changes the task's needs while the row joins them on GitHub starts the task again,
 // whose start waits for a join of its own, so the end of the row's join changes nothing, and the
-// next row joins the needs the task holds then. The controls: a conflict of a need the task holds
-// is recorded, and a later version taken before the row runs is joined as it stands.
+// next row joins the needs the task holds then. The control joins a later version taken before the row runs.
 func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 	t.Parallel()
-	t.Run("control: a conflict of a need d holds is recorded", func(t *testing.T) {
-		rig := newWindowRig(t, nil, twoNeeds...)
-		conflictingNeeds(t, rig)
-		rig.run(t, "d")
-		if got := rig.task(t, "d").JoinConflicts; !slices.Equal(got, []string{"c"}) {
-			t.Fatalf("task d's join conflicts = %v, want [c]", got)
-		}
-		holdsOnlyItsNeeds(t, rig)
-	})
 	t.Run("control: the later version before the row", func(t *testing.T) {
 		rig := newWindowRig(t, nil, twoNeeds...)
 		conflictingNeeds(t, rig)

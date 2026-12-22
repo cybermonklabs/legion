@@ -71,11 +71,16 @@
     "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+    "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+    "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
     "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
     "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
     "$KV.envoy_session_consumers.*",
-    "$KV.envoy_session_consumers.durable.listener-m"
+    "$KV.envoy_session_consumers.durable.listener-m",
+    "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+    "$KV.envoy_consumer_repairs.>"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
