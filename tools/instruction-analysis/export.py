@@ -89,15 +89,36 @@ def _turn(row):
     return message
 
 
+RESULT_KINDS = {'tool_result', 'async_result'}
+
+
+def _messages(rows):
+    # The episode builder writes one row per part of an assistant message, each on that message's
+    # source line. Inspect's viewer shows a tool result only under a call of the message just before
+    # it, so the parts of one source line become one message: its text, then its tool calls.
+    merged = []
+    for row in rows:
+        message = _turn(row)
+        if (merged and message['role'] == 'assistant' and row['kind'] not in RESULT_KINDS
+                and merged[-1][1]['kind'] not in RESULT_KINDS and merged[-1][1]['raw_line'] == row['raw_line']):
+            last = merged[-1][0]
+            last['content'] = '\n'.join(text for text in (last['content'], message['content']) if text)
+            if message.get('tool_calls'):
+                last['tool_calls'] = last.get('tool_calls', []) + message['tool_calls']
+            continue
+        merged.append((message, row))
+    return [_cited(message, row) for message, row in merged]
+
+
 def build_packet(batch, dataset):
     if re.fullmatch(r'[a-z0-9][a-z0-9_-]*', dataset) is None:
         raise ValueError('dataset must be a lowercase path component')
     samples = []
     for episode, result in batch:
         correction = episode['message']['text']
-        messages = [_cited(_turn(row), row) for row in episode['before']]
+        messages = _messages(episode['before'])
         messages.append(_cited({'role': 'user', 'content': correction}, episode['message']))
-        messages.extend(_cited(_turn(row), row) for row in episode['after'])
+        messages.extend(_messages(episode['after']))
         for proposal in result['labels']:
             samples.append({'id': proposal['case_id'], 'epoch': 1, 'input': correction, 'target': '',
                             'messages': messages,

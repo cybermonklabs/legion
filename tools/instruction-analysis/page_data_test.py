@@ -103,6 +103,30 @@ class PageDataTest(unittest.TestCase):
         self.assertNotEqual(sample['messages'][-1]['role'], 'user')
         self.assertIn('Delayed check failed', sample['messages'][-1]['content'])
 
+    def test_export_puts_each_tool_result_after_the_message_holding_its_call(self):
+        # The episode builder splits one assistant message into a row per part, all on its source
+        # line. Inspect's viewer shows a tool result only under a call of the message just before it.
+        from export import build_packet
+        item = episode(1)
+        item['before'] = [
+            {'kind': 'assistant', 'role': 'assistant', 'raw_line': 1, 'text': 'Earlier turn.'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 2, 'text': 'result.txt', 'tool_call_id': 'call'},
+            {'kind': 'thinking', 'role': 'assistant', 'raw_line': 2, 'text': 'Check the file first.'},
+            {'kind': 'tool_result', 'raw_line': 3, 'text': 'exited 1', 'tool_call_id': 'call'},
+            {'kind': 'thinking', 'role': 'assistant', 'raw_line': 4, 'text': 'Then the log.'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 4, 'text': 'log.txt', 'tool_call_id': 'second'},
+            {'kind': 'tool_result', 'raw_line': 5, 'text': 'empty', 'tool_call_id': 'second'}]
+        [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
+        messages = sample['messages']
+        for before, message in zip(messages, messages[1:]):
+            if message['role'] == 'tool':
+                self.assertIn(message['tool_call_id'], [c['id'] for c in before.get('tool_calls', [])])
+        self.assertEqual([m['role'] for m in messages[:5]], ['assistant', 'assistant', 'tool', 'assistant', 'tool'])
+        self.assertEqual(messages[0]['content'], '[Source line 1]\nEarlier turn.')
+        self.assertEqual(messages[1]['content'], '[Source line 2]\nCheck the file first.')
+        self.assertEqual(messages[3]['content'], '[Source line 4]\nThen the log.')
+        self.assertEqual([c['id'] for c in messages[3]['tool_calls']], ['second'])
+
     def test_export_redacts_all_argument_keys_without_losing_colliding_values(self):
         from export import build_packet
         item = episode(1)
