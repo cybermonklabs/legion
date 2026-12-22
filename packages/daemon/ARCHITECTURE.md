@@ -72,7 +72,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
 
-- Only an architect grant may `release_children`, `take_in`, `rerun_child`, `sign_off` or `close_root`; the first three require the architect to own the part of the tree where they act.
+- Only an architect grant may `release_children`, `take_in`, `rerun_child` or `close_root`; the first three require the architect to own the part of the tree where they act.
+  Only the task's owner may `sign_off`: its sub-owner for an inline group or its parts, and the managing architect for other tasks.
   Only an architect who currently manages the issue may `acknowledge_takeover`.
 
 - A pending `take_in` of unplanned work reserves the issue against independent admission until Dispatch settles the move, since a lost answer may hide a committed write.
@@ -95,8 +96,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The plan is the issue's `plan.md`.
   The plan may name tasks and their parts, with at most one top-level sink and at most one task that merges.
-  A task can name a sub-owner for its inline parts or bind a child issue's workflow with `issue`; a binding without `owner` uses the child's architect.
-  Tasks written under a binding belong to the declaring plan, which records the binding in the same transaction as the plan version.
+  An inline group's sub-owner plans and joins its parts, then reports the joined work from the group's first step; the group's child issue is a view, not another execution.
+  A task with `issue` instead refers to a child's own workflow; a binding without `owner` uses the child's architect.
+  The parent selects the version only after Dispatch commits the management move; tasks written under the reference are still the parent's tasks.
+  A report names the child work it joins, down to the attempts and nested reports; a return makes that report no longer current, even at the same commit.
   A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent.
   A task that implements work includes an `implementer` step to open its pull request.
   Testing and review follow the last implementation step; `acceptance:owner` may stand at any place, including in a task with no pull request.

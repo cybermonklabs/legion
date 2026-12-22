@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  The daemon API can report a sub-workflow's joined heads and actual step attempts. A plan-registration response can carry the pending or settled outcome of a version that binds a child.
+time: 2026-12-22T11:30:08Z
+custom:
+  Issue: INFRA-3570

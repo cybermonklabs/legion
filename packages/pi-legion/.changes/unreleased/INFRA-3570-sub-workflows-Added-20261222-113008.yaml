@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  A child's sub-owner can report its joined work with `report_sub_workflow`. `register_plan` shows when a version that binds a child is waiting on Dispatch or when Dispatch has accepted or refused the move.
+time: 2026-12-22T11:30:08Z
+custom:
+  Issue: INFRA-3570
