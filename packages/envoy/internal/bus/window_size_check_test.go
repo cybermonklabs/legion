@@ -23,8 +23,9 @@ import (
 // inbox on its refusal, passes this row: the window-request cell of
 // TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext reads the account's
 // count of subscriptions across the refusal.
+//
+//nolint:paralleltest // reads readFloor, which serial tests in this package swap.
 func TestAWindowRequestPastThePhysicalLimitIsRefusedBeforeItsHandshakeWait(t *testing.T) {
-	// Not parallel: reads readFloor, which serial tests in this package swap.
 	client, hold := heldHandshakeClient(t, answered(t, WithWindowClock(clocktest.Held()), WithSizeCheckClock(clocktest.Held()))...)
 	conn := client.Connection()
 	before := conn.NumSubscriptions()
@@ -87,8 +88,9 @@ func TestAWindowRequestPastThePhysicalLimitIsRefusedBeforeItsHandshakeWait(t *te
 // shared give-up (readFloor). The send runs on a goroutine of its own, since PublishStoredAsync
 // makes it on its caller's. A marker published after it on the same connection is the one message
 // on its subject once the stream has stored the marker, so the send wrote nothing before it.
+//
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestAWindowSendWhoseDeadlinePassesDuringItsSizeCheckWritesNothing(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	raiseReadFloorToTheGiveUp(t)
 	windowClock := clocktest.New(time.Unix(0, 0))
 	client, hold := heldHandshakeClient(t, answered(t, WithReplicas(1), WithWindowClock(windowClock), WithSizeCheckClock(clocktest.Held()))...)

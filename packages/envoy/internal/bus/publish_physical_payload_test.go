@@ -413,8 +413,9 @@ func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 // refused, and report with Errorf, since a forward nats.go refuses after its subscribe ends the
 // inbox on a goroutine of its own (endReplies): a read in the live row could see that inbox and
 // stop the row before the spent row's refusal is read.
+//
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestAForwardPastThePhysicalLimitIsRefusedWhateverItsWindow(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	raiseReadFloorToTheGiveUp(t)
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
@@ -534,8 +535,9 @@ func inboxesOf(t *testing.T, conn *nats.Conn) []string {
 // Under the ended context the connect's read of the connection's status and the read of the limit
 // each answer only within readWithin's floor, which the row raises to the shared give-up
 // (readFloor), so the row reads the case it is for and not the machine's speed.
+//
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestARawStoredWritePastThePhysicalLimitIsRefusedWhateverItsContext(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	raiseReadFloorToTheGiveUp(t)
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
@@ -640,8 +642,9 @@ func windowEnvelope(sessionID string) (string, contracts.Envelope, string) {
 // acknowledgement timeout off (jetStreamOn), so no pending publish ends on a slow run. The control:
 // a send of exactly the limit, its headers included, at the same pending limit meets nats.go's
 // stall and its answer, ErrUnavailable, so only the size refuses at once.
+//
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestAWindowSendPastThePhysicalLimitIsRefusedBeforeItsPublishStalls(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	raiseReadFloorToTheGiveUp(t)
 	// nats.go's default limit of asynchronous publishes waiting for their acknowledgement (js.go's
 	// defaultAsyncPubAckInflight): internal/bus sets none.

@@ -38,8 +38,9 @@ const everySendMsgID = "every-send-id"
 // forward, the account's count of subscriptions read across the refusal, which nats.go's refusal at
 // the publish after the reply inbox's subscribe would move. A window whose deadline has passed,
 // before the send or during its size read, answers ErrWindowDeadline instead.
+//
+//nolint:paralleltest // it changes readFloor, which every readWithin in the process reads.
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
-	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	paths := []payloadSendPath{
 		{
 			name:   "stored-envelope",
