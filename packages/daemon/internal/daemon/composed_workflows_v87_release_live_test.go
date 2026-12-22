@@ -165,10 +165,16 @@ exit 97
 		t.Fatal(err)
 	}
 	// The release's config check requires the daemon's launcher directory first on PATH and a gh
-	// that is the real binary (LEGION_GH_PATH), as archivedDaemonEnv gives the other archived boots.
+	// that is the real binary (LEGION_GH_PATH), and its boot reads each GitHub App's bot login from
+	// api.github.com; as archivedDaemonEnv gives the other archived boots, its GitHub is the loopback
+	// stand-in (loopbackGitHub, no repository served) behind a CONNECT proxy, and every loopback
+	// address (the scratch Dispatch, NATS, PostgreSQL) bypasses the proxy.
+	proxy, ca := loopbackGitHub(t, t.TempDir(), "", nil)
 	env := append(fixtureenv.Isolated(home),
 		"PATH="+strings.Join([]string{workerbin.LauncherDir(cfg.StateDir), tmuxOnlyDir(t, tmuxPath), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator)),
-		"HOME="+home, "TMUX_TMPDIR="+cfg.StateDir, "TMUX=", liveOmpPathEnv+"="+omp, "LEGION_LISTEN_FD=3")
+		"HOME="+home, "TMUX_TMPDIR="+cfg.StateDir, "TMUX=", liveOmpPathEnv+"="+omp, "LEGION_LISTEN_FD=3",
+		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=",
+		"NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=", "SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
 	gh := os.Getenv(toolEnv("gh"))
 	if gh == "" {
 		gh, _ = exec.LookPath("gh")
