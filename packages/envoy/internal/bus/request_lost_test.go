@@ -390,9 +390,11 @@ func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T)
 // read to recordWait (GetRevisionFromLeader), but all answer a lost reply at the drop. A leader read
 // is a stream message get, `$JS.API.STREAM.MSG.GET.KV_<bucket>` (NewestFromLeader), whose answer
 // nats.go waits for on its shared response subscription. The bus ends that wait at the loss even
-// though nats.go leaves a bare request waiting out its bound. The read is GetFromLeader of a role's
-// claim on a handle opened on the client's connection; the relay drops its request, and the cut
-// comes once that request is out.
+// though nats.go leaves a bare request waiting out its bound. The read is NewestFromLeader of a
+// role's claim on a handle opened on the client's connection, called with no wait of the row's
+// around it, so its own answer is the one checked; the relay drops its request, and the cut comes
+// once that request is out. With the read's watch taken out (an unwatched JetStream context in
+// NewestFromLeader), the read waits out its context and the row fails at its RequireLost.
 func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
@@ -418,19 +420,14 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.
 	if _, err := kv.Put(role, []byte(claim)); err != nil {
 		t.Fatalf("write the claim the row reads: %v", err)
 	}
-	read := func(ctx context.Context) (nats.KeyValueEntry, bool, error) {
-		return BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, role) })
-	}
-
 	relay.RequireLost(t, client.Connection(), "a leader read", ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, _, err := read(ctx)
+		_, err := kv.NewestFromLeader(ctx, role)
 		return err
 	})
 
 	// The read made again on the connection that came back is answered.
-	ctx := testwait.Context(t)
-	if entry, answered, err := read(ctx); err != nil || !answered || string(entry.Value()) != claim {
-		t.Fatalf("the leader read again after the reconnect = %v, answered %t; want the claim", err, answered)
+	if entry, err := kv.NewestFromLeader(testwait.Context(t), role); err != nil || string(entry.Value()) != claim {
+		t.Fatalf("the leader read again after the reconnect = %v; want the claim", err)
 	}
 }
 

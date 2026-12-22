@@ -280,6 +280,12 @@ func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt
 // consumer, and one of another configuration with JSConsumerAlreadyExists (10148), changing
 // nothing. AddConsumer instead reads the consumer and then sends a create with no action, which
 // two concurrent callers turn into a create and an update of a consumer still being created.
+//
+// The create goes through the request helper (requestConsumerCreate), which waits for a connection
+// nats.go is reconnecting and sends once it is back. So the server's version, which picks the
+// subject, is read before it and must be there (ServerVersion): a connection that reports none
+// would pick an older server's subject (CONSUMER.DURABLE.CREATE), which no grant natsgrant builds
+// admits, and ends the create with ErrNoServerVersion, unsent.
 func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(cfg.Name, cfg.Durable)
 	if name == "" {
@@ -290,9 +296,13 @@ func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nat
 		return nil, err
 	}
 	return refusalCall(r, ctx, func(r refusalReads) (*nats.ConsumerInfo, error) {
-		subject := consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, &cfg)
+		version, err := ServerVersion(r.conn)
+		if err != nil {
+			return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
+		}
+		subject := consumerCreateSubject(version, stream, &cfg)
 		return refusedVia(r, []string{subject}, func() (*nats.ConsumerInfo, error) {
-			reply, err := r.conn.RequestWithContext(ctx, subject, data)
+			reply, err := requestConsumerCreate(ctx, r.conn, subject, data)
 			if err != nil {
 				return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
 			}
@@ -303,6 +313,20 @@ func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nat
 			return info, nil
 		})
 	})
+}
+
+// requestConsumerCreate sends data, a consumer's create, to subject on conn through the request
+// helper: the requestConfirmed of the client that owns conn, and RequestConfirmedOnConn for a
+// connection no client owns. The owner is found by clientOwning, not refusalReads.owner, which
+// names the client while the constructor ensures the stream on a connection the client does not own
+// yet (install), whose requestConfirmed would wait for a connection of its own. So a create whose
+// answer the connection's loss dropped answers ErrRequestLostWithConnection at that loss, which
+// ensureRetentionDurable sends again (sentAgain).
+func requestConsumerCreate(ctx context.Context, conn *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
+	if owner := clientOwning(conn); owner != nil {
+		return owner.requestConfirmed(ctx, subject, data)
+	}
+	return RequestConfirmedOnConn(ctx, conn, subject, data)
 }
 
 // consumerActionBody is the request of a consumer create or update that names its action:

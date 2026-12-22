@@ -31,12 +31,16 @@ import (
 
 // The listener's start of the merge-state store (mergeStateReadiness.run) whose bucket call the drop
 // of its connection lost answers the loss with its WARN, waits its backoff, and opens and refreshes
-// again, then is ready: Open's read of the stream's config and its update of the stream's age
-// (mergestate.Open), and the refresh's read and compare-and-swap of a subscribed record
-// (mergestate.Listener.RefreshSubscribed, KV.Get and KV.Update). The listener's client connects
-// through a hold; each row withholds the reply of its call, cuts the connection, and restores it
-// once the start has logged the failure. The open made again reads the stream afresh and leaves it
-// with no age, and the refresh made again leaves the record owing a read for its subscriber.
+// again, then is ready: Open's open of its bucket (bus.EnsureKeyValue), Open's read of the stream's
+// config and its update of the stream's age (mergestate.Open), and the refresh's read and
+// compare-and-swap of a subscribed record (mergestate.Listener.RefreshSubscribed, KV.Get and
+// KV.Update). The listener's client connects through a hold; each row withholds the reply of its
+// call, cuts the connection, and restores it once the start has logged the failure. The bucket
+// open sends its lost read again while the connection is down, and fails the open only once the
+// client's start guard, which its row shortens, has passed. The open made again reads the stream
+// afresh and leaves it with no age, and the refresh made again leaves the record owing a read for
+// its subscriber. A start that opens once, with no backoff and no open made again, fails each row
+// at its check that the start is ready.
 func TestAMergeStateStartWhoseBucketCallTheDropLostOpensAndRefreshesAgain(t *testing.T) {
 	t.Parallel()
 	const stream = "KV_" + bus.MergeStateBucket
@@ -44,10 +48,12 @@ func TestAMergeStateStartWhoseBucketCallTheDropLostOpensAndRefreshesAgain(t *tes
 	key := mergestate.Key(p)
 	for _, row := range []struct {
 		name, prefix string
-		// open says the row's call is one of Open's, and read that it is Open's read of the stream.
-		open, read bool
-		method     string
+		// open says the row's call is one of Open's, read that it is Open's read of the stream, and
+		// ensure that it is the bucket open's first read, its lookup of the bucket.
+		open, read, ensure bool
+		method             string
 	}{
+		{name: "Open's bucket open (bus.EnsureKeyValue)", prefix: "$JS.API.STREAM.INFO." + stream, open: true, ensure: true},
 		{name: "Open's read of the stream's config", prefix: "$JS.API.STREAM.INFO." + stream, open: true, read: true},
 		{name: "Open's update of the stream's age", prefix: "$JS.API.STREAM.UPDATE." + stream, open: true},
 		{name: "the refresh's KV.Get", prefix: "$JS.API.DIRECT.GET." + stream + ".$KV." + bus.MergeStateBucket + "." + key, method: "Get"},
@@ -89,7 +95,12 @@ func TestAMergeStateStartWhoseBucketCallTheDropLostOpensAndRefreshesAgain(t *tes
 			}
 			hold := testnats.StartReplyHold(t, url)
 			t.Cleanup(hold.Restore)
-			client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+			logs := &logtest.Buffer{}
+			options := []bus.ConnectOption{bus.WithReconnectWait(10 * time.Millisecond)}
+			if row.ensure {
+				options = append(options, bus.WithStartHangGuard(3*time.Second), bus.WithLogger(slog.New(slog.NewTextHandler(logs, nil))))
+			}
+			client, err := bus.Connect([]string{hold.URL()}, options...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -101,11 +112,10 @@ func TestAMergeStateStartWhoseBucketCallTheDropLostOpensAndRefreshesAgain(t *tes
 			conn := mergestate.Connection(client)
 			var bucket mergestate.Bucket = &mergestate.Bound{Client: client}
 			if row.open {
-				conn = &armedMergeStateConnection{client: client, read: row.read, arm: arm}
+				conn = &armedMergeStateConnection{client: client, read: row.read, ensure: row.ensure, arm: arm}
 			} else {
 				bucket = &armedMergeStateBucket{Bucket: bucket, method: row.method, arm: arm}
 			}
-			logs := &logtest.Buffer{}
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: oneMergeStateSubscriber{p}, Publisher: client}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
@@ -120,6 +130,10 @@ func TestAMergeStateStartWhoseBucketCallTheDropLostOpensAndRefreshesAgain(t *tes
 			logtest.AwaitLogged(t, logs, "the start to log the call the drop lost", "merge-state store unavailable", bus.ErrRequestLostWithConnection.Error())
 			if row.read && !strings.Contains(logs.Lines("merge-state store unavailable"), "read merge-state retention") {
 				t.Fatalf("the start logged a failure other than its open's read of the stream's config:\n%s", logs.String())
+			}
+			if row.ensure && (strings.Contains(logs.Lines("merge-state store unavailable"), "read merge-state retention") ||
+				!strings.Contains(logs.Lines("envoy nats stream request unanswered; sending it again"), stream+" STREAM.INFO")) {
+				t.Fatalf("the start logged a failure other than its bucket open's, after that open sent its lost read again:\n%s", logs.String())
 			}
 			hold.Restore()
 			outcome := testwait.Until(t, "the start to be ready once the connection was back, or to end", func() (string, bool) {
@@ -172,12 +186,13 @@ func (s oneMergeStateSubscriber) Subscriptions() ([]mergestate.Subscription, err
 
 // armedMergeStateConnection is client, whose JetStream context runs arm before its first update of
 // a stream; with read, it runs arm at the third use of its connection or its JetStream context:
-// Open's read of the stream, after the two the bucket's own open takes (bus.EnsureKeyValue).
+// Open's read of the stream, after the two the bucket's own open takes (bus.EnsureKeyValue); with
+// ensure, at the first: before the bucket's own open.
 type armedMergeStateConnection struct {
-	client mergestate.Connection
-	read   bool
-	arm    func()
-	uses   int
+	client       mergestate.Connection
+	read, ensure bool
+	arm          func()
+	uses         int
 }
 
 func (c *armedMergeStateConnection) Connection() *natsgo.Conn {
@@ -191,7 +206,7 @@ func (c *armedMergeStateConnection) JS() natsgo.JetStreamContext {
 }
 
 func (c *armedMergeStateConnection) used() {
-	if c.uses++; c.read && c.uses == 3 {
+	if c.uses++; c.read && c.uses == 3 || c.ensure && c.uses == 1 {
 		c.arm()
 	}
 }
