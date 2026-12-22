@@ -164,4 +164,26 @@ fi
 
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
+
+# The previous-build clock row measures the candidate's real time to the next tick.
+# Give it one Bazel shard and keep the ordinary Go partition across the other shards.
+clock_test=${DISPATCH_TWOBUILD_CLOCK_TEST:-}
+if [[ -n "$clock_test" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
+  [[ -z "$test" && $clock_test =~ ^Test[A-Za-z0-9_]+$ &&
+    $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
+  ((TEST_TOTAL_SHARDS > 1 && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
+  : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
+  if ((TEST_SHARD_INDEX == 0)); then
+    unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^$clock_test\$")
+    if [[ $'\n'$listed$'\n' != *$'\n'$clock_test$'\n'* ]]; then
+      echo "dispatch-build-test.sh: the inner declares no clock test named $clock_test" >&2
+      exit 1
+    fi
+    filter=(-test.run "^$clock_test\$")
+  else
+    export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - 1)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - 1))
+    filter=(-test.skip "^$clock_test\$")
+  fi
+fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"
