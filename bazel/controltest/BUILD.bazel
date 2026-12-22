@@ -1,7 +1,7 @@
 load("//bazel:controls.bzl", "control_must_fail_test", "go_control_run_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load(":analysis.bzl", "metadata_mismatch_test")
+load(":analysis.bzl", "metadata_mismatch_test", "shadowed_override_test")
 
 harness_test(
     name = "control_run_test",
@@ -83,6 +83,34 @@ go_control_run_test(
     services = ["postgres"],
     tags = ["x86_64"],
     test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
+)
+
+go_control_run_test(
+    name = "control_shadowed_override",
+    size = "medium",
+    data_override = "//bazel/controltest/fixture:testdata/value.txt",
+    data_override_env = "LEGION_HARNESS_E2E_LEGION",
+    deadline = 120,
+    env = {
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    filter = "TestExecutorReconcile/run/a_running_tool_is_attached",
+    inner = True,
+    library = "",
+    message = "the fixture data changed",
+    patch = "data.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
+)
+
+shadowed_override_test(
+    name = "control_shadowed_override_test",
+    size = "small",
+    target_under_test = ":control_shadowed_override",
 )
 
 all_files()

@@ -2,8 +2,8 @@
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 load("//bazel/tools:defs.bzl", "image_attributes")
-load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 load("//packages/daemon/cmd/legion:cli-test-env.bzl", "LEGION_TEST_ENV")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -28,7 +28,7 @@ _TESTS = {
         attrs = {
             "deadline": 900,
             "env": _E2E_ENV | CREDENTIAL_ENV | {
-                "LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
+                "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
                 "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
                 "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
             },
@@ -56,6 +56,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         image = image_attributes(target.images)
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
+
     # Controls run one witness, not the full baseline. The two memory witnesses
     # take 307/336 seconds; other service-backed witnesses use medium.
     if test.startswith("e2e_memory_turns_"):
