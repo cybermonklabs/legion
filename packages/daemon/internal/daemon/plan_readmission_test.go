@@ -325,13 +325,13 @@ func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 
 // waitTreeCleaned waits for the cleanup of the walk's tree, which the end of its linger began
 // (waitLingerEnded), to be confirmed (tree_lifecycles.cleanup_confirmed_at). The outbox closes the
-// tree after that end is applied: it suspends and retires every claim of the tree, each retirement
+// tree after that end is applied: it ends the session of every claim of the tree, each end
 // through the runtime's release of the claim, and the confirmation follows the last of them and
 // the runtime's release of the tree (store.CleanupReservedTree). So a test that acts at the
 // linger's end, a stop of the daemon among its acts, acts at any point of that close. Once the
 // cleanup is confirmed, each pane of the tree is gone, as the runtime's release stopped its
-// process, so a restart reconnects none of them (reboot): the daemon knows no boot token of a
-// retired claim, and would refuse the hello of its pane.
+// process, so a restart reconnects none of them (reboot): the daemon knows no boot token of an
+// over claim, and would refuse the hello of its pane.
 func (r *stepRecordsRig) waitTreeCleaned() {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {

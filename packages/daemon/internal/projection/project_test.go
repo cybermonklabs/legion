@@ -511,11 +511,17 @@ func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
 	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
 		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
 	}
+	// Each claim map view is served as its claim word (api.ClaimViewOf), with whether its claim is
+	// in a turn: the second claim is working, so it is the one in a turn.
 	for _, c := range claims[:2] {
 		got := view.Claims[c.Token]
-		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
-			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		word, inTurn := string(api.ClaimWordOf(c.State)), api.InTurn(c.State)
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != word || got.Claim.InTurn == nil || *got.Claim.InTurn != inTurn {
+			t.Errorf("claim %s = %+v, want role %s, session %s, state %s and inTurn %t", c.Token, got, c.Role, c.Session, word, inTurn)
 		}
+	}
+	if !api.InTurn(claims[1].State) {
+		t.Fatalf("premise: the second claim %s is in no turn, so nothing pins inTurn true", claims[1].State)
 	}
 }
 

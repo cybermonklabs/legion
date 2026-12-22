@@ -1838,10 +1838,10 @@ func (v ClaimView) WithRegistration(c *supervise.Claim, watch supervise.Registra
 
 // WithRegistrations lays the machines' armed registration deadlines over the claim views of
 // state, a fresh projection of claims, the stored claims it was projected from (WithRegistration),
-// on every architect and worker view that names a watched claim. It writes into state's issue
-// maps, which its caller owns and has not published, and gives each architect view it changes a
-// new pointer, so a view the projection shares stays as it was. Its one index is by the claim each
-// deadline names, and points into claims rather than copying a claim.
+// on every architect, worker and claim-map view that names a watched claim. It writes into
+// state's issue maps, which its caller owns and has not published, and gives each architect view
+// it changes a new pointer, so a view the projection shares stays as it was. Its one index is by
+// the claim each deadline names, and points into claims rather than copying a claim.
 func WithRegistrations(state State, claims []supervise.Claim, watches []supervise.RegistrationWatch) State {
 	if len(watches) == 0 {
 		return state
@@ -1885,6 +1885,12 @@ func WithRegistrations(state State, claims []supervise.Claim, watches []supervis
 			if view := overlay(worker.Claim); view != worker.Claim {
 				worker.Claim = view
 				issue.Workers[role], moved = worker, true
+			}
+		}
+		for token, entry := range issue.Claims {
+			if view := overlay(entry.Claim); view != entry.Claim {
+				entry.Claim = view
+				issue.Claims[token], moved = entry, true
 			}
 		}
 		if moved {

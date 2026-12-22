@@ -133,7 +133,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer's
 		// session ended by the daemon instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
 		// A launch refused for want of a recorded pull request would end failed, which this refuses.
-		// The operator's inventory omits a retired claim of a closed tree, so the claim is read by
+		// The operator's inventory omits an over claim of a closed tree, so the claim is read by
 		// its token (daemon.claim), which every claim answers.
 		r.await("the second reviewer's claim queued with no process", 2*time.Minute, func() bool {
 			return claimHeldIn(r.d.claim(reviewer2), supervise.StateQueued, nil) && r.rt.current(reviewer2) == nil

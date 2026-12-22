@@ -403,6 +403,63 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	}
 }
 
+// A start of a claim whose tree is not its issue's current home (IssueSandboxHome) is refused and
+// charged: the issue's Sandbox, labelled for the current tree, still runs that tree's roles, and
+// no end of the stale tree's roles frees it, so the uncharged wait for the previous tree's Sandbox
+// (ErrPreviousTreeInUse, TestRetryWaitsForThePreviousTreesSandboxWithoutCharging) would wait for
+// nothing. The current tree's Sandbox keeps its label and its mode, and its pod is not replaced.
+//
+// The claim is queued and was never launched (Generation 0), the claim the store's admission
+// leaves on the tree it was given (store's AdmitClaim moves only a failed claim, or a queued one
+// that launched before, to its issue's current tree), which is how a start of a tree that is no
+// longer its issue's home reaches the runtime. The operator's spawn starts it.
+func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	const reviewer = claim.Token("legion-legion-legion-209-reviewer")
+	name := SandboxName(reviewer)
+	labels := map[string]string{labelProject: testProject, labelTree: labelValue(issue), labelIssue: labelValue(issue)}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-current-tree", modeRunning, labels)})
+	g.store.mu.Lock()
+	g.store.homes[issue] = issue
+	g.store.running[issue] = runningClaim{tree: issue, claim: "legion-legion-legion-209-implementer:working"}
+	g.store.mu.Unlock()
+	g.eventually("the current tree's pod", func() bool { return g.pod(name) != nil })
+	currentPod := g.pod(name).UID
+	g.launcher(reviewer)
+	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
+	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: testTree,
+		Role: claim.RoleReviewer, State: supervise.StateQueued}
+	if c.Launched() || spec.Tree == issue {
+		t.Fatalf("premise: the claim is launched (%t) or its launch is of the issue's current tree %s (%s): the store would not leave it on a stale tree",
+			c.Launched(), issue, spec.Tree)
+	}
+	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
+
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
+	after := machine.Claim()
+	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
+		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
+		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
+			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
+	}
+
+	g.store.mu.Lock()
+	delete(g.store.running, issue)
+	g.store.mu.Unlock()
+	if clock.fire != nil {
+		clock.fire()
+	}
+	s, pod := g.sandbox(name), g.pod(name)
+	if s == nil || pod == nil {
+		t.Fatalf("after stale start: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
+	}
+	if s.Labels[labelTree] != labelValue(issue) || s.mode() != modeRunning || pod.UID != currentPod {
+		t.Fatalf("after stale start: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
+			s.Labels[labelTree], s.mode(), pod.UID, issue, currentPod)
+	}
+}
+
 func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
 	t.Helper()
 	clock := &sandboxRelaunchClock{}
