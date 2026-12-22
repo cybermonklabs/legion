@@ -96,7 +96,11 @@ func (s *Postgres) RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string
 		return false, fmt.Errorf("ask the merge read of %s to read its links again: %w", issue, err)
 	}
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}', coalesce(payload->'progress', '{}'::jsonb)
-			|| jsonb_build_object('refreshes', coalesce((payload->'progress'->>'refreshes')::int, 0) + 1)),
+			|| jsonb_build_object('refreshes', case
+				when payload->'progress'->>'refreshes' is null then 1
+				when pg_input_is_valid(payload->'progress'->>'refreshes', 'bigint')
+					then (payload->'progress'->>'refreshes')::bigint + 1
+			end)),
 		next_at = least(next_at, $3) where issue = $1 and kind = $2 and outbox.id = any($4) and `+string(outboxReadable),
 		issue, string(OutboxKindMergeRead), now, locked.IDs)
 	if err != nil {
