@@ -46,7 +46,7 @@ write_report() {
   printf '%s\n' ${UNKNOWNS[@]+"${UNKNOWNS[@]}"} >"$WORK/unknown"
   jq -n --arg run_at "$RUN_AT" --rawfile findings "$WORK/findings" --rawfile credits "$WORK/credits" \
     --rawfile residuals "$WORK/residuals" --rawfile unknown "$WORK/unknown" --argjson allowances "$(allowances_json)" '{
-    run_at: $run_at,
+    audit_at: $run_at,
     findings: [$findings | split("\n")[] | select(length > 0) | split("\t")
       | {principal: .[0], right: .[1], role: .[2], resource: .[3],
          permissions: ((.[4] // "") | split("\u001f") | map(select(length > 0))), granted_at: (.[5] // "")}],
