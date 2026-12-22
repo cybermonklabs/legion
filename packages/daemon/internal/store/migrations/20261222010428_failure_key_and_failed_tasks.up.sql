@@ -41,7 +41,7 @@
 -- drop index if exists defects_failure_key;
 -- alter table if exists task_attestations drop column if exists returned_for;
 -- alter table defects drop column if exists failure_key;
--- delete from schema_version where version = 20261221115904;
+-- delete from schema_version where version = 20261222010428;
 -- commit;
 
 alter table defects add column failure_key text check (failure_key is null or failure_key <> '');

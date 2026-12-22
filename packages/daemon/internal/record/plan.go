@@ -301,7 +301,7 @@ type PlanTask struct {
 	Counts         ReturnCounts
 	// PassShadow is plan_tasks.pass_shadow: this release raises it in every statement that raises
 	// Counts.Pass, by the same amount (PutPlan, CarryPlan, PutReturnCounts), so the gap between
-	// them (PassGap) moves only where a release before 20261221115904 wrote Pass alone. A reader
+	// them (PassGap) moves only where a release before 20261222010428 wrote Pass alone. A reader
 	// does not write it: the store keeps it.
 	PassShadow    int
 	Branch        string
@@ -339,7 +339,7 @@ type PlanTask struct {
 	JoinReturnTo     int
 }
 
-// PassGap is the count of returns of t that a release before 20261221115904 made alone: Counts.Pass
+// PassGap is the count of returns of t that a release before 20261222010428 made alone: Counts.Pass
 // less PassShadow. No write of this release moves it, so a receipt of a fail that keeps it
 // (Receipt, Attestation.ReturnedFor) stands through every return this release makes, and a return
 // of the release before, which raises Pass alone, leaves that receipt answering another gap.

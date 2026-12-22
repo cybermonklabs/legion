@@ -15,7 +15,7 @@ import (
 
 // A row's failed tasks are kept under the stamp of the report that named them
 // (record.PhaseRow.ReportStamp, NamedFailedTasks). The reviewer's row holds {a} under the stamp of
-// its h1 report; then a daemon of the release before 20261221115904 writes an h2 report on the row
+// its h1 report; then a daemon of the release before 20261222010428 writes an h2 report on the row
 // and leaves the list and its stamp behind, so a reader of this release takes the row as one of no
 // record. A later save of that same h2 report — this one carrying the summary a later fact wrote,
 // as the save of a row whose failure mark clears carries its own change — must leave the pair as it

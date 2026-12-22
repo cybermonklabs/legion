@@ -16,7 +16,7 @@ import (
 //
 //   - The row keeps the report's list, empty (record.PhaseRow.FailedTasks): the evidence is
 //     GitHub's, not the report's, so C passes on its report, with no defect.
-//   - The control is a row the release before 20261221115904 wrote, which keeps no record of the
+//   - The control is a row the release before 20261222010428 wrote, which keeps no record of the
 //     list: it reads as that release read it, the evidence the report's own names with no request
 //     beside it to make it GitHub's, so the fail of A on main stands and records A's defect.
 //
@@ -61,7 +61,7 @@ func TestAnApprovalReplacingARejectionTurnsNoGitHubEvidenceIntoADefect(t *testin
 //
 //   - The row keeps the report's empty list: the evidence is GitHub's, the report a pass, so C
 //     passes on it at once, joining no new attempt, with no defect.
-//   - The control is a row the release before 20261221115904 wrote: the engine cannot tell the
+//   - The control is a row the release before 20261222010428 wrote: the engine cannot tell the
 //     evidence's writer, so it records no defect and hands the step to the core, which joins the
 //     task again only where a failed input went back (returnedFailure, LEGION 2026-12-21). A never
 //     went back, so nothing re-attests: its place and attempt stand.

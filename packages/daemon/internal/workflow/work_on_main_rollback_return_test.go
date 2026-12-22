@@ -23,7 +23,7 @@ import (
 //   - Another attester of this release returns A (recordPass, which every return of
 //     workflow's returnAttested counts): the pass and the shadow rise together, the gap stands, and
 //     so does C's receipt. Nothing is known against it: C's place and attempt stand.
-//   - A daemon of the release before 20261221115904, after a binary-only rollback, returns A for
+//   - A daemon of the release before 20261222010428, after a binary-only rollback, returns A for
 //     C's same fail through C's same evidence row, which it never rewrites, and counts the return in
 //     the pass alone (8ce98428 packages/daemon/internal/record/plan.go:1933, which its recordPass
 //     calls at 8ce98428 packages/daemon/internal/workflow/review.go:2229). A's gap moves, so the
@@ -96,7 +96,7 @@ func returnedByThisRelease(t *testing.T, f *attestationFixture) {
 	})
 }
 
-// returnedByTheReleaseBefore does to input a what a daemon of the release before 20261221115904
+// returnedByTheReleaseBefore does to input a what a daemon of the release before 20261222010428
 // does where its rejection returns it: its return counts the pass with that release's own statement
 // (8ce98428 packages/daemon/internal/record/plan.go:1933), which names no shadow, and the evidence of
 // the fail it returns stands as it was written, with no receipt of that return over it.

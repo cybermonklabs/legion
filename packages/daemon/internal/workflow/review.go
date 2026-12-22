@@ -1946,7 +1946,7 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	}
 	// A row that keeps its report's failed tasks (row.FailedTasks) is read by them, and fail
 	// evidence the report did not name is GitHub's (reportNamed). A row that keeps no record of them
-	// (a row the release before 20261221115904 wrote) is read as that release read it: fail evidence
+	// (a row the release before 20261222010428 wrote) is read as that release read it: fail evidence
 	// of this attempt beside a request for changes on GitHub, with no explicit fail of the report,
 	// may be GitHub's alone, since the core wrote it at the completion where GitHub's request made the
 	// report fail (core/workflow/attest.go:757-794). The workflow core's settle reads that state as a

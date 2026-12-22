@@ -672,7 +672,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	// (record.Receipt, record.PlanTask.PassGap): the request for changes made the fail, and the
 	// return it asks for is the core's to make, which writes its own receipt over this one. A return
 	// of this release, of any attester or of a restart, leaves the gap and the receipt standing; a
-	// return of the release before 20261221115904 moves the gap, and the receipt reads then as no
+	// return of the release before 20261222010428 moves the gap, and the receipt reads then as no
 	// record (core/workflow's returnedFailure).
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,

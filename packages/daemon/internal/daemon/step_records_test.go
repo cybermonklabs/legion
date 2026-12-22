@@ -511,14 +511,14 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.exec(headerWayBack(r.t, handoffReportMigration))
 }
 
-// currentReadColumnMigrations are 20261221115904_failure_key_and_failed_tasks and
+// currentReadColumnMigrations are 20261222010428_failure_key_and_failed_tasks and
 // 20261219232358_main_failure_defect, newest first: they add phases.failed_tasks and its stamp,
 // plan_tasks.pass_shadow and the phases columns of a failure's mark, which this release's reads of a
 // phases row and of a plan's tasks name, so their ways back are deferred, as handoffReportMigration's
 // is. 20261219223239_passed_head_on_base's runs in the walk: its way back also takes its outbox
 // kind away, which the older ways back of the outbox kinds need gone, and no read below names its
 // column.
-var currentReadColumnMigrations = []int{20261221115904, 20261219232358}
+var currentReadColumnMigrations = []int{20261222010428, 20261219232358}
 
 // rollBackCurrentReadColumns runs the ways back of currentReadColumnMigrations after the
 // current-record reads finish, before rollBackHandoffReport, newest first.

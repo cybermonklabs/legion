@@ -16,7 +16,7 @@ import (
 //   - The row keeps the report's empty list: the settlement resolves the sole input, and the move's
 //     return sends it back, rather than deriving the inputs from the evidence again, which holds a
 //     read and names none.
-//   - The control is a row the release before 20261221115904 wrote, beside fail evidence of A: the
+//   - The control is a row the release before 20261222010428 wrote, beside fail evidence of A: the
 //     evidence names A, and the return sends it back as before.
 //
 // The fault it catches is a report-driven return that derives its inputs from the evidence again:

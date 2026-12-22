@@ -166,7 +166,7 @@ type PhaseRow struct {
 	// tasks), kept with the report so a later fact reads the report's own names and not GitHub's
 	// failure evidence beside it (workflow's reportNamed): an empty list for a report that named
 	// none, and nil for a row that keeps no record of them, a row with no report or one a release
-	// before 20261221115904 wrote, which its readers read as that release did. The workflow core
+	// before 20261222010428 wrote, which its readers read as that release did. The workflow core
 	// writes it with the report it accepts (corerun/workflowcore's saveRows); a new entry clears it
 	// with the report (workflow's clearHandoff), and so does a new generation (ClearGeneration).
 	//

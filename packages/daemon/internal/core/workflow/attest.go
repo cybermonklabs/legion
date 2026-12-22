@@ -15,7 +15,7 @@ import (
 // the receipt of what the return of this fail did (returnAttested, putAttestation): ReturnedFor
 // names the fail it answers, the row's entry and join attempt as they stood then, whether a return
 // was made, and the input's gap as its writer left it (Task.PassGap, receiptKey). ReturnedKnown is
-// false for a row that keeps no record of a return, one a release before 20261221115904 wrote,
+// false for a row that keeps no record of a return, one a release before 20261222010428 wrote,
 // which reads by the rule of that release (returnedFailure), as does a receipt that answers another
 // fail or another gap (returnedReceipt).
 type Attestation struct {
@@ -585,7 +585,7 @@ func receiptKey(entry, attempt int64, returned bool, gap int64) string {
 // answer, the row's entry and join attempt and the gap of the input: a receipt whose identity is not
 // the row's and the gap's now answers another fail or a return the receipt never saw, and is taken
 // as no record, the reading of a row that keeps none. Two writers leave one: a daemon of the release
-// before 20261221115904 writes another entry, attempt and report over a row and keeps the receipt
+// before 20261222010428 writes another entry, attempt and report over a row and keeps the receipt
 // as it stands; and its rejection returns the input through that same row, which it never
 // rewrites, raising the input's Pass alone (8ce98428 workflow/attestation.go:325, counted at
 // 8ce98428 workflow/review.go:2229), which moves its gap. A return of this release, another
@@ -612,7 +612,7 @@ func returnedReceipt(a Attestation, gap int64) (returned, known bool) {
 // GitHub beside fail evidence of a round that returned nothing therefore joins no attester again:
 // the evidence is GitHub's own, and the report that decided the step stands (LEGION 2026-12-21). A
 // fail whose row keeps no record of its return reads by the rule of the release before
-// 20261221115904, where the fail evidence of this attempt alone joins the task again: a row that
+// 20261222010428, where the fail evidence of this attempt alone joins the task again: a row that
 // release wrote, a row whose receipt answers another fail, which its upsert left behind, and a row
 // whose receipt answers a gap no longer the input's, which its rejection's return moved.
 func returnedFailure(s State, t Task, place, entry int64) bool {

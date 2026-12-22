@@ -33,7 +33,7 @@ var (
 
 // A receipt of a fail keeps the gap of the input the fail names (PlanTask.PassGap: pass less
 // pass_shadow), and reads as no record only where that gap moved, which only a write of pass by a
-// release before 20261221115904 does. So every statement of this release that writes a task's pass
+// release before 20261222010428 does. So every statement of this release that writes a task's pass
 // raises its shadow by the same amount in that statement. The set below is every statement of the
 // daemon's non-test source that writes plan_tasks.pass, read from that source: a new task's pass
 // and shadow (PutPlan), a carried run's (CarryPlan), and the counts of returns every return and
