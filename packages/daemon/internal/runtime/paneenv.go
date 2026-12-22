@@ -171,7 +171,7 @@ func urlPassword(value string) bool {
 // the runtime then refuses at every launch, the table of every role's identity
 // (RoleIdentitiesVariable), which every workflow launch sets for the push step of `legion jj` and
 // which an operator's value would forge, the role catalog every launch records
-// (RoleProfileVariable), the type of the step of a role of the deployment or of a plan
+// (RoleProfileVariable), the type of the step of a custom plan role
 // (RoleTypeVariable), which picks the skills that role loads, and the git base URL
 // (GitBaseURLVariable), which every launch of a daemon
 // with `git_base_url` is told and which an operator's value would put beside a CA bundle it was
@@ -195,7 +195,7 @@ func PaneVariableRefusal(name, value string) string {
 	case name == RoleProfileVariable:
 		return "every launch sets it (the role catalog the agent runs)"
 	case name == RoleTypeVariable:
-		return "the launch of a role of the deployment or of a plan sets it (the type of its step, which picks its skills)"
+		return "the launch of a custom plan role sets it (the type of its step, which picks its skills)"
 	case name == GitBaseURLVariable:
 		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}

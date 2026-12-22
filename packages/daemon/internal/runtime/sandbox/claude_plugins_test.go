@@ -135,9 +135,6 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 		{id: "D2-legacy", roles: roles, legacy: "usable", legacyLayout: true},
 		{id: "D3-both", roles: roles, current: "usable", legacy: "usable"},
 		{id: "D4-neither", failure: "neither"},
-		{id: "D5-deployment-current", current: "usable"},
-		{id: "D6-deployment-legacy", legacy: "usable", legacyLayout: true},
-		{id: "D7-deployment-both", current: "usable", legacy: "usable"},
 		{id: "D8-current-unreadable", current: "unreadable", legacy: "usable", failure: "current", fault: "unreadable", unprivileged: true},
 		{id: "D9-legacy-unreadable", legacy: "unreadable", failure: "legacy", fault: "unreadable", unprivileged: true},
 		{id: "D10-current-not-regular", variant: "directory", current: "directory", legacy: "usable", failure: "current", fault: "not-regular"},
@@ -173,7 +170,7 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 	for _, row := range rows {
 		rowRoles := row.roles
 		if rowRoles == nil {
-			rowRoles = []claim.Role{claim.RoleTester, "custom-checker"}
+			rowRoles = []claim.Role{claim.RoleTester}
 		}
 		for _, role := range rowRoles {
 			for _, resume := range []bool{false, true} {
@@ -207,11 +204,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	if err := os.Chmod(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pluginRole := role
-	if claim.IsDeploymentRole(role) {
-		pluginRole = claim.RoleImplementer
-	}
-	roleDir := filepath.Join(root, "legion", "roles", string(pluginRole))
+	roleDir := filepath.Join(root, "legion", "roles", string(role))
 	current := filepath.Join(roleDir, "legion", ".claude-plugin", "plugin.json")
 	legacy := filepath.Join(root, "legion", ".claude-plugin", "plugin.json")
 	if row.current == "" {
@@ -311,7 +304,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	}
 	if row.legacyLayout {
 		wantDirs = []string{root, filepath.Join(root, "legion")}
-	} else if !claim.IsDeploymentRole(role) {
+	} else {
 		wantDirs = append(wantDirs, filepath.Join(roleDir, "superpowers"), filepath.Join(roleDir, "compound-engineering"))
 	}
 	var gotDirs []string
@@ -549,55 +542,6 @@ func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "legion", "roles")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("setup left the current layout: %v", err)
-	}
-}
-
-// A pod's Claude Code role that is none of Legion's starts on the row of Legion's role of the type
-// its spec tells it (runtime.RoleTypeVariable), in an image of the current layout: a role of the
-// testing type loads the tester's three plugins. One told no type, or the design type, loads the
-// implementer's Legion plugin alone.
-func TestAPodClaudeRoleThatIsNoneOfLegionsLoadsTheRowOfItsType(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, typ string
-		row       claim.Role
-		plugins   []string
-	}{
-		{"the testing type", "testing", claim.RoleTester, []string{"legion", "superpowers", "compound-engineering"}},
-		{"no type", "", claim.RoleImplementer, []string{"legion"}},
-		{"the design type", "design", claim.RoleImplementer, []string{"legion"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			recorder := newClaudeLayoutRecorder(t, false)
-			token, err := claim.NewToken("legion", "LEGION-208", "checker")
-			if err != nil {
-				t.Fatal(err)
-			}
-			l := launch{
-				spec: runtime.SpawnSpec{
-					Claim: token, Role: "checker", Backend: runtime.BackendClaude, Generation: 3, Env: map[string]string{},
-				},
-				claude: claudeInputs{session: "11111111-2222-4333-8444-555555555555"},
-			}
-			if tc.typ != "" {
-				l.spec.Env[runtime.RoleTypeVariable] = tc.typ
-			}
-			argv := recorder.agentArgv(t, l, nil)
-			var dirs []string
-			for i, word := range argv {
-				if word == "--plugin-dir" && i+1 < len(argv) {
-					dirs = append(dirs, argv[i+1])
-				}
-			}
-			want := []string{recorder.root}
-			for _, plugin := range tc.plugins {
-				want = append(want, filepath.Join(recorder.root, "legion", "roles", string(tc.row), plugin))
-			}
-			if !slices.Equal(dirs, want) {
-				t.Errorf("the checker of %s loads the plugins %q, want exactly %q", tc.name, dirs, want)
-			}
-		})
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -300,7 +299,8 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}
 	launcher := NewClaudeLauncher(testClaude)
 	spec.ResumeSessionFile = "/state/trees/x/.omp/session.jsonl"
-	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), "the role's backend changed") {
+	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), spec.ResumeSessionFile) ||
+		!strings.Contains(err.Error(), "not a Claude Code transcript under") {
 		t.Errorf("an Oh My Pi session: %v", err)
 	}
 	spec.ResumeSessionFile = ""
@@ -328,46 +328,5 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	}
 	if !strings.Contains(modelled, " --model checker-model ") {
 		t.Errorf("Launch with the model checker-model = %s, want it to hold --model checker-model", modelled)
-	}
-}
-
-// A pane's Claude Code launch of a role that is none of Legion's loads the plugins of the row of
-// Legion's role of the type its spec tells it (runtime.RoleTypeVariable): a role of the testing type
-// the tester's three. One told no type, or the design type, loads the implementer's Legion plugin
-// alone.
-func TestAClaudePaneOfARoleThatIsNoneOfLegionsLoadsTheRowOfItsType(t *testing.T) {
-	host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}
-	launcher := NewClaudeLauncher(testClaude)
-	roles := testClaude.PluginDir + "/legion/roles/"
-	for _, tc := range []struct {
-		name, typ string
-		want      []string
-	}{
-		{"the testing type", "testing", []string{roles + "tester/legion", roles + "tester/superpowers", roles + "tester/compound-engineering"}},
-		{"no type", "", []string{roles + "implementer/legion"}},
-		{"the design type", "design", []string{roles + "implementer/legion"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := testSpec()
-			spec.Backend, spec.Role = runtime.BackendClaude, "checker"
-			spec.Env = map[string]string{}
-			if tc.typ != "" {
-				spec.Env[runtime.RoleTypeVariable] = tc.typ
-			}
-			inner, _, err := launcher.Launch(spec, host, "/state/secrets/c-system-prompt.md")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var plugins []string
-			words := strings.Fields(inner)
-			for i, word := range words {
-				if word == "--plugin-dir" && i+1 < len(words) {
-					plugins = append(plugins, words[i+1])
-				}
-			}
-			if want := append([]string{testClaude.PluginDir}, tc.want...); !slices.Equal(plugins, want) {
-				t.Errorf("the checker of %s loads the plugins %q, want %q", tc.name, plugins, want)
-			}
-		})
 	}
 }

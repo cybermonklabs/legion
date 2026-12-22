@@ -414,8 +414,8 @@ func subOwnerParts(role claim.Role) []string {
 	return slices.Concat(parts, []string{architectPart, architectOperationsPart, subOwnerPart}, issueParts)
 }
 
-// ComposeStep puts a deployment-defined role's prompt, or a plan role's prompt from the issue's
-// plan, between the shared pod and common guidance.
+// ComposeStep puts the prompt of a role the issue's plan defines between the shared pod and common
+// guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}

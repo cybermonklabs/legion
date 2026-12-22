@@ -11,8 +11,8 @@ export type LegionSessionKind =
       tree: string;
       issue: string;
       /**
-       * The type of the step of a deployment or plan role (`LEGION_ROLE_TYPE`), which its name
-       * cannot say.
+       * The type of the step of a custom role of the issue's plan (`LEGION_ROLE_TYPE`),
+       * which its name cannot say.
        */
       type?: string;
     }
@@ -31,8 +31,7 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
 
   if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
 
-  // A phase worker's role is one of Legion's six, a role of the deployment (the deployment roles'
-  // contract entry) or a role of its issue's plan.
+  // A phase worker's role is one of Legion's six or a role of its issue's plan.
   if (!isStepRole(env.LEGION_ROLE)) {
     throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
   }

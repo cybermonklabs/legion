@@ -82,7 +82,7 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
 theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
-    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
@@ -90,7 +90,7 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {lostWorkers : List LostWorker} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
       effects, at'⟩ :=
@@ -535,6 +535,14 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
 
+theorem Rf.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves h fun _ _ => rf_emit h
+
+theorem Rf.shareFailedInputs {st : Stepping} {t : Task} {row : Row} {c : Handoff} {ids : List String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInputs st t row c ids) :=
+  shareFailedInputs_preserves (fun _ _ hp _ => rf_emit hp) ids st h
+
 /-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
 theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X G (Workflow.holdInputs st ids) := by
   induction ids generalizing st with
@@ -542,11 +550,10 @@ theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X
   | cons id ids ih =>
     unfold Workflow.holdInputs
     exact ih (by split <;> first | exact h | exact Rf.waitVerifying h)
-
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnInputs]
   repeat' rf_step
 
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

@@ -29,9 +29,8 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // put in a spec and no other: `env <NAME>` for each name of a spec's Env, and `secret <NAME>` for
 // each secret of its Secrets, which a pane is told behind a `<NAME>_FILE` pointer. The names are
 // read by running the builders with every condition that adds one turned on: SpawnSpec for each
-// of Legion's roles, for a role of a type the deployment defines, for a role of a type the issue's
-// plan defines and for the controller (controllerSpawnSpec), with a git identity, with the stall
-// limits in the daemon's environment
+// of Legion's roles, a role the issue's plan defines and the controller (controllerSpawnSpec),
+// with a git identity, with the stall limits in the daemon's environment
 // (stallLimitVariables), and with a reviewer's host launch, its two commits, their preparation and
 // the compiled git it reads with (reviewerEnvironment); a numbered GIT_CONFIG_KEY_<n> or
 // GIT_CONFIG_VALUE_<n> a builder carried would be read as its class. The secrets are the launch
@@ -47,10 +46,8 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	checker := config.Role{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement}
 	prober := record.PlanRole{Role: "prober", Type: "testing", Model: "m-plan", Prompt: "# Prober\n\nProbe the change."}
 	every := config.Config{
-		Roles:                []config.Role{checker},
 		EnvoyTokenFile:       "/run/legion/ENVOY_TOKEN",
 		PrivateNameRulesFile: "/run/legion/private-name-rules",
 		NatsNkeySeedFile:     "/run/legion/NATS_NKEY_SEED",
@@ -64,8 +61,8 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	bot := runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, secrets: secrets,
-		roleOf: every.RoleOf, deployed: deploymentApps(every.Roles), planRole: planRoleOn("S1-2", prober),
-		gitBase: every.GitOrigin.Base,
+		planRole: planRoleOn("S1-2", prober),
+		gitBase:  every.GitOrigin.Base,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
@@ -81,7 +78,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		reviewGit:     "/usr/bin/git",
 	}
 	claims := []supervise.Claim{{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController}}
-	for _, role := range append(slices.Clone(claim.Roles), checker.Name, claim.Role(prober.Role)) {
+	for _, role := range append(slices.Clone(claim.Roles), claim.Role(prober.Role)) {
 		token, err := claim.NewToken("s1", "S1-2", role)
 		if err != nil {
 			t.Fatal(err)

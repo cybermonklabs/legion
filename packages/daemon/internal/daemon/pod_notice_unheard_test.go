@@ -81,7 +81,7 @@ func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 				supervisor: sup, project: "legion", now: time.Now}
 			waiting := record.Notice{Kind: record.PodWaitHeldNotice, Role: claim.RoleImplementer,
-				Reason: "implementer of " + tc.issue + " cannot start. The pod of " + tc.issue + " was made before the deployment defined implementer, and no role runs in it."}
+				Reason: "implementer of " + tc.issue + " cannot start. The pod of " + tc.issue + " was made before the issue's plan named implementer, and no role runs in it."}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.issue, waiting, time.Now()))
 			// The row runs twice, as a run whose finish was lost runs again.
 			for range 2 {
