@@ -1,0 +1,383 @@
+package cleangroups
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeGit answers Plan's probes from rules over pull-request numbers. A head is "h<n>", a tree
+// "t:<n>,<n>..." and a commit "c:<n>,<n>...", each listing the candidates merged in; the base is
+// "base" and the main commit "main".
+type fakeGit struct {
+	paths         map[int][]string    // paths a candidate changes
+	adds          map[int][]string    // paths a candidate adds
+	baseConflicts map[int][]string    // files a candidate conflicts with the base in
+	forks         map[int][]string    // fork points where not the one "fork"
+	holds         map[int][]int       // the other heads a candidate's head holds
+	baseFiles     map[string][]string // the base's files under each directory
+	rules         []fakeRule
+
+	mu         sync.Mutex
+	treeMerges [][2]int
+	mergeBases map[string]string // the merge base of each merge, by "onto head"
+}
+
+// fakeRule makes a merge that brings members together conflict in files. A treesOnly rule holds
+// only for a merge of two trees over the base, as two stacked layers conflict there.
+type fakeRule struct {
+	members   []int
+	files     []string
+	treesOnly bool
+}
+
+func numbersOf(id string) []int {
+	_, list, ok := strings.Cut(id, ":")
+	if !ok || list == "" {
+		return nil
+	}
+	var out []int
+	for _, field := range strings.Split(list, ",") {
+		n, _ := strconv.Atoi(field)
+		out = append(out, n)
+	}
+	return out
+}
+
+func headNumber(head string) int {
+	n, _ := strconv.Atoi(strings.TrimPrefix(head, "h"))
+	return n
+}
+
+func setID(prefix string, numbers []int) string {
+	numbers = slices.Clone(numbers)
+	slices.Sort(numbers)
+	numbers = slices.Compact(numbers)
+	words := make([]string, len(numbers))
+	for k, n := range numbers {
+		words[k] = strconv.Itoa(n)
+	}
+	return prefix + ":" + strings.Join(words, ",")
+}
+
+func (f *fakeGit) conflicts(set []int, n int, trees bool) []string {
+	var files []string
+	for _, rule := range f.rules {
+		if rule.treesOnly && !trees || n != 0 && !slices.Contains(rule.members, n) {
+			continue
+		}
+		if !slices.ContainsFunc(rule.members, func(m int) bool { return !slices.Contains(set, m) }) {
+			files = append(files, rule.files...)
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files)
+}
+
+func (f *fakeGit) Merge(_ context.Context, onto, head, mergeBase string) (Merge, error) {
+	n := headNumber(head)
+	f.mu.Lock()
+	f.mergeBases[onto+" "+head] = mergeBase
+	f.mu.Unlock()
+	if onto == "base" {
+		if files := f.baseConflicts[n]; files != nil {
+			return Merge{Conflicts: files}, nil
+		}
+	}
+	set := append(numbersOf(onto), n)
+	if files := f.conflicts(set, n, false); files != nil {
+		return Merge{Conflicts: files}, nil
+	}
+	return Merge{Tree: setID("t", set)}, nil
+}
+
+func (f *fakeGit) MergeTrees(_ context.Context, base, ours, theirs string) (Merge, error) {
+	a, b := numbersOf(ours), numbersOf(theirs)
+	f.mu.Lock()
+	f.treeMerges = append(f.treeMerges, [2]int{min(a[0], b[0]), max(a[0], b[0])})
+	f.mu.Unlock()
+	if files := f.conflicts(append(a, b...), 0, true); files != nil {
+		return Merge{Conflicts: files}, nil
+	}
+	return Merge{Tree: setID("t", append(a, b...))}, nil
+}
+
+func (f *fakeGit) Changes(_ context.Context, from, to string) ([]Change, error) {
+	var out []Change
+	for _, n := range numbersOf(to) {
+		for _, path := range f.paths[n] {
+			out = append(out, Change{Path: path})
+		}
+		for _, path := range f.adds[n] {
+			out = append(out, Change{Path: path, Added: true})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeGit) Files(_ context.Context, treeish, dir string) ([]string, error) {
+	return f.baseFiles[dir], nil
+}
+
+// ForkPoints answers "fork" from the main commit and "fp<n>" from a candidate's head, but where
+// forks names others.
+func (f *fakeGit) ForkPoints(_ context.Context, main, head string) ([]string, error) {
+	if forks, ok := f.forks[headNumber(head)]; ok {
+		return forks, nil
+	}
+	if main != "main" {
+		return []string{fmt.Sprintf("fp%d", headNumber(head))}, nil
+	}
+	return []string{"fork"}, nil
+}
+
+func (f *fakeGit) Unique(_ context.Context, commit, base string) ([]string, error) {
+	out := []string{commit}
+	for _, m := range f.holds[headNumber(commit)] {
+		out = append(out, fmt.Sprintf("h%d", m))
+	}
+	return out, nil
+}
+
+// Contains holds every fork point in every head's history, so a layer is measured from the head
+// below it.
+func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, head string) (string, error) {
+	return setID("c", numbersOf(tree)), nil
+}
+
+// queue is a queue with one candidate for each way to stand, each listed in the test below.
+func queue() (Input, *fakeGit) {
+	git := &fakeGit{
+		paths: map[int][]string{
+			2: {"two"}, 3: {"y"}, 4: {"y"}, 5: {"z/five"}, 6: {"z/six"}, 7: {"pkg/w.go"}, 8: {"pkg/w.go"},
+			9: {"pkg/w.go"}, 10: {"pkg/ten.go"}, 12: {"twelve"}, 14: {"s.go"}, 15: {"s.go"}, 16: {"z/five"},
+			17: {"t.go"}, 18: {"t.go"}, 19: {"pkg/w.go"}, 23: {"pkg/twentythree"}, 24: {"pkg/twentyfour"},
+		},
+		adds: map[int][]string{
+			20: {"db/migrations/20260101000002_b.sql"},
+			21: {"db/migrations/20260101000001_a.sql"},
+			22: {"db/migrations/20251201000000_c.sql"},
+		},
+		baseConflicts: map[int][]string{1: {"x"}},
+		forks:         map[int][]string{13: {"f1", "f2"}},
+		holds:         map[int][]int{12: {500}, 14: {15}},
+		baseFiles:     map[string][]string{"db/migrations": {"db/migrations/20251231000000_old.sql", "db/migrations/README"}},
+		rules: []fakeRule{
+			{members: []int{3, 4}, files: []string{"y"}},
+			{members: []int{7, 8, 9}, files: []string{"pkg/w.go"}},
+			{members: []int{9, 19}, files: []string{"pkg/w.go"}},
+			{members: []int{14, 15}, files: []string{"s.go"}, treesOnly: true},
+			{members: []int{5, 16}, files: []string{"z/five"}},
+			{members: []int{17, 18}, files: []string{"t.go"}, treesOnly: true},
+		},
+		mergeBases: map[string]string{},
+	}
+	var cands []Candidate
+	for n := 1; n <= 26; n++ {
+		c := Candidate{Number: n, Head: fmt.Sprintf("h%d", n), Rank: n, Priority: 1, HeadBranch: fmt.Sprintf("b%d", n)}
+		switch n {
+		case 2:
+			c.After = []int{1}
+		case 3:
+			c.BaseBranch = "main"
+		case 10:
+			c.After = []int{9}
+		case 11:
+			c.Hold = "owner hold"
+		case 16:
+			c.Priority = 0
+		case 23:
+			c.BaseBranch = "b7"
+		case 24:
+			c.BaseBranch = "b9"
+		case 25:
+			c.BaseBranch = "release/x"
+		case 26:
+			c.BaseBranch = "b1"
+		}
+		cands = append(cands, c)
+	}
+	return Input{Main: "main", DefaultBranch: "main", Base: "base", Candidates: cands, Open: map[int]string{500: "h500", 14: "h14"}}, git
+}
+
+// Plan sorts a queue into rounds and says, for every candidate, where it stands:
+//   - #1 conflicts with the base, and #2, which must land after it, waits, as does #26, based on
+//     #1's branch; #11 is held; #12 holds the head of #500, open and no candidate; #13 has two
+//     fork points; #25 is based on a branch that is neither main nor a candidate's;
+//   - #3 and #4 conflict, and #3 ranks better; #16, a P0, conflicts with #5 and takes the round
+//     though #5 ranks better;
+//   - #5 and #6 change paths that cannot meet, and are not merged with each other;
+//   - #7, #8 and #9 merge cleanly in pairs and conflict together, so the chain check moves #9,
+//     #10, which must land after it, and #24, based on #9's branch; then #19, which conflicted
+//     only with #9 and #24, rides round 1;
+//   - #14's head holds #15's: it lands after #15 though it ranks better, merged over #15's head,
+//     and does not conflict with it, though as trees over the base the two would;
+//   - #23 is based on #7's branch: it rides round 1 after #7, merged over its fork point from
+//     #7's head onto #7's merge;
+//   - #17 and #18 conflict as trees but merge cleanly in a chain: #18 joins round 1 by the repair,
+//     at its place in landing order;
+//   - #20, #21 and #22 add migrations: they land oldest stamp first, and #22's stamp is older than
+//     the base's newest.
+func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
+	t.Parallel()
+	in, git := queue()
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	round1 := []int{3, 6, 7, 8, 15, 14, 16, 17, 18, 19, 22, 21, 20, 23}
+	if len(got.Rounds) != 2 || !slices.Equal(got.Rounds[0].Members, round1) || !slices.Equal(got.Rounds[1].Members, []int{4, 5, 9, 10, 24}) {
+		t.Fatalf("rounds %+v, want round 1 %v and round 2 [4 5 9 10 24]", got.Rounds, round1)
+	}
+	wantRenumbers := []Renumber{{Number: 22, Directory: "db/migrations", Stamps: []string{"20251201000000"}, Newest: "20251231000000", NewestFrom: 0}}
+	if !reflect.DeepEqual(got.Rounds[0].Renumbers, wantRenumbers) || len(got.Rounds[1].Renumbers) != 0 {
+		t.Errorf("renumbers %+v and %+v, want %+v and none", got.Rounds[0].Renumbers, got.Rounds[1].Renumbers, wantRenumbers)
+	}
+	wantEdges := []Edge{{3, 4, []string{"y"}}, {5, 16, []string{"z/five"}}, {9, 19, []string{"pkg/w.go"}}, {17, 18, []string{"t.go"}}, {19, 24, []string{"pkg/w.go"}}}
+	if !reflect.DeepEqual(got.Edges, wantEdges) {
+		t.Errorf("edges %+v, want %+v", got.Edges, wantEdges)
+	}
+	if got.Pairs != (Pairs{Total: 171, Probed: 19}) {
+		t.Errorf("pairs %+v, want 171 of which 19 probed", got.Pairs)
+	}
+	for _, pair := range [][2]int{{5, 6}, {14, 15}, {7, 23}, {9, 24}} {
+		if slices.Contains(git.treeMerges, pair) {
+			t.Errorf("merged #%d and #%d as trees %v: #5 and #6 cannot meet, and the others are stacks", pair[0], pair[1], git.treeMerges)
+		}
+	}
+	wantMoved := []Move{
+		{Number: 9, Members: []int{7, 8}, Files: []string{"pkg/w.go"}, Reason: "conflicts in pkg/w.go when merged onto round 1's chain after #7, #8"},
+		{Number: 10, Members: []int{9}, Files: []string{}, Reason: "must land after #9, which the chain check moved out of round 1"},
+		{Number: 24, Members: []int{9}, Files: []string{}, Reason: "must land after #9, which the chain check moved out of round 1"},
+	}
+	if !reflect.DeepEqual(got.Moved, wantMoved) {
+		t.Errorf("moved %+v, want %+v", got.Moved, wantMoved)
+	}
+	if !slices.Equal(got.Repaired, []int{18}) {
+		t.Errorf("repaired %v, want [18]", got.Repaired)
+	}
+	if want := setID("c", round1); got.Chain.Head != want || got.Chain.Tree != setID("t", round1) || len(got.Chain.Links) != len(round1) {
+		t.Errorf("chain %+v, want head %s with a link for each member", got.Chain, want)
+	}
+	for k, link := range got.Chain.Links {
+		if link.Number != round1[k] || link.Commit != setID("c", round1[:k+1]) {
+			t.Errorf("link %d is %+v, want #%d at %s", k, link, round1[k], setID("c", round1[:k+1]))
+		}
+	}
+	if mb := git.mergeBases[setID("c", []int{3, 6, 7, 8, 15})+" h14"]; mb != "h15" {
+		t.Errorf("#14 merged onto the chain over %q, want #15's head", mb)
+	}
+	if mb := git.mergeBases["c:15 h14"]; mb != "h15" {
+		t.Errorf("#14 merged onto #15's merge over %q, want #15's head", mb)
+	}
+	if mb := git.mergeBases["base h3"]; mb != "fork" {
+		t.Errorf("#3 merged onto the base over %q, want its fork point", mb)
+	}
+	if mb := git.mergeBases["c:7 h23"]; mb != "fp23" {
+		t.Errorf("#23 merged onto #7's merge over %q, want its fork point from #7's head", mb)
+	}
+	if mb := git.mergeBases[setID("c", round1[:len(round1)-1])+" h23"]; mb != "fp23" {
+		t.Errorf("#23 merged onto the chain over %q, want its fork point from #7's head", mb)
+	}
+	if _, ok := git.mergeBases["base h26"]; ok {
+		t.Error("#26 was merged, though it is based on #1, which conflicts with the base")
+	}
+
+	want := map[int]Status{
+		1:  {Number: 1, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: []string{"x"}, Reason: "conflicts with the base in x"},
+		2:  {Number: 2, Class: ClassWaits, Do: DoWait, Members: []int{1}, Files: []string{}, Reason: "must land after #1, which rides no round on this base"},
+		4:  {Number: 4, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{3}, Files: []string{"y"}, Reason: "conflicts with round 1 (#3) in y: merge round 1's chain head"},
+		5:  {Number: 5, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{16}, Files: []string{"z/five"}, Reason: "conflicts with round 1 (#16) in z/five: merge round 1's chain head"},
+		9:  {Number: 9, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{7, 8, 19, 23}, Files: []string{"pkg/w.go"}, Reason: "conflicts with round 1 (#7, #8, #19, #23) in pkg/w.go: merge round 1's chain head"},
+		10: {Number: 10, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "merges cleanly onto round 1's chain head and must land after #9"},
+		11: {Number: 11, Class: ClassHeld, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "held: owner hold"},
+		12: {Number: 12, Class: ClassHoldsUnlanded, Do: DoWait, Members: []int{500}, Files: []string{}, Reason: "holds the head of #500, an open pull request that is no candidate: it lands after it"},
+		13: {Number: 13, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{}, Reason: "has 2 merge bases with the default branch, so no merge base names what it changes: merge its base branch"},
+		24: {Number: 24, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "must land after #9, which rides a later round"},
+		25: {Number: 25, Class: ClassOtherBase, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "its base branch release/x is neither the default branch nor a candidate's head branch"},
+		26: {Number: 26, Class: ClassWaits, Do: DoWait, Members: []int{1}, Files: []string{}, Reason: "must land after #1, which rides no round on this base"},
+	}
+	for _, n := range round1 {
+		want[n] = Status{Number: n, Round: 1, Class: ClassRound1, Do: DoNothing, Members: []int{}, Files: []string{}, Reason: "rides round 1"}
+	}
+	if len(got.Candidates) != 26 {
+		t.Fatalf("%d statuses, want one for each of the 26 candidates", len(got.Candidates))
+	}
+	for _, status := range got.Candidates {
+		if !reflect.DeepEqual(status, want[status.Number]) {
+			t.Errorf("#%d stands %+v, want %+v", status.Number, status, want[status.Number])
+		}
+	}
+}
+
+// The plan of one input is the same whatever the order of its candidates and on every run, under
+// many concurrent probes.
+func TestThePlanIsTheSameWhateverTheOrderOfTheCandidates(t *testing.T) {
+	t.Parallel()
+	in, git := queue()
+	first, err := Plan(t.Context(), git, in, Options{Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(first)
+	rng := rand.New(rand.NewPCG(9486, 4))
+	for trial := range 20 {
+		shuffled, git := queue()
+		rng.Shuffle(len(shuffled.Candidates), func(a, b int) {
+			shuffled.Candidates[a], shuffled.Candidates[b] = shuffled.Candidates[b], shuffled.Candidates[a]
+		})
+		got, err := Plan(t.Context(), git, shuffled, Options{Workers: 16})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, _ := json.Marshal(got); string(again) != string(want) {
+			t.Fatalf("trial %d: the plan differs:\n%s\nwant\n%s", trial, again, want)
+		}
+	}
+}
+
+// Plan refuses an input it cannot plan, naming what is wrong.
+func TestPlanRefusesAnInputItCannotPlan(t *testing.T) {
+	t.Parallel()
+	head := func(n int) string { return fmt.Sprintf("h%d", n) }
+	for _, row := range []struct {
+		name  string
+		in    Input
+		words string
+	}{
+		{"no base", Input{Main: "main"}, "the main commit and the base are both needed"},
+		{"no main", Input{Base: "base"}, "the main commit and the base are both needed"},
+		{"a number that is not positive", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 0, Head: head(0)}}}, "candidate number 0 is not positive"},
+		{"no head", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1}}}, "#1 has no head"},
+		{"a negative priority", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), Priority: -1}}}, "#1 has the negative priority -1"},
+		{"a number twice", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1)}, {Number: 1, Head: head(1)}}}, "#1 is listed twice"},
+		{"after itself", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), After: []int{1}}}}, "#1 must land after itself"},
+		{"after no candidate", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), After: []int{2}}}}, "#1 must land after #2, which is no candidate"},
+		{"a cycle", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), After: []int{2}}, {Number: 2, Head: head(2), After: []int{1}}}}, "must land after itself, through its After and the heads it holds"},
+		{"an open head that is empty", Input{Main: "main", Base: "base", Open: map[int]string{7: ""}}, "open pull request #7 has no head"},
+		{"an open head that differs", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1)}}, Open: map[int]string{1: "h9"}}, "#1's head is h1 as a candidate and h9 as an open pull request"},
+		{"a base branch without the default branch's name", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), BaseBranch: "main"}}}, "#1 names the base branch main, and the input names no default branch"},
+		{"a head branch that is its own base", Input{Main: "main", Base: "base", DefaultBranch: "main", Candidates: []Candidate{{Number: 1, Head: head(1), BaseBranch: "x", HeadBranch: "x"}}}, "#1's head branch x is its own base branch"},
+		{"a head branch twice", Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1), HeadBranch: "x"}, {Number: 2, Head: head(2), HeadBranch: "x"}}}, "#1 and #2 both name the head branch x"},
+		{"a cycle of base branches", Input{Main: "main", Base: "base", DefaultBranch: "main", Candidates: []Candidate{{Number: 1, Head: head(1), BaseBranch: "b", HeadBranch: "a"}, {Number: 2, Head: head(2), BaseBranch: "a", HeadBranch: "b"}}}, "is based on its own head branch through the base branches below it"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Plan(t.Context(), &fakeGit{mergeBases: map[string]string{}}, row.in, Options{})
+			if err == nil || !strings.Contains(err.Error(), row.words) {
+				t.Fatalf("Plan answered %v, want an error saying %q", err, row.words)
+			}
+		})
+	}
+}

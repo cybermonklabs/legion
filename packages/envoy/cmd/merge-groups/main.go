@@ -1,0 +1,276 @@
+// Command merge-groups splits approved pull requests into rounds that merge cleanly together, for
+// a merge train that tests a group together and resolves no merge conflict. It runs
+// internal/dispatch/mergebot/cleangroups against a local clone and pushes nothing.
+//
+// Usage:
+//
+//	merge-groups --repo <clone> --base <commit> [--main <commit>] [--default-branch <name>]
+//	             --candidates <file> --open <file> [--migrations <pattern>] [--workers <n>]
+//
+// --base is the commit the rounds land on: the default branch's tip, or that tip with groups still
+// in CI merged onto it; --main is the default branch's tip, --base where not given. Each names a
+// commit of the clone by any name git reads. --default-branch is the default branch's name, main
+// where not given. --candidates is a JSON array of the ready pull requests, - for standard input:
+//
+//	[{"number": 11806, "head": "<40 hex>", "rank": 1, "priority": 0, "after": [11349],
+//	  "hold": "<reason>", "base_branch": "main", "head_branch": "<branch>"}]
+//
+// where all but number and head may be left out: rank is then the candidate's place in the file,
+// priority 0 (P0, the highest), and the base branch the default branch. A candidate whose base
+// branch is another candidate's head branch is a layer of a stack on it. --open is the JSON array
+// gh prints for `gh pr list --json number,headRefOid`, of every open pull request not yet in the
+// base; a candidate whose head holds another's head lands after it. Each candidate's head must be
+// in the clone. --migrations is the pattern of a migration file's path, its first group the
+// directory and its second the stamp.
+//
+// It prints the plan as JSON on standard output, a summary on standard error, and writes round 1's
+// chain of commits into the clone, whose head the plan names. Exit statuses: 0 a plan printed, 1
+// git or the plan failed, 2 the arguments or the input are wrong.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/cleangroups"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// usageError is an error of the arguments or the input, exit status 2.
+type usageError struct{ error }
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	err := plan(ctx, args, stdin, stdout, stderr)
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	fmt.Fprintln(stderr, "merge-groups:", err)
+	var usage usageError
+	if errors.As(err, &usage) {
+		return 2
+	}
+	return 1
+}
+
+func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("merge-groups", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	repoDir := flags.String("repo", ".", "the local clone")
+	base := flags.String("base", "", "the commit the rounds land on")
+	mainRev := flags.String("main", "", "the default branch's tip (default --base)")
+	defaultBranch := flags.String("default-branch", "main", "the default branch's name")
+	candidatesPath := flags.String("candidates", "", "the JSON file of the candidates, - for standard input")
+	openPath := flags.String("open", "", "the JSON file of the open pull requests' heads, as gh pr list --json number,headRefOid prints it")
+	migrations := flags.String("migrations", cleangroups.DefaultMigrations.String(), "the pattern of a migration file's path: directory, then stamp")
+	workers := flags.Int("workers", runtime.NumCPU(), "how many probes run at once")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return usageError{err}
+	}
+	switch {
+	case flags.NArg() > 0:
+		return usageError{fmt.Errorf("unexpected arguments %q", flags.Args())}
+	case *base == "":
+		return usageError{errors.New("--base is required")}
+	case *candidatesPath == "" || *openPath == "":
+		return usageError{errors.New("--candidates and --open are both required")}
+	case *candidatesPath == "-" && *openPath == "-":
+		return usageError{errors.New("--candidates and --open cannot both read standard input")}
+	}
+	if *mainRev == "" {
+		mainRev = base
+	}
+	pattern, err := regexp.Compile(*migrations)
+	if err != nil {
+		return usageError{fmt.Errorf("--migrations: %w", err)}
+	}
+	candidatesData, err := readInput(*candidatesPath, stdin)
+	if err != nil {
+		return usageError{err}
+	}
+	candidates, err := parseCandidates(candidatesData)
+	if err != nil {
+		return usageError{fmt.Errorf("--candidates: %w", err)}
+	}
+	openData, err := readInput(*openPath, stdin)
+	if err != nil {
+		return usageError{err}
+	}
+	open, err := parseOpen(openData)
+	if err != nil {
+		return usageError{fmt.Errorf("--open: %w", err)}
+	}
+
+	repo, err := cleangroups.OpenRepository(ctx, *repoDir)
+	if err != nil {
+		return usageError{err}
+	}
+	in := cleangroups.Input{DefaultBranch: *defaultBranch, Candidates: candidates, Open: open}
+	if in.Base, err = repo.Resolve(ctx, *base); err != nil {
+		return usageError{err}
+	}
+	if in.Main, err = repo.Resolve(ctx, *mainRev); err != nil {
+		return usageError{err}
+	}
+	heads := make([]string, len(candidates))
+	for k, c := range candidates {
+		heads[k] = c.Head
+	}
+	missing, err := repo.Missing(ctx, heads)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		var lines []string
+		for _, c := range candidates {
+			for _, head := range missing {
+				if c.Head == head {
+					lines = append(lines, fmt.Sprintf("#%d's head %s (git fetch origin pull/%d/head)", c.Number, head, c.Number))
+				}
+			}
+		}
+		return usageError{fmt.Errorf("the clone holds no commit of %s", strings.Join(lines, ", "))}
+	}
+
+	grouping, err := cleangroups.Plan(ctx, repo, in, cleangroups.Options{Workers: *workers, Migrations: pattern})
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(grouping); err != nil {
+		return err
+	}
+	summarize(stderr, grouping)
+	return nil
+}
+
+func readInput(path string, stdin io.Reader) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(stdin)
+	}
+	return os.ReadFile(path)
+}
+
+// parseCandidates reads the candidates file, refusing a field it does not know and a head that is
+// no whole commit id. A candidate without a rank takes its place in the file.
+func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
+	var rows []struct {
+		Number     int    `json:"number"`
+		Head       string `json:"head"`
+		Rank       *int   `json:"rank"`
+		Priority   int    `json:"priority"`
+		After      []int  `json:"after"`
+		Hold       string `json:"hold"`
+		BaseBranch string `json:"base_branch"`
+		HeadBranch string `json:"head_branch"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&rows); err != nil {
+		return nil, err
+	}
+	candidates := make([]cleangroups.Candidate, len(rows))
+	for k, row := range rows {
+		if !commitid.Valid(row.Head) {
+			return nil, fmt.Errorf("#%d's head %q is not %s", row.Number, row.Head, commitid.Words)
+		}
+		rank := k + 1
+		if row.Rank != nil {
+			rank = *row.Rank
+		}
+		candidates[k] = cleangroups.Candidate{Number: row.Number, Head: row.Head, Rank: rank, Priority: row.Priority, After: row.After,
+			Hold: row.Hold, BaseBranch: row.BaseBranch, HeadBranch: row.HeadBranch}
+	}
+	return candidates, nil
+}
+
+// parseOpen reads gh pr list's JSON of numbers and heads.
+func parseOpen(data []byte) (map[int]string, error) {
+	var rows []struct {
+		Number     int    `json:"number"`
+		HeadRefOid string `json:"headRefOid"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, err
+	}
+	open := make(map[int]string, len(rows))
+	for _, row := range rows {
+		if !commitid.Valid(row.HeadRefOid) {
+			return nil, fmt.Errorf("#%d's headRefOid %q is not %s", row.Number, row.HeadRefOid, commitid.Words)
+		}
+		open[row.Number] = row.HeadRefOid
+	}
+	return open, nil
+}
+
+// summarize writes the plan in short for a person.
+func summarize(w io.Writer, g cleangroups.Grouping) {
+	riding := 0
+	for _, round := range g.Rounds {
+		riding += len(round.Members)
+	}
+	fmt.Fprintf(w, "base %s, main %s: %d candidates, %d in a round\n", short(g.Base), short(g.Main), len(g.Candidates), riding)
+	fmt.Fprintf(w, "%d of %d pairs merged, %d conflict\n", g.Pairs.Probed, g.Pairs.Total, len(g.Edges))
+	for _, round := range g.Rounds {
+		line := fmt.Sprintf("round %d: %s", round.Round, numbers(round.Members))
+		if round.Round == 1 {
+			line += fmt.Sprintf(" (chain head %s, tree %s)", g.Chain.Head, g.Chain.Tree)
+		}
+		fmt.Fprintln(w, line)
+		for _, r := range round.Renumbers {
+			from := "the base"
+			if r.NewestFrom != 0 {
+				from = fmt.Sprintf("#%d", r.NewestFrom)
+			}
+			fmt.Fprintf(w, "  #%d: renumber %s in %s: not above %s, from %s\n", r.Number, strings.Join(r.Stamps, ", "), r.Directory, r.Newest, from)
+		}
+	}
+	if len(g.Repaired) > 0 {
+		fmt.Fprintf(w, "added to round 1 after the choice: %s\n", numbers(g.Repaired))
+	}
+	for _, m := range g.Moved {
+		fmt.Fprintf(w, "moved out of round 1: #%d: %s\n", m.Number, m.Reason)
+	}
+	for _, s := range g.Candidates {
+		if s.Class != cleangroups.ClassRound1 {
+			fmt.Fprintf(w, "#%d %s (%s): %s\n", s.Number, s.Class, s.Do, s.Reason)
+		}
+	}
+}
+
+func numbers(list []int) string {
+	words := make([]string, len(list))
+	for k, n := range list {
+		words[k] = fmt.Sprintf("#%d", n)
+	}
+	return strings.Join(words, " ")
+}
+
+func short(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
