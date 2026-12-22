@@ -306,7 +306,8 @@ var roleNames = []struct {
 	{Role("c" + strings.Repeat("x", 32)), false, false, false, false},
 }
 
-// A deployment defines roles of its own, so a claim can be on a role outside Legion's six: a name
+// An issue's plan (a plan_role block) or its repository's role file (.legion/roles/<role>.md)
+// defines roles of its own, so a claim can be on a role outside Legion's six: a name
 // of the role grammar, `^[a-z][a-z0-9-]{0,31}$`, but the controller's and the sub-owner's. Its
 // token has the shape of every role token, and the agent after the issue's part, the role's name,
 // may hold a "-" of its own. A token whose issue's part is not `legion-<project>-<issue
