@@ -17,15 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -526,7 +527,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	// Before the open approval request is looked for: a reason answers that request, so it
 	// rides the ask.answered event, and the review it writes carries it too.
 	if reason != nil {
-		if length := itemblocks.Units16(*reason); length > contracts.DispatchEventBodyMax {
+		if length := text.Units16(*reason); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
 			return
 		}
@@ -707,10 +708,10 @@ type approvalRequestInput struct {
 // shape (approvalRequestV2), all but the ask, which that route answers as an /api/v2 ask read on
 // the write's transaction (writtenAskV2).
 type approvalRequestResponse struct {
-	Ask        *shapedAsk           `json:"ask"`
-	ArtifactID string               `json:"artifact_id"`
-	Version    int                  `json:"version"`
-	Approval   artifactApprovalRead `json:"approval"`
+	Ask        *shapedAsk                            `json:"ask"`
+	ArtifactID string                                `json:"artifact_id"`
+	Version    int                                   `json:"version"`
+	Approval   displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage is one line per requirement of the spec with no check, as the approver reads
 	// them (coverage.go); never a missing plan task, even where the issue already has a plan,
 	// and empty for any document that is not an issue's spec. A gap refuses nothing: the
@@ -907,6 +908,18 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// What the /api/v1 answer says of the form is held to the requester (summaryFor): a root it
+	// may not read is named empty, and the list counts no term and records no unread version of an
+	// issue it may not read. It is read here, in the read phase on the request's transaction, so a
+	// failed read rolls the request back rather than answering an error for one that committed. An
+	// /api/v2 answer (readBack) carries no spec_form, so it reads none.
+	var formSummary *specFormSummary
+	if readBack == nil {
+		if formSummary, err = form.summaryFor(r.Context(), tx, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// The person this request reaches, named on the answer as the /api/v1 question create names
 	// it (openAsk in api/asks.go): read here in the read phase, under the owner's lock, through
 	// the rule every read of that person shares, before the insert or the hand-back below is
@@ -987,7 +1000,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		Approval:       newArtifactApprovalRead(approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
-		SpecForm:       form.summary(artifact.ID)}, true
+		SpecForm:       formSummary}, true
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval
@@ -1342,7 +1355,7 @@ func approvalQuestion(documents []model.AskApprovalDocument, summary string) (st
 	}
 	fixed := docs.AskWordingUnits(docs.ApprovalQuestion(longest, ""), approvalAskOptions)
 	left := max(0, contracts.DispatchEventBodyMax-fixed-1)
-	if length := itemblocks.Units16(summary); length > left {
+	if length := text.Units16(summary); length > left {
 		return "", capExceededError("summary", length, left)
 	}
 	return question, nil
