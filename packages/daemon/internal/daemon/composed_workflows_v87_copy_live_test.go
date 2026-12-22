@@ -3,9 +3,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,15 +26,18 @@ import (
 
 // The seed switch of v-in-flight's early cohort (scripts/e2e/composed-workflows.sh --seed). The
 // default, writers, is the database the pinned earlier writers write; real-copy restores a copy of a
-// real project's database off production, which a private Job names in v87CopyEnv and which never
-// reaches a tracked file, a public run or a GitHub comment.
+// real project's database off production, which a private Job names in v87CopyEnv, and takes the
+// gated documents of that project's issues from a dump of production's Dispatch database, which it
+// names in v87CopyDispatchEnv. Neither ever reaches a tracked file, a public run or a GitHub
+// comment.
 const (
-	v87SeedEnv        = "LEGION_E2E_COMPOSED_V87_SEED"
-	v87SeedCopy       = "real-copy"
-	v87CopyEnv        = "LEGION_E2E_COMPOSED_V87_COPY"
-	v87PrivateEnv     = "LEGION_E2E_COMPOSED_V87_PRIVATE"
-	v87CopyProjectEnv = "LEGION_E2E_COMPOSED_V87_COPY_PROJECT"
-	v87CopyNoTitle    = "Issue of the copy with no title in the daemon's records"
+	v87SeedEnv         = "LEGION_E2E_COMPOSED_V87_SEED"
+	v87SeedCopy        = "real-copy"
+	v87CopyEnv         = "LEGION_E2E_COMPOSED_V87_COPY"
+	v87CopyDispatchEnv = "LEGION_E2E_COMPOSED_V87_COPY_DISPATCH"
+	v87PrivateEnv      = "LEGION_E2E_COMPOSED_V87_PRIVATE"
+	v87CopyProjectEnv  = "LEGION_E2E_COMPOSED_V87_COPY_PROJECT"
+	v87CopyNoTitle     = "Issue of the copy with no title in the daemon's records"
 	// v87CopyPrePlanWriter is the writer the merged pre-plan receipt names on the real copy; the
 	// census (v87-copy-writers.json) names the commit that wrote each of its issues.
 	v87CopyPrePlanWriter = "real-copy"
@@ -59,9 +64,13 @@ type v87CaseWriter struct {
 // each named case the copy cannot carry is written by the oldest release whose own writer produced
 // it in production (0031d913 the four pre-plan forms, a1d9a820 the planner's blocks with no parent,
 // into the plan document of the scratch Dispatch's copy of that issue); legion-v28.13.1's own
-// Store.Migrate then brings the copy to that release's schema; and that release's own writers add
-// what it produces: the two unattested plans, and each boundary issue and claim state the copy
-// lacks. No statement of the harness writes a row. The census names the writer of each case.
+// Store.Migrate then brings the copy to that release's schema, and its Dispatch the scratch
+// Dispatch's database; the gated documents of the copy's own issues then come from the dump of
+// production's Dispatch, each with the rows that hold its stored approval (importV87CopyDocuments);
+// and that release's own writers add what it produces: the two unattested plans, and each boundary
+// issue and claim state the copy lacks. No statement of the harness writes a row of the daemon's
+// database, and its only writes to Dispatch's copy the dump's own rows of those documents. The
+// census names the writer of each case.
 func captureV87Copy(t *testing.T) earlyV87Databases {
 	t.Helper()
 	if os.Getenv(v87PrivateEnv) != "1" {
@@ -69,7 +78,7 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 	}
 	t.Setenv("LEGION_E2E_COMPOSED_EARLY_PRIVATE", t.TempDir())
 	dir := composedEvidence(t)
-	dump := v87CopyPath(t)
+	dump, documentsDump := v87CopyPath(t, v87CopyEnv), v87CopyPath(t, v87CopyDispatchEnv)
 	out := earlyV87Databases{
 		daemon:   testdb.PlainDatabase(t, "legion_v87_copy"),
 		dispatch: testdb.PlainDatabase(t, "dispatch_v87_copy"),
@@ -128,6 +137,10 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 		t.Fatalf("legion-v28.13.1's own Store.Migrate did not bring the copy to its schema (newest %d)", migrated.Newest)
 	}
 
+	// 2b. The gated documents of the copy's own issues, at the schema the latest earlier Dispatch
+	// has just migrated the scratch Dispatch's database to, so every later Dispatch reads them.
+	documents := importV87CopyDocuments(t, out, imported, documentsDump)
+
 	// 3. legion-v28.13.1's own writers, for what it produces and the copy lacks.
 	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsCaptureV87Plan", out.daemon, out.dispatch, "grandfathered-plan", "", "v87-04-copy-grandfathered.log")
 	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsCaptureV87Plan", out.daemon, out.dispatch, "later-unattested", "", "v87-05-copy-later-version.log")
@@ -171,8 +184,9 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 	for _, writer := range writers {
 		keys[writer.Case] = writer.Key
 	}
-	composedCapture(t, "v87-copy-census.json", map[string]any{"project": out.project, "imported": imported,
-		"copy_issues_carried_not_walked": carried, "present": keys, "claim_states": states, "claims": claims, "private": true})
+	composedCapture(t, "v87-copy-census.json", map[string]any{"project": out.project, "imported": len(imported),
+		"gated_documents": documents, "copy_issues_carried_not_walked": carried, "present": keys, "claim_states": states,
+		"claims": claims, "private": true})
 
 	out.pausedDaemon = cloneV87Database(t, out.daemon, "legion_v87_copy_paused")
 	out.pausedDispatch = cloneV87Database(t, out.dispatch, "dispatch_v87_copy_paused")
@@ -195,19 +209,20 @@ func v87JSON(t *testing.T, value any) []byte {
 	return body
 }
 
-// v87CopyPath is the copy the environment names, a path or a file URI, as an absolute path to a
-// readable file. The name itself is never written to the evidence.
-func v87CopyPath(t *testing.T) string {
+// v87CopyPath is the file the environment variable env names, a path or a file URI, as an
+// absolute path to a readable file: the copy (v87CopyEnv) or the Dispatch dump
+// (v87CopyDispatchEnv). The name itself is never written to the evidence.
+func v87CopyPath(t *testing.T, env string) string {
 	t.Helper()
-	named := os.Getenv(v87CopyEnv)
+	named := os.Getenv(env)
 	if parsed, err := url.Parse(named); err == nil && parsed.Scheme == "file" {
 		named = parsed.Path
 	}
 	if !filepath.IsAbs(named) {
-		t.Fatalf("%s must name the copy by an absolute path or a file URI", v87CopyEnv)
+		t.Fatalf("%s must name its file by an absolute path or a file URI", env)
 	}
 	if info, err := os.Stat(named); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		t.Fatalf("%s names no readable copy: %v", v87CopyEnv, err)
+		t.Fatalf("%s names no readable file: %v", env, err)
 	}
 	return named
 }
@@ -270,23 +285,11 @@ type v87CopyIssue struct {
 // archive) on the copy's Dispatch database, and gives it each issue of the copy's project at the
 // status the copy stores, through Dispatch's own routes as a person, in key order. Dispatch numbers
 // each issue of a project in turn, so a number the copy holds no issue at is an issue of its own,
-// which the import closes; it answers the number of the copy's issues it gave Dispatch.
-func importV87Copy(t *testing.T, out earlyV87Databases, role string) int {
+// which the import closes; it answers the copy's issues it gave Dispatch.
+func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIssue {
 	t.Helper()
 	issues := v87CopyIssues(t, out)
-	prefix := "LEGION_E2E_COMPOSED_" + role
-	root, driver := os.Getenv(prefix+"_ROOT"), os.Getenv(prefix+"_DRIVER")
-	if !filepath.IsAbs(root) || !filepath.IsAbs(driver) {
-		t.Fatalf("the copy's import needs the %s archive's Dispatch", role)
-	}
-	nats := os.Getenv(liveNATSURLEnv)
-	board := newScratchDispatch(t, root, filepath.Join(filepath.Dir(driver), "bin", "dispatch"), out.dispatch, t.TempDir())
-	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
-	if _, err := testnatsstream.Provision([]string{nats}, testnatsstream.Settings{Environment: environLookup(board.env)}); err != nil {
-		t.Fatalf("provision the copy's Dispatch bus: %v", err)
-	}
-	t.Cleanup(func() { board.stop() })
-	board.start()
+	board := startV87CopyDispatch(t, out, role)
 	defer board.stop()
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": out.project, "name": out.project}, nil)
 	byNumber := map[int]v87CopyIssue{}
@@ -339,7 +342,271 @@ func importV87Copy(t *testing.T, out earlyV87Databases, role string) int {
 			t.Fatalf("the imported %s stands %q in Dispatch, want the copy's %q", issue.Key, read.Status, issue.Status)
 		}
 	}
-	return len(issues)
+	return issues
+}
+
+// startV87CopyDispatch starts the Dispatch of the archive role names on the copy's Dispatch
+// database, on the run's broker, and answers it serving; the caller stops it.
+func startV87CopyDispatch(t *testing.T, out earlyV87Databases, role string) *scratchDispatch {
+	t.Helper()
+	prefix := "LEGION_E2E_COMPOSED_" + role
+	root, driver := os.Getenv(prefix+"_ROOT"), os.Getenv(prefix+"_DRIVER")
+	if !filepath.IsAbs(root) || !filepath.IsAbs(driver) {
+		t.Fatalf("the copy's Dispatch needs the %s archive's Dispatch", role)
+	}
+	nats := os.Getenv(liveNATSURLEnv)
+	board := newScratchDispatch(t, root, filepath.Join(filepath.Dir(driver), "bin", "dispatch"), out.dispatch, t.TempDir())
+	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
+	if _, err := testnatsstream.Provision([]string{nats}, testnatsstream.Settings{Environment: environLookup(board.env)}); err != nil {
+		t.Fatalf("provision the copy's Dispatch bus: %v", err)
+	}
+	t.Cleanup(func() { board.stop() })
+	board.start()
+	return board
+}
+
+// v87CopyDocumentsSchema is the scratch schema the Dispatch dump's document tables stand in, in a
+// database of the Job's own, while the copy reads them; it is dropped once the copy commits.
+const v87CopyDocumentsSchema = "v87_dispatch_dump"
+
+// v87CopyDocumentTables is each table of the Dispatch dump the copy restores and takes rows from,
+// in the order the scratch Dispatch's own foreign keys take them, with which of its rows the copy
+// takes: those of the documents the selection kept (the temporary table v87_documents).
+var v87CopyDocumentTables = []struct{ name, rows string }{
+	{"artifacts", "id in (select id from v87_documents)"},
+	{"artifact_versions", "artifact_id in (select id from v87_documents)"},
+	{"artifact_reviews", "artifact_id in (select id from v87_documents)"},
+}
+
+// v87CopyDocumentLimits is what the owner ruled of the copy of the gated documents. The run writes
+// it into its own log before it restores anything, so the Job's record shows it.
+var v87CopyDocumentLimits = []string{
+	"restore only the document tables artifacts, artifact_versions and artifact_reviews from the Dispatch dump, with pg_restore -t for each table, never the whole dump, into a scratch schema in this Job",
+	"copy only the copied project's issues' rows, keeping their ids, into the scratch Dispatch, after that Dispatch's own migrations",
+	"drop the scratch schema as soon as the copy is done",
+	"refuse on any column mismatch, and adapt no column",
+	"nothing leaves the Job, and the daemon's database is not written",
+}
+
+// importV87CopyDocuments gives the scratch Dispatch each gated document of the copy's own issues
+// (copied, the issues importV87Copy gave it) at its stored approval and under its own id, which
+// the copy's design gates name. Dispatch draws each new document's id itself, so no route can give
+// it a document under the id a gate names; as the owner ruled, the copy takes the dump's own rows
+// instead, within the limits v87CopyDocumentLimits states, which it logs first.
+//
+// pg_restore restores each document table (v87CopyDocumentTables) alone into a database of the
+// Job's own, where it then stands in the scratch schema (v87CopyDocumentsSchema). Each table's
+// columns must be the scratch Dispatch's (v87DocumentColumns). Of each document a design gate of the
+// copy's issues names, and the dump holds on one of those issues, the document, every version and
+// every review is copied into the scratch Dispatch's database in one transaction, whose own
+// constraints and triggers judge every row: a row naming a row the copy does not take, such as the
+// approval ask a review answered, fails the run. The scratch schema is then dropped, and the latest
+// earlier Dispatch serves each document to a person under its id at the version the dump stores.
+// It answers the census of what it took. It only reads the daemon's database.
+func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87CopyIssue, dump string) map[string]int {
+	t.Helper()
+	for _, limit := range v87CopyDocumentLimits {
+		t.Logf("real-copy gated documents, the owner's limit: %s", limit)
+	}
+	ctx := t.Context()
+	keys := make([]string, len(copied))
+	for i, issue := range copied {
+		keys[i] = issue.Key
+	}
+	daemon, err := connectV87Database(t, out.daemon, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gated []string
+	err = daemon.QueryRow(ctx, `select coalesce(array_agg(distinct artifact_id::text order by artifact_id::text), '{}')
+		from design_gates where issue = any($1)`, keys).Scan(&gated)
+	_ = daemon.Close(context.Background())
+	if err != nil {
+		t.Fatalf("read the documents the copy's design gates name: %v", err)
+	}
+	census := map[string]int{"gated": len(gated)}
+	if len(gated) == 0 {
+		t.Log("real-copy gated documents: no design gate of the copy's issues names a document, so nothing is restored")
+		return census
+	}
+
+	restore := testdb.PlainDatabase(t, "dispatch_v87_copy_documents")
+	restored, err := pgconn.ParseConfig(restore)
+	if err != nil || restored.Database == "" {
+		t.Fatal("the documents' isolated database has no name")
+	}
+	args := []string{"--no-owner", "--no-acl", "--no-comments", "--exit-on-error", "--dbname", restored.Database}
+	for _, table := range v87CopyDocumentTables {
+		args = append(args, "--table", table.name)
+	}
+	composedPostgresTool(t, "pg_restore", restore, append(args, dump)...)
+	src, err := connectV87Database(t, restore, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src.Close(context.Background()) }()
+	scratch := pgx.Identifier{v87CopyDocumentsSchema}.Sanitize()
+	// pg_restore restores a table into the schema the dump names, and renames none, so each table
+	// moves from there into the scratch schema.
+	if _, err := src.Exec(ctx, "create schema "+scratch); err != nil {
+		t.Fatalf("make the scratch schema: %v", err)
+	}
+	for _, table := range v87CopyDocumentTables {
+		if _, err := src.Exec(ctx, "alter table "+pgx.Identifier{"public", table.name}.Sanitize()+" set schema "+scratch); err != nil {
+			t.Fatalf("move the Dispatch dump's %s into the scratch schema: %v", table.name, err)
+		}
+	}
+	t.Logf("real-copy gated documents: pg_restore restored %d tables alone into the scratch schema %s", len(v87CopyDocumentTables), v87CopyDocumentsSchema)
+	dst, err := connectV87Database(t, out.dispatch, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dst.Close(context.Background()) }()
+	columns := map[string][]string{}
+	for _, table := range v87CopyDocumentTables {
+		columns[table.name] = v87DocumentColumns(t, src, dst, table.name)
+	}
+	// A statement that makes a table takes no parameter, so the documents' table is made first.
+	if _, err := src.Exec(ctx, `create temporary table v87_documents (id uuid primary key)`); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := src.Exec(ctx, `insert into v87_documents select id from `+scratch+`.artifacts
+		where id::text = any($1) and issue_key = any($2)`, gated, keys)
+	if err != nil {
+		t.Fatalf("select the copy's documents in the Dispatch dump: %v", err)
+	}
+	documents := int(tag.RowsAffected())
+	census["documents"], census["not_in_dump"] = documents, len(gated)-documents
+	if documents == 0 {
+		t.Fatalf("the Dispatch dump holds none of the %d documents the copy's design gates name on the copy's issues", len(gated))
+	}
+	latest := map[string]int{}
+	rows, err := src.Query(ctx, `select artifact_id::text, max(number) from `+scratch+`.artifact_versions
+		where artifact_id in (select id from v87_documents) group by artifact_id`)
+	if err != nil {
+		t.Fatalf("read the newest version of each copied document: %v", err)
+	}
+	for rows.Next() {
+		var id string
+		var number int
+		if err := rows.Scan(&id, &number); err != nil {
+			t.Fatal(err)
+		}
+		latest[id] = number
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(latest) != documents {
+		t.Fatalf("%d of the %d copied documents have a version in the Dispatch dump", len(latest), documents)
+	}
+
+	tx, err := dst.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, table := range v87CopyDocumentTables {
+		list := make([]string, len(columns[table.name]))
+		for i, column := range columns[table.name] {
+			list[i] = pgx.Identifier{column}.Sanitize()
+		}
+		names := strings.Join(list, ", ")
+		var copiedRows bytes.Buffer
+		if _, err := src.PgConn().CopyTo(ctx, &copiedRows, "copy (select "+names+" from "+scratch+"."+pgx.Identifier{table.name}.Sanitize()+
+			" where "+table.rows+") to stdout"); err != nil {
+			t.Fatalf("read the copy's rows of %s from the scratch schema: %v", table.name, err)
+		}
+		written, err := tx.Conn().PgConn().CopyFrom(ctx, &copiedRows, "copy "+pgx.Identifier{"public", table.name}.Sanitize()+" ("+names+") from stdin")
+		if err != nil {
+			t.Fatalf("the scratch Dispatch refused the copy's rows of %s: %v", table.name, err)
+		}
+		census[table.name] = int(written.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("the scratch Dispatch refused the copy's document rows at commit: %v", err)
+	}
+	if _, err := src.Exec(ctx, "drop schema "+scratch+" cascade"); err != nil {
+		t.Fatalf("drop the scratch schema: %v", err)
+	}
+	t.Logf("real-copy gated documents: copied %d documents, %d versions and %d reviews into the scratch Dispatch and dropped the scratch schema %s",
+		census["artifacts"], census["artifact_versions"], census["artifact_reviews"], v87CopyDocumentsSchema)
+
+	board := startV87CopyDispatch(t, out, "UNATTESTED")
+	defer board.stop()
+	for id, newest := range latest {
+		var read struct {
+			ID       string `json:"id"`
+			Versions []struct {
+				Number int `json:"number"`
+			} `json:"versions"`
+			Approval *struct {
+				State string `json:"state"`
+			} `json:"approval"`
+		}
+		dispatchCall(t, board.base, http.MethodGet, "/api/v1/artifacts/"+id, nil, &read)
+		served := 0
+		for _, version := range read.Versions {
+			served = max(served, version.Number)
+		}
+		if read.ID != id || served != newest {
+			t.Fatalf("the latest earlier Dispatch serves a copied document at version %d, want its id and the dump's version %d", served, newest)
+		}
+		state := "none"
+		if read.Approval != nil {
+			state = read.Approval.State
+		}
+		census["approval "+state]++
+	}
+	return census
+}
+
+// v87DocumentColumns is the columns of table a copy writes, in the dump's order: every column of
+// the dump's table in the scratch schema but a generated one, which Postgres computes, where the
+// scratch Dispatch's table has exactly the same columns, each of the same type and generated
+// alike. It fails the run naming both where they differ, or where the dump holds no such table:
+// the dump is then of a Dispatch at another schema than the latest earlier release's, and the copy
+// adapts no column.
+func v87DocumentColumns(t *testing.T, dump, scratch *pgx.Conn, table string) []string {
+	t.Helper()
+	read := func(conn *pgx.Conn, schema, of string) ([]string, map[string]string) {
+		t.Helper()
+		rows, err := conn.Query(t.Context(), `select a.attname, format_type(a.atttypid, a.atttypmod), a.attgenerated <> ''
+			from pg_attribute a where a.attrelid = to_regclass($1) and a.attnum > 0 and not a.attisdropped
+			order by a.attnum`, pgx.Identifier{schema, table}.Sanitize())
+		if err != nil {
+			t.Fatalf("read the columns of %s's %s: %v", of, table, err)
+		}
+		defer rows.Close()
+		var written []string
+		shape := map[string]string{}
+		for rows.Next() {
+			var name, kind string
+			var generated bool
+			if err := rows.Scan(&name, &kind, &generated); err != nil {
+				t.Fatal(err)
+			}
+			if generated {
+				kind += " generated"
+			} else {
+				written = append(written, name)
+			}
+			shape[name] = kind
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return written, shape
+	}
+	written, dumped := read(dump, v87CopyDocumentsSchema, "the Dispatch dump")
+	_, served := read(scratch, "public", "the scratch Dispatch")
+	if len(dumped) == 0 {
+		t.Fatalf("the Dispatch dump holds no table %s", table)
+	}
+	if !maps.Equal(dumped, served) {
+		t.Fatalf("the Dispatch dump's %s has the columns %v and the scratch Dispatch's has %v; the copy adapts no column", table, dumped, served)
+	}
+	return written
 }
 
 // v87CopyIssues is each issue of the copy's project, by the daemon's copy of Dispatch's issues and

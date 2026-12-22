@@ -125,6 +125,7 @@ bash scripts/e2e/composed-workflows.sh --capture-early --evidence-dir "$OUT/earl
 
 The early route transfers one job-owned pair of databases from the pre-plan writer `0031d91331fc7f175b75e08c1b4aee00248d3620` to the planner writer and then to `7a5969af083f634b7d189a758c6760cabd0dbead`.
 It uses the original project throughout and copies the stopped databases for the earlier controller's paused arm.
+Each root an early writer records with its design gate open stands on a spec approved in that release's Dispatch, so the candidate's default design gate, which reads the spec's approval in Dispatch before a merger starts, finds it standing. The issue's owner writes the spec when Dispatch files the issue, and the person approves version 1 through Dispatch's review route. The pre-plan writer's overlay does this before it records each root at admitted with its gate open on that spec. The planner and `7a5969af` writers' own rigs already do it.
 The candidate proof runs this early cohort separately from the holds and agent-wait fixtures.
 The standalone receipt is `v87-early-capture.json`; the five earlier writer operations and the paused copy each have a separate driver log.
 
@@ -189,17 +190,19 @@ The receipt and archive records identify the loaded commits and executable diges
 `--seed` chooses the database the early cohort starts from.
 `writers`, the default and the public hosted run's, is the database the pinned earlier writers write, as above.
 `real-copy` restores a copy of a real project's database off production, which a private Job names in `LEGION_E2E_COMPOSED_V87_COPY` (an absolute path or a `file://` URI) and which `pg_restore` restores with no owner, privilege or comment.
-The name and the copy's records never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.
+It takes the gated documents of that project's issues from a dump of production's Dispatch database, which the Job names in `LEGION_E2E_COMPOSED_V87_COPY_DISPATCH` the same way.
+The names and the records of either never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.
 The script refuses `real-copy` in a hosted run (`GITHUB_ACTIONS=true`), writes `PRIVATE-DO-NOT-UPLOAD` into the evidence directory, and the receipts say `"private": true`; keep that evidence in the private Job's output.
-The route runs in this order, and no statement of the harness writes a row:
+The route runs in this order, and no statement of the harness writes a row of the daemon's database:
 
 1. The Dispatch of `0031d913`, the oldest release that serves the copy, imports each issue of the copy's project at the status the copy stores, through Dispatch's own routes, in key order. A number the copy holds no issue at is an issue of its own, which the import closes.
 2. Each named case the copy cannot carry is written by the oldest release whose own writer produced it in production. `0031d913` writes the four pre-plan forms into the copy's project: the walk takes each to done on the stand-in GitHub, which serves the walk's own repository alone, so no issue of the copy, whose repositories are real, can be one of them. `a1d9a820` writes the planner's blocks with no parent into the plan document of the scratch Dispatch's copy of that issue.
-3. `legion-v28.13.1`'s own `Store.Migrate` brings the copy to that release's schema (`TestComposedWorkflowsSealV87` with seal `migrate`).
-4. That release's own writers add what it produces: the two unattested plans, and each boundary issue and claim state the copy lacks. A boundary issue of the copy counts where the checks can read it as one (its phase, generation 1, no plan and no step start).
+3. `legion-v28.13.1`'s own `Store.Migrate` brings the copy to that release's schema, and its Dispatch migrates the scratch Dispatch's database (`TestComposedWorkflowsSealV87` with seal `migrate`).
+4. Each document a design gate of the copy's own issues names comes from the Dispatch dump under its own id, at its stored approval. Dispatch draws a new document's id itself, so its routes cannot keep the id a gate names. The run first writes the owner's limits for this step into its log. `pg_restore -t` restores only the dump's three document tables (`artifacts`, `artifact_versions`, `artifact_reviews`), never the whole dump, into a scratch schema in a database of the Job's own. The harness then copies into the scratch Dispatch's database, in one transaction, the rows of those documents alone (each document, its versions and its reviews), and drops the scratch schema. The run fails where a table's columns differ from the scratch Dispatch's (no column is adapted), where the scratch Dispatch's own constraints refuse a row (such as a review that names an approval ask, which the copy does not take), or where the dump holds none of the documents. `legion-v28.13.1`'s Dispatch then serves each document to a person at the version the dump stores.
+5. That release's own writers add what it produces: the two unattested plans, and each boundary issue and claim state the copy lacks. A boundary issue of the copy counts where the checks can read it as one (its phase, generation 1, no plan and no step start).
 
 `v87-copy-writers.json` names, for each case, the commit whose writer put it into the copy, or `copy` where the copy holds it; it holds no key, title or row of the copy.
-`v87-copy-census.json`, which is private, also holds the copy's keys, the imported issues and the count of the copy's own issues in each phase, which every step carries and the record and claim checks read but the walk does not take to done.
+`v87-copy-census.json`, which is private, also holds the copy's keys, the number of imported issues, the counts of the gated documents step 4 took and of their approval states as Dispatch serves them, and the count of the copy's own issues in each phase, which every step carries and the record and claim checks read but the walk does not take to done.
 
 Run each negative case separately with `--control NAME` and a fresh evidence directory:
 
