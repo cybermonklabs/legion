@@ -108,6 +108,7 @@ def wrapper_contract_tests():
         name = "no_deadline_part_test",
         of = "deadline_base_test",
         args = ["-test.run", "^TestNoDeadlinePart$$"],
+        env = {"LEGION_DEADLINE_END": "123"},
         deadline = 0,
         cacheable = True,
     )
@@ -125,7 +126,10 @@ def wrapper_contract_tests():
         name = "no_deadline_test",
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestToolWithoutDeadline$$"],
-        env = {"WRAPPER_USER_ENV": "kept"},
+        env = {
+            "LEGION_DEADLINE_END": "123",
+            "WRAPPER_USER_ENV": "kept",
+        },
         tools = ["go"],
         check = ":check",
         cacheable = True,
