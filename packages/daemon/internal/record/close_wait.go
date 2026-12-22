@@ -291,7 +291,7 @@ type MergeAncestry struct {
 // CheckApproval is the Verification document's newest approval as the close read takes it: the
 // version a person approved, 0 for none, and the blocks of that version (Approved) and of the
 // document's latest version (Current), each as Dispatch reads it from that version's own text
-// (dispatch.HTTPClient.PlanDocument). The close compares their check blocks alone. Where Version
+// (dispatch.HTTPClient.VersionBlocks). The close compares their check blocks alone. Where Version
 // is 0 no approved set exists to weaken, and Approved is empty.
 type CheckApproval struct {
 	Version  int                      `json:"version"`
