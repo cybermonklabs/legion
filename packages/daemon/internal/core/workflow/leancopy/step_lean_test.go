@@ -5139,6 +5139,31 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			name:  "worker_lost_historical_group_member",
+			start: lostHistoricalMember(),
+			events: []workflow.Event{
+				workflow.NewWorkerLost(200, workflow.WorkerLost{Role: workflow.Reviewer, Claim: "r"}),
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the historical group member's loss", effects[0])
+				if !reflect.DeepEqual(states[0], lostHistoricalMember()) {
+					t.Fatal("the historical group member's loss changed state")
+				}
+			},
+		},
+		{
+			name:   "worker_lost_group_member_with_open_run",
+			start:  lostReservedMember(false),
+			events: []workflow.Event{workflow.NewWorkerLost(200, workflow.WorkerLost{Role: workflow.Reviewer, Claim: "r"})},
+			check:  checkLostReservedMember,
+		},
+		{
+			name:   "worker_lost_group_member_with_occupant",
+			start:  lostReservedMember(true),
+			events: []workflow.Event{workflow.NewWorkerLost(200, workflow.WorkerLost{Role: workflow.Reviewer, Claim: "r"})},
+			check:  checkLostReservedMember,
+		},
 		// step_s6_test.go's TestStepWorkerLostStopsAtItsLimit: its two stops (the copy's S6Cases.worker_lost_stops
 		// and worker_lost_stops_hours_later) and its control (S6Cases.worker_lost_reowes_other_step).
 		lostTesterStops("worker_lost_stops_at_its_limit", 2000, 1000),
@@ -5221,8 +5246,13 @@ func stepCases() []stepCase {
 			// S6Cases.retry_awaits_children: the tester's retry of its step while an open child holds the issue
 			// holds the start for the children: the await_children effect carries the retry's reason as its owe's
 			// and as the cause, and the task awaits its children.
-			name:   "retry_awaits_children",
-			start:  childOpenAt3(),
+			name: "retry_awaits_children",
+			start: func() workflow.State {
+				s := childOpenAt3()
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []workflow.AgentOccupant{{Task: "a", Place: 3, Agent: "x", ClaimAgent: "t"}}
+				return s
+			}(),
 			events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the retry while a child is open", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
@@ -5231,6 +5261,9 @@ func stepCases() []stepCase {
 				}
 				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
 					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+				if got := states[0].RunningAgents; len(got) != 0 {
+					t.Errorf("the parent awaiting children still occupies an agent: %+v", got)
 				}
 			},
 		},
@@ -5467,6 +5500,39 @@ func s6Witness(place int64) workflow.State {
 	return workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", MergeState: "clean"},
 		Tasks:       []workflow.Task{{ID: "a", Line: line, At: place, State: workflow.TaskRunning}}, Runs: runs}
+}
+
+func lostHistoricalMember() workflow.State {
+	return workflow.State{
+		Issue: "L-7", Generation: 3, LastEffect: 5, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Role: workflow.Tester, Phase: workflow.Testing, Claim: "t", Agent: "x"},
+			{Role: workflow.Reviewer, Phase: workflow.Reviewing, Claim: "r", Agent: "y", Together: true},
+		}}},
+		RunningAgents: []workflow.AgentOccupant{{Task: "a", Place: 1, Agent: "x", ClaimAgent: "t"}},
+		Runs:          []workflow.Run{{Task: "a", Place: 2, Role: workflow.Reviewer, Claim: "r", Entry: 3}},
+	}
+}
+
+func lostReservedMember(occupant bool) workflow.State {
+	s := lostHistoricalMember()
+	if occupant {
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: "a", Place: 2, Agent: "y", ClaimAgent: "r"})
+	} else {
+		s.OpenRuns = []workflow.OpenRun{{Task: "a", Place: 2, Role: workflow.Reviewer, Claim: "r", Entry: 3, Generation: 3}}
+	}
+	return s
+}
+
+func checkLostReservedMember(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+	t.Helper()
+	wantKinds(t, "the reserved group member's loss", effects[0], workflow.EffectOweEntry, workflow.EffectOpen)
+	if got := effects[0][0].Owe; got.Task != "a" || got.Place != 2 || got.Role != workflow.Reviewer || got.Claim != "r" || got.Entry != 3 {
+		t.Errorf("the loss did not re-owe the reviewer's own entry: %+v", got)
+	}
+	if got := states[0].LostWorkers; !slices.Equal(got, []workflow.LostWorker{{Task: "a", Place: 2, Claim: "r", Entry: 3, At: 200, N: 1}}) {
+		t.Errorf("the loss did not record the reviewer's own entry: %+v", got)
+	}
 }
 
 // lostTesterPoint is the nth point the core keeps of the tester's lost sessions at entry 1 of task a's

@@ -490,10 +490,10 @@ def childrenNotice (s : State) (ti : Nat) (reason : String) : Notice :=
 
 theorem restartOut_awaitChildren_eq (s : State) (at_ : Core.Time) (ti : Nat) (reason : String) :
     restartOut s at_ (.awaitChildren ti reason) =
-      ((Workflow.awaitChildren { s, effects := [], «at» := at_ } ti (s.tasks.getD ti default) false default
-          reason (childrenNotice s ti reason)).s,
-        (Workflow.awaitChildren { s, effects := [], «at» := at_ } ti (s.tasks.getD ti default) false default
-          reason (childrenNotice s ti reason)).effects) := rfl
+      let t := s.tasks.getD ti default
+      let x := forgetRunningAgent { s, effects := [], «at» := at_ } t.id
+      let out := Workflow.awaitChildren x ti t false default reason (childrenNotice s ti reason)
+      (out.s, out.effects) := rfl
 
 namespace OwnedWaitCase
 

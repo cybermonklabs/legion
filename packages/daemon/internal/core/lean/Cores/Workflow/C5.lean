@@ -439,6 +439,43 @@ def PassGroupWithdraws (s : State) (e : Event) (w : AgentWaiter) : Prop :=
     ∃ o ∈ before.s.owed, o.task = t.id ∧ o.place = last.place ∧ o.role ≠ last.step.role ∧
       (o ∈ s.owed ∨ OwedBy (Workflow.step s e).2 o)
 
+private abbrev fallbackWaitMask (b : Stepping) (t : Task) (head : LineStep) (w : AgentWaiter) : Bool :=
+  w.task == t.id && w.generation == b.s.generation && w.episode != 0 && tookReport t w.place &&
+    b.s.owed.any (fun o => o.task == w.task && o.place == w.place &&
+      (t.wait == WaitAttestation || o.place != t.«at» || o.role != head.role)) &&
+    invalidAgentWaitAt b.s { t with groupTaken := [], wait := "" } w == ""
+
+private def FallbackWaitGate (b : Stepping) (t : Task) : Prop :=
+  let (head, ok) := stepAt t t.«at»
+  b.s.attests = true ∧ implements t = false ∧ ok = true ∧
+    (failedInputs b.s t t.«at» (entryRun b.s.runs t.id t.«at» head.role).1.entry).isEmpty = false
+
+private def FallbackReturnReady (z : Stepping) (ti : Nat) (reports : List MemberReport) : Prop :=
+  let t := z.s.tasks.getD ti default
+  let head := groupHead z.s t
+  t.state = TaskRunning ∧ t.wait = "" ∧ grouped t = true ∧ z.s.lingers = false ∧
+    (groupOf t).all (tookReport t) = true ∧ reports.any (·.onItsWay) = false ∧
+    (reports.filter (fun m => head != "" && (m.head != head || m.invalidated))).isEmpty = true ∧
+    unreadyEarlier z.s t head = 0 ∧ reports.any (!·.passed) = true ∧ onMain t = false ∧
+    (returnGroupAttested z ti reports).1 = false
+
+/-- The declined member return leaves a taken wait beside an owe that the scalar hold does not cancel.
+Clearing the group marks without a withdrawal would make the wait valid again. -/
+def FallbackReturnWithdraws (s : State) (e : Event) (w : AgentWaiter) : Prop :=
+  ∃ T ∈ s.tasks, ∃ z : Stepping, ∃ ti : Nat,
+    let t := z.s.tasks.getD ti default
+    grouped T = true ∧ t.id = T.id ∧ t.line = T.line ∧ t.«at» = T.«at» ∧
+    ((e.kind = EventReport ∧ C5Frames.TakenRead s e.report ∨ e.kind = EventPullRequest) ∨
+      C5Frames.SignOffMemberAt s e ti T ∧ z = C5Frames.signOffGroupPrefix s e ti T) ∧
+    let reports := (groupOf t).map (readMember z t)
+    let rt := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
+    let before := (endGroupRuns z t reports (failedOwn reports (carriedOf reports true)) rt).1
+    FallbackReturnReady z ti reports ∧ FallbackWaitGate before t ∧ w.generation = s.generation ∧
+    ∃ a ∈ before.s.agentWaiters, SameStart w a ∧ fallbackWaitMask before t (stepAt t t.«at»).1 a = true ∧
+      ∃ o ∈ before.s.owed, o.task = a.task ∧ o.place = a.place ∧
+        (t.wait = WaitAttestation ∨ o.place ≠ t.«at» ∨ o.role ≠ (stepAt t t.«at»).1.role) ∧
+        (o ∈ s.owed ∨ OwedBy before.effects o ∧ OwedBy (Workflow.step s e).2 o)
+
 /-- The step's event withdraws the held start `w` by `by_` (`doc.go`, "Rules of Step"): an agent-available fact of
 the state's generation that finds `w` stale by its word (`staleWait`, doc.go 339-340); or a stop or a new entry of
 `w`'s task, by its word, and by `RunEnd` where `w` is of a prior generation. -/
@@ -449,7 +486,7 @@ def StartWithdrawn (s : State) (e : Event) (effs : List Effect) (w : AgentWaiter
       (word = Core.EntrySuperseded ∧ (AcceptanceMemberEntry s e w.task w.place ∨
         AttestedGroupReturnWithdraws s e w ∨
         (∃ t, HandOffRepairEntry s e t ∧ handGroupRepairsHeldWait s t (groupOf t) w = true) ∨
-        PassGroupWithdraws s e w))) ∧
+        PassGroupWithdraws s e w ∨ FallbackReturnWithdraws s e w))) ∧
       (w.generation = s.generation ∧ by_ = word ∨ w.generation ≠ s.generation ∧ by_ = Core.RunEnd)
 
 /-- A start moot names an open start that the step's event withdraws, by the word of that withdrawal. -/
@@ -5071,6 +5108,69 @@ private theorem AppendsEffects.emit {a b : Stepping} (h : AppendsEffects a b) (f
   obtain ⟨tail, he⟩ := h
   exact ⟨tail ++ [_], by rw [emit_eq, he, List.append_assoc]⟩
 
+private theorem returnAttested_appendsEffects (st : Stepping) (ti : Nat) (c : Handoff)
+    (hi : ti < st.s.tasks.length) : AppendsEffects st (returnAttested st ti c).2 := by
+  by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
+      (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
+  · unfold returnAttested returnAttestedAt
+    simp only [Id.run_bind, Id.run_pure, hg, ↓reduceIte]
+    exact AppendsEffects.refl _
+  by_cases hf : (failedFor st ti).length == 0
+  · unfold returnAttested returnAttestedAt
+    simp only [Id.run_bind, Id.run_pure, hg, Bool.false_eq_true, ↓reduceIte]
+    simp only [failedFor] at hf
+    simp only [hf, ↓reduceIte]
+    exact AppendsEffects.refl _
+  have hg' := Bool.of_not_eq_true hg
+  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
+  obtain ⟨⟨ha, himp⟩, hin⟩ := hg'
+  obtain ⟨moots, tells, rest, he, -⟩ := input_tells_prefix st ti c hi ha himp hin (by
+    intro hn
+    exact hf (by simp only [hn, List.length_nil, beq_self_eq_true]))
+  exact ⟨moots ++ tells ++ rest, by simpa only [List.append_assoc] using he⟩
+
+private theorem returnWork_appendsEffects (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff)
+    (reason : String) (n : Notice) (w : StepRecord) (hi : ti < st.s.tasks.length) :
+    AppendsEffects st (returnWork st ti rt c reason n w) := by
+  cases hg : st.group with
+  | some g =>
+    rw [returnWork_group _ _ _ _ _ _ _ hg]
+    exact ⟨[], (List.append_nil _).symm⟩
+  | none =>
+    let P := returnAttested st ti c
+    have hP : AppendsEffects st P.2 := returnAttested_appendsEffects st ti c hi
+    ok_unfold [Workflow.returnWork]
+    simp only [hg]
+    change AppendsEffects st (if P.1 = true then _ else _)
+    by_cases hp : P.1 = true
+    · rw [if_pos hp]
+      split
+      · exact hP.emit _
+      · exact hP
+    rw [if_neg hp, show P.2 = st from returnAttested_false (Bool.eq_false_iff.mpr hp)]
+    let T := st.s.tasks.getD ti default
+    let p := returnPlace T rt
+    change AppendsEffects st (if (p == 0) = true then _ else _)
+    split
+    · exact AppendsEffects.refl _
+    · let L := leftFrom st T p
+      let U : Task := { T with «at» := p, wait := "", pass := T.pass + 1 }
+      let B : Stepping := { L with s.tasks := putTask L.s.tasks ti U }
+      let F : Effect := { (default : Effect) with
+        kind := EffectEndStep, step := { w with result := ResultFailed, returnedTo := p } }
+      let pre := w.generation != 0 && grouped U
+      let X := if pre then (emit B F).2 else B
+      have hB : AppendsEffects st B := by
+        obtain ⟨_, _, tail, he, -⟩ := leftFrom_eq st T p
+        exact ⟨tail, congrArg Stepping.effects he⟩
+      change AppendsEffects st (if pre = true then enter X U true c reason n
+        else (emit (enter X U true c reason n) F).2)
+      by_cases hb : pre = true
+      · rw [if_pos hb, show X = (emit B F).2 from if_pos hb]
+        exact (hB.emit F).trans (enter_append (emit B F).2 U true c reason n).2.2
+      · rw [if_neg hb, show X = B from if_neg hb]
+        exact (hB.trans (enter_append B U true c reason n).2.2).emit F
+
 private theorem moveOn_appendsEffects (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     AppendsEffects st (moveOn st ti c n w) := by
   cases hg : st.group with
@@ -5193,9 +5293,92 @@ private theorem Ok.passClearBefore {b : Stepping} {t : Task} {last : MemberRepor
     · rw [hfm]
       simpa only [agentWaitSubject, startSubject, h.issue] using hn
     · rw [hfm]
-      exact Or.inr ⟨Core.EntrySuperseded, Or.inr ⟨rfl, Or.inr (Or.inr (Or.inr hCause))⟩,
+      exact Or.inr ⟨Core.EntrySuperseded, Or.inr ⟨rfl, Or.inr (Or.inr (Or.inr (Or.inl hCause)))⟩,
         Or.inl ⟨hs.2.2.2.2.trans (hG.trans h.generation), by simp [hG]⟩⟩
   · exact h
+
+private theorem fallbackWaits_cases (b : Stepping) (t : Task) :
+    mootFallbackReturnWaits b t = b ∨
+      FallbackWaitGate b t ∧ mootFallbackReturnWaits b t =
+        mootAgentWaits b (fallbackWaitMask b t (stepAt t t.«at»).1) Core.EntrySuperseded := by
+  unfold mootFallbackReturnWaits
+  split
+  · exact Or.inl rfl
+  · rename_i hn
+    have hg := Bool.of_not_eq_true hn
+    simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hg
+    cases hs : stepAt t t.«at» with
+    | mk head ok =>
+      cases ok
+      · exact Or.inl rfl
+      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        split
+        · split
+          · exact Or.inl rfl
+          · rename_i hf
+            have hGate : FallbackWaitGate b t := by
+              unfold FallbackWaitGate
+              rw [hs]
+              exact ⟨hg.1.1.1, hg.1.1.2, rfl, Bool.of_not_eq_true hf⟩
+            exact Or.inr ⟨hGate, rfl⟩
+        · exact Or.inl rfl
+
+private theorem fallbackWaits_shape (b : Stepping) (t : Task) :
+    ∃ ws n fs, mootFallbackReturnWaits b t =
+      { b with s.agentWaiters := ws, s.lastEffect := n, effects := fs } := by
+  rcases fallbackWaits_cases b t with he | ⟨_, he⟩
+  · exact ⟨_, _, _, he⟩
+  · rw [he, Rows.EnterExact.mootAgentWaits_spec]
+    exact ⟨_, _, _, rfl⟩
+
+private theorem fallbackWaits_fields (b : Stepping) (t : Task) :
+    (mootFallbackReturnWaits b t).s.tasks = b.s.tasks ∧
+      (mootFallbackReturnWaits b t).s.openRuns = b.s.openRuns := by
+  obtain ⟨_, _, _, he⟩ := fallbackWaits_shape b t
+  rw [he]
+  exact ⟨rfl, rfl⟩
+
+private theorem fallbackWaits_appends (b : Stepping) (t : Task) :
+    AppendsEffects b (mootFallbackReturnWaits b t) := by
+  rcases fallbackWaits_cases b t with he | ⟨_, he⟩
+  · rw [he]
+    exact AppendsEffects.refl _
+  · rw [he]
+    obtain ⟨tail, hTail, -⟩ := (startMoots_mootAgentWaits b
+      (fallbackWaitMask b t (stepAt t t.«at»).1) Core.EntrySuperseded).effects
+    exact ⟨tail, hTail⟩
+
+private theorem Ok.fallbackReturnWaits {b : Stepping} {t : Task} (h : Ok s e A b)
+    (hc : ∀ w a, a ∈ b.s.agentWaiters → SameStart w a → w.generation = s.generation →
+      FallbackWaitGate b t → fallbackWaitMask b t (stepAt t t.«at»).1 a = true → FallbackReturnWithdraws s e w) :
+    Ok s e A (mootFallbackReturnWaits b t) := by
+  rcases fallbackWaits_cases b t with he | ⟨hg, he⟩
+  · rwa [he]
+  · rw [he]
+    let mask := fallbackWaitMask b t (stepAt t t.«at»).1
+    have hM := startMoots_mootAgentWaits b mask Core.EntrySuperseded
+    obtain ⟨_, heff, -⟩ := hM.effects
+    refine h.startMoots hM fun f _ hm => ?_
+    obtain ⟨a, ha, hm, hep, hfm⟩ := hm
+    rcases h.waiters a ha with hz | hopen
+    · exact absurd hz hep
+    have hF : ∀ g ∈ b.effects, g ∈ (mootAgentWaits b mask Core.EntrySuperseded).effects := by
+      intro g hg
+      rw [heff]
+      exact List.mem_append_left _ hg
+    obtain ⟨w, hn, hs⟩ := open_names hF hep hopen
+    have hG : a.generation = b.s.generation := by
+      have hK := hm
+      dsimp only [mask] at hK
+      simp only [fallbackWaitMask, Bool.and_eq_true, beq_iff_eq] at hK
+      exact hK.1.1.1.1.2
+    have hwg := hs.2.2.2.2.trans (hG.trans h.generation)
+    refine ⟨by rw [hfm], w, ?_, ?_⟩
+    · rw [hfm]
+      simpa only [agentWaitSubject, startSubject, h.issue] using hn
+    · rw [hfm]
+      exact Or.inr ⟨Core.EntrySuperseded, Or.inr ⟨rfl, Or.inr (Or.inr (Or.inr
+        (Or.inr (hc w a ha hs hwg hg hm))))⟩, Or.inl ⟨hwg, by simp [hG]⟩⟩
 
 /-- The group's pass: each member's run ends, and the task moves on once past its group's last member, which the
 event sends its group past (`C5Frames.GroupTarget`). -/
@@ -6385,6 +6568,39 @@ private abbrev groupReturnBefore (Z : Stepping) (ti : Nat) (reports : List Membe
   let ended := Workflow.endGroupRuns Z u reports (failedOwn reports (carriedOf reports true)) rt
   groupReturnCleared Z ti ended.1 reports
 
+private theorem groupReturnCleared_reads (Z : Stepping) (ti : Nat) (b : Stepping) (reports : List MemberReport) :
+    let q := groupReturnCleared Z ti b reports
+    let p := groupReturnCleared Z ti (mootFallbackReturnWaits b (Z.s.tasks.getD ti default)) reports
+    p.s.tasks = q.s.tasks ∧ p.s.attests = q.s.attests ∧ failedFor p ti = failedFor q ti := by
+  obtain ⟨_, _, _, hp⟩ := fallbackWaits_shape b (Z.s.tasks.getD ti default)
+  dsimp only [groupReturnCleared]
+  rw [hp]
+  exact ⟨rfl, rfl, rfl⟩
+
+private theorem fallbackReturn_withdraws {Z : Stepping} {ti : Nat} {T : Task} {reports : List MemberReport}
+    (h : Ok s e A Z) (hga : GroupAt s e Z ti T)
+    (hReports : reports = (groupOf (Z.s.tasks.getD ti default)).map (readMember Z (Z.s.tasks.getD ti default)))
+    (hReady : FallbackReturnReady Z ti reports) :
+    let t := Z.s.tasks.getD ti default
+    let rt := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
+    let b := (endGroupRuns Z t reports (failedOwn reports (carriedOf reports true)) rt).1
+    ReferenceOwes s e b.effects →
+    ∀ w a, a ∈ b.s.agentWaiters → SameStart w a → w.generation = s.generation →
+      FallbackWaitGate b t → fallbackWaitMask b t (stepAt t t.«at»).1 a = true → FallbackReturnWithdraws s e w := by
+  subst reports
+  intro t rt b href w a ha hs hg hGate hm
+  have hB : Ok s e A b := Ok.endGroupRuns h
+  have hx : (b.s.owed.any fun o => o.task == a.task && o.place == a.place &&
+      (t.wait == WaitAttestation || o.place != t.«at» || o.role != (stepAt t t.«at»).1.role)) = true :=
+    ((Bool.and_eq_true _ _).mp ((Bool.and_eq_true _ _).mp hm).1).2
+  obtain ⟨o, ho, hKey⟩ := List.any_eq_true.mp hx
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne] at hKey
+  obtain ⟨⟨hTask, hPlace⟩, hSurvives⟩ := hKey
+  exact ⟨T, hga.mem, Z, ti, hga.grouped, hga.id, hga.line, hga.at_, hga.ev, hReady, hGate, hg,
+    a, ha, hs, hm, o, ho, hTask, hPlace, hSurvives.elim
+      (fun h => h.elim Or.inl (fun hp => Or.inr (Or.inl hp))) (fun hr => Or.inr (Or.inr hr)),
+    (hB.owed o ho).imp id (fun hO => ⟨hO, href o hO⟩)⟩
+
 /-- The group clears its marks, then returns to the earliest selected destination or holds at the head's gate. -/
 private theorem Ok.returnGroupMove {Z : Stepping} {ti : Nat} {T : Task} {reports : List MemberReport}
     {E : Stepping × Notice × StepRecord} {rt : Int64} {c : Handoff} {reason : String}
@@ -6493,9 +6709,11 @@ private theorem Ok.tellGroupFailuresOnMain {Z : Stepping} {t : Task} {reports : 
   · ok_unfold [Workflow.tellGroupFailureOnMain]
     repeat' ok_step
 
-theorem Ok.returnGroup {Z : Stepping} {ti : Nat} {T : Task} {reports : List MemberReport} (h : Ok s e A Z)
+private theorem Ok.returnGroup {Z : Stepping} {ti : Nat} {T : Task} {reports : List MemberReport} (h : Ok s e A Z)
     (hga : GroupAt s e Z ti T) (href : ReferenceOwes s e (Workflow.returnGroup Z ti reports).effects)
     (hReports : reports = (groupOf (Z.s.tasks.getD ti default)).map (readMember Z (Z.s.tasks.getD ti default)))
+    (hReady : onMain (Z.s.tasks.getD ti default) = false → (Workflow.returnGroupAttested Z ti reports).1 = false →
+      FallbackReturnReady Z ti reports)
     (hSign : C5Frames.SignOffMemberAt s e ti T → onMain (Z.s.tasks.getD ti default) = false →
       (Workflow.holdMembersAttested ti reports (Z, false, [])).2.1 = true → Z.s.attests = true →
       implements (Z.s.tasks.getD ti default) = false → C5Frames.SignOffAttestedGroupReturn s e ti T)
@@ -6511,9 +6729,42 @@ theorem Ok.returnGroup {Z : Stepping} {ti : Nat} {T : Task} {reports : List Memb
   · exact Ok.tellGroupFailuresOnMain h
   · split <;> rename_i hh <;> try simp only [hh, Bool.false_eq_true, ↓reduceIte] at href
     · exact Ok.returnGroupAttested h hga href hReports (fun hs => hSign hs (Bool.of_not_eq_true hm))
-    · refine Ok.returnGroupMove hga (Ok.endGroupRuns h) (endGroupRuns_tasks _ _ _ _ _)
-        (endGroupRunsLoop_openRuns reports (Z, default, default)) hReports (Bool.of_not_eq_true hm) rfl ?_
-      exact fun hs => hFallback hs (Bool.of_not_eq_true hm) (Bool.of_not_eq_true hh) _ rfl
+    · have hmain := Bool.of_not_eq_true hm
+      have hDeclined := Bool.of_not_eq_true hh
+      let t := Z.s.tasks.getD ti default
+      let rt := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
+      let E := Workflow.endGroupRuns Z t reports (failedOwn reports (carriedOf reports true)) rt
+      have hE : Ok s e A E.1 := Ok.endGroupRuns h
+      let B := mootFallbackReturnWaits E.1 t
+      let P := groupReturnCleared Z ti B reports
+      have hFields := fallbackWaits_fields E.1 t
+      have hTasks := hFields.1.trans (endGroupRuns_tasks Z t reports (failedOwn reports (carriedOf reports true)) rt)
+      have hlt : ti < P.s.tasks.length := by
+        change ti < (B.s.tasks.set ti _).length
+        rw [List.length_set, show B.s.tasks = Z.s.tasks from hTasks]
+        exact hga.lt
+      let M := Workflow.returnWork P ti rt (carriedReport (carriedOf reports true))
+        (rejectionOf reports) E.2.1 E.2.2
+      have hSuffix : AppendsEffects P M := returnWork_appendsEffects _ _ _ _ _ _ _ hlt
+      have hPrefix : AppendsEffects E.1 P := fallbackWaits_appends E.1 t
+      obtain ⟨tail, hTail⟩ := hPrefix.trans hSuffix
+      change ReferenceOwes s e M.effects at href
+      have hrefE : ReferenceOwes s e E.1.effects := href.of_mem fun f hf => by
+        rw [hTail]
+        exact List.mem_append_left _ hf
+      have hB := hE.fallbackReturnWaits (fallbackReturn_withdraws h hga hReports (hReady hmain hDeclined) hrefE)
+      refine Ok.returnGroupMove (E := (B, E.2)) hga hB hTasks
+        (hFields.2.trans (endGroupRunsLoop_openRuns reports (Z, default, default))) hReports hmain rfl ?_
+      have hReads := groupReturnCleared_reads Z ti E.1 reports
+      intro hs q ha hi hv id hOld p hDest
+      let old := groupReturnBefore Z ti reports
+      have ht : q.s.tasks = old.s.tasks := hReads.1
+      have hatt : q.s.attests = old.s.attests := hReads.2.1
+      have hf : failedFor q ti = failedFor old ti := hReads.2.2
+      rw [ht] at hi hv
+      rw [hatt] at ha
+      rw [hf] at hOld
+      exact hFallback hs hmain hDeclined old rfl ha hi hv id hOld p hDest
 
 /-! #### The settle -/
 
@@ -6544,6 +6795,8 @@ attribute [local irreducible] List.getD groupOf stepAt readMember endGroupRuns C
 set_option maxHeartbeats 300000 in
 private theorem Ok.returnGroupAfterReads {Z : Stepping} {ti : Nat} {T : Task}
     (h : Ok s e A Z) (hga : GroupAt s e Z ti T)
+    (hrun : (Z.s.tasks.getD ti default).state = TaskRunning)
+    (hwait : (Z.s.tasks.getD ti default).wait = "") (hlinger : Z.s.lingers = false)
     (hall : (groupOf (Z.s.tasks.getD ti default)).all (tookReport (Z.s.tasks.getD ti default)) = true)
     (hway : ((groupOf (Z.s.tasks.getD ti default)).map (readMember Z (Z.s.tasks.getD ti default))).any (·.onItsWay) = false)
     (hstale : (((groupOf (Z.s.tasks.getD ti default)).map (readMember Z (Z.s.tasks.getD ti default))).filter
@@ -6563,7 +6816,10 @@ private theorem Ok.returnGroupAfterReads {Z : Stepping} {ti : Nat} {T : Task}
       · exact ((by decide : EventReport ≠ EventSignOff) (hr.symm.trans hS.1)).elim
       · exact ((by decide : EventPullRequest ≠ EventSignOff) (hp.symm.trans hS.1)).elim
     · exact hZ
-  refine Ok.returnGroup h hga href rfl ?_ ?_
+  refine Ok.returnGroup h hga href rfl ?_ ?_ ?_
+  · intro hmain hDeclined
+    exact ⟨hrun, hwait, (grouped_congr hga.line hga.at_).trans hga.grouped, hlinger, hall, hway,
+      hstale, hearly hmain, hfail, hmain, hDeclined⟩
   · intro hs hmain hheld hatt hI
     have hZ := hPrefix hs
     refine ⟨hs, ?_⟩
@@ -6663,7 +6919,7 @@ theorem Ok.settleGroup {Z : Stepping} {ti : Nat} {T : Task} (h : Ok s e A Z) (hg
         exact Ok.enterGroupAgain h hga hm hlt (bne_iff_ne.mp hx) hmain hchoice
     exact key _ rfl ((Bool.and_eq_true _ _).mp he0).1 (unreadyEarlier_mem _ _ _)
   split <;> rename_i hf <;> try simp only [hf, Bool.false_eq_true, ↓reduceIte] at href
-  · refine Ok.returnGroupAfterReads h hga hall (Bool.of_not_eq_true hw) ?_ ?_ hf href
+  · refine Ok.returnGroupAfterReads h hga hh.1.1.1 hh.1.1.2 hh.2 hall (Bool.of_not_eq_true hw) ?_ ?_ hf href
     · simpa only [Bool.not_eq_false'] using Bool.of_not_eq_true hs
     · intro hmain
       apply Classical.byContradiction
@@ -6899,7 +7155,13 @@ theorem settle_returnGroup_frame {Z : Stepping} {ti : Nat} {T : Task} {reports :
   · split
     · obtain ⟨h1, h2⟩ := returnGroupAttested_frame (reports := reports) hga hW
       exact ⟨fun hd => h2 (hN hd), T, h1, hnext⟩
-    · exact returnGroupMove_frame hga hW (endGroupRuns_tasks _ _ _ _ _) hwait hN hnext
+    · let t := Z.s.tasks.getD ti default
+      let rt := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
+      let E := endGroupRuns Z t reports (failedOwn reports (carriedOf reports true)) rt
+      let B := mootFallbackReturnWaits E.1 t
+      have hTasks : B.s.tasks = Z.s.tasks := (fallbackWaits_fields E.1 t).1.trans
+        (endGroupRuns_tasks Z t reports (failedOwn reports (carriedOf reports true)) rt)
+      exact returnGroupMove_frame (E := (B, E.2)) hga hW hTasks hwait hN hnext
 
 /-- The group's pass: the task moves on from its group's last member, waiting there for its attestation at most (the
 source: `T` at that member, which the event moves the group past). -/
@@ -7064,8 +7326,8 @@ private theorem returnGroup_openRuns (st : Stepping) (ti : Nat) (reports : List 
   split
   · exact returnGroupAttested_openRuns st ti reports
   · apply List.Sublist.trans (SettleKeeps.Kept.returnWork (SettleKeeps.Kept.refl _)).2.1.1
-    change (endGroupRuns st _ reports _ _).1.s.openRuns.Sublist st.s.openRuns
-    rw [show (endGroupRuns st _ reports _ _).1.s.openRuns = st.s.openRuns from
+    change (mootFallbackReturnWaits (endGroupRuns st _ reports _ _).1 _).s.openRuns.Sublist st.s.openRuns
+    rw [(fallbackWaits_fields _ _).2, show (endGroupRuns st _ reports _ _).1.s.openRuns = st.s.openRuns from
       endGroupRunsLoop_openRuns reports (st, default, default)]
     exact List.Sublist.refl _
 
@@ -9745,7 +10007,8 @@ private theorem good_retry_of {t : Core.Time} {request : Retry} (hpr : e.kind �
     exact (ok_emit' (ok_keepLost h0) rfl).good
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact (Ok.awaitChildren h0 (C5Frames.linked_getD (C5Frames.lines_refl s) ti)).good
+    exact (Ok.awaitChildren (h0.forgetRunningAgent (task := (s.tasks.getD ti default).id))
+      (C5Frames.linked_getD (C5Frames.lines_refl s) ti)).good
 
 /-- A retry keeps the exact selected task and retires only runs that its entry actually supersedes. -/
 theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) (hd : C5Frames.DistinctTasks s) :

@@ -1380,6 +1380,24 @@ def tellGroupFailureOnMain (st : Stepping) (t : Task) (m : MemberReport) : Stepp
 def tellGroupFailuresOnMain (st : Stepping) (t : Task) (reports : List MemberReport) : Stepping :=
   reports.foldl (fun st m => if m.passed then st else tellGroupFailureOnMain st t m) st
 
+def mootFallbackReturnWaits (st : Stepping) (t : Task) : Stepping :=
+  if !st.s.attests || implements t || st.s.agentWaiters.isEmpty || st.s.owed.isEmpty then st else
+  let (head, ok) := stepAt t t.«at»
+  if !ok then st else
+  let idle := { t with groupTaken := [], wait := "" }
+  let collides := fun w : AgentWaiter =>
+    w.task == t.id && w.generation == st.s.generation && w.episode != 0 &&
+      tookReport t w.place &&
+      st.s.owed.any (fun o =>
+        o.task == w.task && o.place == w.place &&
+          (t.wait == WaitAttestation || o.place != t.«at» || o.role != head.role)) &&
+      invalidAgentWaitAt st.s idle w == ""
+  if st.s.agentWaiters.any collides then
+    let entry := (entryRun st.s.runs t.id t.«at» head.role).1
+    if (failedInputs st.s t t.«at» entry.entry).isEmpty then st
+    else mootAgentWaits st collides Core.EntrySuperseded
+  else st
+
 /-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
 failed, to the earliest step a failed member names, carrying every member's report; on an attesting plan, a failed
 member that failed inputs it attests returns those inputs instead and the task is held for attestation
@@ -1394,7 +1412,8 @@ def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepp
   let handoff := carriedReport carried
   let reason := rejectionOf reports
   let ended := endGroupRuns st t reports (failedOwn reports carried) earliest
-  let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } }
+  let beforeClear := mootFallbackReturnWaits ended.1 t
+  let st := { beforeClear with s.tasks := putTask beforeClear.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } }
   let st := returnWork { st with carry := groupReportsOf reports } ti earliest handoff reason ended.2.1 ended.2.2
   { st with carry := [] }
 
@@ -1819,13 +1838,15 @@ def runsFreeAt (s : State) (id : String) (place : Int64) : Bool :=
     (s.tasks.getD (taskIndex s.tasks id).1 default).«at» == place &&
     !heldStartAt s id place
 
-/-- Go's `workerRunsFreeAt` (`requests.go`): an ordinary current step or an active, untaken member can restart
-after its worker is lost, but not while the task or the member waits. -/
+/-- Go's `workerRunsFreeAt` (`requests.go`): a historical run alone does not reserve a later group member's place. -/
 def workerRunsFreeAt (s : State) (id : String) (place : Int64) : Bool :=
   let (i, ok) := taskIndex s.tasks id
   let t := s.tasks.getD i default
   ok && t.state == TaskRunning && t.wait == "" && (!tookReport t place || !grouped t) &&
-    (t.«at» == place || memberStanding t place) && !heldStartAt s id place
+    (t.«at» == place || memberStanding t place &&
+      (s.openRuns.any (fun r => r.task == id && r.place == place && r.generation == s.generation) ||
+        s.runningAgentsKnown && s.runningAgents.any (fun o =>
+          o.task == id && o.place == place && !o.childrenHeld && o.claimAgent != ""))) && !heldStartAt s id place
 
 /-- Go's `runsStep`: the task `t`, running at `step` at `place`, runs that step: it does not wait for its agent (a held
 start, which raises no run while the agent is busy), and no start of it there is owed above the run the record holds
@@ -2556,7 +2577,8 @@ def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effe
   | .awaitChildren ti reason =>
     let t := s.tasks.getD ti default
     let step := (stepAt t t.«at»).1
-    let st := Workflow.awaitChildren { s, effects := [], «at» } ti t false default reason
+    let st := forgetRunningAgent { s, effects := [], «at» } t.id
+    let st := Workflow.awaitChildren st ti t false default reason
       { (default : Notice) with phase := step.phase, role := step.role, why := reason }
     (st.s, st.effects)
 
