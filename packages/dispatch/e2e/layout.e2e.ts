@@ -3,7 +3,7 @@
  * are drawn from what the server answers for that issue, which a recording does not replay. It
  * reads that load on every frame of two resizes across 1280 px.
  */
-import { createIssue, createProject } from "./api";
+import { createAsk, createIssue, createProject } from "./api";
 import { nextFrames } from "./frames";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -153,7 +153,7 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
 });
 
 /**
- * Loads the Inbox afresh at `width` px with a `font` px default font, and waits until `<main>` is
+ * Loads `url` afresh at `width` px with a `font` px default font, and waits until `<main>` is
  * drawn at that font: the page is drawn at the size the row says it reads, so a 16 px reading
  * cannot pass for this one. Chromium's `Page.setFontSizes` sets the reader's default font, so a
  * row that loads with it runs in Chromium. `at` names the load in the row's messages.
@@ -162,12 +162,13 @@ async function loadAtFont(
   page: Page,
   cdp: CDPSession,
   font: number,
-  width: number
+  width: number,
+  url = "/"
 ): Promise<{ at: string; main: Locator }> {
   const at = `at ${width} px with a ${font} px default font`;
   await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: font } });
   await page.setViewportSize({ height: 900, width });
-  await page.goto("/");
+  await page.goto(url);
   const main = page.getByTestId("main-content");
   await expect(main, `${at}: main`).toBeVisible();
   await expect
@@ -259,13 +260,22 @@ function overlap(a: Edges, b: Edges): boolean {
   );
 }
 
+async function expectNavigationDrawer(page: Page, menu: Locator, at: string): Promise<void> {
+  await menu.click();
+  const drawer = page.getByRole("dialog", { name: "Navigation" });
+  await expect(
+    drawer.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: "Inbox" }),
+    `${at}: the drawer's navigation`
+  ).toBeInViewport();
+}
+
 // The row above reads widths inside each layout. This one reads a 20 px default font at the
 // widths the shell's layouts switch at, where `xl` is 1600 px and `md` 960 px, one pixel under
 // each and at it, with a fresh load at each. At each it holds the layout that side of `xl` draws,
 // the navigation reachable in it - the sidebar beside `<main>`, or the Menu and the drawer it
 // opens - and nothing the shell draws over the page: the sidebar clear of `<main>` and of the
-// page's first row, the compact bar above both.
-// SLOW(>=2s): four page loads at a 20 px default font, one at each width.
+// page's first row, the compact bar above both. Settings leaves this navigation to the shell.
+// SLOW(>=2s): four Settings page loads at a 20 px default font, one at each width.
 test("at a 20 px default font the navigation is reachable and the shell draws nothing over the page just under and at md and xl: 959, 960, 1599 and 1600 px", async ({
   browser,
 }) => {
@@ -279,9 +289,8 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
       XL * LARGE_FONT - 1,
       XL * LARGE_FONT,
     ]) {
-      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
-      // The Inbox page's first row: its heading, which the page draws before its list arrives.
-      const firstRow = page.getByRole("heading", { exact: true, level: 1, name: "Inbox" });
+      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width, "/settings");
+      const firstRow = main.getByRole("heading", { exact: true, level: 1, name: "Settings" });
       await expect(firstRow).toBeVisible();
       const menu = page.getByRole("button", { exact: true, name: "Open navigation" });
       const sidebar = page.getByRole("complementary", { exact: true, name: "Navigation" });
@@ -298,14 +307,7 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
           overlap(bar, await edgesOf(firstRow, "the page's first row")),
           `${at}: the compact bar over the page's first row`
         ).toBe(false);
-        await menu.click();
-        const drawer = page.getByRole("dialog", { name: "Navigation" });
-        await expect(
-          drawer
-            .getByRole("navigation", { name: "Navigation" })
-            .getByRole("link", { name: "Inbox" }),
-          `${at}: the drawer's navigation`
-        ).toBeInViewport();
+        await expectNavigationDrawer(page, menu, at);
       } else {
         await expect(sidebar, `${at}: the sidebar`).toBeVisible();
         await expect(menu, `${at}: the compact bar's Menu beside the sidebar`).toBeHidden();
@@ -324,6 +326,43 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
           `${at}: the sidebar over the page's first row`
         ).toBe(false);
       }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("at 959 and 960 px with a 20 px default font, the Inbox has one navigation menu above its list", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Inbox navigation" });
+  await createAsk(
+    issue.key,
+    { question: "Which release should go first?" },
+    { actor: { id: "e2e-layout", kind: "session" }, as: "agent" }
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    for (const width of [MD * LARGE_FONT - 1, MD * LARGE_FONT]) {
+      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
+      const bar = main.locator("[data-inbox-phone-bar]");
+      await expect(bar, `${at}: the Inbox phone bar`).toBeVisible();
+      const menu = page.getByRole("button", { exact: true, name: "Open navigation" });
+      await expect(menu, `${at}: only the Inbox offers a navigation menu`).toHaveCount(1);
+      const inboxMenu = bar.getByRole("button", { exact: true, name: "Open navigation" });
+      await expect(inboxMenu, `${at}: the Inbox menu`).toBeInViewport({ ratio: 1 });
+
+      // The Inbox owns this bar inside main. It must clear the first list row, not its parent.
+      const firstRow = main.getByTestId("inbox-list").locator("[data-inbox-row]").first();
+      await expect(firstRow, `${at}: the first Inbox row`).toBeInViewport();
+      expect(
+        (await edgesOf(bar, "the Inbox phone bar")).bottom,
+        `${at}: the Inbox phone bar's bottom is above the first row`
+      ).toBeLessThanOrEqual((await edgesOf(firstRow, "the first Inbox row")).top + 1);
+      await expectNavigationDrawer(page, inboxMenu, at);
     }
   } finally {
     await context.close();
