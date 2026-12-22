@@ -27,7 +27,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		if !s.Lingers {
 			st.releaseGroupImplementation(ti, p.Tells, s.AgentWaiters)
 		}
-	} else if standing(t) == Implementing && !(onMain(t) && stepsPassed(t)) {
+	} else if t.State == TaskRunning && standing(t) == Implementing {
 		st.releaseImplementation(ti, p.Tells)
 	}
 	return st.s, st.effects

@@ -170,6 +170,41 @@ func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	}
 }
 
+func TestAMatchingPullRequestHeadMovesOnlyTheRunningImplementation(t *testing.T) {
+	t.Parallel()
+	pr := heldPullRequest("abc")
+	for _, state := range []TaskState{TaskPassed, TaskRunning} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			s := State{Issue: issueKey, Generation: 1, RunningAgentsKnown: true,
+				Tasks: []Task{{ID: "a", At: 1, State: state, Wait: WaitJoin, Line: []LineStep{
+					{Phase: Implementing, Role: Implementer, Claim: cImplementer, Agent: "x", Implements: true},
+					{Phase: Testing, Role: Tester, Claim: cTester, Agent: "y"},
+				}}},
+				Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Commit: "abc", Completed: 1}},
+			}
+			got, effects := Step(s, pullRequestAt(300, pr, true, true))
+			if state == TaskPassed {
+				if !reflect.DeepEqual(got.Tasks, s.Tasks) || len(got.RunningAgents) != 0 || len(effects) != 0 {
+					t.Errorf("passed task moved to %d with rows %+v and effects %s; want no move or worker start",
+						got.Tasks[0].At, got.RunningAgents, encoded(effects))
+				}
+				return
+			}
+			want := []AgentOccupant{{Task: "a", Place: 2, Agent: "y", ClaimAgent: cTester}}
+			if got.Tasks[0].At != 2 || got.Tasks[0].State != TaskRunning || !slices.Equal(got.RunningAgents, want) {
+				t.Fatalf("running task now at %d as %s with rows %+v; want running at test with row %+v",
+					got.Tasks[0].At, got.Tasks[0].State, got.RunningAgents, want)
+			}
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectOweTask && e.Owe.Task == "a" && e.Owe.Place == 2 && e.Owe.Role == Tester
+			}) {
+				t.Errorf("matching head emitted %s, want a tester start for a/2", encoded(effects))
+			}
+		})
+	}
+}
+
 // The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
 // work on main, which writes the head on main as the passed head, keeps the fact only where that
 // head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
