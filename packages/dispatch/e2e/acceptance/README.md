@@ -485,6 +485,8 @@ the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's hea
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
+`e2e/acceptance/inbox-open-press.md` documents the drivers of the checks `c-open` and `c-thread`: the Inbox open press, its view moves and Inbox thread parity.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
@@ -872,13 +874,11 @@ These drivers source none of it:
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
 `outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
 `outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
-`declare -A` and `mapfile`); `outside-agent-codex.sh` sources `outside-agent-codex-install.sh`
-too, the Codex release it pins and its install, which `scripts/e2e/envoy-session-delivery.sh`
-shares.
+`declare -A` and `mapfile`).
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
-file a driver sources, not a driver.
+`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
+driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
 
