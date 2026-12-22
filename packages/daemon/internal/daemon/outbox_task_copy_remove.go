@@ -30,14 +30,16 @@ import (
 // outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
 // issue's later rows back. It waits too while a claim of the issue that is not retired holds a
 // pending delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, and its
-// send adopts the copy, which makes it again where it is gone. The claims of the issue are told
-// from the claim each machine last published (supervise.Machine.Published), as claimsOfIssueWhere
-// tells them, so a decision another issue's claim has in flight holds no removal; only theirs is
-// read whole (supervise.Machine.Claim), which waits out a decision of its own in flight.
+// task tells the role to run `legion working-copy --branch <branch>` to make the copy if it is
+// missing. The claims of the issue are told from the claim each machine last published
+// (supervise.Machine.Published), as claimsOfIssueWhere tells them, so a decision another issue's
+// claim has in flight holds no removal; only theirs is read whole (supervise.Machine.Claim), which
+// waits out a decision of its own in flight.
 //
-// The removal takes the issue's turn, then the clone's store lock, which a pane's shim takes
-// across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
-// takes them. A copy that is not there is removed as nothing (workspace.Remove).
+// The removal takes the issue's turn, then the clone's store lock. The role's
+// `legion working-copy` takes the same lock across processes when it makes a task's copy
+// (workspace.CloneLock). removeWorkspace takes the same two locks. A missing copy needs no removal
+// (workspace.Remove).
 func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove, validation taskCopyValidation) error {
 	if r.supervisor == nil {
 		return errors.New("the removal of a task's working copy has no claim supervisor")
