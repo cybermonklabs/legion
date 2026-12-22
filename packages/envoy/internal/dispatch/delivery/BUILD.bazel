@@ -277,6 +277,7 @@ go_test(
         "window_branch_rules_test.go",
         "window_checks_order_test.go",
         "window_ci_ok_end_test.go",
+        "window_claim_retry_hold_test.go",
         "window_clean_pass_test.go",
         "window_code_owners_test.go",
         "window_events_test.go",

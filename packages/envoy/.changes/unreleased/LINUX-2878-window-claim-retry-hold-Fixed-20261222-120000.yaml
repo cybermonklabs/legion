@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When the merge window's read of a claimed pull request's head row fails, the retry it owes the
+  claim holds the pull request's head link key before its transaction begins, so it waits for a head
+  write of another process outside its transaction instead of waiting inside it for that write's
+  commit on the pull request's link read row.
+time: 2026-12-22T12:00:00Z
+custom:
+    Issue: LINUX-2878

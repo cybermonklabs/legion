@@ -2064,9 +2064,15 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		if open {
 			cause := fmt.Sprintf("the read of its head row failed: %v", failure)
 			if needsClaim {
-				claimCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
-				_, claimErr := r.pool.Exec(claimCtx, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
-					p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel)
+				// A head write of any process writes the pull request's link read row under its head
+				// link key and holds both to its commit, so the retry holds that key before its
+				// transaction begins and waits for it there.
+				claimCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), windowClaimRetryWait)
+				claimErr := r.pool.RunHolding(claimCtx, pgx.TxOptions{}, []store.HoldStep{store.HoldKeys(refs.PullRequestHeadKey(repo.full, int64(p.Number)))}, func(tx pgx.Tx) error {
+					_, err := tx.Exec(claimCtx, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
+						p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel)
+					return err
+				})
 				cancel()
 				if claimErr != nil {
 					return errors.Join(failure, claimErr)
@@ -2154,6 +2160,11 @@ func (r *WindowReconcile) markHeadApart(ctx context.Context, repo windowRepo, p 
 // claim is not current at the read's update time $7.
 const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
 			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
+
+// windowClaimRetryWait bounds the claim retry's wait for the head link key and its write: a head
+// write holds the key for its own transaction alone, which ends within 5 s, so two such writes
+// queued ahead of the retry end within it.
+const windowClaimRetryWait = 10 * time.Second
 
 // windowClaimRetryOwed owes the window a retry ($8 ahead) of pull request $2 of $1 after a failed
 // repair of its head row (headRow), only where its open row still disagrees with the list read
