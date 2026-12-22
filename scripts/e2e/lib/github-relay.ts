@@ -97,12 +97,10 @@ async function deliver(
 }
 
 const seen = new Map<number, { state: string; sha: string }>();
-// Each check run is posted when GitHub first shows it, as `created`, so the listener knows the head
-// has a run still going and settles nothing before it ends, and again once it completed. A
-// completed run of a head never changes, so a head whose runs are all completed is read no more.
+// Deduplicate by check run and lifecycle event, not by head. A label or retry can add a run
+// after all previous runs on that head completed.
 const created = new Set<number>();
 const completed = new Set<number>();
-const settled = new Set<string>();
 
 async function pass(repository: Record<string, unknown>) {
   const listed = await gh<Pull[]>(
@@ -164,7 +162,6 @@ async function pass(repository: Record<string, unknown>) {
 }
 
 async function checks(repository: Record<string, unknown>, pull: Pull) {
-  if (settled.has(pull.head.sha)) return;
   const runs = (
     await gh<{ check_runs: CheckRun[] }>(
       `repos/${repo}/commits/${pull.head.sha}/check-runs?per_page=100`
@@ -187,8 +184,6 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
     created.add(run.id);
     if (action === "completed") completed.add(run.id);
   }
-  if (runs.length > 0 && runs.every((run) => run.status === "completed"))
-    settled.add(pull.head.sha);
 }
 
 await note({ started: { repo, prefix, listener: v.listener, intervalMs } });
