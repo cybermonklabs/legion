@@ -992,6 +992,16 @@ func nearestRoot(pid int, roots map[int]*Session, parent func(int) (int, error))
 // and its services carry the same value as those of the session the value names. Nothing tells
 // the two apart, so while another session's root holds the value (sharedRequester), neither signs.
 //
+// An omp whose environment lacks the variable (started before `register --exec` set it, attached
+// with `register --session-id` alone, under a root an earlier `register --exec` started, or in no
+// session) gets the broker's own value in its services' environment: the broker gives a service
+// whose environment lacks a variable its own, and its own is that of the omp that started it.
+// Where that omp holds a value, those services sign as its session, as every service did before
+// this rule; where it holds none, they are refused.
+//
+// The value is the requester's claim: any process of the same user can set it, as it can stop this
+// helper or run `agent-secrets enroll --helper`, and the helper does not authenticate it.
+//
 // The caller's pid, and so the variable read from it, is trusted only once the caller's pidfd
 // still names it after the walk (Server.resolveDescendant), and the requester only while its pin
 // does. Other ancestors are read by pid and not pinned, as Root's walk reads them: an ancestor

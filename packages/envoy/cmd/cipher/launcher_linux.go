@@ -56,13 +56,19 @@ func isAncestor(root int) (bool, error) {
 // withServiceRequester is env with helper.RequesterVar naming this process (helper.Requester),
 // which `register --exec` replaces with its command: an exec keeps the pid and the start ticks.
 // omp started so names itself in the environment of each service it asks omp's service broker
-// for, and the helper signs those services as omp's session. A value env holds already names
-// another process and is dropped. Where this process cannot be named the variable is set empty,
-// which the helper refuses, rather than left out: the broker gives a service its own value of a
-// variable the service's environment lacks.
+// for, and the helper signs those services as omp's session.
 func withServiceRequester(env []string) ([]string, error) {
-	value, err := helper.Requester(os.Getpid())
+	return withRequester(env, func() (string, error) { return helper.Requester(os.Getpid()) })
+}
+
+// withRequester is env with every helper.RequesterVar entry, each naming another process, replaced
+// by one holding the value name gives. Where name fails, that one entry is empty, which the helper
+// refuses, rather than left out: the broker gives a service its own value of a variable the
+// service's environment lacks. The error is name's.
+func withRequester(env []string, name func() (string, error)) ([]string, error) {
+	value, err := name()
 	if err != nil {
+		value = ""
 		err = fmt.Errorf("naming this process in %s: %w", helper.RequesterVar, err)
 	}
 	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, helper.RequesterVar+"=") })

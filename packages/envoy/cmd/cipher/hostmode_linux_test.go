@@ -13,12 +13,14 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -129,6 +131,28 @@ func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
 	}
 	if want := "OMP_SERVICE_REQUESTER=" + strings.TrimSpace(string(boot)) + ":" + lines[0]; lines[1] != want {
 		t.Fatalf("the command started with %q; want %q, naming itself", lines[1], want)
+	}
+}
+
+// TestWithRequesterSetsAnEmptyValueWhereThisProcessCannotBeNamed: where `register --exec` cannot
+// name its own process, its command still starts with OMP_SERVICE_REQUESTER, empty, which the
+// helper refuses, in place of every value the environment held: a variable a service's environment
+// lacks takes the service broker's own value. The other variables stay, and the error is returned
+// for register's warning.
+func TestWithRequesterSetsAnEmptyValueWhereThisProcessCannotBeNamed(t *testing.T) {
+	t.Parallel()
+	unread := errors.New("/proc/sys/kernel/random/boot_id cannot be read")
+	inherited := []string{"HOME=/home/ada", "OMP_SERVICE_REQUESTER=another-boot:1:1", "PATH=/bin", "OMP_SERVICE_REQUESTER=another-boot:2:2"}
+	env, err := withRequester(slices.Clone(inherited), func() (string, error) { return "", unread })
+	if !errors.Is(err, unread) {
+		t.Fatalf("withRequester's error is %v; want the naming's, %v", err, unread)
+	}
+	if want := []string{"HOME=/home/ada", "PATH=/bin", "OMP_SERVICE_REQUESTER="}; !slices.Equal(env, want) {
+		t.Fatalf("withRequester of %q, naming nothing, is %q; want %q", inherited, env, want)
+	}
+	env, err = withRequester(slices.Clone(inherited), func() (string, error) { return "boot:3:3", nil })
+	if want := []string{"HOME=/home/ada", "PATH=/bin", "OMP_SERVICE_REQUESTER=boot:3:3"}; err != nil || !slices.Equal(env, want) {
+		t.Fatalf("withRequester of %q, naming boot:3:3, is %q, %v; want %q", inherited, env, err, want)
 	}
 }
 

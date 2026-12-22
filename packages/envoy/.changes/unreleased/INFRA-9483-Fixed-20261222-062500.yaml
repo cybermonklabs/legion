@@ -1,27 +1,35 @@
 kind: Fixed
 body: |-
-  `agent-secrets-helper` no longer signs a command that omp's service broker runs as the session
-  that started the broker. That broker (`omp __omp_worker_daemon_broker`) is one long-lived process
-  per project that runs the `bash` services of every omp session there, and every service descends
-  from it, so the walk from a service reached the session that had started the broker and signed
-  its `sign` and `sign-request` calls, and took its `unregister`, as that session (INFRA-9483).
-  `agent-secrets register --exec` now starts its command with `OMP_SERVICE_REQUESTER` naming its
-  own process (`<boot id>:<pid>:<start ticks>`, which the exec keeps), in place of any value it
-  inherited, and omp passes that variable to each service it starts. Below such a broker the
+  `agent-secrets-helper` no longer signs the services of an omp started under `agent-secrets
+  register --exec` as the session that started omp's service broker. That broker (`omp
+  __omp_worker_daemon_broker`) is one long-lived process per project that runs the `bash` services
+  of every omp session there, and every service descends from it, so the walk from a service
+  reached the session that had started the broker and signed its `sign` and `sign-request` calls,
+  and took its `unregister`, as that session (INFRA-9483). `agent-secrets register --exec` now
+  starts its command with `OMP_SERVICE_REQUESTER` naming its own process (`<boot id>:<pid>:<start
+  ticks>`, which the exec keeps), in place of any value it inherited, or set empty where it cannot
+  name it, and omp passes that variable to each service it starts. Below such a broker the
   caller's own `OMP_SERVICE_REQUESTER`, read from `/proc/<pid>/environ`, names the process that
   asked for the service, and the caller signs as that process's session, by the same ancestry rule
   from it: a session switch or branch in that process keeps its identity, and an omp started inside
-  a session's tree with no `register --exec` of its own holds that session's value and signs as its
-  own commands do. The helper pins that process, and refuses with the new code
-  `SERVICE_SESSION_UNKNOWN`, which stops the command, and with a reason naming the broker, a caller
-  whose variable is missing or malformed, or names a process of another boot, one that exited (a
-  zombie included) or is another one, one that itself runs under the broker, or one in no
-  registered session, or holds a value another registered session's root holds too (an omp that
-  left that process's tree and was registered with `register --session-id` alone). A registered
-  root between the caller and the broker still takes the caller, and every caller outside a broker
-  keeps the ancestry rule. The broker is told by its argv, its executable and that argument alone,
-  and an executable whose base name is `omp` or `omp.<suffix>`; a broker of an omp run from source
-  or of a renamed binary is not, and its services keep the ancestry rule.
+  its tree with no `register --exec` of its own holds the same value and signs as its own commands
+  do. The helper pins that process, and refuses with the new code `SERVICE_SESSION_UNKNOWN`, which
+  stops the command, and with a reason naming the broker, a caller whose variable is missing or
+  malformed, or names a process of another boot, one that exited (a zombie included) or is another
+  one, one that itself runs under the broker, or one in no registered session, or holds a value
+  another registered session's root holds too (an omp that left that process's tree and was
+  registered with `register --session-id` alone). A registered root between the caller and the
+  broker still takes the caller, and every caller outside a broker keeps the ancestry rule. The
+  broker is told by its argv, its executable and that argument alone, and an executable whose base
+  name is `omp` or `omp.<suffix>`; a broker of an omp run from source or of a renamed binary is
+  not, and its services keep the ancestry rule. The value is the requester's claim, which any
+  process of the same user can set, and the helper does not authenticate it. An omp whose
+  environment holds no value (started before this release, attached without `--exec`, under a
+  root an earlier release's `register --exec` started, or in no session) hands its services the
+  broker's own value: where the omp that started the broker was started under `register --exec`,
+  they sign as that omp's session, as before this change, and where it has no value either, they
+  are refused, until the omp is started again under `register --exec`. A launcher that starts omp
+  without `register` should export `OMP_SERVICE_REQUESTER=` (empty) first.
 time: 2026-12-22T06:25:00Z
 custom:
     Issue: INFRA-9483
