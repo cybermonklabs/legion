@@ -1125,6 +1125,7 @@ filegroup(
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//packages/contracts:dispatch_openapi_document",
         "//packages/contracts:dist",
         "//scripts/e2e/lib:process-tree.sh",
     ],
@@ -1404,6 +1405,7 @@ tool_step_test(
         exclude = [
             "e2e/concurrent-witness.multiprocess.e2e.ts",
             "e2e/github-account-link.multiprocess.e2e.ts",
+            "e2e/github-bodies.multiprocess.e2e.ts",
             "e2e/github-snippet-cache.multiprocess.e2e.ts",
         ],
     ),
@@ -1516,6 +1518,57 @@ step_test(
         "leg-prepare:dispatch-host",
         "no-sandbox",
         "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# Job test-x86_64: GitHub's body on the real webhook listener's envelopes, in the two-process OIDC
+# profile with DISPATCH_E2E_GITHUB_EVENTS=1, as CACHE above: once with DISPATCH_E2E_GITHUB_BODIES=1,
+# where every envelope of a non-CI kind holds its body or its marker, and once without it, where
+# none holds a github_* field. Its rows read octokit's scrubbed examples from
+# packages/envoy/scripts/fixtures/github/recorded. Each run lists its rows first and writes under
+# its own --output directory, as :e2e_verified_github's do.
+step_test(
+    name = "e2e_github_bodies",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _VERIFIED_GITHUB_BUILT + [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_E2E_GITHUB_BODIES=1 " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "e2e/github-bodies.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_E2E_GITHUB_BODIES=1 " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "--output e2e/test-results/e2e_github_bodies/on " +
+        "e2e/github-bodies.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_E2E_GITHUB_BODIES= " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "e2e/github-bodies.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_E2E_GITHUB_BODIES= " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "--output e2e/test-results/e2e_github_bodies/off " +
+        "e2e/github-bodies.multiprocess.e2e.ts",
+    ],
+    data = _VERIFIED_GITHUB_BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        "e2e/github-bodies.multiprocess.e2e.ts",
+        ":e2e_harness_data",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
         "requires-network",
         "x86_64",
     ],
@@ -1751,14 +1804,6 @@ exports_files(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
-
-# The typeface the Dispatch web app ships, whose package.json and license
-# scripts/third-party-notices.test.ts of //scripts reads.
-filegroup(
-    name = "reads_scripts",
-    srcs = glob(["web/src/fonts/inter/**"]),
-    visibility = ["//scripts:__pkg__"],
-)
 
 # The frame guard //scripts/e2e/lib's bun_test runs: live-conversation-sender-check.test.ts imports
 # scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it.
