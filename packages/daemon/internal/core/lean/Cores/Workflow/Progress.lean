@@ -610,7 +610,7 @@ each task owed to it open, and a report of a role finds the run of each task owe
 (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A pull request event of the task's
+fail (`api/handoff.go:383-390`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A pull request event of the task's
 own pull request, as the core derives it (`State.ownsPullRequest`, `Held.lean`; Go's `State.OwnsPullRequest`,
 `core/workflow/held.go:129-131`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
 holds: each handler that raises the event writes its pull request first, in the same transaction
