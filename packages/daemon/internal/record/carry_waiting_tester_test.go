@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,13 +16,18 @@ import (
 // generation runs the step again and its report is owed again. A tester's row that a verdict
 // decided, a tester's row with a serial whose task stands at another step, and a tester's row with
 // a serial whose task waits at that step for its attestation, which the check states decided and
-// whose gate opens only for a completed row, are carried as they were.
+// whose gate opens only for a completed row, are carried as they were. A reopened report keeps no
+// pending attestation (verdict "") in the new generation, since the next report at that step would
+// settle it at heads it never tested; its decided rows, every other report's rows and the old
+// generation's rows stay.
 //
 // The faults it catches are a carry that keeps a waiting report (its control: the reopening
 // statement left out of CarryPlan, which fails on task a's row), a carry that reopens only a
 // running task's report (the state test of reopenCarriedWaitingTesters narrowed to running, which
-// fails on held task h's row) and a carry that reopens a report the check states decided (the
-// step_wait guard left out, which fails on task e's row).
+// fails on held task h's row), a carry that reopens a report the check states decided (the
+// step_wait guard left out, which fails on task e's row) and a carry that keeps a reopened report's
+// pending rows (the delete left out of reopenCarriedWaitingTesters, which fails on the new
+// generation's attestations).
 func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -59,6 +65,18 @@ func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 		since := planGivenAt
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, gen, "e", StepWaitAttestation, &since))
 		must(t, NewStore().HoldTask(ctx, tx, tasks[4].ID, HoldEscalated))
+		// Task a's and held task h's reports wait on the states, so their rows are pending, beside a
+		// decided row an earlier report of a's step left. Task d stands at its implementer's step and
+		// task e waits at its gate, so the carry reopens neither report and keeps their rows.
+		attest := func(task, attester, verdict string) Attestation {
+			return Attestation{Issue: planIssue, Generation: gen, Task: task, Attester: attester, Position: 2, Entry: 1,
+				SourceHead: "src-" + task, ReadHead: "h" + attester, Verdict: verdict, Report: "rec-" + attester}
+		}
+		evidence := []Attestation{attest("a", "a", ""), attest("c", "a", ""), attest("d", "a", "pass"), attest("d", "d", ""),
+			attest("e", "e", "pass"), attest("h", "h", "")}
+		for _, a := range evidence {
+			must(t, NewStore().PutAttestation(ctx, tx, a))
+		}
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
 
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
@@ -95,6 +113,21 @@ func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 		if h := byTask["h"]; h.HandoffRecord != "" || h.HandoffCommit != "" || h.Completed() || h.StatesSerial != nil || h.TestedHead != "" ||
 			h.ReturnTo != 0 || len(h.FailedTasks) != 0 || h.Summary != "" {
 			t.Fatalf("held task h's waiting tester row after the carry = %+v, want it reopened as a running task's: no report, serial, return step, failed task or tested head", h)
+		}
+		old, err := NewStore().Attestations(ctx, tx, planIssue, gen)
+		must(t, err)
+		if !reflect.DeepEqual(old, evidence) {
+			t.Fatalf("generation %d's attestations after the carry = %+v, want them as written %+v", gen, old, evidence)
+		}
+		var want []Attestation
+		for _, a := range []Attestation{evidence[2], evidence[3], evidence[4]} {
+			a.Generation = gen + 1
+			want = append(want, a)
+		}
+		got, err := NewStore().Attestations(ctx, tx, planIssue, gen+1)
+		must(t, err)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("the carried attestations = %+v, want %+v: the reopened reports of a and h keep no pending row, and every other row is carried", got, want)
 		}
 	})
 }
