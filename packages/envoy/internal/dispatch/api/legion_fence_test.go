@@ -378,7 +378,7 @@ func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, adm
 	if admission != nil {
 		instance.AfterFenceRow = admission.pass
 	}
-	registration, err := processes.Register(context.Background(), rig.database.Pool, instance)
+	registration, err := processes.Register(context.Background(), rig.database.Pool, instance, nil)
 	if err != nil {
 		t.Fatalf("register a process of this build: %v, want it admitted", err)
 	}

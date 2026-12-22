@@ -190,15 +190,6 @@ func (place documentPlace) targetOf(route apiRoute) string {
 	return place.project
 }
 
-// rawDispatchRequest is newDispatchRequest with body sent as written, malformed JSON included, and
-// no body where it is empty.
-func rawDispatchRequest(method, target, body, login string) *http.Request {
-	request := httptest.NewRequest(method, target, strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
-	return request
-}
-
 // probeAs is route's request at path from login's browser: the probe body of a write
 // (routeProbeBody) and a well-formed Idempotency-Key no other probe sends, so a row that reaches its
 // keyed layer claims it rather than refuse it as a key another probe used.
