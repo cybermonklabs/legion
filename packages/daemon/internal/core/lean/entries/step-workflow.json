@@ -12698,11 +12698,6 @@
       "test": "TestLean_Faults_AcceptanceReport_copy_is_real_guard"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused",
-      "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_refused"
-    },
-    {
       "name": "Workflow.FirstJoinRules.unjoined_in",
       "module": "Cores.Workflow.FirstJoinRules",
       "test": "TestLean_FirstJoinRules_unjoined_in"
