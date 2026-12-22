@@ -86,18 +86,27 @@ func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedArchitectClaim(t, rig.pool, waitRoot)
+	const session = "session-architect"
 	a := givenTask(t, "Build the widget.", "implementer", "tester")
-	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, a)))
+	given := ownersPlan(t, waitChild, waitGeneration, 1, a)
+	given.Session = session
+	mustTake(t, "version 1", rig.fact(given))
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
 		UpdatedAt: rig.now})
-	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	stop := ownersStop(t, rig.issue(waitChild), "a")
+	stop.Session = session
+	mustTake(t, "the owner's stop of a", rig.fact(stop))
 	a.Needs = []string{"b"}
 	b := givenTask(t, "Build the part.", "implementer", "tester")
 	b.ID = "b"
-	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, a, b)))
+	given = ownersPlan(t, waitChild, waitGeneration, 2, a, b)
+	given.Session = session
+	mustTake(t, "version 2", rig.fact(given))
 	leaveB(rig)
-	mustTake(t, "the owner's stop of a where it waits", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	stop = ownersStop(t, rig.issue(waitChild), "a")
+	stop.Session = session
+	mustTake(t, "the owner's stop of a where it waits", rig.fact(stop))
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	if a, b := tasks["a"], tasks["b"]; a.Branch != claim.IssueBranch(waitChild) || b.Branch != claim.IssueBranch(waitChild)+".b" {
 		t.Fatalf("after the re-plan a holds %q and b %q, want a on %s and b on its own branch: the fixture's premise", a.Branch, b.Branch,
@@ -485,7 +494,9 @@ func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		mustTake(t, "the owner's stop of b", rig.fact(ownersStop(t, rig.issue(waitChild), "b")))
+		stop := ownersStop(t, rig.issue(waitChild), "b")
+		stop.Session = "session-architect"
+		mustTake(t, "the owner's stop of b", rig.fact(stop))
 	})
 	mergeInRun(rig)
 	architectsDone(rig)

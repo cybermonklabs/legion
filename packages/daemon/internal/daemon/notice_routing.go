@@ -252,7 +252,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err
 		}
-		if payload.CatchUp != nil && issue.Managing != issue.Tree {
+		if payload.CatchUp != nil && issue.ManagingTree() != issue.Tree {
 			return fmt.Errorf("%w: %s", errFormerArchitectCatchUp, issue.Key)
 		}
 		if payload.CatchUp == nil {
@@ -294,7 +294,7 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	if recorded == nil {
 		return nil, nil, fmt.Errorf("%w: workflow issue %s is not recorded", errNoticeUnroutable, key)
 	}
-	root := recorded.Managing
+	root := recorded.ManagingTree()
 	if root == "" {
 		return nil, nil, fmt.Errorf("%w: issue %s has no tree root", errNoticeUnroutable, key)
 	}
@@ -373,7 +373,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // The publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
 // ask the same rule so a notice belongs to the same architect in all three.
 func (route *noticeRoute) noticeArchitect(issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	managed := issue.Managing != issue.Tree
+	managed := issue.ManagingTree() != issue.Tree
 	boundOwner := notice.Kind == record.CoreObligationOwnerNotice && !managed
 	if boundOwner || notice.RequiresFixedArchitectRecipient() {
 		ownerProject, ok := notice.Claim.Project()

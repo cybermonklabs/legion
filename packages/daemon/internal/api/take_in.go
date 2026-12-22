@@ -104,7 +104,7 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 func (s *server) takeInParent(w http.ResponseWriter, r *http.Request, grant credential.Grant, key string) bool {
 	parent, err := store.ReadOnly(r.Context(), s.pool, "read take-in parent "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		issue, err := s.records.Issue(ctx, tx, key)
-		if err != nil || issue == nil || issue.Managing != grant.Tree {
+		if err != nil || issue == nil || issue.ManagingTree() != grant.Tree {
 			return nil, err
 		}
 		return issue, nil
@@ -220,7 +220,8 @@ func managingTakeInAnswer(ctx context.Context, s *server, issue string) (string,
 			return management{}, nil
 		}
 		revision, err := s.records.ManagementRevision(ctx, tx, issue)
-		return management{tree: recorded.Managing, takeover: revision > 0 || recorded.Managing != recorded.Tree}, err
+		tree := recorded.ManagingTree()
+		return management{tree: tree, takeover: revision > 0 || tree != recorded.Tree}, err
 	})
 	return got.tree, got.takeover, err
 }

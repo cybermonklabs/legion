@@ -215,7 +215,7 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 // (claimReady) and the hand-over's catch-up (CatchUpTheTreesOwed). path names the writer in the
 // log line.
 func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, path string) error {
-	if issue.Managing != issue.Tree {
+	if issue.ManagingTree() != issue.Tree {
 		return nil
 	}
 	owed, ok, err := e.owedOwnersStep(ctx, tx, issue)
@@ -362,7 +362,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // owner's process, so no background work of its own runs while its pod is released. An owner arms
 // no reminder of its own, so no next reminder defers the backstop.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
-	if issue.Managing != issue.Tree {
+	if issue.ManagingTree() != issue.Tree {
 		return nil
 	}
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
@@ -462,7 +462,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if _, ok := ownersAcceptance(s); !ok {
 		return ownerElsewhere, nil
 	}
-	if issue.Managing != issue.Tree {
+	if issue.ManagingTree() != issue.Tree {
 		return ownerElsewhere, nil
 	}
 	owner, err := record.OwnerClaim(issue)
@@ -580,7 +580,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if issue.Managing != issue.Tree {
+		if issue.ManagingTree() != issue.Tree {
 			continue
 		}
 		owner, err := record.OwnerClaim(issue)

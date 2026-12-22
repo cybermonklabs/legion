@@ -78,11 +78,11 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
-// ReadLineFacts): the issue records with the moment each hold began (issue_holds, Hold.Since),
-// the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
-// lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
-// mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
-// record reads its running steps from (issueColumns' last column, pods.RunningColumn,
+// ReadLineFacts): the issue records with their takeover management (issue_managers) and the moment
+// each hold began (issue_holds, Hold.Since), the slots with the moment each holder's wait began
+// (slot_waits, Slot.WaitsSince), the tree lifecycles, the design gates, the outbox rows of the
+// starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf, DispatchChildren),
+// the plan rows each issue's record reads its running steps from (issueColumns, pods.RunningColumn,
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
@@ -90,7 +90,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
-var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
+var judgedTables = []string{"issues", "issue_managers", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank", "take_ins"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an

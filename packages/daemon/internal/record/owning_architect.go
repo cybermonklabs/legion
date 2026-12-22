@@ -67,7 +67,7 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 // stored claims cannot show. If the root no longer manages its own issue, there is no root
 // architect to fall back to, and OwningIssue returns "".
 func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {
-	root := issue.Managing
+	root := issue.ManagingTree()
 	var owner string
 	if claim.IsIssueKey(issue.Key) {
 		holdsRole := func(candidate Issue) bool {
@@ -95,7 +95,7 @@ func walkManagingParents(tree map[string]Issue, issue Issue, root string, visit 
 	seen := map[string]bool{issue.Key: true}
 	for issue.Parent != nil && issue.Key != root && !seen[*issue.Parent] {
 		parent, ok := tree[*issue.Parent]
-		if !ok || parent.Managing != root {
+		if !ok || parent.ManagingTree() != root {
 			return false
 		}
 		if visit(parent) {
@@ -170,7 +170,7 @@ type OwnerWalk struct {
 // ReadOwnerWalk uses the managing tree rather than the workers' tree so a running worker
 // can keep its environment after its owner has changed.
 func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project string, issue Issue) (OwnerWalk, error) {
-	return ReadOwnerWalkOfTree(ctx, store, tx, project, issue.Managing)
+	return ReadOwnerWalkOfTree(ctx, store, tx, project, issue.ManagingTree())
 }
 
 func ReadOwnerWalkOfTree(ctx context.Context, store Store, tx pgx.Tx, project, root string) (OwnerWalk, error) {
@@ -203,7 +203,7 @@ func (w OwnerWalk) Architect(issue Issue, fromParent bool) (claim.Token, error) 
 }
 
 func OwnerStepArchitect(project string, tree map[string]Issue, issue Issue, runs func(claim.Token) bool) (claim.Token, error) {
-	if issue.Managing != issue.Tree {
+	if issue.ManagingTree() != issue.Tree {
 		return OwningArchitect(project, tree, issue, true, runs)
 	}
 	return claim.NewToken(project, issue.Key, claim.RoleArchitect)
@@ -218,7 +218,7 @@ func ReadOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (c
 	if err != nil {
 		return "", err
 	}
-	if issue.Managing == issue.Tree {
+	if issue.ManagingTree() == issue.Tree {
 		return own, nil
 	}
 	project, _ := own.Project()
@@ -230,7 +230,7 @@ func ReadOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (c
 }
 
 func isManagingArchitect(issue Issue, tree string) bool {
-	return issue.Tree == tree && issue.Managing == tree
+	return issue.Tree == tree && issue.ManagingTree() == tree
 }
 
 func ReadManagement(ctx context.Context, store Store, tx pgx.Tx, tree string) ([]Issue, error) {

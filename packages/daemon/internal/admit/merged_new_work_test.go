@@ -1570,7 +1570,7 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 
 			mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 			result := rcApply(t, pool, admission, "mnw-stranded-request-withdrawn", intake.DefectWithdrawal{Issue: mnwChild, Defect: request.id,
-				Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot)})
+				Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot), Session: "ses"})
 			if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
 				t.Fatalf("the owner's withdrawal of the controller's request = %+v, want it withdrawn: a request of the controller is no person's", result)
 			}
@@ -1652,7 +1652,7 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	request := mnwOneRequest(t, pool, mnwChild)
 	result := rcApply(t, pool, admission, "mnw-late-merge-withdrawn", intake.DefectWithdrawal{Issue: mnwChild, Defect: request.id,
-		Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot)})
+		Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot), Session: "ses"})
 	if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
 		t.Fatalf("the owner's withdrawal of the controller's request = %+v, want it withdrawn: a request of the controller is no person's", result)
 	}

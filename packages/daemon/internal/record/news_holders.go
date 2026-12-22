@@ -335,7 +335,7 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 // daemon's outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox
 // routes a notice.
 func (c *NewsClaims) OwningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
-	root := member.Managing
+	root := member.ManagingTree()
 	if walk, found := c.owners[root]; found {
 		return walk.Owner(member, false), nil
 	}

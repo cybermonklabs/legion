@@ -390,7 +390,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
-	managing := issue.Managing
+	managing := issue.ManagingTree()
 	if !agent && managing != issue.Tree {
 		agent, err = e.store.SessionClaimsTree(ctx, tx, managing, fact.ActorSession)
 		if err != nil {
@@ -462,7 +462,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, managing string, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Managing) {
+	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, managing) {
 		return false, nil
 	}
 	if fact.Status == record.DoneStatus {
@@ -486,7 +486,7 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 // architectOwns uses the API's child ownership rule so a Dispatch status write gives no broader
 // authority than a daemon request on the same issue.
 func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
-	tree := issue.Managing
+	tree := issue.ManagingTree()
 	members, err := record.ReadManagement(ctx, e.store, tx, tree)
 	if err != nil {
 		return false, err

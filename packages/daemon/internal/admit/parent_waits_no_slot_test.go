@@ -1397,7 +1397,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// The architect's sign_off names its claim and the run of the step it reads, as the route
 		// does (rootArchitectsRead reads that run; the claim is the child's own architect's).
 		_, generation, entry := rootArchitectsRead(t, pool, parent)
-		pwApplied(t, pool, admission, "api", "sign-off", intake.SignOff{Issue: parent, By: architect, Generation: generation, Entry: entry})
+		pwApplied(t, pool, admission, "api", "sign-off", intake.SignOff{Issue: parent, By: architect, Session: "ses_worker", Generation: generation, Entry: entry})
 
 		if got := issue(t, pool, parent); got.Phase != phase.Retro {
 			t.Fatalf("%s after the sign_off = %s, want retro", parent, got.Phase)

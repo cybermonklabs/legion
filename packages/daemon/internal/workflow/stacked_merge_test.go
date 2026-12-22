@@ -405,7 +405,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 					entry, err = openStepNow(t.Context(), tx, record.NewStore(), child)
 					return err
 				})
-				apply("api", "sign-off", intake.SignOff{Issue: child, By: architect, Generation: 1, Entry: entry})
+				apply("api", "sign-off", intake.SignOff{Issue: child, By: architect, Session: "session-" + root, Generation: 1, Entry: entry})
 				apply("api", "retro", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
 					Claim: stackedClaim(t, child, claim.RoleImplementer), Summary: "retro done", Commit: merge.HeadSHA})
 				assertStanding(phase.Merging, "retro")

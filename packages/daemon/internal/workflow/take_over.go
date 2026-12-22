@@ -383,7 +383,7 @@ func takeoverParent(parent string) string {
 }
 
 func (e *Engine) startTakenOverArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if issue.Key == issue.Tree || issue.Managing != issue.Tree || !record.InWorkflow(issue) {
+	if issue.Key == issue.Tree || issue.ManagingTree() != issue.Tree || !record.InWorkflow(issue) {
 		return false, nil
 	}
 	revision, err := e.store.ManagementRevision(ctx, tx, issue.Key)

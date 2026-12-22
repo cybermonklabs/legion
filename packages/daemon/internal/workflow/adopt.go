@@ -291,8 +291,8 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	if err != nil || parent == nil {
 		return err
 	}
-	parentTree := parent.Managing
-	if parentTree == issue.Managing {
+	parentTree := parent.ManagingTree()
+	if parentTree == issue.ManagingTree() {
 		return nil
 	}
 	if fact.DaemonActor {

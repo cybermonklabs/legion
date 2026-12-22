@@ -563,7 +563,8 @@ func TestAHeldTasksLastRunClosingOnMergeJoinsItsManagingTree(t *testing.T) {
 	const destination = "LEGION-850"
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		receiving := record.Issue{Key: destination, Tree: destination, Project: root.Project, Repo: root.Repo, Status: "todo", Generation: 1}
+		receiving := record.Issue{Key: destination, Tree: destination, Project: root.Project,
+			Repo: root.Repo, GitHubRepo: root.GitHubRepo, DefaultBranch: root.DefaultBranch, Status: "todo", Generation: 1}
 		if err := records.PutStanding(ctx, tx, receiving, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
 			return err
 		}

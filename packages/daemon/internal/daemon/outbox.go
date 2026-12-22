@@ -5077,7 +5077,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			held = machine.Claim()
 		}
 		if (payload.Phase == phase.Retro || afterCloseStart(payload)) && held.Role == claim.RoleArchitect &&
-			held.Session != "" && issue.Managing != issue.Tree {
+			held.Session != "" && issue.ManagingTree() != issue.Tree {
 			ending, err := store.ReadOnly(ctx, r.pool, "read takeover session fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				return record.TakeoverSessionEnding(ctx, tx, held.Issue, held.Session)
 			})

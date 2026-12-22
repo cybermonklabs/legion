@@ -504,7 +504,7 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 // child (workflow's sessionStatusWrite). Written twice, the API could refuse an architect a child
 // whose status the engine takes from that architect, or the other way round.
 func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if target.Managing != tree {
+	if target.ManagingTree() != tree {
 		return false
 	}
 	if claim.IsTreeRoot(architectIssue, tree) {
@@ -531,7 +531,7 @@ func OwnedBeneath(architect Issue, members []Issue) map[string]bool {
 	}
 	owned := map[string]bool{architect.Key: true}
 	for _, member := range members {
-		if member.Managing == tree && (architect.Key == tree ||
+		if member.ManagingTree() == tree && (architect.Key == tree ||
 			walkManagingParents(parents, member, tree, func(parent Issue) bool { return parent.Key == architect.Key })) {
 			owned[member.Key] = true
 		}

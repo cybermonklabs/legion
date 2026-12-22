@@ -364,7 +364,7 @@ func ReadArchitectAuthority(ctx context.Context, store Store, tx pgx.Tx, archite
 	if err != nil || key == "" {
 		return ArchitectAuthority{}, err
 	}
-	a := ArchitectAuthority{key: key, tree: issue.Managing}
+	a := ArchitectAuthority{key: key, tree: issue.ManagingTree()}
 	if key != a.tree {
 		return a, nil
 	}
@@ -399,7 +399,7 @@ func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (boo
 	if err != nil || key == "" {
 		return false, err
 	}
-	tree := issue.Managing
+	tree := issue.ManagingTree()
 	for _, member := range members {
 		if member.Key == key {
 			return isManagingArchitect(member, tree), nil

@@ -1951,7 +1951,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 	if err != nil || issue == nil {
 		return err
 	}
-	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Managing, fact.ActorSession)
+	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.ManagingTree(), fact.ActorSession)
 	if err != nil {
 		return err
 	}

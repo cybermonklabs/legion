@@ -87,7 +87,7 @@ func WorkBeneath(issue Issue, members []Issue) []string {
 func keysBeneath(issue Issue, members []Issue, include func(Issue) bool) []string {
 	keys := []string{}
 	walkBeneath(issue, members, func(member Issue) {
-		left := member.ManagedAway && !(issue.ManagedAway && issue.Managing == member.Managing)
+		left := member.ManagedAway && !(issue.ManagedAway && issue.ManagingTree() == member.ManagingTree())
 		if !left && include(member) {
 			keys = append(keys, member.Key)
 		}

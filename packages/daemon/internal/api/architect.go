@@ -259,7 +259,7 @@ func (s *server) ownedIssueInTree(ctx context.Context, issue string, grant crede
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
 			return err
 		}
-		tree := recorded.Managing
+		tree := recorded.ManagingTree()
 		members, err := record.ReadManagement(ctx, s.records, tx, tree)
 		if err != nil {
 			return err

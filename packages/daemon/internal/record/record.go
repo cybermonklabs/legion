@@ -374,6 +374,15 @@ type Issue struct {
 	MergeReadWaits bool
 }
 
+// ManagingTree identifies the owner even before an issue has been written and read back.
+// An issue without a recorded takeover is managed by its own tree.
+func (i Issue) ManagingTree() string {
+	if i.Managing != "" {
+		return i.Managing
+	}
+	return i.Tree
+}
+
 // IssueState is the state of its own an issue was last moved into that no task row and no
 // Dispatch fact holds (Issue.OwnState, issues.issue_state): the one record of whether an issue
 // whose tasks have not started, or whose generation has no plan rows, is admitted or done, and of
