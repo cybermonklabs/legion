@@ -69,6 +69,15 @@ const tables = [
   "ci_check_suites",
   "ci_workflow_runs",
   "ci_workflow_jobs",
+  // The CI record of commit statuses (migration 20261220005643_ci_commit_statuses): no foreign key
+  // reaches it, and a row a scenario left would serve as the next scenario's status of the same
+  // head and context.
+  "ci_commit_statuses",
+  // Each repository's CI checks map, its versions and the version its default branch names, with
+  // ci_check_map_heads, which the closure below reaches through its foreign key into it (migration
+  // 20261216090339_ci_check_maps): a version a scenario left would name the CI App and the trusted
+  // status creator of the next scenario's repository of the same name.
+  "ci_check_maps",
   // The CI lane's activations and suspensions (migration 20261221082333_ci_lane_controls), with the
   // covers and holds the closure below reaches through their foreign keys into it: a control a row
   // left would read the next row's CI record as active or suspended from a time that row never
