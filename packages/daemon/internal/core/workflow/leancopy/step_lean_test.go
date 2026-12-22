@@ -984,6 +984,10 @@ func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
 		}
 		t.PassedHeadOnMain = r.IntN(4) == 0
+		if t.PullState != "" && len(t.Needs) == 0 && workflow.Merges(*t) &&
+			!slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Implements }) && r.IntN(3) == 0 {
+			t.PullRequestWork, t.PassedHead = true, t.PullHead
+		}
 	}
 	return s
 }

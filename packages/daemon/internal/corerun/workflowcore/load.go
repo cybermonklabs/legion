@@ -320,8 +320,8 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	counts := l.task.Counts
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
-		Pass: int64(counts.Pass)}
-	if !l.planned {
+		Pass: int64(counts.Pass), PullRequestWork: !l.task.PullRequest.IsZero()}
+	if !l.planned && !t.PullRequestWork {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
@@ -344,6 +344,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		if t.PullRequestWork && t.PullHead != "" {
+			t.PassedHead = t.PullHead
+		}
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {

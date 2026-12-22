@@ -12,6 +12,8 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// For an existing pull request, the event can also decide a completed review whose report arrived
+// before GitHub's decision.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !s.OwnsPullRequest(p.PullRequest) {
 		return s, nil
@@ -20,6 +22,13 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
+		return st.s, nil
+	}
+	if s.Tasks[ti].PullRequestWork {
+		st.settleReportedPullRequestReview(ti)
+		return st.s, st.effects
+	}
+	if standing(s.Tasks[ti]) != Implementing {
 		return st.s, nil
 	}
 	t := s.Tasks[ti]

@@ -57,15 +57,12 @@ func returnsLacking(s State, t Task) bool {
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
-// rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable). While a task verifies rejoinAttester
-// holds such a task instead.
+// rejoinsUnread rejoins an integration task whose gate cannot read its head, including a task
+// carried into a new generation without a run. No rejoin may write an existing pull request's branch.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && unreadable(s, t)
+		!ownsWork(t) && unreadable(s, t)
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
@@ -294,6 +291,9 @@ func (st *stepping) joinCarried() {
 	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
+		if t.PullRequestWork {
+			continue
+		}
 		step, ok := stepAt(t, t.At)
 		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
 			continue

@@ -169,7 +169,7 @@ func wfLineOf(r *rand.Rand, issue string) []workflow.LineStep {
 	step := func(p workflow.Phase, role string, implements bool) workflow.LineStep {
 		return workflow.LineStep{Phase: p, Role: role, Claim: claim(role), Implements: implements}
 	}
-	switch r.IntN(4) {
+	switch r.IntN(5) {
 	case 0:
 		return []workflow.LineStep{step(workflow.Planning, workflow.Planner, false),
 			step(workflow.Implementing, workflow.Implementer, true), step(workflow.Testing, workflow.Tester, false),
@@ -182,6 +182,12 @@ func wfLineOf(r *rand.Rand, issue string) []workflow.LineStep {
 		return []workflow.LineStep{step(workflow.Implementing, workflow.Implementer, true),
 			step(workflow.Testing, workflow.Tester, false),
 			{Phase: workflow.Accepting, Role: workflow.Architect, Claim: wfOwners[0]}}
+	case 3:
+		return []workflow.LineStep{
+			{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: claim(workflow.Reviewer), Attests: true, Type: workflow.TypeReview},
+			{Phase: workflow.Accepting, Role: workflow.Architect, Claim: wfOwners[0], Owner: true},
+			step(workflow.Merging, workflow.Merger, false),
+		}
 	}
 	return []workflow.LineStep{step(workflow.StepPhase, "builder", r.IntN(2) == 0),
 		step(workflow.StepPhase, "auditor", false)}
@@ -538,6 +544,10 @@ func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 				t.PullRepo, t.PullNumber = []string{"acme/widgets", "o/r"}[p.IntN(2)], []int64{7, 42}[p.IntN(2)]
 			}
 			t.PassedHeadOnMain = p.IntN(4) == 0
+			if t.PullState != "" && len(t.Needs) == 0 && workflow.Merges(*t) &&
+				!slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Implements }) && p.IntN(3) == 0 {
+				t.PullRequestWork, t.PassedHead = true, t.PullHead
+			}
 		}
 	}
 	return s

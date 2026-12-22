@@ -325,8 +325,11 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
 // that moves nothing asks for the round's obligation (openRound), which the runner drops.
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
+	st.applyRound(ti, row, before, reviewRound(st.s, st.s.Tasks[ti], row, at), carried, ended, worked)
+}
+
+func (st *stepping) applyRound(ti int, row Row, before, r round, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
-	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
 		if !st.rejectedAttestation(t, row) {
@@ -378,6 +381,30 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 	default:
 		st.openRound(ti, worked)
 	}
+}
+
+// A GitHub decision can arrive after the reviewer's report. An existing pull request needs both
+// before the workflow moves on, so the next step receives the report even on a rejection.
+func (st *stepping) settleReportedPullRequestReview(ti int) {
+	t := st.s.Tasks[ti]
+	if st.s.Lingers || st.s.OutOfWorkflow || standing(t) != Reviewing || t.Wait != "" {
+		return
+	}
+	row := stepRow(st.s, t)
+	if row.Completed == 0 || row.Commit == "" || row.Commit != t.PassedHead {
+		return
+	}
+	r := reviewRound(st.s, t, row, st.at)
+	if r.outcome != roundApproved && r.outcome != roundRejected {
+		return
+	}
+	entry, _ := entryRun(st.s.Runs, t.ID, t.At, row.Role)
+	ended, worked := endingOf(st.s, t, Reviewing, row, entry)
+	st.applyRound(ti, row, r, r, handoffOfRow(Reviewing, row), ended, worked)
+	if st.s.Tasks[ti].At != t.At {
+		st.s.MovedAt = st.at
+	}
+	st.settleAttestations()
 }
 
 // openRound asks for the obligation of the review round of the task at ti that the reviewer's
@@ -449,7 +476,16 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if onMain(t) {
 		return false
 	}
-	if implements(t) {
+	if ownsWork(t) {
+		if head := row.Decision.Head; t.PullRequestWork && row.Decision.State == DecisionChangesRequested &&
+			head != "" && head == row.Commit && head == t.PassedHead && len(attestedInputs(st.s, t, t.At)) != 0 {
+			entry, _ := entryRun(st.s.Runs, t.ID, t.At, row.Role)
+			failed := Attestation{Task: t.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry, Attempt: t.JoinAttempt,
+				SourceHead: head, ReadHead: head, Verdict: VerdictFail, Report: row.Record}
+			if prior, _ := evidenceOf(st.s.Evidence, t.ID, t.ID, t.At); prior != failed {
+				st.s.Evidence = putAttestation(st.s.Evidence, failed)
+			}
+		}
 		return true
 	}
 	inputs := attestedInputs(st.s, t, t.At)
@@ -494,7 +530,7 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 	if onMain(t) {
 		return ToldFailureOnMain, []string{t.ID}, true
 	}
-	if implements(t) {
+	if ownsWork(t) {
 		return "", nil, false
 	}
 	inputs := attestedInputs(s, t, t.At)

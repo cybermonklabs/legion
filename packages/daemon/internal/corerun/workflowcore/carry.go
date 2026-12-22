@@ -295,8 +295,10 @@ func holdEnd(o workflow.Owe) bool {
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
-// phase of the place it enters again; for any other start no step reported (unreported) no row
-// either, and no phase; else the row of o's report (handoffOf).
+// phase of the place it enters again; for a task whose work is a pull request moved back to an
+// attesting step, the row of the report it carries forward (startReportRow), or none, and the phase
+// of that place; for any other start no step reported (unreported) no row either, and no phase;
+// else the row of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
@@ -309,6 +311,17 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 			return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again after its hold ended: its line has no place %d", o.Task, on.issue.Key, o.Place)
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
+	}
+	if o.MovedBack && o.Failed.Input == "" && !on.line.task.PullRequest.IsZero() {
+		if o.Report == (workflow.Handoff{}) {
+			return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
+		}
+		// Re-entering the attester clears its row before this start carries the old report.
+		if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+			if row, at := startReportRow(on, q.phaseRows, o.Report); at != 0 {
+				return row, on.line.phases[at-1], nil
+			}
+		}
 	}
 	if unreported(o) {
 		return record.PhaseRow{Issue: on.issue.Key}, "", nil
@@ -514,6 +527,19 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	if err != nil {
 		return record.PhaseRow{}, "", err
 	}
+	found, place := startReportRow(on, rows, h)
+	if place == 0 {
+		row, at, ok := appliedRow(ctx, on, h)
+		if !ok {
+			return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
+				h.Role, on.line.task.Task, on.issue.Key)
+		}
+		return row, on.line.phases[at-1], nil
+	}
+	return found, on.line.phases[place-1], nil
+}
+
+func startReportRow(on owed, rows []record.PhaseRow, h workflow.Handoff) (record.PhaseRow, int64) {
 	var found record.PhaseRow
 	var place int64
 	for _, row := range rows {
@@ -532,15 +558,7 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 			found, place = row, at
 		}
 	}
-	if place == 0 {
-		row, at, ok := appliedRow(ctx, on, h)
-		if !ok {
-			return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
-				h.Role, on.line.task.Task, on.issue.Key)
-		}
-		return row, on.line.phases[at-1], nil
-	}
-	return found, on.line.phases[place-1], nil
+	return found, place
 }
 
 // acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with

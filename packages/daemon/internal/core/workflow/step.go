@@ -280,6 +280,15 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 		Record: row.Record, Commit: endCommit}
 }
 
+func handoffOfRow(p Phase, row Row) Handoff {
+	word, writer := handoffOf(p)
+	if writer != row.Role {
+		word = ""
+	}
+	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+}
+
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
 // last place, telling the owner the step it left finished (ended), and ends that step's run as
 // worked says: passed, unless the caller named another Result. On an attesting plan a pass the
@@ -314,12 +323,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnWork sends the work of the task at index ti back to the place returnPlace names, with
-// reason for its task, telling the owner the step it left finished (ended), and ends that step's run
-// failed, returning to that place (worked). A task that attests inputs returns the inputs its
-// failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// returnWork returns ordinary work to its target and an integration task's failures to its inputs.
+// An attester of an existing pull request moves on with its failure report instead: no
+// implementation step can take the work back.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
@@ -327,7 +333,15 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
-	waited := st.s.Tasks[ti].Wait == WaitAttestation
+	t := st.s.Tasks[ti]
+	if t.PullRequestWork {
+		if step, ok := stepAt(t, t.At); ok && step.Attests {
+			worked.Result = ResultFailed
+			st.moveOn(ti, carried, ended, worked)
+			return
+		}
+	}
+	waited := t.Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
 		if !waited {
 			worked.Result = ResultFailed
@@ -335,7 +349,6 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		}
 		return
 	}
-	t := st.s.Tasks[ti]
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return

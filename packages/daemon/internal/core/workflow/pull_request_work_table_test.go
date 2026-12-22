@@ -1,0 +1,259 @@
+package workflow
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+)
+
+func existingPullReview(own bool, decision string) State {
+	s := msBase()
+	s.PullRequest = msOwnPull(PullRequestOpen, "m", "m1")
+	s.Tasks = []Task{{ID: "m", PullRequestWork: own, At: 1, State: TaskRunning, PassedHead: "m1",
+		PullState: PullRequestOpen, PullHead: "m1", PullRepo: "o/r", PullNumber: 12,
+		Line: []LineStep{msReviewStep, {Phase: Accepting, Role: Architect, Owner: true}, msMergeStep}}}
+	s.Runs = []Run{{Task: "m", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}}
+	s.Rows = []Row{{Task: "m", Place: 1, Role: Reviewer, Decision: msDecision(decision, "m1")}}
+	return s
+}
+
+func TestPullRequestWorkReviewTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, decision, result, verdict string
+		work                            bool
+		place, pass                     int64
+	}{
+		{name: "approval attests the pull request", decision: DecisionApproved, work: true, place: 2, result: ResultPassed, verdict: VerdictPass},
+		{name: "rejection moves on without a pass", decision: DecisionChangesRequested, work: true, place: 2, result: ResultFailed, verdict: VerdictFail},
+		{name: "control approval without own work", decision: DecisionApproved, place: 2, result: ResultPassed},
+		{name: "control rejection reruns the step", decision: DecisionChangesRequested, place: 1, pass: 1, result: ResultFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := existingPullReview(tc.work, tc.decision)
+			got, effects := Step(start, NewReport(200, msReviewerReport("m", "m1", "review")))
+			if task := got.Tasks[0]; task.At != tc.place || task.Pass != tc.pass || task.Wait != "" {
+				t.Errorf("task stands at %d, pass %d, wait %q; want %d, %d, no wait", task.At, task.Pass, task.Wait, tc.place, tc.pass)
+			}
+			var want []Attestation
+			if tc.verdict != "" {
+				want = []Attestation{{Task: "m", Attester: "m", Position: 1, Entry: 1, SourceHead: "m1", ReadHead: "m1", Verdict: tc.verdict, Report: "rec-rev"}}
+			}
+			if !reflect.DeepEqual(got.Evidence, want) {
+				t.Errorf("evidence = %+v; want %+v", got.Evidence, want)
+			}
+			checkPullRequestWorkEffects(t, effects)
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectEndStep && e.Step.Place == 1 && e.Step.Result == tc.result && e.Step.Record == "rec-rev" &&
+					(e.Step.ReturnedTo == 0 && tc.pass == 0 || e.Step.ReturnedTo == 1 && tc.pass == 1)
+			}) {
+				t.Errorf("effects = %+v; want the review ended %s with its report", effects, tc.result)
+			}
+		})
+	}
+}
+
+func TestPullRequestWorkRejectsAnOldReport(t *testing.T) {
+	t.Parallel()
+	got, effects := Step(existingPullReview(true, DecisionApproved), NewReport(200, msReviewerReport("m", "old-head", "review")))
+	if got.Tasks[0].At != 1 || len(got.Evidence) != 0 || len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "ATTESTATION_OLD_HEAD" {
+		t.Fatalf("review of an old head left evidence %+v and effects %+v; want ATTESTATION_OLD_HEAD and no move", got.Evidence, effects)
+	}
+}
+
+func TestPullRequestWorkReviewDecisionAfterReport(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		decision, want string
+	}{
+		{DecisionApproved, VerdictPass},
+		{DecisionChangesRequested, VerdictFail},
+	} {
+		t.Run(tc.decision, func(t *testing.T) {
+			start := existingPullReview(true, "")
+			before, _ := Step(start, NewReport(200, msReviewerReport("m", "m1", "review")))
+			if before.Tasks[0].At != 1 {
+				t.Fatalf("review moved before a decision: %+v", before.Tasks[0])
+			}
+			before.Rows[0].Decision = msDecision(tc.decision, "m1")
+			got, effects := Step(before, NewPullRequest(201, PullRequestEvent{Task: "m", PullRequest: before.PullRequest}))
+			checkPullRequestWorkEffects(t, effects)
+			if got.Tasks[0].At != 2 || len(got.Evidence) != 1 || got.Evidence[0].Verdict != tc.want || got.Evidence[0].SourceHead != "m1" {
+				t.Errorf("decision left the task at %d with evidence %+v; want acceptance and %s at m1", got.Tasks[0].At, got.Evidence, tc.want)
+			}
+		})
+	}
+}
+
+func TestPullRequestWorkNeverRestartsACarriedJoin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		work bool
+		join bool
+	}{
+		{name: "existing pull request", work: true},
+		{name: "control ordinary task", join: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := existingPullReview(tc.work, "")
+			s.Tasks[0].Wait, s.Tasks[0].JoinUnqueued = WaitJoin, true
+			_, effects := Step(s, NewSettle(201))
+			joined := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Carried })
+			if joined != tc.join {
+				t.Errorf("settle joined = %t; want %t", joined, tc.join)
+			}
+		})
+	}
+}
+
+func TestPullRequestWorkTestFailureCarriesTheReportForward(t *testing.T) {
+	t.Parallel()
+	s := existingPullReview(true, "")
+	s.Tasks[0].Line = append([]LineStep{msTestStep}, s.Tasks[0].Line...)
+	s.Runs = []Run{{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true}}
+	s.Rows = nil
+	got, effects := Step(s, NewReport(200, msTesterReport("m", "m1", nil)))
+	checkPullRequestWorkEffects(t, effects)
+	if task := got.Tasks[0]; task.At != 2 || task.Pass != 0 || task.Wait != "" {
+		t.Errorf("task stands at %d, pass %d, wait %q; want reviewer at 2, pass 0, no wait", task.At, task.Pass, task.Wait)
+	}
+	if len(got.Evidence) != 1 || got.Evidence[0].Verdict != VerdictFail || got.Evidence[0].SourceHead != "m1" {
+		t.Errorf("evidence = %+v; want the tester's fail at m1 alone", got.Evidence)
+	}
+	if !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectOweTask && e.Owe.Role == Reviewer && e.Owe.Report.Body == `{"test":1}` && e.Owe.Report.Verdict == VerdictFail && !e.Owe.MovedBack
+	}) {
+		t.Errorf("effects = %+v; want the reviewer owed the tester's failure report on a forward move", effects)
+	}
+}
+
+func TestPullRequestWorkMergeGateTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, head, source, verdict string
+		work, run                   bool
+		place, pass                 int64
+		wait, owed                  string
+	}{
+		{name: "signed off and passed at the current head", work: true, run: true, head: "m1", source: "m1", verdict: VerdictPass, place: 3, owed: Merger},
+		{name: "failed review after sign-off", work: true, run: true, head: "m1", source: "m1", verdict: VerdictFail, place: 1, pass: 1, owed: Reviewer},
+		{name: "head moved while at the gate", work: true, run: true, head: "m2", source: "m1", verdict: VerdictPass, place: 1, pass: 1, owed: Reviewer},
+		{name: "missing pass and no current acceptance run", work: true, head: "m1", place: 1, pass: 1, owed: Reviewer},
+		{name: "control unread integration task rejoins", head: "m1", place: 1, pass: 1, wait: WaitJoin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := existingPullReview(tc.work, DecisionApproved)
+			s.Tasks[0].At, s.Tasks[0].Wait = 2, WaitAttestation
+			s.Tasks[0].PullHead, s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = tc.head, tc.head, "m1"
+			s.PullRequest.Head = tc.head
+			s.Rows[0].Commit, s.Rows[0].Report, s.Rows[0].Record = "m1", `{"review":1}`, "rec-rev"
+			s.Rows = append(s.Rows, Row{Task: "m", Place: 2, Role: Architect, Completed: 201})
+			if tc.run {
+				s.Runs = append(s.Runs, Run{Task: "m", Place: 2, Role: Architect})
+			}
+			if tc.verdict != "" {
+				s.Evidence = []Attestation{{Task: "m", Attester: "m", Position: 1, Entry: 1,
+					SourceHead: tc.source, ReadHead: tc.source, Verdict: tc.verdict, Report: "rec-rev"}}
+			}
+			got, effects := Step(s, NewSettle(202))
+			if task := got.Tasks[0]; task.At != tc.place || task.Pass != tc.pass || task.Wait != tc.wait || task.PassedHead != tc.head {
+				t.Errorf("task stands at %d, pass %d, wait %q, head %q; want %d, %d, %q, %q", task.At, task.Pass, task.Wait, task.PassedHead,
+					tc.place, tc.pass, tc.wait, tc.head)
+			}
+			if !tc.work {
+				if !slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "m" }) {
+					t.Errorf("effects = %+v; want the ordinary integration task rejoined", effects)
+				}
+				return
+			}
+			checkPullRequestWorkEffects(t, effects)
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectOweTask && e.Owe.Role == tc.owed && e.Owe.Place == tc.place && e.Owe.MovedBack == (tc.owed == Reviewer) &&
+					(tc.owed != Reviewer || e.Owe.Entry == 2 && e.Owe.Report.Body == `{"review":1}`)
+			}) {
+				t.Errorf("effects = %+v; want a start for %s at place %d", effects, tc.owed, tc.place)
+			}
+		})
+	}
+}
+
+func TestPullRequestWorkWithoutAttestersMergesAfterAcceptance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		retro bool
+	}{
+		{name: "retro before merge", retro: true},
+		{name: "retro beside merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := existingPullReview(true, "")
+			line := []LineStep{{Phase: Accepting, Role: Architect, Owner: true}}
+			if tc.retro {
+				line = append(line, msRetroStep)
+			}
+			s.Tasks[0].Line, s.Tasks[0].Wait, s.Tasks[0].OwnersRetro = append(line, msMergeStep), WaitAttestation, true
+			s.OwnArchitect = "owner"
+			s.Runs = []Run{{Task: "m", Place: 1, Role: Architect}}
+			s.Rows = []Row{{Task: "m", Place: 1, Role: Architect, Completed: 201}}
+			got, effects := Step(s, NewSettle(202))
+			if tc.retro {
+				checkPullRequestWorkEffects(t, effects)
+				if got.Tasks[0].At != 2 || !slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectOweTask && e.Owe.Phase == Retro && e.Owe.Claim == "owner"
+				}) {
+					t.Fatalf("the signed-off task did not enter the owner's retro: task %+v; effects %v", got.Tasks[0], kindsOf(effects))
+				}
+				got, effects = Step(got, NewReport(203, Report{Key: "retro", Role: Implementer, Claim: "owner",
+					Task: "m", Generation: 3, Serving: 3, Entry: 1, Commit: "m1"}))
+			}
+			checkPullRequestWorkEffects(t, effects)
+			if task := got.Tasks[0]; task.At != int64(len(task.Line)) || task.Pass != 0 || task.Wait != "" || len(got.Evidence) != 0 {
+				t.Errorf("task %+v, evidence %+v; want merge without a return or any attestation", task, got.Evidence)
+			}
+			if !slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectOweTask && e.Owe.Role == Merger && !e.Owe.MovedBack
+			}) {
+				t.Errorf("effects %v; want the merger owed", kindsOf(effects))
+			}
+		})
+	}
+}
+
+func TestPullRequestWorkNeedsDoNotGateAttestation(t *testing.T) {
+	t.Parallel()
+	s := existingPullReview(true, DecisionApproved)
+	s.Tasks[0].Needs = []string{"a"}
+	s.Tasks = append([]Task{{ID: "a", State: TaskDone, At: 1, Line: []LineStep{{Phase: Planning, Role: Planner}}}}, s.Tasks...)
+	reviewed, effects := Step(s, NewReport(200, msReviewerReport("m", "m1", "review")))
+	checkPullRequestWorkEffects(t, effects)
+	if reviewed.Tasks[1].At != 2 {
+		t.Fatalf("review left the task at %d; want acceptance", reviewed.Tasks[1].At)
+	}
+	reviewed.Tasks[1].Wait = WaitAttestation
+	reviewed.Rows = append(reviewed.Rows, Row{Task: "m", Place: 2, Role: Architect, Completed: 201})
+	got, effects := Step(reviewed, NewSettle(202))
+	checkPullRequestWorkEffects(t, effects)
+	if got.Tasks[1].At != 3 || got.Tasks[1].Wait != "" || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectOweTask && e.Owe.Role == Merger
+	}) {
+		t.Errorf("after sign-off, task %+v and effects %v; want the merger owed", got.Tasks[1], kindsOf(effects))
+	}
+	want := []Attestation{{Task: "m", Attester: "m", Position: 1, Entry: 1, SourceHead: "m1", ReadHead: "m1", Verdict: VerdictPass, Report: "rec-rev"}}
+	if !reflect.DeepEqual(got.Evidence, want) {
+		t.Errorf("evidence %+v; want only the pull request's own pass %+v", got.Evidence, want)
+	}
+	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectReadInputs }) {
+		t.Errorf("effects %v; the pull request's gate should not read joined inputs", kindsOf(effects))
+	}
+}
+
+func checkPullRequestWorkEffects(t *testing.T, effects []Effect) {
+	t.Helper()
+	for _, e := range effects {
+		if e.Kind == EffectJoin {
+			t.Errorf("step queued a join of %q", e.Join.Task)
+		}
+	}
+}

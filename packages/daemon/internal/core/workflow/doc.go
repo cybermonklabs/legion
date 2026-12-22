@@ -70,9 +70,9 @@
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
 //     for one), "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
-//     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
-//     each key of that map with its head), the join its work stands on and the heads a read proved
-//     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
+//     the head of its last own pass, or PullHead for PullRequestWork; JoinedHead and JoinedInputs
+//     (joined_head and joined_inputs, each key with its head), the join its work stands on and the
+//     heads a read proved it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
 //     "join", "agent" or "attestation"), or, for a passed task or a running one that waited for
 //     its attestation, "verifying": the verifying of another task holds its rejoin or its return;
 //     JoinBlocked, its join conflicts or is unmerged;
@@ -90,6 +90,9 @@
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
+//     PullRequestWork says the task names that existing pull request as its work. Its attesters
+//     read that pull request. Needs gate the task's start; they neither supply attestation inputs
+//     nor cause a join into the pull request's branch.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -508,9 +511,9 @@
 //     before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
-//     unless Attests and that step Attests; T itself where T implements and p is at or past T's
-//     last implementing place, since a step before it reads no implementation of T yet; else each
-//     task that implements whose work T reads, through each need that implements nothing.
+//     unless Attests and that step Attests; T itself where its work is an existing pull request,
+//     or where T implements and p is at or past its last implementing place; else each task whose
+//     own work T reads, through each integration task it needs.
 //     a. current, reported is planning, testing, reviewing, step or retro, PullRequest holds a
 //     merge forward, and r.Commit is not PullRequest.Head: where a merge forward of the record's
 //     stretch of work (its ask, else the newest that landed before it) replaced r.Commit, or where
@@ -589,7 +592,8 @@
 //     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
 //     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
 //     request event moves it on;
-//     testing and step move on at pass and return at fail;
+//     testing and step move on at pass and return at fail, except that an attesting step of a
+//     task whose work is an existing pull request moves on with its failure report and no pass;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
@@ -611,14 +615,18 @@
 // T's line holds no merge, since only the merge's gate attests the task that merges; otherwise T
 // stands at the next place, which is entered. Either way, notice (phase-finished) tells Owner that
 // T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict.
-// To record a pass, where Attests and T is at a step place that does not wait for attestation and
-// is T's last implementing place or its last step: the head is the row's Commit, or the approved
-// head where the step reviews and its row approved, or else, where that leaves none, the head of
+// To record a pass of work that is not an existing pull request, where Attests and T is at its
+// last implementing place or last step and does not wait for attestation: the head is the row's
+// Commit, or the approved head of a review, or if neither is known, the head of
 // T's own pull request; it becomes T's JoinedHead, and its PassedHead where that place implements
 // or T implements nothing. Where T's line merges and the place is its last step, the merge's gate
 // is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
 // entry. A task that moves on leaves its step's Wait behind.
+// A task whose work is an existing pull request reads its current head from GitHub, not from
+// its steps' passes. At the merge's gate a missing, failed or stale attestation takes it back
+// to the first step without a current pass, counting a return and carrying that step's report.
+// The gate checks the attesting steps the plan names, not a join of needs.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
 // passed and its work on main, whoever put it there: such a task holds no task, and
 // its needs read it as done too), and T's work is on main (T stands as merged at its
@@ -633,12 +641,12 @@
 // T and of each input they co-read covered its inputs, and T's join holds the head at which each
 // input was attested by an attester that does not read T. A merge into another issue's branch is no
 // merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
-// where T's work is not on main, the ancestry read T's attestation waits for is asked
+// where T's work is neither on main nor an existing pull request, the ancestry read is asked
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
-// To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
+// To return: where Attests and T only attests the work it needs, the work goes back to the inputs
+// instead (below). Otherwise to place ReturnTo; else to the last implementation step
 // before an attesting step, or the first before any other step. If none precedes it, the failed
 // step runs again. A return to another place than
 // T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
@@ -732,18 +740,17 @@
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
-// reviewer's own approval. One that implements nothing goes back to its first attesting place,
-// running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
-// asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
-// sends none of its merged work back), where its
+// reviewer's own approval. An integration task goes back to its first attesting place, running,
+// its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked
+// (join), whether or not its own work is on main. It does so where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
 // failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
 // decided, or its join is no longer current, or where it waits for attestation before its first
 // join (no JoinedHead, and no run of its own at its first attesting place: a request for changes
-// sent an input back before its step ever ran) and its work does not stand, its join then Carried
-// (LEGION 2026-12-19 11:30:16Z). The rejoin enters
+// sent an input back before its step ever ran) and its work does not stand, its join then Carried.
+// The rejoin enters
 // that place, so its role's row there loses its round as an entry's does (Commit, Summary, Record,
 // Version, Report, Session, FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead
 // and Reviews, and of its
@@ -830,9 +837,9 @@
 //     no run of it at its place: Runs is the current generation's, and a re-admission that carries
 //     the plan carries a task with none); its start carries its PassedHead, Unread, which the runner
 //     words as a step with no run in this generation. Task and Place are its own, Input its id. Each
-//     task of that state that implements nothing, passed or waiting for attestation at the merge's
-//     gate, and cannot be read, its work not on main, is rejoined as the attestation settle rejoins
-//     a task (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
+//     integration task in that state, passed or waiting at the merge's gate, whose work is not on
+//     main and cannot be read, is rejoined (rejoinAttester: back at its first attesting place,
+//     its owed tasks withdrawn as entry
 //     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
 //     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
@@ -881,8 +888,9 @@
 // round ends.
 //
 // Settled by the reviewer's completion: rejected returns the work (To return, naming no ReturnTo)
-// with the round's reason, and approved moves on, each
-// only where what the round attests lets it (below), else nothing moves, and a rejection that
+// with the round's reason, except that a task whose work is an existing pull request moves on with
+// its failed report; approved moves on. Each does so only where what the round attests lets it
+// (below); otherwise nothing moves, and a rejection that
 // returns nothing tells the reviewer once where it says so (below); stuck on a merge state,
 // unless the decision it is stuck on (the row's, or the linked pull request's) was told the same
 // finding at that head, role_message to the reviewer's claim where the issue's key is an issue
@@ -894,6 +902,8 @@
 // else is dropped first, with the decision where it held no State and no Refused; else notice
 // (review-stuck) to Owner, with the reviewer's role topic where the issue's key is an issue key.
 // Open moves nothing.
+// A GitHub event can also settle a completed, current-head review of an existing pull request
+// where the report arrived before the decision.
 // Every settle of the round that moves nothing (a rejection that returns nothing, an approval its
 // attestation does not let move, a stuck round whether told or not, an open round) then asks for the
 // round's obligation (round) where T runs, its step waits for nothing and Owed holds no task of T,
@@ -906,9 +916,9 @@
 // a head the approval read (the head itself, the head T's join took for it, or a read of this entry
 // and attempt recorded at that pair) — and each input it reads is recorded passed, attested by the
 // row's handoff record. A request for changes returns nothing where T's own pull request merged to
-// main, a linked pull request's included: no step changes T except to close it. Otherwise a task
-// that implements its own work returns as any other; a step that attests
-// nothing returns; else a request for changes returns the work only once it names what failed:
+// main, a linked pull request's included: no step changes T except to close it. A task whose work is
+// an existing pull request moves on with its failed report. A task that implements its own work or
+// attests nothing returns as any other; else a request for changes returns the work only once it names what failed:
 // evidence of this entry and attempt, read at the decision's head and of the input's passed head;
 // or, where the step attests one input alone and the decision's head is that input's work, that
 // input is recorded failed. Where every input it so fails is on main by its own pull request, the
