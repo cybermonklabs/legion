@@ -853,6 +853,7 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	}
 	bound := testwait.Context(s.t)
 	command := exec.CommandContext(bound, name, args...)
+	command.WaitDelay = time.Second
 	command.Dir = s.dir
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),

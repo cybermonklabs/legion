@@ -762,6 +762,7 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	}
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd.WaitDelay = time.Second
 	cmd.Dir = l.workspaces[c.issue]
 	cmd.Env = append(slices.Clone(l.fixture.Env),
 		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),
