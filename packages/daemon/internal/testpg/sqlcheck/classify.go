@@ -47,12 +47,13 @@ type class struct {
 // subquery whose one output is a bound value, or compared inside a positive EXISTS to a value the
 // subquery binds with its own keys (`exists (select 1 from issues i where i.key = h.issue and
 // i.tree = $2)` keys h by its issue), since the rows such a condition lets through are those of the
-// keyed rows alone; an EXISTS over an aggregate with no GROUP BY, or with a HAVING, lets every row
-// through and keys nothing (semijoin). A subquery of the FROM that is not keyed on its own is keyed
-// where the level compares one of its plain outputs to a bound value and PostgreSQL would push
-// that equality down into it, which it does not past a window function (pushedDown). A WITH whose
-// top-level command is an INSERT, an UPDATE or a DELETE is a write, which the write fence holds. A
-// statement keyed itself that calls a function whose body is not reads tree state project-wide:
+// keyed rows alone. The classifier does not use an EXISTS over an aggregate with no GROUP BY or
+// over a subquery with HAVING to bind a key (semijoin). A subquery of the FROM that is not keyed on
+// its own is keyed where the level compares one of its plain outputs to a bound value and
+// PostgreSQL would push that equality into it, which it does not past a window function
+// (pushedDown). A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a write,
+// which the write fence holds. A keyed statement that calls a function with an unkeyed body reads
+// tree state project-wide:
 // the rows the body reads are the project's, whatever the caller does with them. Inside a body an
 // argument the call binds is a parameter, as $n is, and one it does not bind is none
 // (bindArguments). The tree is PostgreSQL's parser's, through pg_query_go.
