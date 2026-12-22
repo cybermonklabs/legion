@@ -91,12 +91,12 @@ def Same (t' t : Task) : Prop :=
 
 theorem Same.refl (t : Task) : Same t t := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Two tasks agree on what `Carried` reads of their own pull request: its state and whether it merged into another
-issue's branch. -/
+/-- The pull request identity and the merge binding stay fixed across non-GitHub writes. -/
 def SamePull (t' t : Task) : Prop :=
-  t'.pullState = t.pullState ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
+  t'.pullState = t.pullState ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase ∧
+    t'.pullNumber = t.pullNumber ∧ t'.mergePull = t.mergePull
 
-theorem SamePull.refl (t : Task) : SamePull t t := ⟨rfl, rfl⟩
+theorem SamePull.refl (t : Task) : SamePull t t := ⟨rfl, rfl, rfl, rfl⟩
 
 theorem stepAt_line {t' t : Task} (h : t'.line = t.line) (p : Int64) : stepAt t' p = stepAt t p := by
   unfold stepAt; rw [h]
@@ -164,11 +164,21 @@ theorem heldStart_of {s s' : State} {t' t : Task} {i : Nat} (hw : s'.agentWaiter
 /-- The task's own pull request, as an idle task at its merge reads it (`Carried`'s merge clause): merged only into
 another issue's branch, with the close held, or, since S3, while a stale step still has to pass again. -/
 def MergeHeld (s : State) (t : Task) : Prop :=
-  t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ t.reruns ≠ []
+  t.pullState = PullRequestMerged →
+    t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ t.reruns ≠ [] ∨ replacedAtMerge t = true
 
 theorem onMain_samePull {t' t : Task} (h : SamePull t' t) :
     onMainByOwnPullRequest t' = onMainByOwnPullRequest t := by
-  unfold onMainByOwnPullRequest; rw [h.1, h.2]
+  unfold onMainByOwnPullRequest
+  rw [h.1, h.2.1]
+
+theorem replacedAtMerge_unchanged {t' t : Task} (h : Same t' t) (hp : SamePull t' t) :
+    replacedAtMerge t' = replacedAtMerge t := by
+  have hst : standing t' = standing t := by
+    unfold standing
+    rw [h.2.2.2.1, h.2.2.1, stepAt_line h.2.1]
+  unfold replacedAtMerge
+  rw [hst, hp.1, hp.2.2.1, hp.2.2.2, onMain_samePull hp]
 
 theorem onMain_false_of {t : Task} (h : t.pullState ≠ PullRequestMerged) : onMainByOwnPullRequest t = false := by
   unfold onMainByOwnPullRequest; simp [h]
@@ -182,8 +192,10 @@ theorem merged_of_onMain {t : Task} (h : onMainByOwnPullRequest t = true) :
   unfold onMainByOwnPullRequest at h; simpa using h
 
 theorem mergeHeld_keeps {s s' : State} {t' t : Task} (hp : SamePull t' t) (hc : s'.closeHeld = s.closeHeld)
-    (hr : t'.reruns = t.reruns) (h : MergeHeld s t) : MergeHeld s' t' := by
-  unfold MergeHeld at *; rw [hp.1, hp.2, hc, hr]; exact h
+    (ht : Same t' t) (h : MergeHeld s t) : MergeHeld s' t' := by
+  unfold MergeHeld at *
+  rw [hp.1, hp.2.1, hc, ht.2.2.2.2.2.2, replacedAtMerge_unchanged ht hp]
+  exact h
 
 /-- The clauses of `Carried` that read only the task's line, place, state and wait, and whether the plan attests. -/
 def Local (attests : Bool) (t : Task) : Prop :=
@@ -327,16 +339,16 @@ theorem carried_keeps_of {P : List (String × Int64)} {s s' : State} {t' t : Tas
     (hidx : taskIndex s'.tasks t.id = taskIndex s.tasks t.id)
     (hfound : Same (s'.tasks.getD (taskIndex s.tasks t.id).1 default) (s.tasks.getD (taskIndex s.tasks t.id).1 default))
     (hT : Same t' t) (hp : SamePull t' t) (h : CarriedEx P s t) : CarriedEx P s' t' := by
-  refine carried_frame hT hat (fun _ _ hm => mergeHeld_keeps hp hc hT.2.2.2.2.2.2 hm) (fun hi hcar => ?_)
+  refine carried_frame hT hat (fun _ _ hm => mergeHeld_keeps hp hc hT hm) (fun hi hcar => ?_)
     (fun hr hwa hh => heldOwn_keeps hg ha hw hidx hfound hT (fun _ _ => hh) (hT.2.2.2.1.trans hr)
       (hT.2.2.2.2.1.trans hwa)) hrr h
   rcases hcar with hcar | hcar | hcar | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | hcar
   · exact Or.inl (startOwed_of ho hT.1 hT.2.2.1 hcar)
   · exact hrun hi hcar
   · exact Or.inr (Or.inr (Or.inl (hT.phase.trans hcar)))
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, hp.1.trans h2, hp.2.trans h3⟩)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, hp.1.trans h2, hp.2.1.trans h3⟩)))
   · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, ?_⟩))))
-    rw [hp.1, onMain_samePull hp, hc]; exact h2
+    rw [hp.1, onMain_samePull hp, hc, replacedAtMerge_unchanged hT hp]; exact h2
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hT.2.2.1.trans hcar)))))
 
 /-- `CarriedEx P` read in `s'` from `s` where `s'` keeps every field `Carried` reads outside the tasks (the open runs as
@@ -457,7 +469,7 @@ alone. -/
 theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
     Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared)) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
-    rel_set SamePull.refl ⟨rfl, rfl⟩, rfl⟩
+    rel_set SamePull.refl ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-- The running steps are read by no clause of `Carried`. -/
 theorem keeps_snapshot (s : State) (ra : List AgentOccupant) : Keeps s { s with runningAgents := ra } :=
@@ -477,7 +489,7 @@ theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s task
     · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
   · show SamePull (tasks.getD k default) (s.tasks.getD k default)
     by_cases hk : k < tasks.length
-    · rw [(ht k hk).1]; exact ⟨rfl, rfl⟩
+    · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl⟩
     · rw [getD_ge (by omega), getD_ge (by omega)]; exact SamePull.refl _
 
 /-! ## GitHub's state -/
@@ -544,7 +556,8 @@ theorem carried_gitHub {P : List (String × Int64)} {s : State} {pr : PullReques
           · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hph', h4, hb⟩)))
           · have hb' : t'.pullMergedIntoIssueBase = false := by simpa using hb
             by_cases hch : s.closeHeld = true
-            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4 hb', hch⟩)⟩))))
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                ⟨hph', Or.inr (Or.inr (Or.inl ⟨onMain_true_of h4 hb', hch⟩))⟩))))
             · exact (hmt hi h1 (onMain_false_of hnm) (onMain_true_of h4 hb') (by simpa using hch)).elim
       rcases h2 with h2 | h2 | ⟨h2, h3⟩
       · exact key (Or.inl h2)
@@ -552,7 +565,7 @@ theorem carried_gitHub {P : List (String × Int64)} {s : State} {pr : PullReques
       · obtain ⟨hm1, hm2⟩ := merged_of_onMain h2
         obtain ⟨h4, h5⟩ := hmerged hm1
         exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
-          ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4 (h5.trans hm2), h3⟩)⟩))))
+          ⟨hph', Or.inr (Or.inr (Or.inl ⟨onMain_true_of h4 (h5.trans hm2), h3⟩))⟩))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hS.2.2.1.trans h)))))
   · refine heldStart_of (s := s) rfl rfl hS.1 hS.2.2.1 (fun w _ => invalidAgentWait_eq (s := s) rfl rfl ?_ ?_) hi
     · exact C5Frames.taskIndex_ids (ids_of_same hlen hSall) _
@@ -644,7 +657,7 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
     (hrun : ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
       t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
         (phaseAt t = Merging → t.pullState = PullRequestMerged →
-          t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
+          t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ t.reruns ≠ [] ∨ replacedAtMerge t = true) ∧
         (∀ p, MergeRerunAt t p → MergeRerunCarried s t p))
     (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ [(r.task, r.place)]) { s with openRuns := s.openRuns ++ [r] } := by
@@ -654,7 +667,7 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
   by_cases he : u.id = r.task ∧ u.«at» = r.place
   · obtain ⟨hs, hw, hstep, hmerge, hrc⟩ := hrun u hu he.1 he.2
     have hna : u.wait ≠ WaitAgent := by rw [hw]; decide
-    refine (carried_iff _ _ u).2 ⟨?_, fun _ hph hpm => (hmerge hph hpm).imp_right Or.inl,
+    refine (carried_iff _ _ u).2 ⟨?_, fun _ hph hpm => hmerge hph hpm,
       fun _ => Or.inr (Or.inl ⟨r, List.mem_append_right _ (List.mem_singleton_self _), he.1.symm, he.2.symm, hg⟩),
       fun _ ha => absurd ha hna, fun p hra _ => ?_⟩
     · unfold Local
@@ -1113,7 +1126,7 @@ theorem Same.trans {a b c : Task} (h1 : Same a b) (h2 : Same b c) : Same a c :=
     h1.2.2.2.2.1.trans h2.2.2.2.2.1, h1.2.2.2.2.2.1.trans h2.2.2.2.2.2.1, h1.2.2.2.2.2.2.trans h2.2.2.2.2.2.2⟩
 
 theorem SamePull.trans {a b c : Task} (h1 : SamePull a b) (h2 : SamePull b c) : SamePull a c :=
-  ⟨h1.1.trans h2.1, h1.2.trans h2.2⟩
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.trans h2.2.2.2⟩
 
 theorem Settled.frame {a : Bool} {t' t : Task} (hT : Same t' t) (h : Settled a t) : Settled a t' :=
   ⟨h.1.frame hT, fun hi => h.2.1 (hT.idle.1 hi), by rw [hT.2.2.2.2.1]; exact h.2.2⟩
@@ -1546,7 +1559,7 @@ theorem moves_engineEnter {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s
     | exact h
     | exact h.congr (by frame_rfl) rfl
     | exact h.put (by frame_rfl) rfl
-        ⟨rfl, rfl, ⟨rfl, rfl⟩, rfl, rfl, Or.inr (Or.inl (settled_finished (Or.inr rfl) hw))⟩
+        ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl, rfl, Or.inr (Or.inl (settled_finished (Or.inr rfl) hw))⟩
 
 /-- The engine's entry writes the task at `ti` alone, so every other task stands as it stood. -/
 theorem engineEnter_task_ne {y : Stepping} {ti k : Nat} (h : k ≠ ti) :
@@ -1599,7 +1612,7 @@ theorem moves_engineWait {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
   split
   · exact h
   · exact h.put (by frame_rfl) rfl
-      ⟨rfl, rfl, ⟨rfl, rfl⟩, rfl, rfl, Or.inr (Or.inl (settled_waiting hr rfl hs ha hm))⟩
+      ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl, rfl, Or.inr (Or.inl (settled_waiting hr rfl hs ha hm))⟩
 
 /-- What the tail of `engineMoveOn` reads of the stepping `z` it runs on, `x` the stepping the move started from: the
 write so far, and the task at `ti` running at a step of `x`'s task's line, on a plan that attests as `x`'s does. -/
@@ -1618,7 +1631,7 @@ theorem tail_head {s : State} {x : Stepping} {ti : Nat} (hT : Tail s x ti x) (a 
       default = { x.s.tasks.getD ti default with passedHead := a, joinedHead := b } :=
     C5Frames.getD_set_self hlt
   refine ⟨h.put (by frame_rfl) rfl
-    ⟨rfl, rfl, ⟨rfl, rfl⟩, rfl, rfl, Or.inl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, ?_, ?_, ?_, rfl⟩ <;> rw [hget]
+    ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl, rfl, Or.inl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, ?_, ?_, ?_, rfl⟩ <;> rw [hget]
   · exact hr
   · exact hs
 
@@ -1659,7 +1672,7 @@ theorem tail_done {s : State} {x z : Stepping} {ti : Nat} (hT : Tail s x ti z)
     Moves s (arrived { z with s.tasks := putTask z.s.tasks ti { z.s.tasks.getD ti default with
       state := doneState z.s (z.s.tasks.getD ti default), wait := "" } }).s := by
   obtain ⟨h, -, hs, -, -⟩ := hT
-  refine Moves.arrived (h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, rfl, rfl, Or.inr (Or.inl ?_)⟩)
+  refine Moves.arrived (h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl, rfl, Or.inr (Or.inl ?_)⟩)
   rcases ProgressEntry.doneState_cases z.s (z.s.tasks.getD ti default) with ⟨hp, ha⟩ | hd
   · exact settled_passed hp rfl ha hc (line_pos hs)
   · exact settled_finished (Or.inl hd) rfl
@@ -1674,7 +1687,7 @@ theorem tail_next {s : State} {x z : Stepping} {ti : Nat} (hT : Tail s x ti z)
   have hlt := lt_of_running hr
   have hstep := ProgressEntry.stepAt_next hs (hl ▸ hB) hc
   refine moves_engineEnter (Moves.arrived (h.put (by frame_rfl) rfl
-    ⟨rfl, rfl, ⟨rfl, rfl⟩, rfl, rfl, Or.inr (Or.inr ⟨⟨hr, rfl⟩, hstep⟩)⟩)) ?_
+    ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl, rfl, Or.inr (Or.inr ⟨⟨hr, rfl⟩, hstep⟩)⟩)) ?_
   show ((z.s.tasks.set ti _).getD ti default).wait = ""
   rw [C5Frames.getD_set_self hlt]
 
@@ -1818,14 +1831,24 @@ theorem moves_engineTellStuckMergeState {s : State} {y : Stepping} {t : Task} {r
   repeat' split
   all_goals first | exact h | exact h.congr (by frame_rfl) rfl
 
-/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). -/
+/-- A choice between two writes that each keep `Moves` keeps it. -/
+theorem moves_ite {s : State} {c : Prop} {d : Decidable c} {a b : Stepping} (ha : Moves s a.s) (hb : Moves s b.s) :
+    Moves s (@ite Stepping c d a b).s := by
+  cases d
+  · exact hb
+  · exact ha
+
+/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). Each
+choice of its body is taken apart by `moves_ite`: `split` leaves the outer choice on `r.other` whole here. -/
 theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row} {before r : Round}
     {answered : Bool} {said : String} (h : Moves s y.s) :
     Moves s (engineStuckRound y t row before r answered said).s := by
   unfold engineStuckRound
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
+  repeat' first
+    | refine moves_ite ?_ ?_
+    | exact h
+    | exact h.congr (by frame_rfl) rfl
 
 /-- A failed input returned to its last implementation step, idle (`engineReturnAttested`); the engine enters it. -/
 theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)

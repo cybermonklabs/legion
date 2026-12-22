@@ -5,6 +5,8 @@ import (
 	"flag"
 	"sync"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // StandInDeadline is a context that stands in, in a test, for one a deadline ends — the
@@ -31,7 +33,7 @@ import (
 // This is the one place it differs from a real deadline on purpose, whose Deadline never changes.
 //
 // A test clock that stands in for a production limit, budget or deadline, where the code under
-// test reads its end by context.Cause, its parent's end or Deadline, uses it (docs/testing.md).
+// test reads its end by context.Cause, its parent's end or Deadline, uses it (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 // PassedDeadline, beside it, is the smaller form a test uses to stop a child process where nothing
 // reads more than Done and Err. A clock built on context.WithCancelCause
 // keeps the cause but gives Err context.Canceled, which no real limit gives, so code that tells one
@@ -125,19 +127,21 @@ func (d *standInDeadline) end(err, cause error, passedAt time.Time) {
 	close(d.done)
 }
 
-// BinaryDeadline is the deadline go test's -timeout gives this test binary, reckoned from now,
-// and false under -timeout 0, which gives none. It is for a TestMain, which has no test to ask
-// (testing.T.Deadline): the TestMains that give every bound registered with programbound this
-// deadline (programbound.SetDeadline) read it here. A TestMain calls it before m.Run, which
-// starts go test's own alarm a moment later, so this deadline is never the later of the two. It
-// parses the command line first if nothing has yet.
+// BinaryDeadline is the deadline go test's -timeout gives this test binary, reckoned from now, or
+// the outer deadline where that is sooner (shared.ByOuterDeadline: the end of bazel/sh/deadline.sh's
+// budget for the work, to which Run shortens go test's alarm), and false under -timeout 0 with no
+// outer deadline. It is for a TestMain, which has no test to ask (testing.T.Deadline): the
+// TestMains that give every bound registered with programbound this deadline
+// (programbound.SetDeadline) read it here. A TestMain calls it before Run, which starts go test's
+// own alarm a moment later and no later than the outer deadline, so this deadline is never the
+// later of the two. It parses the command line first if nothing has yet.
 func BinaryDeadline() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
 	timeout := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 	if timeout <= 0 {
-		return time.Time{}, false
+		return shared.ByOuterDeadline(time.Time{}, false)
 	}
-	return time.Now().Add(timeout), true
+	return shared.ByOuterDeadline(time.Now().Add(timeout), true)
 }

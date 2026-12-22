@@ -30,12 +30,15 @@ namespace Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- The start a hand-off keeps: the event's `AgentStart` with the three fields the core does not read cleared
-(`doc.go:238-241`, "its Entry, Resent and FromAgentWait are not read"). Every other field it carries — the Claim,
-Role, Task, Place and Phase, MovedBack, the Report, the Reason and the input it is Failed for — is the event's. -/
+/-- The start a hand-off keeps: the event's `AgentStart` with the fields the core does not read cleared
+(`doc.go:238-241`, "its Entry, Resent and FromAgentWait are not read"; and its Accepted, the place an owner's sign-off
+accepted, which only a sign-off's move writes, so a handed start carries 0: LEGION, 2026-12-18 00:59Z and 01:16Z).
+Every other field it carries — the Claim, Role, Task, Place and Phase, MovedBack, the Report, the Reason and the input
+it is Failed for — is the event's. -/
 def handedStart (start : Owe) : Owe :=
   { start with
-    entry := (default : Owe).entry, resent := (default : Owe).resent, fromAgentWait := (default : Owe).fromAgentWait }
+    entry := (default : Owe).entry, resent := (default : Owe).resent, fromAgentWait := (default : Owe).fromAgentWait,
+    accepted := (default : Owe).accepted }
 
 /-- `b` is `a` but for the fields an `AwaitAgent` writes: the owed tasks it withdraws, the running agent it forgets,
 the task's wait, the held starts and the effect counter. -/
@@ -400,7 +403,7 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at» } (s.tasks.getD n default)
       (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
-      default true e.agentStart.failed hmerge
+      default true e.agentStart.failed hmerge e.agentStart.fresh
     simp only [Rows.opens, Rows.count] at h
     unfold AwaitAgentRepeat.owes
     rw [← List.countP_eq_length_filter]
@@ -408,7 +411,7 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   · unfold AwaitAgentRepeat.owes
     exact enterReady_agentWaiters _ _ _ _ _ _ _ _ _
   · unfold AwaitAgentRepeat.owes
-    exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge
+    exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge e.agentStart.fresh
   · unfold AwaitAgentRepeat.owes
     rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at» } t (stepAt t t.«at»).1 e.agentStart.claim
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed

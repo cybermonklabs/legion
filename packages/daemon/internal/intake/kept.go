@@ -140,8 +140,7 @@ func decodeKeptAs[F Fact](raw []byte) (Fact, error) {
 }
 
 // PullRequestNamesOf is repo and the other name of the configured rename pair that names it, the
-// names one pull request's facts can carry: the keep reads them under its consumer's renames, and a
-// recording under its engine's (workflow.Engine.PullRequestNames).
+// names one pull request's facts can carry: the keep reads them under its consumer's renames.
 func PullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
 	names := []string{repo}
 	if partner, paired := renames.Partner(repo); paired {

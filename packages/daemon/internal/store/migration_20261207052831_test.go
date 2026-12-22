@@ -38,7 +38,7 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
 // either; 20261221103934_attestation_pulls, which adds the saved launch and publication
-// snapshots; and 20261221105704_attestation_block_identity, whose step backfill reads
+// snapshots; and 20261221211005_attestation_block_identity, whose step backfill reads
 // step_starts.generation, which this one adds. The fixture migrates the other embedded
 // migrations first, then applies these as the upgrading daemon does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,

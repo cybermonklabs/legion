@@ -64,14 +64,14 @@ def literalAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : R
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  return (attestationsKept s t row entry r entry.stepID, "", "")
 
 /-- Task `a` at its implementing step, its own pull request #42 merged into another issue's branch at `h7`. -/
 def otherHead : State := mergedPull "h7" true

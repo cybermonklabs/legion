@@ -7,10 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at.
+// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at, while
+// the task runs there or is held there: a hold keeps the rerun's held start as it keeps a step's
+// (invalidAgentWait), and agentWaitReady starts it only once the task runs again.
 func rerunWaits(t Task, place int64) bool {
 	step, _ := stepAt(t, t.At)
-	return t.State == TaskRunning && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
+	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
 }
 
 // placesFrom is the places of line whose step keep takes, in line order.
@@ -61,7 +63,7 @@ func gateStalePlaces(s State, t Task, testing bool) []int64 {
 	for i := range t.Line {
 		p := int64(i + 1)
 		step, _ := stepAt(t, p)
-		if p < merge && isStepPlace(t, p) &&
+		if p < merge && isStepPlace(t, p) && !step.Owner && step.Phase != Accepting &&
 			(p == rolePlace(t, Reviewer) || len(attestedInputs(s, t, p)) > 0 && (testing || step.Type == TypeReview)) {
 			places = append(places, p)
 		}
@@ -103,7 +105,7 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 		st.holdRerun(view, step, claim, reason)
 		return
 	}
-	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{})
+	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{}, false)
 }
 
 // Only the rerun's start uses the stale step's place. The task stays at the merge
@@ -220,27 +222,43 @@ func (st *stepping) tellMergerApproval(ti int) {
 	}
 }
 
-func (st *stepping) prepareDeferredApprovalRerun(ti int, t Task) Task {
+func (st *stepping) prepareMergeReruns(ti int, t Task) Task {
 	pr := st.s.PullRequest
 	if t.State != TaskRunning || standing(t) != Merging || len(t.Reruns) != 0 ||
-		!taskOwnsApproval(t, pr) || pr.Approval.Yes || pr.ResetWhy != missingPriorApproval ||
-		(pr.State != PullRequestOpen && pr.State != PullRequestMerged) {
+		!taskOwnsApproval(t, pr) || pr.Approval.Yes {
 		return t
 	}
-	place, eligible := legacyReviewPlace(t, mergePlace(t))
-	if place == 0 {
+	switch pr.ResetWhy {
+	case "", approvalRerunUnavailable:
 		return t
+	case missingPriorApproval:
+		if pr.State != PullRequestOpen && pr.State != PullRequestMerged {
+			return t
+		}
+		place, eligible := legacyReviewPlace(t, mergePlace(t))
+		if place == 0 {
+			return t
+		}
+		if !eligible {
+			st.markApprovalRerunUnavailable()
+			return t
+		}
+		t.Reruns = []int64{place}
+	default:
+		if rolePlace(t, Reviewer) == 0 || pr.State != PullRequestOpen {
+			return t
+		}
+		t.Reruns = stalePlaces(st.s, t, true)
 	}
-	if !eligible {
-		st.markApprovalRerunUnavailable()
-		return t
+	if len(t.Reruns) != 0 {
+		t.RerunWhy = pr.ResetWhy
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
-	t.Reruns, t.RerunWhy = []int64{place}, missingPriorApproval
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	return t
 }
 
-// A pass can go stale before a task enters its merge.
+// Owe stale steps after entering the merge, but choose them before taking an already-made merge.
+// Missing prior approval calls for a new reviewer only; a recorded reset can also stale tests.
 func (st *stepping) afterEntry(t Task, step LineStep) {
 	if step.Phase != Merging {
 		return
@@ -369,11 +387,11 @@ func ReplacedAtMerge(t Task) bool {
 
 // A replacement may reuse a test run at the old pull request's last head, but a review
 // completion must name the replacement even if the head did not change.
-func (st *stepping) resetForReplacement(ti int) {
+func (st *stepping) resetForReplacement(ti int) bool {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
 	if !ReplacedAtMerge(t) || pr.State == "" || pr.Task != t.ID || pr.Repo != t.PullRepo || pr.Number != t.PullNumber {
-		return
+		return false
 	}
 	why := replacedWhy(t)
 	newCode := t.MergePullHead == "" || t.MergePullHead != pr.Head
@@ -384,8 +402,15 @@ func (st *stepping) resetForReplacement(ti int) {
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
 	st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+	if place := rolePlace(t, Reviewer); place != 0 {
+		if row, ok := rowOf(st.s.Rows, t.ID, place, Reviewer); ok && row.Decision.State != "" {
+			row.Decision = takenBack(row.Decision)
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	}
 	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), restart)
 	st.tellMerger(ti)
+	return true
 }
 
 // A later owe or a held start means the latest run is not the start that stands.
@@ -428,18 +453,15 @@ func (st *stepping) supersedeReruns(t Task) {
 	}, core.EntrySuperseded)
 }
 
-// A non-forward change at the merge makes the old passes stale even if they
-// already lack an approval. A dismissal without an approval has nothing to reset.
-// Each reset that applies names its own cause: the approval's reason and the reruns it owes are
-// told why this reset happened, never an earlier reset's reason (a dismissal's where a head move
-// now makes the testing passes stale too).
+// A reset at a held merge records the stale steps now, but their start waits for release.
 func (st *stepping) resetOn(ti int, e ownEvent) {
 	why, testing, ok := resetBy(e)
 	if !ok {
 		return
 	}
 	t := st.s.Tasks[ti]
-	atMerge := standing(t) == Merging
+	step, _ := stepAt(t, t.At)
+	atMerge := standing(t) == Merging || t.State == TaskHeld && step.Phase == Merging
 	if st.s.PullRequest.Approval.Yes {
 		st.s.PullRequest.Approval = Approval{}
 	} else if !testing || !atMerge {
@@ -591,30 +613,45 @@ func RoundOnly(cause string) bool {
 	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
 }
 
-// Settle the round from the updated record. A decisive answer ends a deferred
-// technical read before deciding what notice to tell. The engine asks for the
-// read itself, so the core does not ask for it here too.
+func answersDeferredReview(t Task, row Row, pr PullRequest, by string) bool {
+	return by == CauseMergeState && taskOwnsApproval(t, pr) && deferredFor(row, pr) &&
+		(pr.Mergeability == MergeabilityMergeable ||
+			conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded)
+}
+
+// A merge-state reply can finish the technical read while verification holds the round.
 func (st *stepping) roundAfter(ti int, by string) {
-	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
+	t := st.s.Tasks[ti]
+	if !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
-		if by == CauseMergeState && taskOwnsApproval(t, pr) && deferredFor(row, pr) &&
-			(pr.Mergeability == MergeabilityMergeable ||
-				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
-			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-		}
-		row = rowAt(st.s.Rows, t.ID, place, Reviewer)
-		word, writer := handoffOf(Reviewing)
-		if writer != row.Role {
-			word = ""
-		}
-		entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
+		standingRound := roundStands(t)
 		view := t
-		view.At = place
-		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
-		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
-			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, 0)
+		if t.Wait == WaitVerifying {
+			view.Wait = ""
+		}
+		readEnds := roundStands(view) && answersDeferredReview(t, row, pr, by)
+		if readEnds {
+			row = withoutDeferred(row)
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+		if standingRound {
+			word, writer := handoffOf(Reviewing)
+			if writer != row.Role {
+				word = ""
+			}
+			entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
+			view.At = place
+			ended, worked := endingOf(st.s, view, Reviewing, row, entry)
+			st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
+				Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, 0)
+		} else if readEnds {
+			if r := reviewRound(st.s, view, row, st.at); r.outcome == roundStuck {
+				st.tellStuck(t, row, r, summaryOf(by))
+			}
+			return
+		}
 	}
 	st.endRound(ti)
 }
@@ -631,7 +668,12 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		return st.s, st.effects
 	}
 	if RoundOnly(p.Cause) && !roundStands(t) && !roundHeld(t) {
-		return s, nil
+		view, pr := t, p.PullRequest
+		view.Wait = ""
+		if t.Wait != WaitVerifying || s.Lingers || !roundStands(view) || !s.OwnsPullRequest(pr) ||
+			!answersDeferredReview(t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), pr, p.Cause) {
+			return s, nil
+		}
 	}
 	if standing(t) == Implementing {
 		return pullRequestEvent(s, at, p)

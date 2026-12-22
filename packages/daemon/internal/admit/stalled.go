@@ -492,7 +492,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // one walk of the record package (record.Waiting) and a second derivation is the fault
 // dispatch://INFRA-2560 was filed for.
 //
-// Six words silence. Five are R5's waits by design as the ladder names them: a tree whose
+// Seven words silence. Five are R5's waits by design as the ladder names them: a tree whose
 // root waits on a person, which only a person's act moves (root_awaiting_person); a parent that
 // held a phase start because a child of it is still open, which its children's finishing moves
 // (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, whose architect
@@ -500,7 +500,10 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // holds (dispatch_blocker); and an issue the children-first rule holds (children_first). The sixth
 // is a merged issue whose close waits in verifying, for its checks, its production check, a defect
 // or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
-// (close_waits). R5's
+// (close_waits). The seventh is an issue of a tree whose root's request for new work waits for
+// the daemon's read of its earlier merge (root_merge_read): the read's answer ends that wait, or,
+// where the read ended unread or stopped, a person's act ends it, which merge-unread tells the
+// controller. R5's
 // fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
 // of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
 // line's own membership, an entry holding no slot (record.LineEntry.Holds), and
@@ -531,11 +534,8 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // The words that do not silence are each a tree's own work or a person's: a tree closed or
 // parked waits for a re-admission (tree_closed, tree_parked), a root whose label is off waits
 // for a person to hand it over (label_off), a root a live tree has not released waits for its
-// architect (ancestry), an issue under an accepted ancestor waits while that ancestor stands
-// in retro or merging (accepted_ancestor), and an issue in accepting, retro or merging is at
-// work on no slot, whose stillness is
-// the stall itself (at_work). None of them is the daemon holding work it means to start, which
-// is what a wait by design is.
+// architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
+// (at_work). None is a wait imposed by the daemon on work it is ready to start.
 //
 // The two holds an owner's plan makes do not silence either: a parent held before its retro for
 // the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
@@ -551,6 +551,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // this table would otherwise be ignored quietly, which is the fault rather than a new place to
 // hide it.
 var silencedTree = map[record.HeldReason]bool{
+	record.HeldRootMergeRead:       true,
 	record.HeldTreeClosed:          false,
 	record.HeldTreeParked:          false,
 	record.HeldLabelOff:            false,
@@ -560,7 +561,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldDispatchBlocker:     true,
 	record.HeldChildrenFirst:       true,
 	record.HeldAwaitingChildren:    true,
-	record.HeldAcceptedAncestor:    false,
 	record.HeldChildrenBeforeRetro: false,
 	record.HeldTaskStopped:         false,
 	record.HeldCloseWaits:          true,
@@ -789,7 +789,7 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // so it is answered true where it has an open child and every one is released or of another
 // project, and false where any is a child of its own project nobody released, which leaves it to
 // waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
-// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
+// to the step its return takes (workflow's ReturnFromChildren and Walk.returnPlace).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {

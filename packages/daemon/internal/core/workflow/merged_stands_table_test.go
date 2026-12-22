@@ -386,6 +386,13 @@ func TestMergedStandsTable(t *testing.T) {
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", msRoundC,
 				"effect close round subject=L-7/c/reviewer/round outcome=answered"},
 			also: msAnswersTheEarlierRound},
+		{name: "row8_linked_rejection_cannot_fail_merged_input_without_a_completion",
+			start: with(msIntegration(PullRequestMerged, ReviewDecision{}, linked), func(s *State) {
+				s.PullRequest = PullRequest{}
+			}),
+			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictPass)),
+			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", msRoundC}},
 		{name: "control_a_completion_can_return_linked_work_not_yet_on_main",
 			start: readLinked(msIntegration(PullRequestOpen, ReviewDecision{}, linked)),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
@@ -398,6 +405,13 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m pass",
 				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect take_merge",
 				"effect end_step task=m result=passed returnedTo=0"}},
+		{name: "site4_b2_completion_reports_failure_of_merged_work_without_returning_it",
+			start: readLinked(msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true)),
+			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictFail)),
+			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
+				"told attestation-failure-on-main L-7:3:m:1:0:task m's pull request:m1",
+				"effect role_message to=v body=Your review of task m's pull request at head m1 recorded a failure in task m's step. For tasks [m], the failure is main's. Nothing was sent back. Tell the architect what failed on main.",
+				"effect notice", "effect take_merge", "effect end_step task=m result=passed returnedTo=0"}},
 		{name: "site4_b2_control_open",
 			start: msImplementing(PullRequestOpen, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictFail)),
@@ -485,7 +499,7 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_passed_open_moves_nothing", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"}},
-		// Its control: the same task still running its step moves on to its retro on the same event.
+		// The same event moves a running task to its retro.
 		{name: "site5_control_running_open", start: with(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), func(s *State) {
 			s.Tasks[0].State = TaskRunning
 		}),

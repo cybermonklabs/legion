@@ -13,6 +13,14 @@ import Cores.Workflow.LegacyWaits
 import Cores.Workflow.LegacyWaitsTable
 import Cores.Workflow.Faults.LegacyWaitUnconverted
 import Cores.Workflow.SettlePasses
+import Cores.Workflow.SignOffRules
+import Cores.Workflow.SignOffCases
+import Cores.Workflow.Faults.SignOffIgnored
+import Cores.Workflow.Faults.SignOffMutants
+import Cores.Workflow.SignOffEvent
+import Cores.Workflow.SignOffEventCases
+import Cores.Workflow.Faults.SignOffHoldFirst
+import Cores.Workflow.Faults.SignOffMovesHeld
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Witnesses.Restated
@@ -102,6 +110,8 @@ import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
 import Cores.Workflow.Witnesses.MergedGateUnloaded
+import Cores.Workflow.MergesOfMain
+import Cores.Workflow.Faults.MergeOfMainWaits
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
@@ -117,6 +127,7 @@ import Cores.Workflow.Faults.LackingNamesNothing
 import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.Faults.MergedInputTold
 import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.VerifyingForward
 import Cores.Workflow.Witnesses.GateUnreadable
 import Cores.Workflow.Faults.GateUnreadableWaits
 import Cores.Workflow.EntryZeroRuns
@@ -131,6 +142,7 @@ import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
 import Cores.Workflow.PullRequestOwn
 import Cores.Workflow.Faults.PullRequestTrustsOwn
+import Cores.Workflow.Faults.PullRequestOwnRow
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
 import Cores.Workflow.ReportRuleSettle
@@ -141,6 +153,7 @@ import Cores.Workflow.Faults.ReviewReturnRefused
 import Cores.Workflow.Faults.ReviewModelSol
 import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.SettleDetermined
+import Cores.Workflow.Faults.AttestSignOffTold
 import Cores.Workflow.Faults.GateReadAfterOthers
 import Cores.Workflow.Rows.EnterExact
 import Cores.Workflow.Faults.ReviewReturnWholeSol
@@ -168,6 +181,11 @@ import Cores.Workflow.StartRunOnce
 import Cores.Workflow.Faults.HandOffOpensRun
 import Cores.Workflow.SettleRerun
 import Cores.Workflow.Faults.RerunWithdrawsOwe
+import Cores.Workflow.AcceptedMark
+import Cores.Workflow.AcceptedPlace
+import Cores.Workflow.AcceptedOnly
+import Cores.Workflow.AcceptedPlaceCases
+import Cores.Workflow.Faults.AcceptedUnnamed
 import Cores.Workflow.MergedNeverBack
 import Cores.Workflow.MergedNeverBackWalk
 import Cores.Workflow.MergedNeverBackReport
@@ -238,12 +256,27 @@ import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound
 import Cores.Workflow.Faults.WaitsOutsideRound
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffBeforeJoin
+import Cores.Workflow.Faults.SignOffJoinedReplaces
+import Cores.Workflow.SignOffVisit
+import Cores.Workflow.S6Guarantees
+import Cores.Workflow.S6Cases
+import Cores.Workflow.Faults.S6OnMainMovesBack
+import Cores.Workflow.Faults.S6RetryStartsHeld
+import Cores.Workflow.Faults.S6FreshDropped
+import Cores.Workflow.Faults.S6LostWorkerSilent
+import Cores.Workflow.Faults.S6CountedTwice
+import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain
 import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.Faults.SignOffStaleVisit
+import Cores.Workflow.Faults.AcceptanceReport
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

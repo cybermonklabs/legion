@@ -242,33 +242,21 @@ def WorkflowStateFrame (R : RouteFn) : Prop :=
 theorem give_issues (l : Limits) (st : WorkflowRouting) (e : TableEvent) :
     (give l st e).s.issues = st.s.issues := rfl
 
-theorem coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) : (coreEffect l issue owner at_ st f).s.issues = st.s.issues := by
+theorem coreEffect_issues (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting)
+    (f : Workflow.Effect) : (coreEffect l issue at_ st f).s.issues = st.s.issues := by
   unfold coreEffect
   split
   · rfl
   · split
     · rfl
-    · split
-      · rfl
-      · split <;> rfl
+    · split <;> rfl
 
-theorem fold_coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) :
+theorem fold_coreEffect_issues (l : Limits) (issue : String) (at_ : Time) :
     ∀ (fs : List Workflow.Effect) (st : WorkflowRouting),
-      (fs.foldl (coreEffect l issue owner at_) st).s.issues = st.s.issues
+      (fs.foldl (coreEffect l issue at_) st).s.issues = st.s.issues
   | [], _ => rfl
   | f :: fs, st => by
-    rw [List.foldl_cons, fold_coreEffect_issues l issue owner at_ fs, coreEffect_issues]
-
-/-- The round closes of a report write no issue's state. -/
-theorem fold_answerRound_issues (l : Limits) (issue : String) (at_ : Time) (next : Workflow.State) :
-    ∀ (ts : List Workflow.Task) (st : WorkflowRouting),
-      (ts.foldl (answerRound l issue at_ next) st).s.issues = st.s.issues
-  | [], _ => rfl
-  | t :: ts, st => by
-    rw [List.foldl_cons, fold_answerRound_issues l issue at_ next ts]
-    unfold answerRound
-    split <;> rfl
+    rw [List.foldl_cons, fold_coreEffect_issues l issue at_ fs, coreEffect_issues]
 
 theorem coreTakes_absent (issues : List Workflow.State) (k : String) (ev : Workflow.Event)
     (h : ∀ x ∈ issues, x.issue ≠ k) : coreTakes issues k ev = issues := by
@@ -305,13 +293,9 @@ theorem core_issues (l : Limits) (st : WorkflowRouting) (k : String) (ev : Workf
     simp at this
   · obtain ⟨hp, hk⟩ := hplace rfl
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · rw [fold_answerRound_issues, fold_coreEffect_issues]
-      dsimp only
-      rw [coreTakes_at _ k ev hs i hp hk, getD_eq hp]
-    · rw [fold_coreEffect_issues]
-      dsimp only
-      rw [coreTakes_at _ k ev hs i hp hk, getD_eq hp]
+    rw [fold_coreEffect_issues]
+    dsimp only
+    rw [coreTakes_at _ k ev hs i hp hk, getD_eq hp]
 
 theorem workflow_state_frame : WorkflowStateFrame stepWorkflow := by
   intro l s e hs

@@ -272,3 +272,114 @@ func TestEachResetTellsItsOwnCause(t *testing.T) {
 			owed, owe.Reason, s.PullRequest.ResetWhy, abWhyNewWork, effectKinds(effects))
 	}
 }
+
+// A clean merge-state reply can finish an approved rerun on its own pull request, but not on a
+// replacement at the same head. Only the new reviewer run bound to the replacement can approve it.
+func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t *testing.T) {
+	t.Parallel()
+	waitingRerun := func(s *State) {
+		s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{4}, abWhyNewWork
+		r := run(4, Reviewer, cReviewer, 2)
+		r.PullRequest = 7
+		s.Runs = append(s.Runs, r)
+		row := completedReviewRow(VerdictPass, DecisionApproved)
+		row.Commit, row.Decision.Head, row.Decision.Entry = "h3", "h3", 2
+		s.Rows[3] = row
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h3"}
+		s.PullRequest.MergeState = ""
+		s.LastEffect = 3
+	}
+	clean := func(number int64) PullRequest {
+		pr := abGitHub("h3")
+		pr.Number = number
+		return pr
+	}
+	t.Run("a replacement at the replaced pull request's last head", func(t *testing.T) {
+		t.Parallel()
+		start := rpAtMerge("h3", waitingRerun)
+		s, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+		if a := s.Tasks[0]; a.MergePull != 8 || !slices.Equal(a.Reruns, []int64{4}) || s.PullRequest.MergerTold != "hold@h3" {
+			t.Fatalf("#8's first event left the merge on #%d, reruns %v and the merger's mark %q; want the merge on #8, the rerun [4] owed and hold@h3: %v",
+				a.MergePull, a.Reruns, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+		answered := NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: clean(8), Tells: true, Cause: CauseMergeState})
+		s, effects = rrStep(t, s, answered)
+		if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || s.PullRequest.Approval.Yes || s.PullRequest.MergerTold != "hold@h3" {
+			t.Fatalf("#8's clean merge state left reruns %v, the approval yes %v and the merger's mark %q; want the rerun [4] still owed, the approval no and the merger held: the rerun passed on #7's review: %v",
+				a.Reruns, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+		vote := abAppApproves(25, "h3", 3)
+		vote.Number, vote.Submitted = 8, 450
+		assertReviewChangesNothing(t, s, vote)
+		old := keyed(reviewerCompletion(VerdictPass), "replacement-old-review")
+		old.Entry, old.Commit = 2, "h3"
+		if wrong, effects := Step(s, NewReport(460, old)); wrong.PullRequest.Approval.Yes ||
+			!slices.Equal(wrong.Tasks[0].Reruns, []int64{4}) || rrEndsAt(effects, 4) {
+			t.Fatalf("entry 2 for #7 passed on #8: approval %+v, reruns %v, effects %v",
+				wrong.PullRequest.Approval, wrong.Tasks[0].Reruns, effectKinds(effects))
+		}
+		current, ok := entryRun(s.Runs, "a", 4, Reviewer)
+		if !ok || current.Entry != 3 {
+			t.Fatalf("the replacement did not raise reviewer entry 3: %+v", current)
+		}
+		current.PullRequest = 8
+		s.Runs = putRun(s.Runs, current)
+		report := keyed(reviewerCompletion(VerdictPass), "replacement-current-review")
+		report.Entry, report.Commit = current.Entry, "h3"
+		s, effects = rrStep(t, s, NewReport(470, report))
+		if a := s.Tasks[0]; len(a.Reruns) != 0 || s.PullRequest.Approval != (Approval{Yes: true, Head: "h3"}) || s.PullRequest.MergerTold != "merge@h3" {
+			t.Fatalf("the completion for #8 left reruns %v, approval %+v and merger's mark %q; want none owed, yes at h3 and merge@h3: %v",
+				a.Reruns, s.PullRequest.Approval, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+	})
+	t.Run("control: the same rerun with no replacement", func(t *testing.T) {
+		t.Parallel()
+		start := with(abAtMerge(abYes("h3")), func(s *State) {
+			waitingRerun(s)
+			s.PullRequest.ResetWhy, s.PullRequest.MergerTold = abWhyNewWork, "hold@h3"
+		})
+		s, effects := rrStep(t, start, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: clean(7), Tells: true, Cause: CauseMergeState}))
+		if a := s.Tasks[0]; len(a.Reruns) != 0 || !s.PullRequest.Approval.Yes || s.PullRequest.MergerTold != "merge@h3" {
+			t.Fatalf("#7's clean merge state left reruns %v, the approval yes %v and the merger's mark %q; want the rerun passed on #7's approval and merge@h3: %v",
+				a.Reruns, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, effectKinds(effects))
+		}
+	})
+}
+
+// A settle that loaded another pull request than a replaced task's replacement (another task's,
+// the settle's subject) cannot reset that task for its replacement (resetForReplacement changes
+// nothing then), and it no longer skips the task's carried first rerun either (final review of
+// #11469 at 08819779, S3): task a at its merge, bound to o/r#7, its own pull request now o/r#8, owes
+// the tester's step again (Reruns [3]) carried into a generation where nothing starts it, and the
+// settle loads o/r#9. The tester's start is owed, told the task's own reason, and the merge stays on
+// #7 for the reset a fact that loads #8 makes. The control is the settle that loads #8, which resets
+// the task for it (TestASettleResetsATaskWhoseMergeAReplacementTook).
+func TestASettleThatLoadedAnotherPullRequestStartsAReplacedTasksCarriedRerun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		loaded    int64
+		reason    string
+		reruns    []int64
+		mergePull int64
+	}{
+		{name: "the settle loaded another task's pull request", loaded: 9, reason: abWhyNewWork, reruns: []int64{3}, mergePull: 7},
+		{name: "control: the settle loaded the replacement", loaded: 8, reason: rpWhy, reruns: []int64{3, 4}, mergePull: 8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h3", func(s *State) {
+				s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{3}, abWhyNewWork
+				s.Runs = nil
+				s.PullRequest.Number = c.loaded
+			})
+			got, effects := rrStep(t, start, NewSettle(300))
+			a := got.Tasks[0]
+			owe, owed := rpStart(effects, Tester, 3)
+			if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+c.reason+".") || !slices.Equal(a.Reruns, c.reruns) || a.MergePull != c.mergePull {
+				t.Fatalf("the settle owed the tester's start at place 3 %v told %q, left reruns %v and the merge on #%d; want it owed told %q, reruns %v, the merge on #%d: %v",
+					owed, owe.Reason, a.Reruns, a.MergePull, c.reason, c.reruns, c.mergePull, effectKinds(effects))
+			}
+		})
+	}
+}

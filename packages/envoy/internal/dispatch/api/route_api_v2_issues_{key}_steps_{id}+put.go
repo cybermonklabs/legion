@@ -16,8 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and so does an empty text, while returned_to 0 " +
 			"names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. " +
 			"repo and pull_request name the pull request the run worked on, its repository as owner/name and its " +
-			"number from 1, stated together or not at all; the Legion daemon names the pull request given to the " +
-			"run, else its task's own pull request when the run started. " + stepPullRequestsWriteText +
+			"number from 1, stated together or not at all. " + stepPullRequestsWriteText +
 			"end_commit is the head an acceptance a " +
 			"person records accepts, which it names here; the daemon's write takes none, and the commits write " +
 			"sets a run's commits. " +

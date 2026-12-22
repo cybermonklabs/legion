@@ -87,7 +87,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -900,6 +900,11 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 		}
 	}
 }
+
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
+// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
+// it first (applyVersion).
+const startFreshVersion = 20261222023602
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

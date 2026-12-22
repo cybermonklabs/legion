@@ -137,14 +137,11 @@ type RunPullRequest struct {
 	Number int
 }
 
-// AttestationPull is a pull request and the head the attesting step was given at launch. In a
-// verdict's publication list (task_attestations.publication_pulls), Carried marks a pull request
-// only an earlier verdict of the key named: it takes this verdict only when it is a fail.
+// AttestationPull is a pull request and the head the attesting step was given at launch.
 type AttestationPull struct {
-	Repo    string `json:"repo"`
-	Number  int    `json:"pull_request"`
-	Head    string `json:"head"`
-	Carried bool   `json:"carried,omitempty"`
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+	Head   string `json:"head"`
 }
 
 // Named reports whether the snapshot has both a canonical pull request and a head.
@@ -165,6 +162,18 @@ type PullRequestSnapshot struct {
 // case, as pullRequestOfRunSQL compares it; a nil r, a run that names none, names nothing.
 func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
+}
+
+// RunPullRequestOf selects the pull request for the run's end record. The pull request the run
+// names can change while it is open, so it takes precedence over the saved selection.
+func RunPullRequestOf(run Run) *StepPullRequest {
+	if own := run.PullRequest; own != nil {
+		return (*StepPullRequest)(own)
+	}
+	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
+		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
+	}
+	return nil
 }
 
 // PullRequestOfRunIn is the row of prs, each of an issue's pull requests as one read of them gave
@@ -807,6 +816,24 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 		issue, string(token), int64(generation), entry, string(role)))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of %s at generation %d that %s reports at entry %d: %w", issue, generation, token, entry, err)
+	}
+	return run, found, nil
+}
+
+// AttestationRunOfEntry reads the reporting run at the attester's task and place, including runs
+// that started before its plan was carried. It accepts the current block ID or a legacy run that
+// raised an entry. RunOfEntry, for current work and delivery, still reads only the named generation.
+func (s *Postgres) AttestationRunOfEntry(ctx context.Context, tx pgx.Tx, attester *PlanTask, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
+	if attester.Place.Kind != PlaceStep {
+		return Run{}, false, nil
+	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+		where issue = $1 and generation <= $2 and task = $3 and kind = 'step' and place = $4
+			and claim = $5 and role = $6 and entry = $7 and (block_id = $8 or block_id = '' and entry > 0)
+		order by generation desc, started_at desc nulls last, starts desc limit 1`,
+		attester.Issue, int64(attester.Generation), attester.Task, attester.Place.Position, string(token), string(role), entry, attester.BlockID))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("read the attesting run of %s task %s that %s reports at entry %d: %w", attester.Issue, attester.Task, token, entry, err)
 	}
 	return run, found, nil
 }

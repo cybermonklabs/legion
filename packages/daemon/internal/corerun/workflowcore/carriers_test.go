@@ -369,6 +369,201 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	}
 }
 
+func TestAnApprovalKeepsTheSavedStepAcrossAReplacementRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	entry := record.RunEntry{Entry: 1, Task: "review this change", Given: "review this change"}
+	r.seedEntry(claim.RoleReviewer, entry)
+	first := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
+	if first.StepID == "" {
+		t.Fatal("the first review run has no step record")
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutAttestation(ctx, tx, record.Attestation{
+			Issue: issueKey, Generation: 7, Task: "default", Attester: "default", Position: 4,
+			Entry: entry.Entry, Step: first.StepID, Attempt: 1, SourceHead: "h1", ReadHead: "h4", Verdict: workflow.VerdictRead,
+		})
+	})
+	r.seedEntry(claim.RoleReviewer, entry)
+	next := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
+	if next.StepID == "" || next.StepID == first.StepID || next.Entry != first.Entry || next.Place != first.Place {
+		t.Fatalf("replacement run = %+v, want another step record at the entry and place of %+v", next, first)
+	}
+
+	// The core test covers the approval decision. Here the real adapter loads its saved
+	// evidence and persists the resulting pass while the replacement run is current.
+	r.carry("approve-saved-read", func(s *workflow.State) {
+		if got := s.Evidence; len(got) != 1 || got[0].Verdict != workflow.VerdictRead || got[0].StepID != first.StepID {
+			t.Fatalf("loaded evidence = %+v, want the saved read from %q", got, first.StepID)
+		}
+		s.Evidence[0].Verdict = workflow.VerdictPass
+	})
+	if got := r.load(workflow.Event{}).Evidence; len(got) != 1 || got[0].Verdict != workflow.VerdictPass || got[0].StepID != first.StepID {
+		t.Fatalf("persisted evidence = %+v, want one pass from %q, not %q", got, first.StepID, next.StepID)
+	}
+}
+
+func TestALateAttestationPublishesTheReportingRunsPullHeads(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	const ownHead = "own-head"
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: ownHead})
+	records := record.NewStore()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, issueKey, 7, "default", ownHead)
+	})
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
+	first := runOf(t, r.load(workflow.Event{}), workflow.Tester)
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 2, Task: "test again", Given: "test again"})
+	current := runOf(t, r.load(workflow.Event{}), workflow.Tester)
+	if first.Entry != 1 || current.Entry != 2 || first.Place != current.Place ||
+		first.StepID == "" || current.StepID == "" || first.StepID == current.StepID {
+		t.Fatalf("test needs two distinct starts at one place, got %+v and %+v", first, current)
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update step_starts
+			set attestation_pulls = jsonb_build_array(jsonb_build_object(
+				'repo', 'sjawhar/legion', 'pull_request', 43,
+				'head', case when entry = 1 then 'linked-original' else 'linked-new' end))
+			where issue = $1 and generation = 7 and role = 'tester' and entry in (1, 2)`, issueKey)
+		return err
+	})
+	report := workflow.Report{
+		Key: "tester-entry-1", Task: first.Task, Claim: first.Claim, Role: first.Role, Entry: 1, Generation: 7, Serving: 7,
+		Commit: ownHead, Verdict: workflow.VerdictPass, Record: "rec-test", Version: 1, Body: `{"head":"own-head","verdict":"pass"}`,
+		Read: workflow.AttestationRead{Task: first.Task, Position: first.Place, Entry: 2, Head: ownHead,
+			Inputs: []workflow.Input{{Key: first.Task, Head: ownHead}}},
+	}
+	result := r.apply(report.Key, workflow.NewReport(0, report))
+	if answer := workflowcore.AnswerOf(result); answer != (workflowcore.Answer{}) || !result.Spent {
+		t.Fatalf("late tester report answered %+v with effects %+v, want it taken", answer, result.Effects)
+	}
+	got := payloads[record.AttestationRecord](r, record.OutboxKindAttestationRecord)
+	wantHeads := map[int]string{42: ownHead, 43: "linked-original"}
+	if len(got) != len(wantHeads) {
+		t.Fatalf("attestation publications = %+v, want own and linked pull requests", got)
+	}
+	for _, a := range got {
+		if a.Step != first.StepID || a.Repo != "sjawhar/legion" || a.ReadHead != wantHeads[a.PullRequest] || a.Verdict != workflow.VerdictPass {
+			t.Errorf("publication = %+v, want step %q and pull request heads %v", a, first.StepID, wantHeads)
+		}
+		delete(wantHeads, a.PullRequest)
+	}
+}
+
+func TestALateAttestationNamesItsRunFromAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	const ownHead = "own-head"
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: ownHead})
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
+	first := runOf(t, r.load(workflow.Event{}), workflow.Tester)
+	records := record.NewStore()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "default", ownHead); err != nil {
+			return err
+		}
+		if err := records.CarryPlan(ctx, tx, issueKey, 7, 8, true); err != nil {
+			return err
+		}
+		if err := records.CarryRunRetro(ctx, tx, issueKey, 7, 8, issueKey); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update issues set generation = 8 where key = $1`, issueKey); err != nil {
+			return err
+		}
+		runs, err := records.OpenRuns(ctx, tx, []string{issueKey})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		plan, err := records.Plan(ctx, tx, issueKey, 8)
+		if err != nil {
+			return err
+		}
+		task, ok := plan.TaskOf("default")
+		if !ok {
+			return fmt.Errorf("carried plan has no default task")
+		}
+		at := epoch.Add(-time.Minute)
+		_, err = records.StartRun(ctx, tx, task.ID, task.Place, record.RunStart{
+			Claim: claim.Token(first.Claim), StartedAt: at, Entry: record.RunEntry{Entry: 2, Task: "test in generation 8", Given: "test in generation 8"},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: engine.StepID(issueKey, 8, ref.Place(), ref.Starts()), Task: "default", Step: ref.Position(),
+					Kind: ref.Kind(), Role: first.Role, Agent: first.Claim, Generation: 8, StartedAt: &at}
+			},
+		})
+		return err
+	})
+
+	report := workflow.Report{
+		Key: "tester-late-failure", Task: first.Task, Claim: first.Claim, Role: first.Role, Entry: 1, Generation: 8, Serving: 8,
+		Commit: ownHead, Verdict: workflow.VerdictFail, Record: "rec-test", Version: 1, Body: `{"head":"own-head","verdict":"fail"}`,
+		Read: workflow.AttestationRead{Task: first.Task, Position: first.Place, Entry: 2, Head: ownHead,
+			Inputs: []workflow.Input{{Key: first.Task, Head: ownHead}}},
+	}
+	event := workflow.NewReport(0, report)
+	loaded := r.load(event)
+	if current := runOf(t, loaded, workflow.Tester); current.Entry != 2 || current.StepID == "" || current.StepID == first.StepID {
+		t.Fatalf("standing run = %+v, want a new run at entry 2, not %+v", current, first)
+	}
+	got, effects := workflow.Step(loaded, event)
+	want := workflow.Attestation{Task: first.Task, Attester: first.Task, Position: first.Place, Entry: 2,
+		StepID: first.StepID, SourceHead: ownHead, ReadHead: ownHead, Verdict: workflow.VerdictFail, Report: report.Record}
+	if len(got.Evidence) != 1 || got.Evidence[0] != want {
+		t.Fatalf("late failure attested %+v, want %+v; effects %+v", got.Evidence, want, effects)
+	}
+}
+
+func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	records := record.NewStore()
+	pull := record.StepPullRequest{Repo: "acme/widgets", Number: 42}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: "h1", PullRequest: &pull}})
+	})
+	read := func() *record.ReviewDecision {
+		var decision *record.ReviewDecision
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Phases(ctx, tx, issueKey)
+			decision = record.RoleRowOfNoStep(rows, claim.RoleReviewer).Decision
+			return err
+		})
+		return decision
+	}
+	change := func(key string, update func(*workflow.ReviewDecision)) {
+		r.carry(key, func(state *workflow.State) {
+			for i := range state.Rows {
+				if state.Rows[i].Role == "reviewer" {
+					update(&state.Rows[i].Decision)
+					return
+				}
+			}
+			t.Fatal("the core did not load the reviewer's decision")
+		})
+	}
+	change("mark", func(decision *workflow.ReviewDecision) { decision.ToldHead = "h1" })
+	if got := read(); got == nil || got.ToldStuckHead != "h1" || got.PullRequest == nil || *got.PullRequest != pull {
+		t.Fatalf("the marked decision = %+v, want the mark and unchanged pull request %+v", got, pull)
+	}
+	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
+	if got := read(); got != nil {
+		t.Fatalf("the cleared decision = %+v, want none", got)
+	}
+}
+
 // The loader's contract of the core's readStands: where the task's joined inputs name, beside its
 // read's digest (read:<task>), the inputs that read compared with that digest
 // (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,

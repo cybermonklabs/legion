@@ -357,14 +357,15 @@ func seedTaskState(s *seeding) composition {
 		const reviewHead = "head-b"
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1251,
 			Branch: reviewBranch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
+			Approval: &record.Approval{Yes: true, Head: reviewHead},
 			MergeState: record.MergeStateBehind, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
 			CheckRuns: []record.AttemptRun{{Name: "test", ID: 101, Head: reviewHead}, {Name: "lint", ID: 102, Head: reviewHead}},
 		}); err != nil {
 			return err
 		}
-		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			StepTask: "b", StepPlace: 2,
-			Decision: &record.ReviewDecision{State: "approved", Head: reviewHead,
+		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: s.token(cfg.Project, key, claim.RoleReviewer),
+			StepTask: "b", StepPlace: 2, Entry: 1, HandoffCommit: reviewHead, Verdict: "pass", CompletedAt: now,
+			Decision: &record.ReviewDecision{State: "approved", Head: reviewHead, Entry: 1,
 				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateBehind}}); err != nil {
 			return err
 		}

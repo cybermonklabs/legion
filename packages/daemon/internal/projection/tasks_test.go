@@ -94,10 +94,13 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
+		reviewed := openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)
+		reviewed.Approval = &record.Approval{Yes: true, Head: reviewed.HeadSHA}
+		mustTaskWrite(t, records.PutPullRequest(ctx, tx, reviewed))
 		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["m"], "main", 40, "hm", record.MergeStateClean)))
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-b",
-			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "hb"}, StepTask: "b", StepPlace: 2, Entry: 1}))
+			StepTask: "b", StepPlace: 2, Entry: 1, HandoffCommit: "hb", Verdict: "pass", CompletedAt: now,
+			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "hb", Entry: 1}}))
 		// The newer reviewing step's decision belongs to m, not to b's pull request.
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-m",
 			Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it", Head: "hm"}, StepTask: "m", StepPlace: 2, Entry: 2}))
@@ -371,21 +374,24 @@ func openTaskPullRequest(key, branch, base string, number int, head string, stat
 // that step starts, so that run names it (record.Run.PullRequest); the run ends; then #42 opens
 // from the branch onto the default branch, which the ranking of the task's own pull request
 // prefers (record.Store.PullRequestOfTask), so the record ranks it as the merge where the task
-// merges. Both stand at head, which the reviewer's row of that step approved. runOwned and ranked
-// are the merge states GitHub answered for #41 and #42.
+// merges. The reviewer completed entry 1 with an approval of head. runOwned and ranked are the
+// merge states GitHub answered for #41 and #42.
 func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, task, head string, runOwned, ranked record.MergeState, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
 	mustTaskWrite(t, err)
 	reviewer := realToken(key, claim.RoleReviewer)
-	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned)))
+	reviewed := openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned)
+	reviewed.Approval = &record.Approval{Yes: true, Head: head}
+	mustTaskWrite(t, records.PutPullRequest(ctx, tx, reviewed))
 	run := startStepRun(t, tx, records, key, 1, task, 2, reviewer, 1, at)
 	_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 	mustTaskWrite(t, err)
 	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "main", 42, head, ranked)))
 	mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer,
-		Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: head}, StepTask: task, StepPlace: 2}))
+		StepTask: task, StepPlace: 2, Entry: 1, HandoffCommit: head, Verdict: "pass", CompletedAt: at,
+		Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: head, Entry: 1}}))
 }
 
 // requireRankedAndRunOwned fails t unless the store's read for the state ranks #42 as key's merge,
@@ -407,13 +413,9 @@ func requireRankedAndRunOwned(t *testing.T, tx pgx.Tx, records record.Store, key
 // and none where that view holds none. The task's own pull request and the issue's merge part here
 // as record's TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames parts them
 // (seedRunOwnedAndRanked): task a's own is #41, and the issue's merge, and the newest open pull
-// request of its set, is #42. One approval stands on the head both carry. The first case's #41 is
-// clean, which ends its task's round, and its #42 is blocked: it serves no wait. The second case's are
-// the other way round: it serves the wait on #41.
-//
-// The fault it catches is an issue of one task served the wait of the phase it stands in, on the
-// newest open pull request of its set, as the plan's count of tasks chose before: the first case would
-// serve #42's blocked wait, and the second none.
+// request of its set, is #42. The completion approved only #41, even though both carry the same
+// head. The first case's #41 is clean and serves no wait; the second case's #41 is blocked and
+// serves its wait even though #42 is clean.
 func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -786,11 +788,15 @@ func TestTheStateJudgesAnIssuesRoundsOnOneLoadOfItsState(t *testing.T) {
 		for i, task := range []string{"b", "c"} {
 			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
 			mustTaskWrite(t, err)
-			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "main", 42+i, heads[task], record.MergeStateBlocked)))
+			reviewed := openTaskPullRequest(key, branch, "main", 42+i, heads[task], record.MergeStateBlocked)
+			reviewed.Approval = &record.Approval{Yes: true, Head: reviewed.HeadSHA}
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, reviewed))
 			token := claim.Token("legion-legion-legion-404-reviewer-" + task)
+			entry := int64(i + 1)
 			mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
-				Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: heads[task]}, StepTask: task, StepPlace: 2, Entry: int64(i + 1)}))
-			startStepRun(t, tx, records, key, 1, task, 2, token, int64(i+1), now)
+				StepTask: task, StepPlace: 2, Entry: entry, HandoffCommit: heads[task], Verdict: "pass", CompletedAt: now,
+				Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: heads[task], Entry: entry}}))
+			startStepRun(t, tx, records, key, 1, task, 2, token, entry, now)
 		}
 		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
 		return err
