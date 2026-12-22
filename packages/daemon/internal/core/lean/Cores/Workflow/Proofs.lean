@@ -11310,7 +11310,8 @@ def AnotherAuthor : Prop :=
 /-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at rolePlace(T, r.Role) and
 r.Role whose Entry is above entry's, a start whose run the record does not hold: entry's run is superseded. -/
 def Supersedes : Prop :=
-  ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (entry s r).entry
+  ∃ o ∈ s.owed, o.auxiliary = false ∧ o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧
+    o.entry > (entry s r).entry
 
 /-- Past rule 7, and not superseded (rule 7a). -/
 def OfTheWorker : Prop :=

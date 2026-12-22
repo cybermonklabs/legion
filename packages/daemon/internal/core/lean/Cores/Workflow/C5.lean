@@ -5066,14 +5066,14 @@ theorem supersedes_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (
   unfold Supersedes
   rw [supersedingEntry_gt_iff, supersedingEntry_gt_iff]
   constructor
-  · rintro ⟨o, ho, h1, h2, h3, h4⟩
+  · rintro ⟨o, ho, ha, h1, h2, h3, h4⟩
     rcases List.mem_append.1 ho with ho | ho
-    · exact ⟨o, ho, h1, h2, h3, h4⟩
+    · exact ⟨o, ho, ha, h1, h2, h3, h4⟩
     · rw [List.mem_singleton.1 ho] at h4
       have h5 : (Case.entry s r).entry < (Case.entry s r).entry := by rw [hx.2.2.2] at h4; exact h4
       simp [Int64.lt_iff_toInt_lt] at h5
-  · rintro ⟨o, ho, h1, h2, h3, h4⟩
-    exact ⟨o, List.mem_append_left _ ho, h1, h2, h3, h4⟩
+  · rintro ⟨o, ho, ha, h1, h2, h3, h4⟩
+    exact ⟨o, List.mem_append_left _ ho, ha, h1, h2, h3, h4⟩
 
 /-- An owe of the current entry adds no start above any task's run: `runsAt` reads the same. -/
 theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx : EntryOwed s r x) (p : Phase)
@@ -5086,9 +5086,9 @@ theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx :
   · rintro ⟨u, hu, h1, h2, hw, hall⟩
     exact ⟨u, hu, h1, h2, hw, fun o ho => hall o (List.mem_append_left _ ho)⟩
   · rintro ⟨u, hu, h1, h2, hw, hall⟩
-    refine ⟨u, hu, h1, h2, hw, fun o ho ht hp hr => ?_⟩
+    refine ⟨u, hu, h1, h2, hw, fun o ho ha ht hp hr => ?_⟩
     rcases List.mem_append.1 ho with ho | ho
-    · exact hall o ho ht hp hr
+    · exact hall o ho ha ht hp hr
     · rw [List.mem_singleton.1 ho] at ht hp hr ⊢
       rcases caseEntry_mem s r with h0 | hm
       · exfalso

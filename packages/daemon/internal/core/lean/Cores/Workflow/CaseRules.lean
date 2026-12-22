@@ -494,7 +494,7 @@ row 3, option (iii)): it does not wait for its agent (a held start raises no run
 holds no start of it at that place and role above the Entry of its run of the highest Entry there, 0 where it has none
 (a refused start, whose run the record does not hold). A task with no run there and nothing owed there runs its step. -/
 def RunsItsStep (s : State) (u : Task) (place : Int64) (role : String) : Prop :=
-  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = u.id → o.place = place → o.role = role →
+  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.auxiliary = false → o.task = u.id → o.place = place → o.role = role →
     o.entry ≤ ((runThere s.runs u.id place role).getD default).entry
 
 instance (s : State) (u : Task) (place : Int64) (role : String) : Decidable (RunsItsStep s u place role) := by

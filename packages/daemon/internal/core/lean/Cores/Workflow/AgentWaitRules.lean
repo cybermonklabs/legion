@@ -367,8 +367,8 @@ example :
         task := "t", place := 1, role := Tester, claim := "worker",
         entry := 1, given := true, phase := Testing, auxiliaryRead := some read }
     let o : Owed :=
-      { (default : Owed) with task := "t", place := 1, role := Tester, claim := "worker",
-                             entry := 1, auxiliary := true }
+      { (default : Owed) with
+        task := "t", place := 1, role := Tester, claim := "worker", entry := 1, auxiliary := true }
     let s :=
       { (default : State) with
         attests := true, runningAgentsKnown := true, tasks := [a, t, u], runs := [r], owed := [o] }
@@ -557,7 +557,7 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow
