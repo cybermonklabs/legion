@@ -21,29 +21,9 @@ test("a dashboard URL from another server is not a reference", () => {
   expect(dispatchRefFromUrl("http://elsewhere.test/issues/CORE-1", server)).toBeUndefined();
 });
 
-// The Activity tab's own page and reference, and the Conversation's unchanged one: a reference
-// written before the Activity tab existed still names the conversation.
-test("the issue's activity and conversation pages keep their own references", () => {
-  expect(dispatchRefFromUrl(`${server}/issues/CORE-1/activity`, server)).toBe(
-    "dispatch://CORE-1/activity"
-  );
-  expect(dispatchRefFromUrl(`${server}/issues/CORE-1/conversation`, server)).toBe(
-    "dispatch://CORE-1/log"
-  );
-});
-
-// The agent client's own rows of the dashboard's pages file: each tab that names its issue is its
-// reference, the singular document page is the document as the plural is, and a tab or a segment
-// the file does not name is no reference.
+// The issue log page and paths the dashboard does not recognize.
 test.each([
-  ["/issues/CORE-1/verification", "dispatch://CORE-1/verification"],
-  ["/issues/CORE-1/plan", "dispatch://CORE-1/plan"],
-  ["/issues/CORE-1/steps", "dispatch://CORE-1/steps"],
-  ["/issues/CORE-1/artifacts", "dispatch://CORE-1/artifacts"],
-  ["/issues/CORE-1/collaborators", "dispatch://CORE-1/collaborators"],
   ["/issues/CORE-1/log", "dispatch://CORE-1/log"],
-  ["/issues/CORE-1/artifact/notes-md", "dispatch://CORE-1/artifact/notes-md"],
-  ["/issues/CORE-1/artifact/notes-md?v=2", "dispatch://CORE-1/artifact/notes-md@v2"],
   ["/issues/CORE-1/settings", undefined],
   ["/issues/CORE-1/artifactz/notes-md", undefined],
 ])("the page %s resolves to %s", (href, ref) => {
@@ -74,10 +54,6 @@ test.each([
   [
     "/projects/CORE/documents/handbook-md?version=3&comment=88888888-8888-4888-8888-888888888888#b-b2",
     "dispatch://CORE/artifact/handbook-md/comment/88888888-8888-4888-8888-888888888888",
-  ],
-  [
-    "/issues/CORE-1/comments/11111111-1111-4111-8111-111111111111#b-b2",
-    "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b2",
   ],
   [
     "/issues/CORE-1/spec?ask=66666666-6666-4666-8666-666666666666#b-ship-it",

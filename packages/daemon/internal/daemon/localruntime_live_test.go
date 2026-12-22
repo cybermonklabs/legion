@@ -870,18 +870,6 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 	return nil
 }
 
-// AdoptWorkingCopy is nothing to do: this proof's workers commit nothing, and their working
-// directory is no jj workspace.
-func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity, string) error {
-	return nil
-}
-
-// StartAtBranch is nothing to do, for the reason AdoptWorkingCopy is: this proof's working
-// directory is no jj workspace, and no next change of its issue is started.
-func (r *localRuntime) StartAtBranch(context.Context, runtime.Locator, runtime.StartAt) (runtime.StartedAt, error) {
-	return runtime.StartedAt{}, nil
-}
-
 // ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
 // repository on its host; launch makes each claim's working directory.
 func (r *localRuntime) ProvisionsWorkspaces() bool { return true }
