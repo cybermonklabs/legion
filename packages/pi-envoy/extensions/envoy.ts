@@ -7662,6 +7662,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (!parentOpen()) return undefined;
       if (!target.open()) throw new Error(directAddressError);
       if (relay?.subagentDirect === false) return parentID;
+      // With no relay subscription the parent takes no frame for a direct address, so its own
+      // session stays the subagent's reply address, unless a listener already advertised direct.
+      if (relay?.subscription === undefined && !listenerAdvertisedSubagentDirect) return parentID;
       if (!relay?.subagentDirect || !ledgerOpen()) {
         throw new Error(directAddressError);
       }

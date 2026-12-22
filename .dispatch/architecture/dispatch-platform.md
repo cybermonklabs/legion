@@ -23,7 +23,6 @@ paths:
   - packages/envoy/internal/dispatch/routefile
   - packages/envoy/internal/dispatch/tables
   - packages/envoy/cmd/dispatch-modules
-  - packages/envoy/cmd/dispatch-readme-guard
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
 ---
