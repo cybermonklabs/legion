@@ -151,7 +151,9 @@ func TestABootUnderSettingsThatNoLongerListAPlanRolesModelStopsNoTask(t *testing
 // core's door (StartHandedStep, refuseLostStart), so task a stands running at step 1 with its start
 // owed, nothing is held, the refusal is recorded against the step's owed start naming the model and
 // the deployment's `models`, and the controller is told once. The plan, taken while the settings
-// listed m-a and m-b, is `prober implementer` with prober on m-b.
+// listed m-a and m-b, is `prober implementer tester` with prober on m-b: the tester attests the
+// implementation, since the workflow refuses a first plan whose implementation no step attests
+// (plan.Unattested).
 //
 // Its control: under settings that still list m-b the same opening starts the prober once and
 // records and tells no refusal.
@@ -160,7 +162,7 @@ func TestTheGatesOpeningIntoAStepWhosePlanRolesModelIsUnlistedRefusesItsStart(t 
 	open := func(t *testing.T, pool *pgxpool.Pool, models ...string) (record.Issue, *Engine) {
 		t.Helper()
 		root := stepRoot(t, pool, phase.Admitted)
-		planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
+		planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer", "tester")
 		engine := listingModels(models...)
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		return root, engine

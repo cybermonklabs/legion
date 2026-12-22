@@ -235,7 +235,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: branch, Base: "main", HeadSHA: "head-x", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))))
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
 		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)
 	}

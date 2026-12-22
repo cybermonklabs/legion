@@ -40,13 +40,6 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if entry == 0 {
 			entry = d.PhaseAssignmentEntry
 		}
-		role := d.Role
-		reportedJoin := d.ID == "" && d.ReportedJoin
-		if d.ID == "" && role == "" && d.Task == "" && entry == 0 && !d.NewsOnly &&
-			(c.Role == claim.RoleTester || c.Role == claim.RoleReviewer) {
-			// A legacy work-free start can only bring back the claim's own joined role.
-			role, reportedJoin = c.Role, true
-		}
 		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
 			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
 			if err != nil || !bound {
@@ -54,6 +47,13 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 				return err
 			}
 			d.PlanTask = task
+		}
+		role := d.Role
+		reportedJoin := d.ID == "" && d.ReportedJoin
+		if d.ID == "" && role == "" && d.Task == "" && entry == 0 && !d.NewsOnly &&
+			(c.Role == claim.RoleTester || c.Role == claim.RoleReviewer) {
+			// A legacy work-free start can only bring back the claim's own joined role.
+			role, reportedJoin = c.Role, true
 		}
 		run, holds, err := stepStandsIn(ctx, tx, w.records, record.RunScope{Issue: c.Issue, Generation: generation,
 			Claim: c.Token, Phase: d.Phase, PlanTask: d.PlanTask, Role: role, Entry: entry, ReportedJoin: reportedJoin})
@@ -330,12 +330,12 @@ func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim
 
 // openStepRun is the run token's claim works at an open step of issue's run generation, and that
 // step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
-// that run, its kind and role name a phase, and it still stands at that phase as the one open run
-// of its task and role there (record.Store.StandingRun). works is false for a claim that works no
-// such step: one whose step has ended, one whose run is of an earlier run of the issue, and one
-// that ran no step of it. It is the one statement of that rule for the reader that asks whether a
-// claim works its issue now: the background hold of another claim's adoption of the issue's
-// working copy (workflowRuntime.worksCurrentRun).
+// that run, its kind and role name a phase, and its step still stands at that phase
+// (record.Store.StandingRun, held to that run's task, role and entry). works is false for a claim
+// that works no such step: one whose step has ended, one whose run is of an earlier run of the
+// issue, and one that ran no step of it. It is the one statement of that rule for the reader that
+// asks whether a claim works its issue now: the background hold of another claim's adoption of the
+// issue's working copy (workflowRuntime.worksCurrentRun).
 func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
 	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
@@ -346,9 +346,9 @@ func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue str
 	if !known {
 		return record.Run{}, "", false, nil
 	}
-	_, stands, err := records.StandingRun(ctx, tx, record.RunScope{Issue: issue, Generation: generation, Claim: token,
-		Phase: at, PlanTask: run.Ref.Task().String(), Role: run.Role})
-	if err != nil || !stands {
+	standing, stands, err := records.StandingRun(ctx, tx, record.RunScope{Issue: issue, Generation: generation, Claim: token,
+		Phase: at, PlanTask: run.Ref.Task().String(), Role: run.Role, Entry: run.Entry.Entry})
+	if err != nil || !stands || standing.Ref != run.Ref {
 		return record.Run{}, "", false, err
 	}
 	return run, at, true, nil

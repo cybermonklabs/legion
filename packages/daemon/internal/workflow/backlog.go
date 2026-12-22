@@ -119,7 +119,7 @@ func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.
 		if err != nil {
 			return err
 		}
-		if err := e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored)); err != nil {
+		if err := e.writePlanOn(ctx, tx, issue, stored); err != nil {
 			return err
 		}
 		if err := e.startReady(ctx, tx, issue, stored, "", "the issue returned from Dispatch backlog"); err != nil {

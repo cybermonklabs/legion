@@ -510,9 +510,11 @@ var stateEnumeratedFields = []EnumeratedField{
 	// at OwnerPlanContract, after the field, and a row of either word is served as
 	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
 	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
-	// `children_first` below that contract; and `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract. Those are the two words the strip stands
-	// another in for (shaping.go's heldReasonStandIn).
+	// `children_first` below that contract; `close_waits` arrived at defectCallsContract, and a
+	// row of it is served as `at_work` below that contract; and `root_merge_read` arrived at
+	// blockedCycleAndMergeReadContract, and a row of it is served as `tree_closed` below that
+	// contract. Those are the three words the strip stands another in for (shaping.go's
+	// heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
@@ -665,7 +667,17 @@ var lineKinds = []EnumeratedValue{
 	{Value: "waiting_on_issue", Since: waitingOnIssueContract},
 }
 
-// heldReasons names the values of a held row's reason and when each contract added them.
+// heldReasons is every word of a held row's `reason`. The field arrived at heldContract with
+// eleven words, and its list grew: `children_before_retro`, a parent whose task's last step is
+// not the owner's acceptance, held before its retro for the issues beneath it, and
+// `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
+// it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
+// `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
+// own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
+// verifying (record.HeldCloseWaits), in its own file, and the blocked-cycle-and-merge-read entry
+// adds `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge
+// read (record.HeldRootMergeRead), in its own file. It names each constant rather than reading
+// record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 // `task_stopped` is literal: no daemon serves it since task-stop-removed, and every reader from
 // OwnerPlanContract on still admits the word, so it stays a value of the field at every contract
 // that admitted it (a value an entry records never leaves; contracts.go's enumeratedValues).

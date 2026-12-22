@@ -5518,12 +5518,10 @@ type podGrant struct {
 // whose holds stop the process themselves (stopLetGo). A stop the runtime refuses is logged at
 // Warn and the start goes on, waiting the process out as a start of any other launch does.
 //
-// Every try runs on a context of the machine's own (startable), which an end of the claim's
-// session cancels; the decision a grant starts makes its own, so an end of the session cuts short
-// the start a grant began as it cuts short any other. A stop's cancel cuts it short too, with the
-// cause ErrStartStopped, which the launch's error then carries wherever the cut lands: in a try's
-// start, in the backoff between tries, or in a write on that context. So the caller that asked for
-// this start does not ask for it again over the claim the stop retires.
+// Every try runs on the machine's own context (startable), including one begun by a pod grant.
+// Ending the claim's session can cancel it. An explicit stop supplies ErrStartStopped, which
+// the launch's error carries whether the stop cuts short the start, its backoff or a write.
+// The caller that asked for this start therefore does not retry it after the stop.
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
@@ -5941,9 +5939,9 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 }
 
 // startable is the context the tries of one launch run on: the caller's, which an end of the
-// claim's session or a stop can cancel through the machine (stopStart). The returned function
-// clears it and cancels what it left, so nothing outlives the launch; a new launch also forgets
-// that an older one was stopped, which only the end that stopped it reads (startStopped).
+// claim's session can cancel through the machine (stopStart). The returned function clears it and
+// cancels what it left, so nothing outlives the launch. A new launch also forgets that an older
+// one was stopped; only the end that stopped it reads that mark (startStopped).
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
@@ -5957,12 +5955,10 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	}
 }
 
-// stopStart ends the start in flight, if one is running, with cause (nil for an end of the
-// claim's session, ErrStartStopped for a stop's), and reports whether it cancelled one. It takes
-// startMu alone, never mu, because the decision that is launching holds mu throughout: that is the
-// whole point — a request that waited for mu would wait out the very launch it is cancelling
-// (Handle). That it stopped one is remembered for the end's own row, which runs once the cancelled
-// launch has let the lock go (stoppedAStart).
+// stopStart cancels the start in flight, if any, and reports whether it did so. It takes startMu
+// alone: the launch holds mu throughout, and an end that waited for mu could not cut it short.
+// It records that it stopped the start for the end's own decision (stoppedAStart), which runs
+// after the launch releases mu.
 func (m *Machine) stopStart(why string, cause error) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()

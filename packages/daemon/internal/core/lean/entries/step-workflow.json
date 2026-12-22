@@ -7738,6 +7738,16 @@
       "test": "TestLean_Progress_heldByVerifying_releases"
     },
     {
+      "name": "Workflow.Progress.gitHubMerge_keepsNoConflict",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_gitHubMerge_keepsNoConflict"
+    },
+    {
+      "name": "Workflow.Progress.gitHubMerge_keepsNoConflict_witness",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_gitHubMerge_keepsNoConflict_witness"
+    },
+    {
       "name": "Workflow.Progress.held_releases",
       "module": "Cores.Workflow.ProgressRelease2",
       "test": "TestLean_Progress_held_releases"

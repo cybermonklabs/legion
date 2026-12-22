@@ -330,11 +330,12 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 }
 
 // mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
-// needs it, so d is the task that merges and a merges no more.
+// needs it, so d is the task that merges and a merges no more. d's own tester attests its work,
+// since the workflow refuses a new task no step attests.
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	t.Helper()
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
-	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}}}
+	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}, {Role: "tester", Key: "d"}}}
 	return ownersPlan(t, key, gen, 2, kept, needing)
 }
 

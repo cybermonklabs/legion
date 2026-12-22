@@ -743,8 +743,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb,
-		$94, $95, $96, $97, coalesce($98::jsonb, '{}'::jsonb))
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97,
+		coalesce($98::jsonb, '{}'::jsonb))
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -916,8 +916,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
-		answeredModel, startObligation,
-		instant(c.RelaunchOwedAt), c.StoppedStartRow, string(from.Origin), from.StartRow, startFence,
+		answeredModel, startObligation, instant(c.RelaunchOwedAt), c.StoppedStartRow, string(from.Origin), from.StartRow, startFence,
 	).Scan(&mark)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1921,8 +1920,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startPhase                                           string
 		startGeneration                                      int64
 		startPlanTask                                        string
-		startObligation                                      []byte
 		startFence                                           []byte
+		startObligation                                      []byte
 		sessionAgent                                         string
 		roleEntries                                          []byte
 		deliveryRole                                         string
@@ -1933,8 +1932,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwedGeneration                                  int64
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
-		wakePlace, answeredModel                             []byte
 		relaunchOwed                                         *time.Time
+		wakePlace, answeredModel                             []byte
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,

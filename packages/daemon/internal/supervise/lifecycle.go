@@ -119,8 +119,8 @@ var ErrStartLeft = errors.New("this start's step no longer stands: its run ended
 // claim's work ended (Claim.StoppedStartRow), at the row's acceptance (StartedBy) or at its launch
 // (admitTry): a stop, a close or the daemon's end of the claim's session came since that start, so
 // the row launches nothing, and its asker (internal/daemon's outbox) finishes it without acting.
-// It is also the cause of a start a stop of its claim cut short (stopStart, launchTries): the
-// launch's error wraps it, so the outbox finishes the start row rather than retrying it.
+// It is also the cause of a start that an explicit stop cut short (stopStart, launchTries): the
+// launch wraps it, so the outbox finishes the start row instead of retrying it.
 var ErrStartStopped = errors.New("an end was written after this start: the start launches nothing")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now

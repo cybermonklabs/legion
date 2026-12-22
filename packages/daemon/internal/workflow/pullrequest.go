@@ -1198,10 +1198,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 }
 
 // markMerged is the only write that makes a record merged. It discards the record's conflict
-// evidence because a completed merge has nothing left to block or confirm.
+// evidence, and the notice that tells of it, because a completed merge has nothing left to block,
+// confirm or tell.
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
-	pr.ConflictingHead, pr.ConflictRead = "", nil
+	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
@@ -1747,11 +1748,10 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
 // and the first read — and tells nobody child-closed, since the member has not closed. It closes
-// no claim and ends no session: the linger's own rows already did. Its next change, if one comes,
-// waits while the root lingers, until a re-admission or a request on the root clears the linger
-// (D10, startChangeIfDue; a request that waits for its merge read clears it only when the read
-// answers), and its close on its checks comes from the judge, as in a running tree
-// (judgeClose). The set holds the move in a lingering tree as in a running one.
+// no claim and ends no session: the linger's own rows already did. Its next change waits until
+// a re-admission or a request on the root clears the linger (D10, startChangeIfDue; a request
+// waiting for its merge read clears it only when the read answers). Its close on its checks
+// comes from the judge (judgeClose), as in a running tree.
 // The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.

@@ -1158,7 +1158,9 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done.
+	// planOfAB is the plan of task a, standing at at, which needs task b, done. a's own tester
+	// attests a's work, so a version that changes a's text is no change of a task no step attests
+	// (plan.UnattestedSince).
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
 		// seedRoot now writes today's default plan. Replace it rather than leaving a
@@ -1168,7 +1170,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		})
 		seedTasks(t, rig.pool, waitRoot, waitGeneration,
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
+			planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
 		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
 		// merging task's (record.StoredPlan.TaskOfBranch).
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -1213,7 +1215,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Run("the retro's return keeps its carry and its entry through a plan edit", func(t *testing.T) {
 		t.Parallel()
 		rig, id, returned := returnedFromRetro(t)
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, keyed(t, "a", " Fix the retry.", []string{"implementer:a"}, "b"), block("b", ""))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, keyed(t, "a", " Fix the retry.", []string{"implementer:a", "tester:a"}, "b"), block("b", ""))))
 
 		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		if len(starts) != 1 || starts[0].Entry != returned || starts[0].Generation != waitGeneration || starts[0].Phase != phase.Implementing {
@@ -1233,7 +1235,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		t.Parallel()
 		rig, id, _ := returnedFromRetro(t)
 		endAttemptBeforeReplan(t, rig, waitGeneration, "a")
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), block("c", "", "b"))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after version 2 = %+v, want defect %d open and uncarried before the merge: no start of the version names it", rows, id)
@@ -1246,6 +1248,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 		own := ownPullRequest(t, rig, "c", 44)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 		rig.stands(waitRoot, phase.Merging, "retro")
 		merged := rig.now
 		rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: own.Number, MergeSHA: waitRootMerge, HeadSHA: own.HeadSHA, MergedAt: merged})
@@ -1289,11 +1292,12 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 			Task: "a", Reason: "the merge check has no pass"}))
 		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		if len(starts) != 1 || !strings.Contains(starts[0].Task, named(first, text)) {
-			t.Fatalf("a's implementer starts once s is done = %+v, want one that names defect %d", starts, first)
+			t.Fatalf("a's implementer starts after the first return = %+v, want one that names defect %d", starts, first)
 		}
 		restarted := starts[0].Entry
 		ownPullRequest(t, rig, "a", 45)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "a", TriggerTesterPassed, "")
 		rig.stands(waitRoot, phase.Merging, "retro")
 		next := report(second)
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
