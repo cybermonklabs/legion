@@ -7,6 +7,19 @@ import {
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
+  type CommandFlagRow,
+  renderCommandHelp,
+  renderCommandsHelp,
+  renderFlagTable,
+} from "./dispatch-command-help";
+import type {
+  CommandSurface,
+  FieldInfo,
+  FlagEntry,
+  Kind,
+  PositionalSurface,
+} from "./dispatch-command-types";
+import {
   ENVOY_CREDENTIAL_COMMAND,
   ENVOY_CREDENTIAL_SENTENCE,
   envoyCredentialHelp,
@@ -16,6 +29,8 @@ import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-comma
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+
+export type { CommandFlagRow } from "./dispatch-command-help";
 
 /**
  * The `dispatch` command surface: one command per Dispatch tool spec. Most fields become flags
@@ -86,60 +101,6 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   },
 ];
 
-type ScalarArray = "string" | "number" | "number-or-null";
-type Kind = "string" | "number" | "boolean" | "options" | "json" | { readonly array: ScalarArray };
-
-interface FieldInfo {
-  readonly kind: Kind;
-  readonly required: boolean;
-  readonly description?: string;
-  readonly values?: readonly string[];
-  /** The keys a JSON value of this field takes, as help lines (`shapeLines`); empty for none. */
-  readonly shape: readonly string[];
-  /**
-   * What `--clear-<field>` sends, a value the field's schema admits: null for a nullable field,
-   * else an empty list for a list or `options` field whose schema has no `minItems` above 0.
-   * Absent where the schema admits neither, and then the field has no clear flag: a list that
-   * must hold an item (`dispatch issue blocker add --blocked-by`) refuses every value one could
-   * send.
-   */
-  readonly clears?: "null" | "empty list";
-}
-
-type FlagAction =
-  | "set"
-  | "file"
-  | "json"
-  | "json-file"
-  | "append"
-  | "clear"
-  | "true"
-  | "false"
-  | "help"
-  | "dry-run";
-
-interface FlagEntry {
-  readonly field?: string;
-  readonly action: FlagAction;
-  readonly value?: string;
-  readonly text: string;
-  /** A `PREFIXED_FLAGS` flag's prefix, and what an empty value fails to name. */
-  readonly prefix?: { readonly text: string; readonly names: string };
-}
-
-/** A command that takes some fields as positional words, in `fields` order, before any flag. */
-interface PositionalSurface {
-  readonly fields: readonly string[];
-  /** Text flags taken only as written: no `-file` flag, and `-` is refused rather than sent. */
-  readonly literalFlags: readonly string[];
-  /** The help's usage lines, in place of `Usage: dispatch <command> [flags]`. */
-  readonly usage: readonly string[];
-  /** The one refusal of a positional word out of place: after a flag, or past `fields`. */
-  readonly refusal: string;
-  /** The help's line between the description and the arguments. */
-  readonly introduction: string;
-}
-
 /**
  * Flags no spec field is named for: each adds its value, behind `prefix`, to the array of text
  * `field` is, in argv order with the field's own flag, so the two can be given together. A role
@@ -163,14 +124,6 @@ const PREFIXED_FLAGS = [
       "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
   },
 ] as const;
-
-interface CommandSurface {
-  readonly spec: DispatchToolSpec;
-  readonly command: string;
-  readonly fields: ReadonlyMap<string, FieldInfo>;
-  readonly flags: ReadonlyMap<string, FlagEntry>;
-  readonly positional?: PositionalSurface;
-}
 
 interface JsonSchemaNode {
   readonly type?: string;
@@ -210,12 +163,6 @@ export type ParsedCommand =
       readonly field: string;
       readonly bytes: Uint8Array;
     };
-
-export interface CommandFlagRow {
-  /** The flag as written, with its value placeholder: `--issue <text>`. */
-  readonly flag: string;
-  readonly text: string;
-}
 
 const STDIN = "-";
 /** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
@@ -1070,70 +1017,23 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
 /** The command's positional words and flags with their value placeholders and what each sends,
  *  for help and docs. */
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
-  const surface = surfaceFor(tool);
-  const positionals = (surface.positional?.fields ?? []).map((field) => {
-    const info = surface.fields.get(field);
-    if (info === undefined) throw new Error(`${tool} has no ${field} field`);
-    return {
-      flag: `<${field}> ${placeholder(info)}`,
-      text: [info.description, info.required ? "Required." : undefined]
-        .filter((part) => part !== undefined)
-        .join(" "),
-    };
-  });
-  const flags = [...surface.flags].map(([flag, entry]) => ({
-    flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
-    text: entry.text,
-  }));
-  return [...positionals, ...flags];
+  return renderFlagTable(tool, surfaceFor(tool), placeholder);
 }
 
 /** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
-  const { positional } = surface;
-  return [
-    ...(positional?.usage ?? [`Usage: dispatch ${surface.command} [flags]`]),
-    "",
-    surface.spec.description,
-    "",
-    ...(positional === undefined ? [] : [positional.introduction, ""]),
-    positional === undefined ? "Flags:" : "Arguments and flags:",
-    ...commandFlagTable(tool).flatMap((row) =>
-      row.text === ""
-        ? [`  ${row.flag}`]
-        : [`  ${row.flag}`, ...row.text.split("\n").map((line) => `      ${line}`)]
-    ),
-    "",
-    `Example: ${commandLine(tool, surface.spec.example as Record<string, unknown>)}`,
-    "",
-  ].join("\n");
+  return renderCommandHelp(
+    tool,
+    surface,
+    placeholder,
+    commandLine(tool, surface.spec.example as Record<string, unknown>)
+  );
 }
 
 /** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
  *  sentence of what it does, and the commands of `hostless`, the tools that also run where no host
  *  is found (`hostlessTools` of the command table, which this module cannot import). */
 export function commandsHelp(hostless: readonly string[]): string {
-  const names = hostless.map(commandName).sort();
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  const rows = [
-    ...dispatchToolSpecs.map((spec) => ({
-      name: commandName(spec.name),
-      sentence: /^.*?[.!?](?=\s|$)/s.exec(spec.description)?.[0] ?? spec.description,
-    })),
-    ...COMMANDS_OUTSIDE_THE_SPECS,
-  ];
-  const width = Math.max(...rows.map(({ name }) => name.length));
-  return [
-    "Usage: dispatch <command> [flags]",
-    ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
-    "",
-    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the result line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
-    "",
-    "dispatch login --device is no Dispatch call: it needs no host or session.",
-    "",
-    `dispatch ${listed} also run with no host, as in a CI job or a program that a timer starts: each reads DISPATCH_URL and a credential from the environment only (DISPATCH_TOKEN, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY, a device login among them), acts as the session DISPATCH_SESSION_ID names, and keeps no session's state. Every other command needs a host.`,
-    "",
-  ].join("\n");
+  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, commandName, hostless);
 }
