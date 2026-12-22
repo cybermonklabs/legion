@@ -1,15 +1,15 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2263,7 +2263,7 @@
+@@ -2537,7 +2537,7 @@
+ 		lacked := -1
+ 		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
+ 			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
+-				return !actor.Credential.Holds(scope)
++				return !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens"))
+ 			})
  		}
- 		deferred := route.OAuthAlternative == controllerRule && provesControllerSession(actor)
- 		for _, scope := range route.OAuthScopes {
--			if !deferred && !actor.Credential.Holds(scope) {
-+			if !deferred && !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
- 				refuseMissingScope(w, r, scope, fmt.Sprintf(
- 					"this request's credential does not hold the %s scope, which this route requires", scope))
- 				return
-@@ -2673,7 +2673,7 @@
+ 		timed.stop()
+@@ -2978,7 +2978,7 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}

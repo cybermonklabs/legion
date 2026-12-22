@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // newIssueSettings is the label and session the search bar uses for a new issue. A stored pair
@@ -28,7 +28,7 @@ type newIssueSettings struct {
 // each boundary refuses on its own: boot, the test hook, and the settings write.
 func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	set := newIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
-	if itemblocks.Units16(set.Label) > contracts.IssueLabelMax {
+	if text.Units16(set.Label) > contracts.IssueLabelMax {
 		return set, "label"
 	}
 	if set.Session != "" {
