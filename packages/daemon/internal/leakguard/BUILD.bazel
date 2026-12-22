@@ -112,6 +112,7 @@ go_test(
         "progress_foreign_test.go",
         "progress_test.go",
         "progress_watch_test.go",
+        "promisor_answers_test.go",
         "promisor_test.go",
         "push_moved_ref_test.go",
         "push_test.go",

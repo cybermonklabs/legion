@@ -24,10 +24,11 @@ import (
 // read with it. git is asked the type of sha alone, since a tag's headers name the type of the
 // object it is of:
 //
-//	git cat-file -t <sha>
+//	git cat-file --batch-check=%(objecttype)  (sha on its standard input, Guard.batchCheck)
 //	git cat-file tag <sha>
 //
-// each run in dir and fetching nothing (fetchesNothing), as the reads of what dir has are. It
+// each run in dir and fetching nothing (fetchesNothing), as the reads of what dir has are. An
+// object the clone lacks fails the read, quoting git's answer for it, "<sha> missing". It
 // answers too the object the chain ends at, sha itself where sha names no tag, and its type, kind,
 // which Guard.pushRecords reads where it is a blob or a tree; and neither where that object is in
 // read, or the chain ends at a tag in read. An error of emit stops the read and is the answer. A
@@ -36,10 +37,15 @@ func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string
 	if read[sha] {
 		return "", "", nil
 	}
-	if kind, err = g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil, "cat-file", "-t", sha); err != nil {
+	answer, err := g.batchCheck(ctx, dir, fetchesNothing, "%(objecttype)", []string{sha})
+	if err != nil {
 		return "", "", err
 	}
-	kind = strings.TrimSpace(kind)
+	switch kind = strings.TrimSuffix(answer, "\n"); kind {
+	case "blob", "tree", "commit", "tag":
+	default:
+		return "", "", fmt.Errorf("git cat-file answered %q for object %s", kind, sha)
+	}
 	for kind == "tag" && !read[sha] {
 		read[sha] = true
 		out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil, "cat-file", "tag", sha)

@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+    The leak guard reads a blob that a partial clone lacks the same way on every git, including
+    Ubuntu's git 2.43.0 (1:2.43.0-1ubuntu7.4), which has git 2.43.4's `GIT_NO_LAZY_FETCH`
+    check. With lazy fetch off, that git exits 128 with `fatal: could not fetch <id> from
+    promisor remote` where git 2.45 and later answer `<id> missing`; the guard reads both
+    answers as missing, as the shared leak check does.
+
+    Under that git, four things go wrong before this fix:
+    - The guard's listing of the blobs to fetch before the shared check failed, so the guard
+      fetched nothing and said nothing. It now lists them and fetches them in one `git fetch`.
+    - The read of what a push's destination holds failed on a tip the clone lacks. It now reads
+      that tip as missing.
+    - The read of a pushed object's type failed with git's error. On every git, an object the
+      clone lacks now refuses the push as `git cat-file answered "<id> missing"`.
+    - A push under `GIT_NO_LAZY_FETCH=1` whose files the clone lacks waited for the read's bound
+      when a program that outlives git held git's output open. The guard now stops the read as
+      git writes that line, and refuses the push naming the file missing at once.
+
+    A git read of the guard's that dies with that line, such as rename detection in a partial
+    clone under `GIT_NO_LAZY_FETCH=1`, now names the object it lacks: `git <command> found
+    <id> missing`. The guard's git reads run under `LC_ALL=C`, so that git writes that line
+    untranslated.
+time: 2026-12-22T16:45:55Z
+custom:
+    Issue: INFRA-8089

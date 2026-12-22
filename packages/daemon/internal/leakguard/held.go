@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -43,6 +44,71 @@ func ownBound(own time.Duration, registered *time.Duration) time.Duration {
 
 // fetchesNothing makes object checks report a missing object rather than fetch it from a promisor.
 var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
+
+// untranslated is the locale under which git writes promisorLacked's line untranslated: under the C
+// locale gettext reads no other locale variable, LANGUAGE included.
+const untranslated = "LC_ALL=C"
+
+// promisorLacked is the line a git dies with where a read needs an object the clone lacks that a
+// pack from its promisor remote names, and git fetches nothing for it (promisor-remote.c's
+// promisor_remote_get_direct): every git under GIT_NO_LAZY_FETCH in a read that cannot answer
+// missing, as rename detection, and every git whose lazy fetch of the object failed. Under
+// GIT_NO_LAZY_FETCH, Ubuntu's git 1:2.43.0-1ubuntu7.4, which has v2.43.4's check of that variable,
+// dies so in cat-file's batches too, where git 2.45 and later answer "<id> missing"
+// (testdata/promisor-answers). The shared leak check reads the same line
+// (public_leak_check.py's PROMISOR_NAMED_MISSING_RE).
+var promisorLacked = regexp.MustCompile(`(?m)^fatal: could not fetch ([0-9a-f]{40}(?:[0-9a-f]{24})?) from promisor remote$`)
+
+// promisorLackedIn are the objects stderr, a git's standard error, says the git died lacking: the
+// id of each promisorLacked line.
+func promisorLackedIn(stderr string) []string {
+	var ids []string
+	for _, match := range promisorLacked.FindAllStringSubmatch(stderr, -1) {
+		ids = append(ids, match[1])
+	}
+	return ids
+}
+
+// batchCheck runs git cat-file --batch-check=<format> in dir under env, which turns lazy fetch off
+// (fetchesNothing), on lines, each a line of its standard input whose first word is an object id.
+// It answers what git 2.45 and later write for them, "<id> missing" for an object the clone lacks
+// among them. git 2.43.0 under GIT_NO_LAZY_FETCH dies at the first such object that a pack from
+// the promisor names (promisorLacked), having answered each line before it: that object is
+// answered missing and the lines after it are asked again, as the shared leak check's
+// held_commits asks them. Any other failure is git's.
+func (g *Guard) batchCheck(ctx context.Context, dir string, env []string, format string, lines []string) (string, error) {
+	env = append(slices.Clip(env), untranslated)
+	var answers strings.Builder
+	for len(lines) > 0 {
+		var stderr strings.Builder
+		status, out, err := g.run(ctx, child{
+			argv:   gitArgv("cat-file", "--batch-check="+format),
+			dir:    dir,
+			env:    env,
+			stdin:  strings.NewReader(strings.Join(lines, "\n") + "\n"),
+			stderr: &stderr,
+		})
+		if err != nil {
+			return "", procgroup.Said(err, gitSaid(stderr.String()))
+		}
+		answers.WriteString(out)
+		if status == 0 {
+			break
+		}
+		answered := strings.Count(out, "\n")
+		// Each answer ends with a newline, so output that does not end with one was cut short.
+		if status != 128 || answered >= len(lines) || out != "" && !strings.HasSuffix(out, "\n") {
+			return "", gitExited("git cat-file", status, stderr.String())
+		}
+		id, _, _ := strings.Cut(lines[answered], " ")
+		if !slices.Equal(promisorLackedIn(stderr.String()), []string{id}) {
+			return "", gitExited("git cat-file", status, stderr.String())
+		}
+		answers.WriteString(id + " missing\n")
+		lines = lines[answered+1:]
+	}
+	return answers.String(), nil
+}
 
 // readsNoConfigFile disables the system and user config files, including the XDG config file.
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
@@ -132,26 +198,23 @@ func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	return ids, byBranch
 }
 
-// commitTips runs one cat-file --batch-check in dir with env, which fetches nothing. It hands
-// git each id as "<sha> <sha>". Git prints the object it resolves to, then the asked sha; a sha
-// holds only where git resolved it to itself as a commit. A sha git resolves to itself as a tag, a
-// blob or a tree is returned in objects: an annotated tag's own line names a tag object, and a
-// peeled ^{} line, which names what a tag peels to, can name a blob or a tree. A sha dir lacks
-// prints "<sha> missing" and is returned as missing. A full-length id of the other hash can
-// resolve to another id: git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in
-// a SHA-256 repository as a ref name or an abbreviated id. Neither holds.
+// commitTips reads ids with cat-file --batch-check in dir with env, which fetches nothing
+// (Guard.batchCheck). It hands git each id as "<sha> <sha>". Git prints the object it resolves
+// to, then the asked sha; a sha holds only where git resolved it to itself as a commit. A sha git
+// resolves to itself as a tag, a blob or a tree is returned in objects: an annotated tag's own line
+// names a tag object, and a peeled ^{} line, which names what a tag peels to, can name a blob or a
+// tree. A sha dir lacks is answered "<sha> missing" and is returned as missing. A full-length id of
+// the other hash can resolve to another id: git reads 64 digits in a SHA-1 repository as a ref
+// name, and 40 digits in a SHA-256 repository as a ref name or an abbreviated id. Neither holds.
 func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, objects, missing []string, err error) {
 	if len(ids) == 0 {
 		return "", nil, nil, nil
 	}
-	var shas strings.Builder
-	for _, sha := range ids {
-		shas.WriteString(sha)
-		shas.WriteByte(' ')
-		shas.WriteString(sha)
-		shas.WriteByte('\n')
+	shas := make([]string, len(ids))
+	for i, sha := range ids {
+		shas[i] = sha + " " + sha
 	}
-	types, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
+	types, err := g.batchCheck(ctx, dir, env, "%(objectname) %(objecttype) %(rest)", shas)
 	if err != nil {
 		return "", nil, nil, err
 	}

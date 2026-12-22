@@ -927,8 +927,11 @@ func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (
 // (gitBatch). It passes standard output to stdout as git writes it (Guard.readOutput) where stdout
 // is not nil, and answers it whole otherwise; where the caller sets c.stdout instead, standard
 // output goes to c.stdout as git writes it, and gitRun then answers none of it (blobBatch). A git
-// that exits nonzero is named by its command (gitCommand), which skips git's own options and pins.
+// that exits nonzero is named by its command (gitCommand), which skips git's own options and pins,
+// and one that died lacking an object (promisorLacked) names that object missing, as git 2.45's
+// batches answer it. git runs untranslated, so that its line can be read.
 func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {
+	c.env = append(slices.Clip(c.env), untranslated)
 	var stderr bytes.Buffer
 	if c.stderr == nil {
 		c.stderr = &stderr
@@ -947,7 +950,11 @@ func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) erro
 		return "", procgroup.Said(err, gitSaid(stderr.String()))
 	}
 	if status != 0 {
-		return "", gitExited("git "+gitCommand(c.argv[1:]), status, stderr.String())
+		what := "git " + gitCommand(c.argv[1:])
+		if lacked := promisorLackedIn(stderr.String()); status == 128 && len(lacked) == 1 {
+			return "", fmt.Errorf("%s found %s missing: %s", what, lacked[0], gitSaid(stderr.String()))
+		}
+		return "", gitExited(what, status, stderr.String())
 	}
 	return out, nil
 }
