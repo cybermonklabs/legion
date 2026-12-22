@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+)
 
 // documentOwnerForHandler is the owner documentOwnerFromRequest answers for the path's project
 // document, a deleted one answered as deleted says, writing its refusal itself where it answers
@@ -19,8 +23,15 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
-	if !ok {
+	ctx := r.Context()
+	var first pgx.Batch
+	id, err := queueDocumentAskOwner(&first, r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	state, err := parseAskListState(r)
@@ -28,14 +39,14 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
+	asks, _, err := s.readOwnerAskRows(ctx, documentOwner(id), state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	// At a cut each ask leaves out what the records at the cut do not give of it.
 	trees := wantsDisplayTrees(r)
-	if _, err := s.askFieldsAtTheCut(r.Context(), asks, elementsOf(""), trees); err != nil {
+	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), nil, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -43,6 +54,26 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	reads := shapedAsks(asks, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
+}
+
+// queueDocumentAskOwner queues the read of the document r's path names by its id, deleted or not,
+// which refuses one that is no project document (refuseNoProjectDocument), as
+// documentOwnerFromRequest refuses it for a read, and answers the id. It refuses the id first as
+// loadArtifactRowByID does (seenArtifactID), queueing nothing, so no statement naming a document
+// hidden from the request's caller is sent.
+func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
+	id, err := seenArtifactID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return "", err
+	}
+	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
+		artifact, err := scanArtifactOrNotFound(row)
+		if err != nil {
+			return err
+		}
+		return refuseNoProjectDocument(r, artifact)
+	})
+	return id, nil
 }
 
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {

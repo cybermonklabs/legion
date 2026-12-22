@@ -59,8 +59,9 @@ const AdvisoryLockWord = "pg_advisory"
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
 // poolStatementMethods are the methods of a pool or a connection that run a statement or begin a
-// transaction.
-var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
+// transaction. SendBatchInOneTrip is the shared pool's batch sender that sends its batch on a bare
+// connection at the present (store.Pool.SendBatchInOneTrip).
+var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch", "SendBatchInOneTrip"}
 
 // storeWriters are graphstore's writers, which a write of graph_nodes and graph_tuples from
 // outside graphstore goes through.
@@ -647,6 +648,10 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 		if len(c.Args) >= 2 {
 			pool.SQL = b.sql(n, c.Args[1])
 		}
+	case "SendBatchInOneTrip":
+		if len(c.Args) >= 2 {
+			pool.Batch, pool.BatchKnown = b.oneTripBatch(n, c.Args[1])
+		}
 	}
 	return pool, true
 }
@@ -659,6 +664,89 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	}
 	text, known := b.fold.Text(expression)
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
+}
+
+// oneTripBatch is the SQL of each statement queued in the batch a SendBatchInOneTrip sends,
+// argument, in source order: the address of a local batch n's body declares with no value, whose
+// every other use is a direct Queue (directBatchQueue), so nothing else can queue a statement in
+// it or replace the SQL queued. known is false for any other batch, such as one handed to another
+// function, a parameter or one set through its fields.
+func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, known bool) {
+	address, ok := ast.Unparen(argument).(*ast.UnaryExpr)
+	if !ok || address.Op != token.AND {
+		return nil, false
+	}
+	ident, ok := ast.Unparen(address.X).(*ast.Ident)
+	if !ok {
+		return nil, false
+	}
+	batch := b.pass.TypesInfo.Uses[ident]
+	if batch == nil {
+		return nil, false
+	}
+	var declared, opaque bool
+	ast.PreorderStack(n.body, nil, func(visited ast.Node, stack []ast.Node) bool {
+		if opaque {
+			return false
+		}
+		switch x := visited.(type) {
+		case *ast.ValueSpec:
+			for _, name := range x.Names {
+				if b.pass.TypesInfo.Defs[name] == batch {
+					declared = len(x.Values) == 0
+				}
+			}
+		case *ast.Ident:
+			if x == ident || b.pass.TypesInfo.Uses[x] != batch {
+				return true
+			}
+			queue := directBatchQueue(stack)
+			if queue == nil {
+				opaque = true
+				return false
+			}
+			text, read := b.fold.Text(queue.Args[0])
+			statements = append(statements, SQL{Param: -1, Text: sqltext.Collapse(text), Known: read})
+		}
+		return true
+	})
+	if !declared || opaque {
+		return nil, false
+	}
+	return statements, true
+}
+
+// directBatchQueue takes the ancestors of a batch identifier, the innermost last, and is the
+// batch.Queue(sql, ...) call it is the receiver of, where that call's result is discarded or only
+// registers a callback (Query, QueryRow, Exec), so the SQL queued cannot be replaced; nil for any
+// other use.
+func directBatchQueue(stack []ast.Node) *ast.CallExpr {
+	if len(stack) < 3 {
+		return nil
+	}
+	selector, ok := stack[len(stack)-1].(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Queue" {
+		return nil
+	}
+	queue, ok := stack[len(stack)-2].(*ast.CallExpr)
+	if !ok || queue.Fun != selector || len(queue.Args) == 0 {
+		return nil
+	}
+	switch parent := stack[len(stack)-3].(type) {
+	case *ast.ExprStmt:
+		return queue
+	case *ast.SelectorExpr:
+		if len(stack) < 4 || parent.X != queue {
+			return nil
+		}
+		if call, ok := stack[len(stack)-4].(*ast.CallExpr); ok && call.Fun == parent {
+			switch parent.Sel.Name {
+			case "Query", "QueryRow", "Exec":
+				return queue
+			}
+		}
+	}
+	return nil
 }
 
 // readOnly reports whether a BeginTx call opens a read-only transaction: an argument names

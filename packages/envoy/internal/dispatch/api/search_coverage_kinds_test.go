@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -141,7 +141,7 @@ func notIndexedTableCounts(t *testing.T, database *store.Store) map[string]int64
 // does not cover, in order and with no kind twice, and answers each kind's reported count. A
 // kind missing from the list is the failure this check exists for: the route omitting a kind it
 // covers nothing of leaves a reader unable to tell it from a covered kind with nothing lacking.
-func requireNotIndexedNamesEveryKind(t *testing.T, report model.SearchCoverage) map[string]int64 {
+func requireNotIndexedNamesEveryKind(t *testing.T, report search.SearchCoverage) map[string]int64 {
 	t.Helper()
 	if len(report.NotIndexed) != len(notIndexedKindTables) {
 		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the route does not cover",
@@ -159,7 +159,7 @@ func requireNotIndexedNamesEveryKind(t *testing.T, report model.SearchCoverage) 
 
 // requireNotIndexedCountsItsTables holds every count the route serves for a kind it does not
 // cover to the count of the table that holds that kind.
-func requireNotIndexedCountsItsTables(t *testing.T, database *store.Store, report model.SearchCoverage) map[string]int64 {
+func requireNotIndexedCountsItsTables(t *testing.T, database *store.Store, report search.SearchCoverage) map[string]int64 {
 	t.Helper()
 	reported := requireNotIndexedNamesEveryKind(t, report)
 	for kind, count := range notIndexedTableCounts(t, database) {

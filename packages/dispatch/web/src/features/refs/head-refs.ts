@@ -31,7 +31,7 @@ const CLOSING_TRIM = /[` \t\r\n]+$/u;
 const BACKTICK_RUN = /`+/gu;
 
 /** The most characters past the bound a cut reads to keep a reference whole: the server's
- *  `longestWholeReferenceRunes` (`packages/envoy/internal/dispatch/text/mentions/runes.go`), so the two
+ *  `mentions.LongestWholeReferenceRunes` (`packages/envoy/internal/dispatch/text/mentions/runes.go`), so the two
  *  copies read the same window of a text and agree on a reference that runs past it. */
 const LONGEST_WHOLE_REFERENCE = 1024;
 

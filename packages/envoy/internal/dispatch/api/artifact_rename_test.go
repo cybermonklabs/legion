@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -152,12 +153,12 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 	t.Run("the role does not move, and the role's own name is this document's to take", func(t *testing.T) {
 		issue := titleIssue(t, handler, "A plan with a corrected title")
 		plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n").Artifact
-		if plan.Slug != "plan-md" || plan.Role != model.ArtifactRolePlan {
+		if plan.Slug != "plan-md" || plan.Role != documentwire.ArtifactRolePlan {
 			t.Fatalf("the plan document = %#v, want the slug plan-md playing the plan role", plan)
 		}
 
 		corrected := correctedTitle(t, handler, plan.ID, "The plan")
-		if corrected.Name != "The plan" || corrected.Slug != "plan-md" || corrected.Role != model.ArtifactRolePlan {
+		if corrected.Name != "The plan" || corrected.Slug != "plan-md" || corrected.Role != documentwire.ArtifactRolePlan {
 			t.Fatalf("the corrected plan = %#v, want it under the slug plan-md still playing the plan role", corrected)
 		}
 		if roles := readIssueRoleDocuments(t, handler, issue.Key); roles.PlanArtifactID != plan.ID {
@@ -167,7 +168,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		// The document that plays the role takes the role's own name: the refusal below is for
 		// a document that is not it.
 		back := correctedTitle(t, handler, plan.ID, "plan.md")
-		if back.Name != "plan.md" || back.Slug != "plan-md" || back.Role != model.ArtifactRolePlan {
+		if back.Name != "plan.md" || back.Slug != "plan-md" || back.Role != documentwire.ArtifactRolePlan {
 			t.Fatalf("the plan corrected back to plan.md = %#v, want it under the slug plan-md playing the plan role", back)
 		}
 	})
@@ -221,7 +222,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				what: "the name of a document Dispatch makes itself", artifactID: notes.ID, name: "plan.md",
 				code: "ARTIFACT_ROLE_NAME", status: http.StatusBadRequest,
 				sentence: fmt.Sprintf("%q gives the slug plan-md, the slug of the issue's %s document, which this document is not; give it another name",
-					"plan.md", model.ArtifactRolePlan),
+					"plan.md", documentwire.ArtifactRolePlan),
 			},
 			{
 				what: "the issue's spec", artifactID: spec.PrimaryArtifactID, name: "The specification",
