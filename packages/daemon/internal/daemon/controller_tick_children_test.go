@@ -26,20 +26,8 @@ const (
 	filedChild    = "CAPTURE-61"
 )
 
-// The controller tick's re-read reads the children of every issue whose phases have started
-// (dispatch://INFRA-3320 R13), in both branches of the read (readObserved), so a child filed and
-// not released reaches the daemon within one wake interval though it sends no event, and so does
-// its move to icebox. The admission pass of the same tick reads the mirror the re-read wrote:
-// the first tick moves the parent into awaiting_children, and the tick after the child's move to
-// icebox takes it back to the start it held.
-//
-// Below the single-read bound, where an issue has started a phase, the turn lists the project
-// once and takes from that listing the summary of each key of this project it waits on and of
-// each issue whose parent has started: the filed child alone at first, whose row the mirror never
-// held. Once the parent waits, its open child is a key the turn waits on, and it is still taken
-// from that one listing rather than read singly, since the listing holds every key of the project
-// with the same fields. Above the bound the one listing the turn makes already takes every
-// summary, the child's among them.
+// A controller listing reads filed children both below and above the single-read bound. It
+// observes a child and its move to icebox without either Dispatch event or a stop of the parent.
 func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) {
 	t.Parallel()
 	parent := startedParent
@@ -67,13 +55,11 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		if row := mirrored[startedParent]; row.Status != "in_progress" || row.Seq != 1 {
 			t.Fatalf("the mirror holds %s as %+v, want its own row as seeded (in_progress, 1): the listing is taken for the waited-on keys and the children alone", startedParent, row)
 		}
-		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the turn = %s, want awaiting_children: the turn's own pass read its filed child", startedParent, got.Phase)
+		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+			t.Fatalf("%s after the turn = %s with wait %+v, want its implementing step untouched", startedParent, got.Phase, got.ChildrenWait)
 		}
 
-		// The child moves to icebox. It still sends no event; the next turn takes it from its one
-		// listing, now as a key the turn waits on, since the waiting parent's open child is one,
-		// and reads it singly no more than it did the first time.
+		// The child moves to icebox without sending an event.
 		iceboxed := filed
 		iceboxed.Status, iceboxed.LastSeq = "icebox", 2
 		client.summaries = []dispatch.IssueSummary{listedParent, iceboxed}
@@ -87,7 +73,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 			t.Fatalf("the mirror holds %s as %+v, want icebox at 2", filedChild, row)
 		}
 		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
-			t.Fatalf("%s after its only child moved to icebox = phase %s, held start %+v; want implementing, the start it held", startedParent, got.Phase, got.ChildrenWait)
+			t.Fatalf("%s after its only child moved to icebox = phase %s, held start %+v; want implementing without a wait", startedParent, got.Phase, got.ChildrenWait)
 		}
 	})
 
@@ -109,8 +95,8 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		if row := tickMirrored(t, pool)[filedChild]; row.Status != "triage" || row.Parent != startedParent {
 			t.Fatalf("the mirror holds %s as %+v, want the listing's reading: triage under %s", filedChild, row, startedParent)
 		}
-		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the turn = %s, want awaiting_children", startedParent, got.Phase)
+		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+			t.Fatalf("%s after the turn = %s with wait %+v, want its implementing step untouched", startedParent, got.Phase, got.ChildrenWait)
 		}
 	})
 

@@ -139,8 +139,7 @@ const (
 // version, [] for a version that adds none. PutPlan records it (store migration
 // 20261204223521_plan_added) and CarryPlan copies it; register_plan reads it back once the fact of
 // a give is taken (PlanAdded) and answers it (`plan.added`). The plan reads (Plan, PlansOf,
-// PlansInForce, and OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners over it) leave it
-// nil, since nothing but that answer reads it.
+// PlansInForce, OwnersNewestPlan and FirstStepPlansOf) leave it nil.
 type PlanVersion struct {
 	Issue         string
 	Generation    uint64
@@ -165,12 +164,17 @@ func (v PlanVersion) Givers() []claim.Token {
 // GivenByOwner says whether a giver of version (PlanVersion.Givers) is an architect of issue's tree
 // now, as store reads the tree (ArchitectOfTree): the one rule by which a version is its owners'.
 // A default plan has no giver and is nobody's. Each reader of an owner's plans judges by it through
-// the store its caller hands (GivenByEarlierOwners, OwnersNewestPlan, PlansOfEarlierOwners,
-// PlansOfOwners), so the workflow, which hands its own store, judges a give of a plan and the first
-// step of a run by the one tree the routes read too.
+// the store its caller hands (GivenByEarlierOwners, OwnersNewestPlan, FirstStepPlansOf), so the
+// first step judges the same tree as the route that took the plan.
 func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
+	return givenByOwner(version, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+// givenByOwner is the rule of GivenByOwner, with members the records of issue's tree, read only
+// where a giver is an architect but not the tree root's (architectOfTree).
+func givenByOwner(version PlanVersion, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	for _, giver := range version.Givers() {
-		owner, err := ArchitectOfTree(ctx, store, tx, giver, issue)
+		owner, err := architectOfTree(giver, issue, members)
 		if err != nil || owner {
 			return owner, err
 		}
@@ -178,15 +182,26 @@ func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersi
 	return false, nil
 }
 
+// givenOverTree says whether judging the givers of versions as owners of issue (givenByOwner) can
+// read issue's tree: a giver of one of them is an architect, but not the tree root's.
+func givenOverTree(issue Issue, versions []PlanVersion) (bool, error) {
+	reads := false
+	for _, version := range versions {
+		if _, err := givenByOwner(version, issue, func() ([]Issue, error) { reads = true; return nil, nil }); err != nil {
+			return false, err
+		}
+	}
+	return reads, nil
+}
+
 // GivenByEarlierOwners says whether version, the plan in force of a generation of issue, is one
 // that only earlier owners gave: an owner's version (PlanSourceOwner) of which no giver is an
 // architect of issue's tree now (GivenByOwner). The owner of an issue changes where an orphan is
 // admitted again as a root of its own and where an adoption moves a member to another tree, and a
 // version that only earlier owners gave is not the new owner's to run: the issue's first step
-// passes it over (PlansOfEarlierOwners, workflow's passOverEarlierOwners), so a give of a plan
-// before that step is judged as though the version were gone (workflow's versionRefusal), and a
-// plan given at generation 0 still waits there while the issue's own generation holds only such a
-// version (workflow's waitsAtZero).
+// passes it over (FirstStepPlansOf, workflow's planFirstStep). A give before that step therefore
+// treats the version as gone (workflow's versionRefusal), and a plan given at generation 0 still
+// waits while the issue's generation holds only such a version (workflow's waitsAtZero).
 func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
 	if version.Source != PlanSourceOwner {
 		return false, nil
@@ -577,6 +592,8 @@ type StoredPlan struct {
 	// TaskAttestations selects the run's completion rules, never a plan version's.
 	TaskAttestations bool
 }
+
+func (p *StoredPlan) Explicit() bool { return p != nil && p.Version.Source == PlanSourceOwner }
 
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
@@ -1166,7 +1183,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 // workflow took that version, read back after any give of it, the version in force given again
 // among them. It is [] where the version added none, where it was taken before its write recorded
 // what it added (store migration 20261204223521_plan_added), and where the store holds no such
-// version: one a first step passed over since (workflow's passOverEarlierOwners deletes it).
+// version: one a first step passed over since (workflow's passOverPlans deletes it).
 func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error) {
 	added := []string{}
 	err := tx.QueryRow(ctx, `select added from issue_plans where issue = $1 and generation = $2 and version = $3 and artifact_id = $4`,
@@ -1535,9 +1552,9 @@ func (s *planStepsScan) addTo(ctx context.Context, steps map[string][]PlanStep, 
 	}
 }
 
-// inForce selects, of issue $1, each owner's version that is the plan in force of its generation:
-// the highest version there.
-const inForce = `source = 'owner' and issue = $1
+// inForce selects each owner's version that is the plan in force of its generation: the highest
+// version there. Its reader names the issues.
+const inForce = `source = 'owner'
 	and version = (select max(version) from issue_plans newest where newest.issue = issue_plans.issue and newest.generation = issue_plans.generation)`
 
 // PlansInForce is each owner's version of the plan of issue that is the plan in force of its
@@ -1545,10 +1562,10 @@ const inForce = `source = 'owner' and issue = $1
 // issue, and each copy a carry wrote to a later generation (CarryPlan) among them, in the order
 // they were given (PlanVersion.GivenAt, the first give of the giver the store added last), and of
 // two given at one moment the earlier generation's first. A default plan is nobody's, so none is
-// among them. It judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge
+// among them. It judges no giver: FirstStepPlansOf and OwnersNewestPlan judge
 // each version through the store their caller hands (GivenByOwner).
 func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error) {
-	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where `+inForce+`
+	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where issue = $1 and `+inForce+`
 		order by given_at, generation`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the plans in force of %s: %w", issue, err)
@@ -1558,6 +1575,29 @@ func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([
 		return nil, fmt.Errorf("read the plans in force of %s: %w", issue, err)
 	}
 	return given, nil
+}
+
+// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement whatever the
+// number of issues. An issue with no owner's plan in force has no entry, and no issues reads
+// nothing.
+func (s *Postgres) PlansInForceOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PlanVersion, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where issue = any($1) and `+inForce+`
+		order by issue, given_at, generation`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the plans in force of %d issues: %w", len(issues), err)
+	}
+	given, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanVersion, error) { return scanPlanVersion(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the plans in force of %d issues: %w", len(issues), err)
+	}
+	byIssue := make(map[string][]PlanVersion)
+	for _, version := range given {
+		byIssue[version.Issue] = append(byIssue[version.Issue], version)
+	}
+	return byIssue, nil
 }
 
 // OwnersNewestPlan is the newest plan in force that an owner of issue gave, of any generation
@@ -1571,55 +1611,120 @@ func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 	if err != nil {
 		return nil, err
 	}
-	for _, version := range slices.Backward(given) {
-		owner, err := GivenByOwner(ctx, store, tx, version, issue)
+	version, err := newestOwnerPlanVersion(given, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
+	}
+	if version.Source == "" {
+		return nil, nil
+	}
+	return store.Plan(ctx, tx, issue.Key, version.Generation)
+}
+
+func newestOwnerPlanVersion(inForce []PlanVersion, ownersGave func(PlanVersion) (bool, error)) (PlanVersion, error) {
+	for _, version := range slices.Backward(inForce) {
+		owner, err := ownersGave(version)
 		if err != nil {
-			return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
+			return PlanVersion{}, err
 		}
 		if owner {
-			return store.Plan(ctx, tx, issue.Key, version.Generation)
+			return version, nil
 		}
 	}
-	return nil, nil
+	return PlanVersion{}, nil
 }
 
-// PlansOfEarlierOwners is each plan in force of issue (Store.PlansInForce) that only earlier owners
-// gave, as store reads the issue's tree (GivenByEarlierOwners), in the order they were given: the
-// plans the issue's first step passes over. The architect of the tree's root and each
-// sub-architect of the tree are owners, so no plan one of them gave is among them.
-func PlansOfEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
-	return plansInForceWhere(ctx, store, tx, issue, fmt.Sprintf("read the plans of %s that earlier owners gave", issue.Key), GivenByEarlierOwners)
-}
-
-// PlansOfOwners is each plan in force of issue (Store.PlansInForce) of which a giver is an
-// architect of the issue's tree now, as store reads the tree (GivenByOwner), in the order they
-// were given: every plan an owner gave that a first step could take, generation 0 and each copy a
-// carry wrote among them.
-func PlansOfOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
-	return plansInForceWhere(ctx, store, tx, issue, fmt.Sprintf("read the plans of %s that its owners gave", issue.Key), GivenByOwner)
-}
-
-// plansInForceWhere is each plan in force of issue (Store.PlansInForce) that keep keeps, judged
-// through store, in the order they were given; describe names the read in an error. The versions
-// are read, and their rows closed, before keep judges any, since a transaction runs one statement
-// at a time.
-func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue, describe string,
-	keep func(context.Context, Store, pgx.Tx, PlanVersion, Issue) (bool, error)) ([]PlanVersion, error) {
-	given, err := store.PlansInForce(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
+// FirstPlanVersion selects a stored version for the first step from the current
+// generation's newest version and the plans in force in giving order. A zero
+// result means the step must write the project's default plan.
+// The workflow's planFirstStep and the admission pass's children-first read (readChildWaits) both
+// ask it, so the plan admission judges a first start by is the plan that start takes.
+func FirstPlanVersion(issue Issue, usesDefault bool, current PlanVersion, inForce []PlanVersion,
+	ownersGave func(PlanVersion) (bool, error),
+) (PlanVersion, error) {
+	// A hand-over's carried default keeps its steps, even in a default group.
+	if current.Source == PlanSourceDefault {
+		return current, nil
 	}
-	var plans []PlanVersion
-	for _, version := range given {
-		kept, err := keep(ctx, store, tx, version, issue)
+	if usesDefault {
+		return PlanVersion{}, nil
+	}
+	if current.Source == PlanSourceOwner {
+		owner, err := ownersGave(current)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
+			return PlanVersion{}, err
 		}
-		if kept {
-			plans = append(plans, version)
+		if owner {
+			return current, nil
 		}
 	}
-	return plans, nil
+	if OnNextChange(issue) {
+		// The earlier plan describes the work that already merged.
+		return PlanVersion{}, nil
+	}
+	return newestOwnerPlanVersion(inForce, ownersGave)
+}
+
+// FirstPlanOf reads one issue's inputs to FirstPlanVersion. The version rows
+// must be closed before GivenByOwner can read the tree on the same transaction.
+func FirstPlanOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, usesDefault bool) (PlanVersion, error) {
+	current, inForce, err := firstPlanInputs(ctx, store, tx, issue.Key)
+	if err != nil {
+		return PlanVersion{}, err
+	}
+	return FirstPlanVersion(issue, usesDefault, current, inForce, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
+}
+
+// FirstStepPlans holds the selected version and the two groups of plans the
+// workflow may pass over, each in the order the plans were given.
+type FirstStepPlans struct {
+	Selected      PlanVersion
+	Owners        []PlanVersion
+	EarlierOwners []PlanVersion
+}
+
+// FirstStepPlansOf classifies each in-force version once so selection, deletion
+// and notices use the same ownership facts.
+func FirstStepPlansOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, usesDefault bool) (FirstStepPlans, error) {
+	current, inForce, err := firstPlanInputs(ctx, store, tx, issue.Key)
+	if err != nil {
+		return FirstStepPlans{}, err
+	}
+	plans := FirstStepPlans{Owners: inForce[:0]}
+	for _, version := range inForce {
+		owner, err := GivenByOwner(ctx, store, tx, version, issue)
+		if err != nil {
+			return FirstStepPlans{}, fmt.Errorf("judge the giver of %s's plan at generation %d: %w", issue.Key, version.Generation, err)
+		}
+		if owner {
+			plans.Owners = append(plans.Owners, version)
+			continue
+		}
+		plans.EarlierOwners = append(plans.EarlierOwners, version)
+		// The plan in force represents the entire generation the workflow deletes.
+		if version.Generation == current.Generation {
+			current = PlanVersion{}
+		}
+	}
+	plans.Selected, err = FirstPlanVersion(issue, usesDefault, current, plans.Owners,
+		func(PlanVersion) (bool, error) { return true, nil })
+	return plans, err
+}
+
+func firstPlanInputs(ctx context.Context, store Store, tx pgx.Tx, issue string) (PlanVersion, []PlanVersion, error) {
+	current, err := store.CurrentPlanVersions(ctx, tx, []string{issue})
+	if err != nil {
+		return PlanVersion{}, nil, err
+	}
+	inForce, err := store.PlansInForce(ctx, tx, issue)
+	if err != nil {
+		return PlanVersion{}, nil, err
+	}
+	return current[issue], inForce, nil
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
@@ -1913,6 +2018,29 @@ func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 		return false, fmt.Errorf("read whether %s has a plan at generation %d: %w", issue, generation, err)
 	}
 	return has, nil
+}
+
+func (s *Postgres) CurrentPlanVersions(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PlanVersion, error) {
+	rows, err := tx.Query(ctx, `select p.* from issues i
+		cross join lateral (select `+planVersionColumns+` from issue_plans
+			where issue = i.key and generation = i.generation order by version desc limit 1) p
+		where i.key = any($1)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read current plan versions: %w", err)
+	}
+	defer rows.Close()
+	var versions map[string]PlanVersion
+	for rows.Next() {
+		version, err := scanPlanVersion(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read current plan versions: %w", err)
+		}
+		if versions == nil {
+			versions = make(map[string]PlanVersion)
+		}
+		versions[version.Issue] = version
+	}
+	return versions, rows.Err()
 }
 
 // ReturnCounts is the counts of returns of task: on the task, for an issue with plan rows at

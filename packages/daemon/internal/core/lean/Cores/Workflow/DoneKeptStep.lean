@@ -314,6 +314,17 @@ theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.ta
     rw [S6Judge.restartOut_awaitChildren_eq]
     exact pastOut_keeps (KeepsPast.awaitChildren hk (hk.task ti))
 
+/-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the acceptance's row is written and
+the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
+theorem pastOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (signOff s t task) := by
+  have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
+  unfold signOff
+  dsimp only
+  split
+  · exact pastOut_refuse hk
+  · exact pastOut_keeps (KeepsPast.settleAttestations (KeepsPast.mk hk rfl rfl))
+
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
   unfold step
@@ -335,8 +346,8 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried
-      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations
+    exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried (KeepsPast.releaseHeldRetro
+      (KeepsPast.endOverRuns (KeepsPast.settleAttestations
         (KeepsPast.releaseVerifying (KeepsPast.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
@@ -357,7 +368,10 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     exact pastOut_restartOut _ _ _ hN
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+  by_cases h13 : (e.kind == EventSignOff) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_signOff _ _ _ hN
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_same hN []
 
 end DoneKept

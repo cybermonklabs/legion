@@ -245,7 +245,15 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
   claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
 
+def terminalChildPhase (p : Phase) : Bool := p == Retro || p == Merging
+
+def terminalChildWait (s : State) (t : Task) : Bool :=
+  t.state == TaskAwaitingChildren && s.childrenWait.owner == t.id && terminalChildPhase s.childrenWait.start
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
+  if terminalChildWait s t then
+    return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
+      ranUnreported row entry r.claim
   let «at» := stoodAt t
   if r.role == Merger && «at» == Verifying && s.mergerOwed then
     return ranUnreported row entry r.claim
@@ -415,5 +423,11 @@ def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
   return (ended, { (default : StepRecord) with
     task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
     commit := endCommit })
+
+/-- The notice and the run's end a move from the step `stands` names: `endingOf`'s, with no phase-finished notice from
+the owner's acceptance, a sign-off: the move passes none (`default`), as the sign-off pass does (the engine's
+`noticeFor` tells none of a sign-off, `workflow/engine.go:4802-4803`; LEGION, 2026-12-16 10:26Z). -/
+def moveEnding (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord :=
+  (if stands == Accepting then default else (endingOf s t stands row entry).1, (endingOf s t stands row entry).2)
 
 end Workflow

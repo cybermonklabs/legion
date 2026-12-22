@@ -78,12 +78,12 @@ def sRetro : State := approvedAfter busyRetro
 def retroForgets (s : State) (e : Event) : State × List Effect :=
   if s = sRetro ∧ e = e0 then ({ (step s e).1 with agentWaiters := [] }, (step s e).2) else step s e
 
-/-- The worker's control: the report is valid and passes on a plan that does not attest and spends its key; `b`
-stands held for its children at its retro (place 2); the copy keeps `a`'s held start. -/
+/-- The worker's control: the report is valid and passes on a plan that does not attest and spends its key. The copy
+saves `b`'s retro at place 2 as a child wait and keeps `a`'s held start. -/
 theorem retro_facts : Valid sRetro rb ∧ Passing sRetro 300 rb ∧ sRetro.attests = false ∧
     (step sRetro e0).1.applied ≠ sRetro.applied ∧ sRetro.agentWaiters.map (·.task) = ["a"] ∧
     (step sRetro e0).1.agentWaiters = sRetro.agentWaiters ∧
-    ((step sRetro e0).1.tasks.getD 1 default).state = TaskHeldForChildren ∧
+    ((step sRetro e0).1.tasks.getD 1 default).state = TaskAwaitingChildren ∧
     ((step sRetro e0).1.tasks.getD 1 default).«at» = 2 ∧
     (step sRetro e0).2.all (·.kind != EffectMoot) = true := by
   decide +kernel

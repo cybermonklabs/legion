@@ -358,6 +358,11 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// CurrentTaskPullRequestRows reads one task per issue, from issue key to task name, in one
+	// statement. The latest run of the task's current place wins, including a run that names
+	// no pull request. With no run it ranks the task's own rows; with no plan it reads the
+	// issue's merge pull request. Results are row-only and omit issues with no selected row.
+	CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
@@ -1171,6 +1176,7 @@ type Store interface {
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
 	// HasPlan reads whether the run has a plan without loading its tasks or steps.
 	HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	CurrentPlanVersions(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PlanVersion, error)
 	// PlansOf is each issue's plan at its own generation, as Plan answers it, read in one statement.
 	// An issue with no plan rows at its generation has no entry. It is read beside PhasesOf.
 	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)
@@ -1189,9 +1195,11 @@ type Store interface {
 	KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
-	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
+	// judges no giver: FirstStepPlansOf and OwnersNewestPlan judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
+	// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement.
+	PlansInForceOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PlanVersion, error)
 	// AddPlanGiver adds giver, at at, to the givers of version of the plan of issue at generation
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
@@ -1829,6 +1837,8 @@ type Store interface {
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
+	// TreeIssuesOf is TreeIssues for each of trees, by tree key, in one statement.
+	TreeIssuesOf(ctx context.Context, tx pgx.Tx, trees []string) (map[string][]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
 	// first: the rows the fence reads, from which the daemon keeps those that go to the same
 	// architect as the later one (its earlierNoticeFor), since a child's own architect and the

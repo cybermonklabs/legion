@@ -87,13 +87,13 @@ theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllE
   exact (acts_keep hE hW post _ [] a3 hpost).1
 
 /-- The copy's `step` keeps the invariant at every event where it keeps it at each kind the step reads; any other event
-changes nothing (`Step.lean:1503-1518`). -/
+changes nothing (`Step.lean:1780-1795`). -/
 theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
     (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint)
     (hB : EventKeeps step EventBackward) (hY : EventKeeps step EventRetry)
-    (hL : EventKeeps step EventWorkerLost) : AllEventsKeep step := by
+    (hL : EventKeeps step EventWorkerLost) (hF : EventKeeps step EventSignOff) : AllEventsKeep step := by
   intro e s P h hok hid
   by_cases k1 : e.kind = EventReport
   · exact hR e s P k1 h hok hid
@@ -117,9 +117,11 @@ theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps s
   · exact hY e s P k10 h hok hid
   by_cases k11 : e.kind = EventWorkerLost
   · exact hL e s P k11 h hok hid
+  by_cases k12 : e.kind = EventSignOff
+  · exact hF e s P k12 h hok hid
   have hstep : step s e = (s, []) := by
     unfold step
-    simp [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11]
+    simp [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12]
   have hpend : pendAfter P e = P := by simp [pendAfter, k5, k7]
   rw [hstep, hpend]
   exact h

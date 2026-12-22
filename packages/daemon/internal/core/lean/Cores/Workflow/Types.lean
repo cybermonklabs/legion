@@ -229,7 +229,6 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  agentHeldByChildren : Bool := false
   /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
   its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
   clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
@@ -342,6 +341,9 @@ structure FailedInput where
   unread : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Owe`. `accepted` is the place of the step the owner's sign-off accepted, on the start of the step the
+sign-off's move enters (`markAccepted`, `Step.lean`), 0 on every other owe (INFRA-6532 S4; LEGION, 2026-12-18 00:59Z):
+the start effect names the sign-off, where the engine inferred it from the state's shape. -/
 structure Owe where
   claim : String
   role : String
@@ -359,6 +361,7 @@ structure Owe where
   controller asks for says. A start held for a busy agent keeps it, its release owes it so,
   and the sessions core reads it when it starts the agent. -/
   fresh : Bool := false
+  accepted : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
@@ -370,7 +373,6 @@ structure AgentOccupant where
   place : Int64
   agent : String
   claimAgent : String
-  childrenHeld : Bool
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentWaiter where
@@ -383,7 +385,6 @@ structure AgentWaiter where
   claimAgent : String
   since : Core.Time
   episode : Core.EffectID
-  childrenHeld : Bool
   start : Owe
   deriving DecidableEq, Repr, Inhabited
 
@@ -455,6 +456,8 @@ structure State where
   ownArchitect : String
   childrenWait : ChildrenWait
   childrenWaitedAt : Core.Time
+  /-- The selected stored plan has source `owner`. Unset when there is no plan or the source is `default`. -/
+  explicitPlan : Bool := false
   openChildren : List OpenChild
   beneath : List String
   resting : List RestingRoot
@@ -473,6 +476,12 @@ structure State where
   /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
   in the order the core kept them. -/
   lostWorkers : List LostWorker := []
+  /-- The issue's root waits on a person before its first step (`record.Issue.Awaiting` set), an own state of the
+  issue no task row holds, which the issue's standing reads (the engine's `derivedStanding`, `scope.go:1179-1196`). -/
+  awaitingPerson : Bool := false
+  /-- The issue's own state (`record.Issue.OwnState`: "", "verifying" or "done"), which the issue's standing reads over
+  its tasks' (`derivedStanding`). -/
+  ownState : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core has no case for it, and the
@@ -489,6 +498,8 @@ def EventSettleStart : EventKind := "settle_start"
 def EventBackward : EventKind := "backward"
 def EventRetry : EventKind := "retry"
 def EventWorkerLost : EventKind := "worker_lost"
+/-- The owner's sign-off of the task the call names, "" for none (INFRA-6532 S4, the engine's `signOff`). -/
+def EventSignOff : EventKind := "sign_off"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile),
@@ -606,6 +617,7 @@ structure Event where
   backward : Backward := default
   retry : Retry := default
   workerLost : WorkerLost := default
+  signOffTask : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -668,6 +680,11 @@ def NewRetry (at_ : Core.Time) (r : Retry) : Event :=
 def NewWorkerLost (at_ : Core.Time) (w : WorkerLost) : Event :=
   { kind := EventWorkerLost, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, workerLost := w }
+
+/-- `workflow.NewSignOff`: the owner's sign-off of `task`, "" where the call names none. -/
+def NewSignOff (at_ : Core.Time) (task : String) : Event :=
+  { kind := EventSignOff, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, signOffTask := task }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
@@ -817,6 +834,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  children : List OpenChild := []
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

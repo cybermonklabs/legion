@@ -317,8 +317,8 @@ theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
 
 theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    {reason : String} :
-    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c ended reason).s.tasks = putTask st.s.tasks ti u := by
+    {reason : String} («open» : List OpenChild := st.s.openChildren) :
+    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c ended reason «open»).s.tasks = putTask st.s.tasks ti u := by
   refine ⟨{ t with state := TaskAwaitingChildren }, rfl, ?_⟩
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
@@ -331,9 +331,14 @@ theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (e
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
-    rw [h]
-    exact Frame.put (hu.trans hk)
+  · split
+    · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
+      rw [h]
+      exact Frame.put (hu.trans hk)
+    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (reason := reason) (completionChildren st.s)
+      rw [h, tellEnded_tasks]
+      exact Frame.put (hu.trans hk)
   · split
     · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c ended (reason := reason)
       rw [h]
@@ -369,12 +374,12 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended (reason := reason)
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at h1
+  have h1 := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id

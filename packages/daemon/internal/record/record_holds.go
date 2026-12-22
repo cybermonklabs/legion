@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -404,19 +405,9 @@ const (
 	AnsweredByDecline Answer = "declined"
 )
 
-// ChildrenWait is the phase start a parent held when it entered awaiting_children because a
-// Dispatch child of it was still open (Issue.ChildrenWait), nil for none. Owner is the one task of
-// the issue's plan whose start it holds. Start is the phase whose start was held — planning,
-// implementing, testing, reviewing, step or accepting; Task the task its transition wrote and
-// Reason that transition's reason, which the return names (dispatch://INFRA-3320 R12); Since when
-// the wait on the children began; and Children the children that held the wait. The daemon
-// resumes the parent from this when no open child is left (workflow's ReturnFromChildren): a held
-// planning or implementing starts that phase, and a held testing, reviewing or accepting, or a
-// held step after the implementer's, starts the first step of that task's walk after the
-// implementer's where that step stands at or before it (ReturnStep), testing on today's line, and
-// the held start itself where the walk holds no such step or the pull request merged during the
-// wait.
-// Each task the return starts names every child of Children that merged during the wait.
+// ChildrenWait saves one task's next start while the default integration task waits for a child.
+// A terminal start (retro or merging) can be rebuilt from the final step reports on release.
+// A legacy nonterminal wait from an owner's plan returns to its saved step, not to testing.
 type ChildrenWait struct {
 	// Owner is the task whose start the wait holds, its id at the issue's generation: the column
 	// issues.children_wait_owner keeps the task's name alone, and the store's read qualifies it with
@@ -446,21 +437,8 @@ type ChildrenWait struct {
 	Readmission *Readmission
 }
 
-// SetChildrenWait writes wait as i's wait on its open Dispatch children (ChildrenWait), its owner
-// among it, nil for none. It is the one writer of the field, and no other code assigns it: the
-// store's read of the row writes the wait it reads here (scanIssue), the move into
-// awaiting_children sets it (the workflow's awaitChildren), a child a later admission pass finds
-// open under the waiting parent keeps it with the children added (KeepWaitChildren), and the
-// return out of awaiting_children (goBack), the owner's stop by its architect (the workflow's
-// taskStopped), a re-admission (admit's readmit), an adoption (the workflow's moveIntoTree), a
-// leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
-// it, owner and all. A wait written where i holds none is a move into it, so it begins there:
-// ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
-// workflow core's leftItsPhase); beside this, only the store's read writes that mark, the one its row
-// holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
-// it stands. It reads no phase of i.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
-	if held := i.ChildrenWait; wait != nil && held == nil {
+	if wait != nil && i.ChildrenWait == nil && !childwait.TerminalPhase(string(wait.Start)) {
 		since := wait.Since
 		i.ChildrenWaitedAt = &since
 	}
@@ -499,36 +477,15 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
 // left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
-// R12), as the first step of the issue's walk after the implementer's rather than as itself
-// (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
-// wait ran on a base without the children's merges, and a held planning or implementing comes
-// back as that phase. A held step, the step of a role the deployment defines, does too where its
-// place stands after the implementer's: several steps can run as step, so the workflow reads that
-// by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
-// the implementer's comes back as itself.
+// R12), as the first step of the issue's walk after the implementer's rather than as itself: a
+// held testing, reviewing or accepting does, since each round of them before the wait ran on a base
+// without the children's merges, and a held planning or implementing comes back as that phase. A
+// held step, the step of a role the deployment defines, does too where its place stands after the
+// implementer's: several steps can run as step, so the workflow reads that by the place the task
+// stood at through the wait (workflow's Walk.returnPlace), and a step before the implementer's
+// comes back as itself.
 func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
-}
-
-// ReturnStep is the phase a held start of held comes back as once no open child is left and the
-// pull request has not merged, steps being the phases of the steps of the issue's walk in their
-// order: for a held testing, reviewing or accepting (ReturnsPastImplementing), the first step
-// after the implementer's in the walk's own order, where that step stands at or before held —
-// testing on today's line, reviewing on a walk of an implementer, a reviewer and the owner's
-// acceptance, and reviewing for a held testing on a walk that puts the reviewer before the tester;
-// and held itself where no step does: where steps hold no implementer's step or no step of held,
-// or hold held before the implementer's. Any other held start comes back as itself. A held step
-// is read here at the first step that runs as step, so the workflow reads a held step by the place
-// its task stood at instead (Walk.returnPlace), since several steps can run as step.
-func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
-	if !ReturnsPastImplementing(held) {
-		return held
-	}
-	implementing, at := slices.Index(steps, phase.Implementing), slices.Index(steps, held)
-	if implementing < 0 || at <= implementing {
-		return held
-	}
-	return steps[implementing+1]
 }
 
 // ParkedDecision is a person's decision on a tree nobody in it could hear, which the daemon

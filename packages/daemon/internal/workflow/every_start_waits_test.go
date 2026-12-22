@@ -14,27 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every place a step starts waits when another task's running step holds its agent (Engine.start,
-// which hands the start to the workflow core, and the core's wait): in each row two tasks share agent k, x's step runs for k and the row's place
-// starts y's step of k, leaving one start of the row's role, the role of k's steps (x's), and y
-// waiting for k (plan_tasks.step_wait = 'agent' with its moment, no start counted and no step
-// record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
-// a row but k's is of the row's role, so the starts of that role are k's.
-//
-// Engine.start has six callers, five of which a row drives:
-//   - Engine.startReady (tasks.go): a task's first start ("startReady");
-//   - Engine.transition (engine_transition.go): a transition to the next step ("transition"), a
-//     move back ("move back"), and a retry of a held review whose round settles ("retry");
-//   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
-//     ("restart");
-//   - Engine.StartWaitedStep (core_doors.go): the start the workflow core makes once a freed agent
-//     takes a waiting step ("settle's hand-on"), whose x and y each wait on the core's one wait
-//     their start opened while s held k (coreWait);
-//   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
-//     ("return from children"): y, held for its open child at its reviewer's step, comes back to
-//     its tester's step of agent k while x's tester's step runs k, and that start waits;
-//   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro, which
-//     no row drives.
+// Every place a step starts waits when another task's running step holds its agent. A start names
+// the claim of its role (record.SuperviseClaimNamed), and no step of a row but k's is of the row's
+// role, so the starts of that role are k's. In the return row, y has a saved child wait in an owner
+// plan, not a wait created by filing the child. Ending the child wait still cannot start y on k.
 //
 // An ordinary retry (retryOrEscalate -> retryHold -> retryPhase -> restart) does not call
 // Engine.start: a held task still holds its agent in RunningSteps (pods.RunningColumn keeps
@@ -217,12 +200,15 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				root := stepRoot(t, pool, phase.Implementing)
 				seedKeyed(t, pool, root.Key, root.Generation,
 					keyedTask{id: "x", steps: []string{"implementer:ia", "tester:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(3)},
+					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				seedTaskPRs(t, pool, root.Key, "x", "y")
-				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-				cwOwnedWait(t, pool, root.Key, "y", phase.Reviewing, phase.Testing, "testing")
+				// An owner plan only has this wait if it was already saved. Seed it
+				// before taskMoves boots, so boot does not record y as running.
+				cwOwnedWait(t, pool, root.Key, "y", phase.Testing, phase.Implementing, "in_progress")
+				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
+				assertNothingStarted(t, pool, root.Key, "y", stepPlace(2))
 				returnsFromChildren(t, pool, engine, root.Key)
 				return root
 			},

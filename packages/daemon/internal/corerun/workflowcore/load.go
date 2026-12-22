@@ -126,18 +126,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
-		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
+		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
+	s.ExplicitPlan = stored.Explicit()
 	lines := linesOf(stored)
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
 			return workflow.State{}, err
-		}
-		if task.At > 0 && task.At <= int64(len(l.phases)) {
-			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
@@ -151,7 +150,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s.RunningAgentsKnown = true
 	for _, step := range running {
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+			ClaimAgent: string(step.RunsAsAgent)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -177,6 +176,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.LostWorkers, err = lostWorkers(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
+	// Select the sign-off's task before reading the tree holds: whether a child holds the
+	// actual sign-off depends on whether that task's pull request has merged.
+	if e.Kind == workflow.EventSignOff {
+		if refusal, task := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+			if err := c.subjectOf(ctx, tx, *issue, stored, task, &s); err != nil {
+				return workflow.State{}, err
+			}
+		}
+	}
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
@@ -201,7 +209,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:
-		if task, ok := settleSubject(s.Tasks); ok {
+		if task, ok := settleSubject(s); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
 	case workflow.EventBackward:
@@ -252,13 +260,17 @@ func mergeContract(tasks []workflow.Task) error {
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
 // takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
-// a task held for its children.
-func settleSubject(tasks []workflow.Task) (string, bool) {
-	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
-		return tasks[i].ID, true
+// a task held for its children; else a task signed off at its owner's acceptance
+// (workflow.SignedOff, the core's own reading), whose move enters the step after the acceptance.
+func settleSubject(s workflow.State) (string, bool) {
+	if i := slices.IndexFunc(s.Tasks, workflow.WaitsAtMergeGate); i >= 0 {
+		return s.Tasks[i].ID, true
 	}
-	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
-		return tasks[i].ID, true
+	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+		return s.Tasks[i].ID, true
+	}
+	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.SignedOff(s, t) }); i >= 0 {
+		return s.Tasks[i].ID, true
 	}
 	return "", false
 }
@@ -812,18 +824,11 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 // latest run of the task's place names, where that place has a run (none where the run names
 // none), else the task's own; the issue's merge pull request for a run with no plan rows.
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
-	row, ok := stored.TaskOf(task)
-	switch {
-	case stored == nil:
-		return c.store.MergePullRequestRow(ctx, tx, issue)
-	case !ok:
+	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil, nil
 	}
-	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
-	if err == nil && !ran {
-		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
-	}
-	return pr, err
+	pulls, err := c.store.CurrentTaskPullRequestRows(ctx, tx, map[string]string{issue: task})
+	return pulls[issue], err
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and

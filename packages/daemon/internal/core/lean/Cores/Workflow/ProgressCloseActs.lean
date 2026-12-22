@@ -64,7 +64,7 @@ def s0 : State :=
 def s1 : State := (step s0 (NewSettle 300)).1
 
 /-- The record's running step of `u`, under agent `x`. -/
-def occU : AgentOccupant := { task := "u", place := 1, agent := "x", claimAgent := "j", childrenHeld := false }
+def occU : AgentOccupant := { task := "u", place := 1, agent := "x", claimAgent := "j" }
 
 /-- The engine's start of `u` at its first step (`CloseAct.readyMove`). -/
 def x1 : State := withTask s1 1 { s1.tasks.getD 1 default with «at» := 1 }
@@ -111,7 +111,7 @@ def y2 : State := { y1 with openRuns := y1.openRuns ++ [runA] }
 def postU : List Act := [.event settleA, .write y2]
 
 /-- The record's running step of `a`, under agent `x`, as the release puts it. -/
-def occA : AgentOccupant := { task := "a", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }
+def occA : AgentOccupant := { task := "a", place := 2, agent := "x", claimAgent := "i" }
 
 instance (s : State) (ra : List AgentOccupant) : Decidable (SnapshotOf s ra) := by unfold SnapshotOf; infer_instance
 

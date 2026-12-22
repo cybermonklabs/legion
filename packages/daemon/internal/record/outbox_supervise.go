@@ -24,10 +24,7 @@ import (
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
-// than starting fresh (supervise's RequestIssueClose); "retire_task" takes back the task the
-// role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
-// and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
-// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes
+// than starting fresh (supervise's RequestIssueClose); "retire_look" takes
 // back the task of one look of the issue's production check (CheckLook, CheckOpenedAt) once that
 // look has ended, and stops nothing either: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a

@@ -416,7 +416,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
       · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
       · exact NextMove.join hs' hw'
-    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+    · obtain ⟨hji, hg, hinv, hf, hrun, -⟩ := hj
       obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
       have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
@@ -427,7 +427,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
         refine hI.1.2.2.2.2.2.1 _ ?_
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
         exact List.getElem_mem hjl
-      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
+      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv⟩
 
 /-! ## A task that neither attests nor has yet to start -/
 

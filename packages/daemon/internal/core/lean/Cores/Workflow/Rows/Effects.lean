@@ -66,6 +66,15 @@ theorem count_forget (p : Effect → Bool) (st : Stepping) (task : String) :
   · dsimp only
     split <;> rfl
 
+theorem count_clearSignOff (p : Effect → Bool) (st : Stepping) (t : Task) :
+    count p (clearSignOff st t) = count p st := by
+  simp only [count, clearSignOff_effects]
+
+/-- The first step of `enter` emits nothing. -/
+theorem count_enterFirst (p : Effect → Bool) (st : Stepping) (t : Task) :
+    count p (clearSignOff (forgetRunningAgent st t.id) t) = count p st :=
+  (count_clearSignOff _ _ _).trans (count_forget _ _ _)
+
 theorem count_remember (p : Effect → Bool) (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     count p (rememberRunningAgent st t step claim) = count p st := by
   unfold rememberRunningAgent
@@ -183,14 +192,14 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enter st t mb c reason ended) := by
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended (reason := reason)
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
     (by rw [forgetRunningAgent_tasks]; exact hk)
   rw [forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c ended (reason := reason) hr hm
+  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c ended hr hm
   rw [show starts t.id (forgetRunningAgent st t.id) = starts t.id st from count_forget _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at hf hs ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hf hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hs ⊢
   -- the task `enter` finds again is `t`'s id, place and line
@@ -239,7 +248,8 @@ theorem starts_waitAgent_ge (id : String) (st : Stepping) (t : Task) (step : Lin
   omega
 
 theorem starts_awaitChildren_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff)
-    (ended : Notice) {reason : String} : starts id st ≤ starts id (awaitChildren st ti t mb c ended reason) := by
+    (ended : Notice) {reason : String} {kids : List OpenChild} :
+    starts id st ≤ starts id (awaitChildren st ti t mb c ended reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk]
   kinds
@@ -257,11 +267,17 @@ theorem starts_holdRetro_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) 
 
 theorem starts_holdsStart_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     {reason : String} : starts id st ≤ starts id (holdsStart st t mb c ended reason).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first | exact Nat.le_refl _ | exact starts_holdRetro_ge _ _ _ _ _ _ |
-    exact starts_awaitChildren_ge _ _ _ _ _ _ _ | (simp only [starts, count_mk]; exact Nat.le_refl _)
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact Nat.le_refl _
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact starts_awaitChildren_ge _ _ _ _ _ _ _
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact starts_holdRetro_ge _ _ _ _ _ _
+    · exact Nat.le_trans (by simp only [starts, count_tellEnded]; kinds <;> exact Nat.le_refl _)
+        (starts_awaitChildren_ge _ _ _ _ _ _ _)
 
 theorem starts_takeMerge_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : starts id st ≤ starts id (takeMerge st t step claim ended) := by
@@ -302,11 +318,11 @@ theorem starts_waitAgent_eq (id : String) (st : Stepping) (t : Task) (step : Lin
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enter st t mb c reason ended) := by
-  have h1 := starts_holdsStart_ge id (forgetRunningAgent st t.id) t mb c ended (reason := reason)
-  rw [show starts id (forgetRunningAgent st t.id) = starts id st from count_forget _ _ _] at h1
+  have h1 := starts_holdsStart_ge id (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+  rw [show starts id (clearSignOff (forgetRunningAgent st t.id) t) = starts id st from count_enterFirst _ _ _] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hw := fun x a b c d => starts_waitAgent_eq id x a b c d

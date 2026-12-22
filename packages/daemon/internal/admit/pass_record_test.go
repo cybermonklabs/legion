@@ -14,12 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// passRecordLine is the message of the record line of an admission pass that moves a slot.
 const passRecordLine = "admission: a pass moved slots"
 
 // passRecord is one record line of an admission pass, decoded from the JSON the daemon's logger
@@ -82,7 +82,6 @@ func loggedLines(t *testing.T, logged *bytes.Buffer, msg string) [][]byte {
 	return lines
 }
 
-// loggedMessage says whether logged holds a line whose message is msg.
 func loggedMessage(t *testing.T, logged *bytes.Buffer, msg string) bool {
 	t.Helper()
 	return len(loggedLines(t, logged, msg)) > 0
@@ -259,28 +258,43 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 	})
 }
 
-// A pass that moves a started parent into awaiting_children for its open Dispatch child
-// (childrenWaits) frees the parent's slot on that same pass, by the release of an issue whose
-// phase keeps none (releaseSlots), and its record line gives that slot taken back for the
-// children wait: the parent waits on its open children, and stands past no review.
-func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testing.T) {
+// The pass records a slot given back by a child-held start boundary as a children wait.
+func TestAPassRecordsTheSlotGivenBackAtAChildHeldStart(t *testing.T) {
 	t.Parallel()
 	const parent, child = "ACME-13", "ACME-14"
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
 	seedSlottedInPhase(t, pool, acmeProject, parent, "a", phase.Implementing, nil)
+	pwPullRequest(t, pool, parent, record.PullRequestOpen)
 	openChild(t, pool, child, parent)
 
-	tickThrough(t, pool, admission, "the pass")
+	applyThroughCompletion(t, pool, admission, "implementer-completed", intake.HandoffComplete{
+		Generation: 1, Issue: parent, Role: claim.RoleImplementer,
+		Claim: acmeToken(t, parent, claim.RoleImplementer), Summary: "implemented",
+		Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1,
+	})
 
-	if got := issue(t, pool, parent).Phase; got != phase.AwaitingChildren {
-		t.Fatalf("%s after the pass = %s, want awaiting_children: its open child %s holds it", parent, got, child)
+	if got := issue(t, pool, parent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Testing {
+		t.Fatalf("%s after the pass = %s with wait %+v; want its testing start held by %s", parent, got.Phase, got.ChildrenWait, child)
 	}
 	want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: parent, Reason: record.TakenChildrenWait}}}}
 	if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the record lines of the pass = %+v, want %+v", got, want)
 	}
+}
+
+func applyThroughCompletion(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.HandoffComplete) {
+	t.Helper()
+	seedFixtureRank(t, pool, admission)
+	ctx := t.Context()
+	counted := countedFixturePool(pool)
+	routed, handlers := asTheDaemon(t, ctx, counted, id, fact, Handlers(record.NewStore(), acmeProject, admission.engine, admission))
+	result, err := intake.ApplyFact(ctx, counted, "api", id, routed, handlers...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
+	}
+	settleOwedPasses(t, pool, admission)
 }
 
 // A tree whose own root is admitted again while its project is paused gives back every slot of

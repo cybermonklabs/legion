@@ -15,13 +15,8 @@ counterexample and control below holds on that core). For holds
 `Occupants` and fails `NoHolds` in that one part (the same state without the hold meets `Inv`), and a fact whose acts
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
 control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
-owed), so the issue progresses. Hold (6) gives the same, but its fact has a write after which the hold still stands, so
-it meets every contract of `FactActs` but that write's `NoHolds`. Hold (5) gives a counterexample from a state that
-fails `NoHolds` in that part, as (1) to (3) do. Hold (4) gives no such counterexample; it says what excludes it instead.
-`Occupants`, which M2's release reads through `Inv` (`ProgressRelease2.lean`, `HeldOccupantCx`), reads every occupant,
-one held for its children too (LEGION 2026-12-18 08:34Z, decision 11). No state here records an occupant held for its
-children (the one occupant, of `planning`, names task `a`, idle at its step), so each `Occupants` part below holds under
-the old reading and the new.
+owed), so the issue progresses. A child wait with a parked agent start falls outside `Ledger []` and `NoHolds`.
+A stale waiter alone does not exclude the state from `Inv`.
 
 - (1) The tree lingers (R41): `lingers_cx`, control `planning_impl_control`.
 - (2) A retro held for children (R29, R13; R5 and R37 for a resting root): issues beneath (`beneath_cx`), a resting root
@@ -40,21 +35,11 @@ the old reading and the new.
   (`EngineWrite.unlisted`) admit any state, so that case is a `sorry` naming the gap, as in `writeKeeps`. No rule file
   of the copy writes `held`; they only read it. A held task has no next move (`stopped_no_move`), shown on a
   state outside `Ledger []`: `held_cx`, control `held_control`.
-- (5) An agent held by children (R29): the held start of a task whose agent is held by children stays held after every
-  fact (`agentWaitReady`, `Step.lean:163-164`), and nothing holds its agent (no running step, no earlier held start), so
-  M2, which needs a blocker (Main, 2026-12-19), does not apply: the task has no next move (`held_free_no_move`):
-  `agent_held_cx`; control `agent_free_control`, where the close's `AgentAvailable` releases it.
-- (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): no progress counterexample on #10082.
-  Code reading, not proved here: such a start is valid only while its task waits for its agent at its place in its
-  generation, and then `Ledger []` gives the task a valid held start that children do not hold, with the same task,
-  place and generation; the core's acts keep the two valid together, and the copy's reads (`agentWaitReady`,
-  `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. On b66fed97's model a
-  re-admission made a stored start held by children of the next generation its task's only current one. #10082's
-  re-admission ends every wait for an agent and leaves no held start of its generation (`Readmitted`,
-  `record/plan.go:1579-1583`, `corerun/workflowcore/settle_inputs.go:99-160`): after it no task waits for its agent and
-  no held start is current (`readmit_ends_waits`), so it makes no held start held by children current
-  (`stale_children_excluded`; control `stale_free_control`, where such a held start stands before it). What refutes
-  this hold is the no-obsolete-hold invariant.
+- (5) An awaiting-children task keeps its agent start parked (`agent_held_cx`); with no child wait,
+  `AgentAvailable` releases it (`agent_free_control`).
+- (6) A stale start beside a current one does not itself hold the task (`stale_free_control`).
+  Re-admission ends the task's agent wait and leaves no current held start (`readmit_ends_waits`).
+  With the same queue a real child wait is excluded from `Inv` (`stale_children_excluded`).
 -/
 
 namespace Workflow
@@ -220,7 +205,7 @@ def planning (next : LineStep) : State :=
     runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }],
     owed := [{ effect := 1, claim := "p", task := "a", place := 1, role := Planner, entry := 1 }],
     lastEffect := 2, runningAgentsKnown := true,
-    runningAgents := [{ task := "a", place := 1, agent := "", claimAgent := "p", childrenHeld := false }],
+    runningAgents := [{ task := "a", place := 1, agent := "", claimAgent := "p" }],
     openRuns := [{ generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
                    retroOpen := false }] }
 
@@ -294,9 +279,8 @@ theorem planning_retro_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- (2), an issue beneath in the workflow: the planner's completion moves task `a` to its retro, which `holdsStart`
-holds (`retroHoldOf`, `SIGNOFF_CHILD_IN_WORKFLOW`): task `a` is `held_for_children` and the owner is told `retro-held`;
-the close's `releaseHeldRetro` holds it again. No next move. -/
+/-- A live issue beneath the default task parks its retro in `awaiting_children`. The close
+cannot release this child wait, so the task has no next move. -/
 theorem beneath_cx :
     Contract beneathHeld ∧ Ledger [] beneathHeld ∧ Occupants beneathHeld ∧ ¬ NoHolds beneathHeld ∧
     beneathHeld = { planning retroStep with beneath := ["L-8"] } ∧
@@ -308,7 +292,7 @@ theorem beneath_cx :
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
 
-/-- (2), a root resting on the issue's approval: as `beneath_cx`, the hold `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`. -/
+/-- A resting root holds the retro without recording a child wait. -/
 theorem resting_cx :
     Contract restingHeld ∧ Ledger [] restingHeld ∧ Occupants restingHeld ∧ ¬ NoHolds restingHeld ∧
     restingHeld = { planning retroStep with resting := [restingRoot] } ∧
@@ -320,7 +304,7 @@ theorem resting_cx :
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
 
-/-- (2), an open Dispatch child: as `beneath_cx`, the hold `SIGNOFF_CHILD_OPEN`. -/
+/-- An open Dispatch child parks the retro in `awaiting_children`. -/
 theorem child_retro_cx :
     Contract childOpenRetro ∧ Ledger [] childOpenRetro ∧ Occupants childOpenRetro ∧ ¬ NoHolds childOpenRetro ∧
     childOpenRetro = { planning retroStep with openChildren := [openChild] } ∧
@@ -419,7 +403,7 @@ theorem reviewHandler_unheld {P : List (String × Int64)} {s : State} {«at» : 
     ∀ t ∈ (Workflow.reviewHandler s «at» v).1.tasks, Unheld t := by
   intro t' ht'
   obtain ⟨t, ht, hm⟩ := (Writes.moves_reviewHandler hI.1.1.2.2 (Writes.passedAtEnd_of_ledger hI.2.2.1) hl).mem ht'
-  exact unheld_moved hm ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  exact unheld_moved hm (hI.2.1.2.2.2.2 t ht)
 
 /-- **The engine's settle of a review round puts no task in a held state**, its task loaded
 (`EngineWrite.roundSettle`, `Writes.moves_roundSettle`, `unheld_moved`). -/
@@ -429,7 +413,7 @@ theorem roundSettle_unheld {P : List (String × Int64)} {s : State} {«at» : Co
     ∀ t ∈ (roundSettle s «at» task before said answered).1.tasks, Unheld t := by
   intro t' ht'
   obtain ⟨t, ht, hm⟩ := (Writes.moves_roundSettle hI.1.1.2.2 (Writes.passedAtEnd_of_ledger hI.2.2.1) hl).mem ht'
-  exact unheld_moved hm ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  exact unheld_moved hm (hI.2.1.2.2.2.2 t ht)
 
 /-- A write of the engine's two holds of a ready task's start (`EngineWrite.stopTask`, `EngineWrite.childrenHold`). -/
 def HoldWrite (s s' : State) : Prop :=
@@ -447,8 +431,7 @@ each task as it was, settled or running. The writes no constructor models (`unli
 `sorry`, as in `writeKeeps`. -/
 theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (hI : InvAt P s) : (∀ t ∈ s'.tasks, Unheld t) ∨ HoldWrite s s' := by
-  have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
-    ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  have h : ∀ t ∈ s.tasks, Unheld t := hI.2.1.2.2.2.2
   cases hw with
   | readAnswer i inputs digest compared _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
@@ -470,7 +453,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     exact running_unheld (hr.2.2.1 t ht).unstarted.1
   | firstPlan s' hr =>
     refine Or.inl fun t ht => ?_
-    exact running_unheld (hr.2.1 t ht).1.1
+    exact running_unheld (hr.2.1 t ht).1
   | runStarted s' hr =>
     refine Or.inl fun t ht => ?_
     exact running_unheld (Writes.runStarted_unstarted hr t ht).1
@@ -566,7 +549,7 @@ def implStart : Owe :=
 /-- The core's held start of `implStart` (episode 1) in generation 3. -/
 def heldStart : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Implementer, claim := "i", agent := "", claimAgent := "i",
-    since := 100, episode := 1, childrenHeld := false, start := implStart }
+    since := 100, episode := 1, start := implStart }
 
 /-- Task `a` of a one-step line waits for its agent on `heldStart`, an agent no running step holds. -/
 def waitingAgent : State :=
@@ -577,9 +560,13 @@ def waitingAgent : State :=
       id := "a", line := [implementStep], «at» := 1, state := TaskRunning, wait := WaitAgent }],
     agentWaiters := [heldStart], lastEffect := 2, runningAgentsKnown := true }
 
-/-- (5): `waitingAgent` with task `a`'s agent held by children. -/
+/-- The child wait parks task `a`'s agent start without cancelling it. -/
 def agentHeld : State :=
-  { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } }
+  { waitingAgent with
+    tasks := waitingAgent.tasks.map fun t => { t with state := TaskAwaitingChildren }
+    childrenWait := { (default : ChildrenWait) with
+      owner := "a", start := Implementing, since := 200, children := ["L-8"] }
+    childrenWaitedAt := 200 }
 
 /-- (5)'s control: from `waitingAgent`, which keeps the invariant, the close's `AgentAvailable` releases the held start
 (`close`, `started`) and owes task `a`'s start. Task `a` has M1. -/
@@ -591,41 +578,31 @@ theorem agent_free_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- **(5) An agent held by children**: from `agentHeld`, which meets `Contract`, `Ledger []` and `Occupants` and fails
-`NoHolds` in that part, the close changes nothing (`agentWaitReady` is false for a task whose agent is held by
-children), so the start stays held after this fact and every later one; nothing holds its agent (no running step, no
-earlier held start), so task `a` has no next move (`held_free_no_move`). -/
+/-- The child-waiting task is not in the invariant. Its queued start remains valid, but the close
+does not release it and the task has no next move. -/
 theorem agent_held_cx :
-    Contract agentHeld ∧ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
-    agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } } ∧
+    Contract agentHeld ∧ ¬ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧ ¬ Inv agentHeld ∧
+    ((agentHeld.tasks.getD 0 default).state = TaskAwaitingChildren ∧ agentHeld.childrenWait.owner = "a" ∧
+      HeldStart agentHeld (agentHeld.tasks.getD 0 default) 0) ∧
     FactActs step 300 [] [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] [] = agentHeld ∧
     ∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 [] []) := by
   have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
+  have hn : ¬ NoHolds agentHeld := by decide +kernel
+  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, hn, fun h => hn h.2.1,
+    by decide +kernel, ?_, hf, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · rw [hf]
-    refine not_progressing (by decide +kernel) (by decide +kernel)
-      (held_free_no_move (by decide +kernel) (by decide +kernel) fun i hH hb => ?_)
-    have hi : i = 0 := by have := hH.1; simp [agentHeld, waitingAgent] at this; omega
-    subst hi
-    rcases hb with ⟨a, ha⟩ | ⟨j, hj⟩
-    · have h0 : agentHeld.runningAgents = [] := rfl
-      have hm := ha.1
-      rw [h0] at hm
-      cases hm
-    · exact absurd hj.1 (Nat.not_lt_zero j)
+    exact not_progressing (by decide +kernel) (by decide +kernel)
+      (stopped_no_move (by decide +kernel) (by decide +kernel))
 
-/-! ## (6) A held start held by children (R29) -/
+/-! ## (6) A stale start beside a current one -/
 
-/-- A held start of `implStart` held by children, of generation 4 (episode 2): stale in generation 3. -/
-def staleHeld : AgentWaiter := { heldStart with generation := 4, since := 50, episode := 2, childrenHeld := true }
+def staleHeld : AgentWaiter := { heldStart with generation := 4, since := 50, episode := 2 }
 
-/-- (6): `waitingAgent` with `staleHeld` stored after its held start. -/
-def staleChildren : State := { waitingAgent with agentWaiters := [heldStart, staleHeld] }
+def staleFree : State := { waitingAgent with agentWaiters := [heldStart, staleHeld] }
 
-/-- (6)'s control: `staleChildren` with the stale held start not held by children. -/
-def staleFree : State := { waitingAgent with agentWaiters := [heldStart, { staleHeld with childrenHeld := false }] }
+def staleParked : State := { agentHeld with agentWaiters := staleFree.agentWaiters }
 
 /-- The re-admission of `s` into generation 4 (`Readmitted`): each task's wait for its agent ends
 (`record/plan.go:1579-1583`), and the held starts the next load reads are the open obligations, each of the generation
@@ -635,9 +612,7 @@ def readmitted (s : State) : State :=
   { s with generation := 4, runs := [], tasks := s.tasks.map fun t => { t with wait := carriedWait t.wait },
            agentWaiters := s.agentWaiters.filter fun w => w.generation ≠ 4 }
 
-/-- **A re-admission leaves no held start current**: it ends every wait for an agent and leaves no held start of its
-generation (`Readmitted`), so after it no task waits for its agent and no held start, held by children or not, is
-current (`HeldStart`). -/
+/-- Re-admission ends every agent wait and leaves no held start current. -/
 theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
     (∀ t ∈ s'.tasks, t.wait ≠ WaitAgent) ∧ ∀ t i, ¬ HeldStart s' t i := by
   obtain ⟨-, -, hlen, ht, hw, -⟩ := h
@@ -653,26 +628,19 @@ theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
       exact List.getElem_mem hi
     exact (hw _ hm).1 hg
 
-/-- (6)'s control: before a re-admission, `readmit_ends_waits`' conclusion fails. In `staleFree`, which keeps the
-invariant, and in `staleChildren`, task `a` waits for its agent on a held start of its generation (M2's read). -/
+/-- A stale start does not disqualify the state or replace the task's current wait. -/
 theorem stale_free_control :
     Inv staleFree ∧ HeldStart staleFree (staleFree.tasks.getD 0 default) 0 ∧
-      HeldStart staleChildren (staleChildren.tasks.getD 0 default) 0 ∧
-      (staleChildren.tasks.getD 0 default).wait = WaitAgent :=
-  ⟨by inv_dec, by decide +kernel, by decide +kernel, rfl⟩
+      (staleFree.tasks.getD 0 default).wait = WaitAgent :=
+  ⟨by inv_dec, by decide +kernel, rfl⟩
 
-/-- (6), excluded on #10082: `staleChildren` meets `Contract`, `Ledger []` and `Occupants` and fails `NoHolds` in its
-part `∀ w ∈ s.agentWaiters, w.childrenHeld = false` alone (`staleFree`, the same state with the second held start not
-held by children, meets `Inv`), and its stored start of generation 4 is held by children. Every re-admission of it
-ends task `a`'s wait and leaves no held start current (`readmit_ends_waits`), so none makes the held start held by
-children `a`'s only current one; the re-admission into generation 4 (`readmitted`) is one. -/
+/-- With the same queue, only the real child wait disqualifies the state from the invariant.
+Re-admission from the control does not turn the stale waiter into a current one. -/
 theorem stale_children_excluded :
-    Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
-    staleChildren = { staleFree with agentWaiters := [heldStart, staleHeld] } ∧
-    Readmitted staleChildren (readmitted staleChildren) ∧
-    ∀ s', Readmitted staleChildren s' → (∀ t ∈ s'.tasks, t.wait ≠ WaitAgent) ∧ ∀ t i, ¬ HeldStart s' t i :=
-  ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, by decide +kernel,
-    fun _ h => readmit_ends_waits h⟩
+    Inv staleFree ∧ ¬ Inv staleParked ∧ Readmitted staleFree (readmitted staleFree) ∧
+    ∀ s', Readmitted staleFree s' → (∀ t ∈ s'.tasks, t.wait ≠ WaitAgent) ∧ ∀ t i, ¬ HeldStart s' t i :=
+  ⟨stale_free_control.1, fun hi => (by decide +kernel : ¬ NoHolds staleParked) hi.2.1,
+    by decide +kernel, fun _ h => readmit_ends_waits h⟩
 
 /-! ## The control of the statement's hold split -/
 

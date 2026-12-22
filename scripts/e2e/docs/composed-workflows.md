@@ -1,7 +1,8 @@
 # composed-workflows.sh
 
-This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
-The default selects the available `readers` case.
+This proof uses real Dispatch, the full daemon, the `dispatch` command and local Git.
+The default case, `readers`, checks readers of the plan task's `issue` attribute.
+The `child-wait-defaults` case checks where an unbound child can hold its parent's work.
 
 Run this proof in CI or a build Job, not in an issue pod:
 
@@ -9,6 +10,9 @@ Run this proof in CI or a build Job, not in an issue pod:
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases child-wait-defaults --control child-wait-all-prospective-starts --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases child-wait-defaults --control drop-default-child-input --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases child-wait-defaults --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh \
   --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 \
   --forms ordinary-child,held-parent --evidence-dir DIR
@@ -28,7 +32,7 @@ Repository operations use `githubtest.GitRepository` and real Git.
 The public-admission fixture boots the full daemon without seeded issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition`.
-Only `readers` is implemented in this release.
+`readers` and `child-wait-defaults` are available.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
@@ -51,6 +55,14 @@ The CLI prints the task block exactly as the current version handler rendered it
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
 The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
+
+The child-wait case files an ordinary child through `dispatch issue`.
+The default task finishes its running implementation on the same claim and entry, then waits before testing.
+On a separate parent with an explicit multi-task plan, adding an independent task starts it without a child wait.
+The explicit plan can finish testing and merge, but the issue's close reports the open child.
+The first control makes every prospective task wait and must fail at the new independent task's start.
+The second control drops the default task's child input and must fail when it starts testing with the child open.
+Use a different empty evidence directory for each control and the unmodified procedure.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
 It records these for both reader and capture runs.

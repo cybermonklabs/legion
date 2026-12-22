@@ -20,7 +20,7 @@ per-agent property holds only where that snapshot is whole, so the statement nam
 - the state knows its running agents (`runningAgentsKnown`, which the loader sets);
 - the occupants are in strictly ascending task order, one per task (the order of `RunningColumn`, `t.task`; the
   copy's `put` keeps a sorted list sorted, and finds a task's occupant only in one);
-- every live start that reserves an agent has an occupant of its task, not held by its children, whose names are
+- every live start that reserves an agent has an occupant of its task whose names are
   the agent that start runs as (`agentOf`: the line's planned agent, and the claim agent the task's own running step
   at its place is stored under, else the line's).
 
@@ -51,13 +51,13 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The words -/
 
-/-- A task's start is live: the task runs, its agent is not held by its children, and it waits for nothing, or the
+/-- A task's start is live: the task runs, and either it waits for nothing or the
 core owes it a start at its place and role. "Waits for nothing" is the record's own reading of a running step:
 `pods.RunningColumn` (`pods/pods.go:385`) lists a task in the state running or held only where its `step_wait` is
 empty, so a task that waits for its agent, for a join or for an attestation is no running step, and the loader gives
 it no occupant. -/
 def LiveTask (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+  t.state = TaskRunning ∧
     (t.wait = "" ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
 
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
@@ -90,11 +90,11 @@ instance (a : AgentOccupant) (i : AgentIdentity) : Decidable (Occupies a i) := b
 
 /-- The loader's contract on the state (`corerun/workflowcore/load.go:99-107`, `record/store.go:1212`): the running
 agents are known, one occupant per task in ascending task order, and every live start that reserves an agent has an
-occupant of its task, not held by its children, holding the agent that start runs as. -/
+occupant of its task holding the agent that start runs as. -/
 def RunningSnapshot (s : State) : Prop :=
   s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
     ∀ t ∈ s.tasks, LiveTask s t → Reserves s t →
-      ∃ a ∈ s.runningAgents, a.task = t.id ∧ a.childrenHeld = false ∧ Occupies a (agentOf s t)
+      ∃ a ∈ s.runningAgents, a.task = t.id ∧ Occupies a (agentOf s t)
 
 instance (s : State) : Decidable (RunningSnapshot s) := by unfold RunningSnapshot; infer_instance
 
@@ -103,10 +103,9 @@ def LiveId (s : State) (id : String) : Prop := ∃ t ∈ s.tasks, t.id = id ∧ 
 
 instance (s : State) (id : String) : Decidable (LiveId s id) := by unfold LiveId; infer_instance
 
-/-- The occupants of live starts are apart: two of distinct tasks, neither held by its children, share no agent. -/
+/-- The occupants of live starts are apart: two of distinct tasks share no agent. -/
 def OccupantsApart (s : State) : Prop :=
-  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.childrenHeld = false →
-    b.childrenHeld = false → LiveId s a.task → LiveId s b.task →
+  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → LiveId s a.task → LiveId s b.task →
       agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
 
 instance (s : State) : Decidable (OccupantsApart s) := by unfold OccupantsApart; infer_instance
@@ -116,20 +115,20 @@ the handed task as a running step (`RunningColumn` reads a task at its step whos
 core decides whether it starts or waits, so its occupant is not yet a decided start. -/
 def OccupantsApartBut (s : State) (x : String) : Prop :=
   ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.task ≠ x → b.task ≠ x →
-    a.childrenHeld = false → b.childrenHeld = false → LiveId s a.task → LiveId s b.task →
+    LiveId s a.task → LiveId s b.task →
       agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
 
 instance (s : State) (x : String) : Decidable (OccupantsApartBut s x) := by unfold OccupantsApartBut; infer_instance
 
 theorem apartBut_of {s : State} (h : OccupantsApart s) (x : String) : OccupantsApartBut s x :=
-  fun a ha b hb hab _ _ hac hbc hla hlb => h a ha b hb hab hac hbc hla hlb
+  fun a ha b hb hab _ _ hla hlb => h a ha b hb hab hla hlb
 
 /-- Over a whole snapshot, occupants apart are live starts apart. -/
 theorem oneLiveStart_of {s : State} (h1 : RunningSnapshot s) (h2 : OccupantsApart s) : OneLiveStartPerAgent s := by
   intro t ht u hu hne hlt hrt hlu hru
-  obtain ⟨a, ha, hat, hac, hap, hac'⟩ := h1.2.2 t ht hlt hrt
-  obtain ⟨b, hb, hbt, hbc, hbp, hbc'⟩ := h1.2.2 u hu hlu hru
-  have h := h2 a ha b hb (by rw [hat, hbt]; exact hne) hac hbc ⟨t, ht, hat.symm, hlt, hrt⟩ ⟨u, hu, hbt.symm, hlu, hru⟩
+  obtain ⟨a, ha, hat, hap, hac'⟩ := h1.2.2 t ht hlt hrt
+  obtain ⟨b, hb, hbt, hbp, hbc'⟩ := h1.2.2 u hu hlu hru
+  have h := h2 a ha b hb (by rw [hat, hbt]; exact hne) ⟨t, ht, hat.symm, hlt, hrt⟩ ⟨u, hu, hbt.symm, hlu, hru⟩
   simp only [agentsMatch] at h ⊢
   rw [← hap, ← hac', ← hbp, ← hbc']
   exact h
@@ -329,7 +328,7 @@ theorem startIdentity_frame {s s' : State} (hk : s'.runningAgentsKnown = s.runni
 /-- The occupant a free hand-off records: its task, at its place, under the agent its start runs as. -/
 def handed (s : State) (t : Task) (step : LineStep) (claim : String) : AgentOccupant :=
   { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
-    claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
+    claimAgent := (startIdentity s t step claim).claim }
 
 /-- The busy answer's state: the task waits for its agent, its first occupant is forgotten, and the tasks owed at its
 place and role are withdrawn. -/
@@ -474,21 +473,20 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
 
 /-! ## A free hand-off reads every occupant -/
 
-/-- Where the busy read of a start finds the agent free, no occupant of another task, not held by its children,
-holds that agent. -/
+/-- Where the busy read of a start finds the agent free, no occupant of another task holds that agent. -/
 theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i : AgentIdentity}
     (hk : s.runningAgentsKnown = true) (hid : t.id ≠ "") (hc : claim ≠ "") (hm : step.phase ≠ Merging)
     (ho : step.owner = false) (hf : agentBusyUnder s t step claim i = false) :
-    ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    ∀ b ∈ s.runningAgents, b.task ≠ t.id →
       agentsMatch i ⟨b.agent, b.claimAgent⟩ = false := by
-  intro b hb hbt hbc
+  intro b hb hbt
   cases hm' : agentsMatch i ⟨b.agent, b.claimAgent⟩
   · rfl
   · exfalso
     have hR : RunsUnder s t.id i := by
       unfold RunsUnder
       rw [if_pos hk]
-      exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
+      exact ⟨b, hb, hbt, (sameAgent_iff _ _).2 hm'⟩
     have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
     exact Bool.noConfusion hf
@@ -578,7 +576,7 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     intro u hu hut hlu
     rw [htasks] at hu
     rcases set_cases hd hti hu with rfl | ⟨-, hne⟩
-    · rcases hlu.2.2 with hne | ⟨o, ho, hot, hop, hor⟩
+    · rcases hlu.2 with hne | ⟨o, ho, hot, hop, hor⟩
       · have hw : ({ s.tasks.getD ti default with wait := WaitAgent } : Task).wait = WaitAgent := rfl
         rw [hw] at hne
         exact absurd hne (by decide)
@@ -626,11 +624,11 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   · intro u hu hlu hru
     by_cases hut : u.id = (s.tasks.getD ti default).id
     · exact absurd hlu (hwait u hu hut)
-    · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u (hother u hu hut) ((hlive u hut).1 hlu) ((hres u).1 hru)
-      refine ⟨a, ?_, hat, hac, ?_⟩
+    · obtain ⟨a, ha, hat, hao⟩ := hcov u (hother u hu hut) ((hlive u hut).1 hlu) ((hres u).1 hru)
+      refine ⟨a, ?_, hat, ?_⟩
       · rw [hra]; exact mem_forgotten_of_ne ha (by rw [hat]; exact hut)
       · rw [hagent u hut]; exact hao
-  · intro a ha b hb hab hac hbc hla hlb
+  · intro a ha b hb hab hla hlb
     rw [hra] at ha hb
     have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
       rintro x ⟨u, hu, hux, hlu, hru⟩
@@ -638,7 +636,7 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       refine ⟨⟨u, hother u hu hut, hux, (hlive u hut).1 hlu, (hres u).1 hru⟩, ?_⟩
       rw [← hux, ← hidT]
       exact hut
-    exact hap a (mem_forgotten ha) b (mem_forgotten hb) hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1
+    exact hap a (mem_forgotten ha) b (mem_forgotten hb) hab (back _ hla).2 (back _ hlb).2 (back _ hla).1
       (back _ hlb).1
 
 /-- The free answer keeps the contract and the occupants apart. -/
@@ -713,9 +711,9 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       rw [htasks] at hu
       by_cases hut : u.id = t.id
       · exact absurd (hsame u hu hut ▸ hru) hnores
-      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
-        exact ⟨a, by rw [hra]; exact ha, hat, hac, by rw [hagent u]; exact hao⟩
-    · intro a ha b hb hab hac hbc hla hlb
+      · obtain ⟨a, ha, hat, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
+        exact ⟨a, by rw [hra]; exact ha, hat, by rw [hagent u]; exact hao⟩
+    · intro a ha b hb hab hla hlb
       rw [hra] at ha hb
       have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
         intro x hx
@@ -725,7 +723,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
           rw [htasks] at hu
           exact hnores (hsame u hu (hux.trans hxt) ▸ hru)
         · exact ⟨hliveId x hxt hx, hidT ▸ hxt⟩
-      exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1 (back _ hlb).1
+      exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 (back _ hla).1 (back _ hlb).1
   · -- the occupant is recorded
     simp only [Bool.not_true, Bool.false_or, hg, Bool.false_eq_true, ↓reduceIte] at hra
     simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hg
@@ -768,19 +766,19 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       rw [htasks] at hu
       by_cases hut : u.id = t.id
       · rw [hsame u hu hut]
-        exact ⟨_, hvmem, rfl, rfl, hagentT⟩
-      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
-        refine ⟨a, ?_, hat, hac, by rw [hagent u hut]; exact hao⟩
+        exact ⟨_, hvmem, rfl, hagentT⟩
+      · obtain ⟨a, ha, hat, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
+        refine ⟨a, ?_, hat, by rw [hagent u hut]; exact hao⟩
         rw [hra]; exact mem_put_of_ne ha (by rw [hat]; exact hut)
-    · intro a ha b hb hab hac hbc hla hlb
+    · intro a ha b hb hab hla hlb
       by_cases hat : a.task = t.id
       · rw [honly a ha hat]
         have hbt : b.task ≠ t.id := fun h => hab (hat.trans h.symm)
-        exact hvfree b (hmemL b hb hbt) hbt hbc
+        exact hvfree b (hmemL b hb hbt) hbt
       · by_cases hbt : b.task = t.id
         · rw [honly b hb hbt, agentsMatch_comm]
-          exact hvfree a (hmemL a ha hat) hat hac
-        · exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab (hidT ▸ hat) (hidT ▸ hbt) hac hbc (hliveId _ hat hla)
+          exact hvfree a (hmemL a ha hat) hat
+        · exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab (hidT ▸ hat) (hidT ▸ hbt) (hliveId _ hat hla)
             (hliveId _ hbt hlb)
 
 /-- The free answer at a merge keeps the contract and leaves every occupant of a live start apart, whatever the other
@@ -821,9 +819,9 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     · rw [hs] at h5; exact h5 hm
     · exact hne hut
   have hlive : ∀ u : Task, u.id ≠ t.id → LiveTask S u → LiveTask s u := by
-    rintro u hut ⟨h1, h2, h3 | ⟨o, ho, hot, hop, hor⟩⟩
-    · exact ⟨h1, h2, Or.inl h3⟩
-    · exact ⟨h1, h2, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
+    rintro u hut ⟨h1, h2 | ⟨o, ho, hot, hop, hor⟩⟩
+    · exact ⟨h1, Or.inl h2⟩
+    · exact ⟨h1, Or.inr ⟨o, howed o ho (hot ▸ hut), hot, hop, hor⟩⟩
   have hres : ∀ u : Task, Reserves S u ↔ Reserves s u := by
     intro u
     unfold Reserves
@@ -836,16 +834,16 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   · intro u hu hlu hru
     rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
     · exact absurd hru (hnores u hu hut)
-    · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu' (hlive u hut hlu) ((hres u).1 hru)
-      exact ⟨a, by rw [hra]; exact ha, hat, hac, by rw [hagent u]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
+    · obtain ⟨a, ha, hat, hao⟩ := hcov u hu' (hlive u hut hlu) ((hres u).1 hru)
+      exact ⟨a, by rw [hra]; exact ha, hat, by rw [hagent u]; exact hao⟩
+  · intro a ha b hb hab hla hlb
     rw [hra] at ha hb
     have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
       rintro x ⟨u, hu, hux, hlu, hru⟩
       rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
       · exact absurd hru (hnores u hu hut)
       · exact ⟨⟨u, hu', hux, hlive u hut hlu, (hres u).1 hru⟩, by rw [← hux, ← hidT]; exact hut⟩
-    exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1 (back _ hlb).1
+    exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 (back _ hla).1 (back _ hlb).1
 
 /-- The free answer keeps the contract and the occupants apart, at a merge or any other step. -/
 theorem owes_answer_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
@@ -917,13 +915,13 @@ def handW : Event := NewAwaitAgent 310 { handed with task := "b" }
 start the core owes, and w, which the record lists running before the core decides its start. -/
 def withY : State :=
   { (step two handOff).1 with
-    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i", childrenHeld := false },
-                      { task := "b", place := 2, agent := "", claimAgent := "i", childrenHeld := false }] }
+    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i" },
+                      { task := "b", place := 2, agent := "", claimAgent := "i" }] }
 
 /-- The same state on a snapshot that leaves y out. -/
 def withoutY : State :=
   { (step two handOff).1 with
-    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := "i", childrenHeld := false }] }
+    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := "i" }] }
 
 /-- The control: on the loader's snapshot the contract holds, w waits behind y, and one live start stands per
 agent. -/
@@ -970,8 +968,8 @@ def twoMerges : State :=
   { Witness.at_ 6 with
     runningAgentsKnown := true,
     tasks := [{ Witness.task with «at» := 6 }, { Witness.task with id := "b", «at» := 6 }],
-    runningAgents := [{ task := "a", place := 6, agent := "", claimAgent := "m", childrenHeld := false },
-                      { task := "b", place := 6, agent := "", claimAgent := "m", childrenHeld := false }] }
+    runningAgents := [{ task := "a", place := 6, agent := "", claimAgent := "m" },
+                      { task := "b", place := 6, agent := "", claimAgent := "m" }] }
 
 def handA : Event := NewAwaitAgent 300 (mergerStart "a")
 
@@ -1007,8 +1005,8 @@ def mergeBesideWork : State :=
   { Witness.at_ 6 with
     runningAgentsKnown := true,
     tasks := [{ Witness.task with line := lineX, «at» := 6 }, { Witness.task with id := "b", line := lineX, «at» := 2 }],
-    runningAgents := [{ task := "a", place := 6, agent := "x", claimAgent := "m", childrenHeld := false },
-                      { task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
+    runningAgents := [{ task := "a", place := 6, agent := "x", claimAgent := "m" },
+                      { task := "b", place := 2, agent := "x", claimAgent := "i" }] }
 
 /-- The merger's start of `a` is owed at once while `b`'s live start holds the agent `x` that start runs as: a merge
 reads no agent. The state meets the theorem's hypotheses, and the guarantee holds after the hand-off only because

@@ -53,7 +53,7 @@ theorem skip_fails_settle_passes :
   rw [show R = releaseVerifying { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
+  have hAc : A = settlePass { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
     chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
     rw [hAc]

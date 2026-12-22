@@ -129,18 +129,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// What each role was given before its pod was released — the phase task the daemon's boot
 	// handed it — is what every count below is taken from.
 	rig.markPrompts()
-	// Each parent's phase is read before any subtest starts: the past-linger subtest below ends the
-	// awaiting_children the phase subtest holds a parent to.
-	parentPhases := map[string]string{}
-	for _, issue := range rig.issues {
-		if idleRigIsParent(issue.name) {
-			var at string
-			if err := rig.pool.QueryRow(context.Background(), "select phase from issues where key = $1", issue.key).Scan(&at); err != nil {
-				t.Fatalf("read the phase of %s: %v", issue.name, err)
-			}
-			parentPhases[issue.key] = at
-		}
-	}
 	run, wait := subtestsAtOnce(t)
 
 	// First, while the release is moments old: the role claim each of these processes left
@@ -222,32 +210,17 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigWakeAll(t, rig)
 	})
 
-	// The task each role was given at the rig's start is its phase's own: the daemon's boot
-	// starts the implementer of an issue at `implementing`, whose phase it is, and the task it
-	// gives names that phase. The daemon adopts the working copy for such a task, once, before it
-	// sends it, so each start task came behind exactly one adopt-working-copy frame, which the
-	// role's own process recorded before it answered it (idleRigAdoption.Ahead). That the task
-	// names its phase is read from the daemon's own account of the adoption — the line it logs
-	// once the shim answers ok, naming the task's delivery and its phase — so this holds for the
-	// phase task itself and not for a frame some other send happened to bring.
-	//
-	// One issue is the exception: a parent starts no phase while a Dispatch child of it is open
-	// (awaiting_children, cybermonklabs/legion#4592), so the root of s27, whose child is open in
-	// implementing, is moved there by the first admission pass and given no start task. It is held
-	// to that instead: it stood in awaiting_children when the subtests started (parentPhases).
+	// The daemon's boot gives each implementer its implementing task, including the past-linger
+	// parent whose child is open. The role process records the adopt-working-copy frame before
+	// answering it. Match that frame to the start task using the daemon's adoption log, which
+	// names the task's delivery and phase, to distinguish it from a frame sent for another task.
 	run("APhaseTaskReachesItsRoleBehindOneAdoption", func(t *testing.T) {
 		// The start tasks' adoptions were all logged at the rig's start, so one read of the log
 		// holds every line counted below: each read decodes the whole log.
 		adoptions := rig.loggedEntries(idleRigAdoptedLine)
 		for _, issue := range rig.issues {
-			if idleRigIsParent(issue.name) {
-				if at := parentPhases[issue.key]; at != string(phase.AwaitingChildren) {
-					t.Errorf("%s, the parent of an open child, stands in %s, want %s", issue.name, at, phase.AwaitingChildren)
-				}
-				continue
-			}
 			prompts := rig.agents.prompts(issue.key, string(issue.role))
-			if len(prompts) == 0 {
+			if rig.baseline[issue.key] == 0 || len(prompts) == 0 {
 				t.Errorf("%s's role was given no task at the rig's start", issue.name)
 				continue
 			}

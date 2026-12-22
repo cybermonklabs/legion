@@ -3,6 +3,8 @@ package workflow
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 )
 
 // The words the architect's texts over children carry, which record.StatusNotTakenYet,
@@ -108,7 +110,10 @@ func stepsPhrase(steps []string) string {
 func openChildNames(open []OpenChild) string {
 	named := make([]string, len(open))
 	for i, child := range open {
-		named[i] = fmt.Sprintf("%s (%s)", child.Key, child.Status)
+		named[i] = child.Key
+		if child.Status != "" {
+			named[i] += " (" + child.Status + ")"
+		}
 	}
 	return strings.Join(named, ", ")
 }
@@ -155,15 +160,19 @@ func startNamed(t Task, place int64) string {
 }
 
 func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild) string {
-	words := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
-		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
+	if childwait.TerminalPhase(string(t.Line[t.At-1].Phase)) {
+		return fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for this included work: %s. It starts there once the work finishes. ",
+			parent, startNamed(t, t.At), cause, openChildNames(open)) + childrenLeave
+	}
+	words := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for these open children: %s.",
+		parent, startNamed(t, t.At), cause, openChildNames(open)) + childCycleSentences(open)
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
-		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
+		" It holds no admission slot while it waits. Legion refuses request_backward_move, sign_off and stop_task (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
 }

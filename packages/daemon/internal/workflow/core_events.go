@@ -51,6 +51,13 @@ type CoreEvents interface {
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
 	// nothing, and otherwise what it moved is carried as every core move is.
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
+	// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key
+	// (the core's sign_off event): its refusal, or else the acceptance's sign-off written and the
+	// task moved where the core's sign-off pass moves it, in the fact's transaction.
+	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
+	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
+	// never written: its refusal, or else the task it accepts.
+	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
 	// own obligation: a start whose role or model the deployment defines or lists now starts, once,

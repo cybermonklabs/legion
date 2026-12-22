@@ -56,7 +56,8 @@ theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD
     (rejoinAttester st ti).s.rows = st.s.rows.map (fun row =>
       if row.task == (st.s.tasks.getD ti default).id && row.place == firstAttesting (st.s.tasks.getD ti default) &&
         row.role == (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role
-      then rejoinedRow row else row) ∧
+      then rejoinedRow row (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.phase
+      else row) ∧
     (rejoinAttester st ti).s.linked =
       if (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role == Reviewer
       then withoutLinkedDecisions st.s.linked else st.s.linked := by
@@ -88,7 +89,8 @@ implements nothing, whose line has an attesting step to go back to, where no tas
 does, the rejoin holds the task instead, LEGION's rule), leaves the row of that step's role there with no
 report (no Commit and no Record), its completion's time and verdict as they were (the settle's rejoin trigger, (2a)),
 and no decision but a person's approval held on an `unreported` row (`heldDecision`); and at a reviewer's step no linked
-pull request holds a decision. -/
+pull request holds a decision. At the owner's acceptance the row keeps no completion: that completion is the owner's
+sign-off of the visit before the rejoin, and a sign-off is of one visit (INFRA-6532 S4, the visit guard). -/
 def RejoinClears (rejoin : Stepping → Nat → Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
     implements (st.s.tasks.getD ti default) = false →
@@ -97,9 +99,11 @@ def RejoinClears (rejoin : Stepping → Nat → Stepping) : Prop :=
     let T := st.s.tasks.getD ti default
     let place := firstAttesting T
     let role := (stepAt T place).1.role
+    let phase := (stepAt T place).1.phase
     let R := rowAt (rejoin st ti).s.rows T.id place role
     let R0 := rowAt st.s.rows T.id place role
-    R.commit = "" ∧ R.record = "" ∧ R.decision = heldDecision R0 ∧ R.completed = R0.completed ∧
+    R.commit = "" ∧ R.record = "" ∧ R.decision = heldDecision R0 ∧
+      R.completed = (if phase == Accepting then 0 else R0.completed) ∧
       R.verdict = R0.verdict ∧
       (role = Reviewer → ∀ pr ∈ (rejoin st ti).s.linked, decisionHeld pr.decision = false)
 
@@ -140,24 +144,25 @@ theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.get
     let place := firstAttesting T
     let role := (stepAt T place).1.role
     rowAt (rejoinAttester st ti).s.rows T.id place role =
-      if (rowOf st.s.rows T.id place role).2 then rejoinedRow (rowAt st.s.rows T.id place role)
+      if (rowOf st.s.rows T.id place role).2 then rejoinedRow (rowAt st.s.rows T.id place role) (stepAt T place).1.phase
       else rowAt st.s.rows T.id place role := by
   dsimp only
   rw [(rejoin_rows st ti hi hok hv).1]
   generalize st.s.tasks.getD ti default = T
   generalize firstAttesting T = place
   generalize (stepAt T place).1.role = role
+  generalize (stepAt T place).1.phase = ph
   by_cases h : (rowOf st.s.rows T.id place role).2 = true
   · have hk := rowOf_key h
     have hm : (rowOf (st.s.rows.map fun row =>
-        if row.task == T.id && row.place == place && row.role == role then rejoinedRow row else row)
+        if row.task == T.id && row.place == place && row.role == role then rejoinedRow row ph else row)
         T.id place role).2 = true := by
       rw [rowOf_map _ (fun r => by split <;> exact ⟨rfl, rfl, rfl⟩), if_pos h]
     rw [rowAt_found hm, rowAt_found h, if_pos h, rowOf_map _ (fun r => by split <;> exact ⟨rfl, rfl, rfl⟩), if_pos h]
     obtain ⟨k1, k2, k3⟩ := hk
     simp [k1, k2, k3]
   · have hm : ¬ (rowOf (st.s.rows.map fun row =>
-        if row.task == T.id && row.place == place && row.role == role then rejoinedRow row else row)
+        if row.task == T.id && row.place == place && row.role == role then rejoinedRow row ph else row)
         T.id place role).2 = true := by
       rw [rowOf_map _ (fun r => by split <;> exact ⟨rfl, rfl, rfl⟩), if_neg h]
       exact h
@@ -180,7 +185,7 @@ theorem rejoin_clears : RejoinClears rejoinAttester := by
   · rw [if_pos h]
     exact ⟨rfl, rfl, rfl, rfl, rfl, hlinked⟩
   · rw [if_neg h, rowAt_missing h]
-    exact ⟨rfl, rfl, by unfold heldDecision; split <;> rfl, rfl, rfl, hlinked⟩
+    exact ⟨rfl, rfl, by unfold heldDecision; split <;> rfl, by split <;> rfl, rfl, hlinked⟩
 
 /-! ## The round on the row the rejoin left -/
 

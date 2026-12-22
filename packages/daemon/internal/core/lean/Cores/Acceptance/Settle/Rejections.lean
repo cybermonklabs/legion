@@ -102,8 +102,10 @@ theorem wrongPlace_rejected : ¬ AttestationsSettled completeCase wrongPlace := 
   have h := congrArg Task.«at» (((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel))
   exact absurd h (by decide +kernel)
 
-theorem complete_copy_accepted : AttestationsSettled completeCase (settleAttestations completeCase) :=
-  copy_settled completeCase (by decide)
+theorem complete_copy_accepted : AttestationsSettled completeCase (settleAttestations completeCase) := by
+  rw [stepping_eq (a := settleAttestations completeCase) (b := settlePass completeCase) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)]
+  exact copy_settled completeCase (by decide)
 
 /-! ## (c) Only the first of two tasks moved, nothing emitted for the second -/
 
@@ -121,8 +123,10 @@ theorem noSecond_rejected : ¬ AttestationsSettled twoCase noSecondOut := by
   have h3 := (((hr rfl rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd h3 (by decide +kernel)
 
-theorem two_copy_accepted : AttestationsSettled twoCase (settleAttestations twoCase) :=
-  copy_settled twoCase (by decide)
+theorem two_copy_accepted : AttestationsSettled twoCase (settleAttestations twoCase) := by
+  rw [stepping_eq (a := settleAttestations twoCase) (b := settlePass twoCase) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)]
+  exact copy_settled twoCase (by decide)
 
 /-! ## (e) A move with no effect; a rejoin with no join -/
 
@@ -135,8 +139,10 @@ theorem noEffect_rejected : ¬ AttestationsSettled enterCase noEffectOut := by
   exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
     (by decide +kernel)
 
-theorem enter_copy_accepted : AttestationsSettled enterCase (settleAttestations enterCase) :=
-  copy_settled enterCase (by decide)
+theorem enter_copy_accepted : AttestationsSettled enterCase (settleAttestations enterCase) := by
+  rw [stepping_eq (a := settleAttestations enterCase) (b := settlePass enterCase) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)]
+  exact copy_settled enterCase (by decide)
 
 def noJoinOut : Stepping := { rejoinCase with s.tasks := (settleAttestations rejoinCase).s.tasks, effects := [] }
 
@@ -148,8 +154,10 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
   exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
-theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=
-  copy_settled rejoinCase (by decide)
+theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) := by
+  rw [stepping_eq (a := settleAttestations rejoinCase) (b := settlePass rejoinCase) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)]
+  exact copy_settled rejoinCase (by decide)
 
 /-! ## Work that stands, and the old guard
 

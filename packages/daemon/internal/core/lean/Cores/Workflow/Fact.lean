@@ -270,8 +270,9 @@ the run's first start writes, `runStarted`). The write owes no start: the gate's
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
 engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
 def FirstPlan (s s' : State) : Prop :=
-  (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
-    s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs }
+  (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t) ∧
+    s' = { s with
+      tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs, explicitPlan := s'.explicitPlan }
 
 /-- The line of a task that merges, as its run walks the retro beside the merge (`corerun/workflowcore/line.go:38-42`,
 `record/plan.go:731-741`): the steps, then the merge, the retro before the merge taken off. -/

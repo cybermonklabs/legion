@@ -90,6 +90,7 @@ type State struct {
 	OwnArchitect     string
 	ChildrenWait     ChildrenWait
 	ChildrenWaitedAt core.Time
+	ExplicitPlan     bool
 	OpenChildren     []OpenChild
 	Beneath          []string
 	Resting          []RestingRoot
@@ -110,6 +111,13 @@ type State struct {
 	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
 	// (workerLostJudge), in the order the core kept them.
 	LostWorkers []LostWorker
+
+	// AwaitingPerson says the issue's root waits on a person before its first step
+	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
+	// verifying or done): the two own states of the issue no task row holds, which the issue's
+	// standing reads over its tasks' (issueStanding, the engine's derivedStanding).
+	AwaitingPerson bool
+	OwnState       string
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -186,7 +194,6 @@ type Task struct {
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
 
-	AgentHeldByChildren bool
 	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
 	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell
 	// of the same hold reads it (retroHeldWords), and the release clears it. The engine keeps it as
@@ -286,15 +293,12 @@ type Owed struct {
 	Entry  int64
 }
 
-// AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
-// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
-// does not reserve an agent.
+// AgentOccupant identifies a step that reserves an agent.
 type AgentOccupant struct {
-	Task         string
-	Place        int64
-	Agent        string
-	ClaimAgent   string
-	ChildrenHeld bool
+	Task       string
+	Place      int64
+	Agent      string
+	ClaimAgent string
 }
 
 // AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
@@ -302,17 +306,16 @@ type AgentOccupant struct {
 // obligation together, though the step still reads one as a wait it does not own. The slice is
 // sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
-	Generation   int64
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Agent        string
-	ClaimAgent   string
-	Since        core.Time
-	Episode      core.EffectID
-	ChildrenHeld bool
-	Start        Owe
+	Generation int64
+	Task       string
+	Place      int64
+	Role       string
+	Claim      string
+	Agent      string
+	ClaimAgent string
+	Since      core.Time
+	Episode    core.EffectID
+	Start      Owe
 }
 
 // AgentWaitIdentity stays on the retained await_agent effect after the task's wait row is cleared.
@@ -354,6 +357,10 @@ const (
 	// EventWorkerLost says the session of a step's worker ended with none running (a failed claim):
 	// the core owes the entry of its step again, so the issue's architect is told.
 	EventWorkerLost EventKind = "worker_lost"
+	// EventSignOff is the owner's sign-off of the task SignOffTask names, "" for none (the engine's
+	// signOff): judged, and refused, as the engine's sign_off route and fact judge it, otherwise the
+	// acceptance's row completes and the settle's sign-off pass runs.
+	EventSignOff EventKind = "sign_off"
 )
 
 type Event struct {
@@ -369,6 +376,8 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	SignOffTask string
 
 	Backward   Backward
 	Retry      Retry
@@ -512,6 +521,11 @@ func NewWorkerLost(at core.Time, w WorkerLost) Event {
 	return Event{Kind: EventWorkerLost, At: at, WorkerLost: w}
 }
 
+// NewSignOff is the owner's sign-off of task, "" where the call names none.
+func NewSignOff(at core.Time, task string) Event {
+	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
+}
+
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
@@ -604,7 +618,8 @@ type Effect struct {
 	Join      Join
 	AgentWait AgentWaitIdentity
 
-	Message Message
+	Message  Message
+	Children []OpenChild `json:",omitempty"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -657,6 +672,14 @@ type Owe struct {
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
 	// when it starts the agent.
 	Fresh bool
+	// Accepted is the place of the step the owner's sign-off accepted, on the start a move out of
+	// the owner's acceptance emits for the step it enters (the owe_task, or the await_agent that
+	// holds it where the agent is busy): the sign-off pass's move (settleSignOffs) and the
+	// attestation settle's move out of an acceptance. It is the place before the acceptance, so 0
+	// where the acceptance is the line's first place, and 0 on every other start (INFRA-6532 S4;
+	// LEGION 2026-12-18 00:59Z and 01:16Z; the copy's acceptedMove). The carrier reads it, so the
+	// engine no longer infers a sign-off from the state's shape.
+	Accepted int64
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

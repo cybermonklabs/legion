@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentOfTwoTasks seeds LEGION-208, a parent whose plan holds two tasks, on the line of the
-// retro beside the merge, which its run's row of run_retros records (MarkRunStarted, as its start
-// writes it for a run of this release): task a, `implementer`, done at its step on the issue's own
-// branch legion/LEGION-208, whose pull request #42 merged; and task b, `implementer reviewer`,
-// which needs a and so is the task that merges, at its review on its own branch
-// legion/LEGION-208.b, whose pull request #45 is open. heldParentChild is in implementing beneath
-// it. b's review is approved, which holds the parent from merging for its children
-// (holdBeforeRetro), and the child's done releases it (StartHeldRetro). It answers the store, the
-// engine and the outbox mark taken before the release.
+// heldParentOfTwoTasks seeds a legacy child hold on the task that merges in a two-task owner plan.
+// Task a is done; its pull request #42 merged on the issue branch. Task b depends on a and is held
+// at its merge, with #45 open on its own branch. The child's departure drives the legacy release.
+// The helper returns the store, the engine and the outbox mark taken before that departure.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -30,7 +25,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, needs: []string{"a"},
-			state: record.TaskRunning, place: stepPlace(2)})
+			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		st := record.NewStore()
@@ -44,8 +39,9 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			}
 			branches[task] = branch
 		}
-		return nil
+		return st.HoldTask(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, "b"), record.HoldForChildren)
 	})
+	standAsRows(t, pool, root.Key)
 	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {
 		t.Fatalf("the tasks of LEGION-208 took the branches %v, want a on legion/LEGION-208 and b on legion/LEGION-208.b", branches)
 	}
@@ -58,10 +54,9 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 		t.Fatalf("the walk of LEGION-208 = %v, want the retro beside the merge", w.Line)
 	}
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
 	held := issueOf(t, pool, engine, root.Key)
 	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Merging || held.Hold.Reason != record.HoldForChildren {
-		t.Fatalf("LEGION-208 after b's approval stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
+		t.Fatalf("seeded parent stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
 	}
 	mark := lastOutboxID(t, pool)
 	childLeavesDone(t, pool, engine)
@@ -92,7 +87,7 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-// The release of a parent held for its children on a plan of two tasks (heldParentOfTwoTasks)
+// The release of a stored child hold on a plan of two tasks (heldParentOfTwoTasks)
 // reads the pull request of the task that merges, b's #45, and not the pull request on the issue's
 // own branch, task a's #42, which merged: the parent moves into merging with b at its merge, the
 // merger's start names #45 and b's plan task, and the retro beside it names #45 too. The merge a

@@ -503,6 +503,10 @@ theorem KeepsMain.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsMain.mk h rfl
 
+theorem KeepsMain.clearSignOff {a x : Stepping} {t : Task} (h : KeepsMain a x) : KeepsMain a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsMain.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsMain a x) : KeepsMain a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -539,6 +543,14 @@ theorem KeepsMain.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {wh
 theorem KeepsMain.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
     (h : KeepsMain a x) : KeepsMain a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsMain.mk h rfl
+
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsMain.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsMain a x) :
+    KeepsMain a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsMain.mk h rfl
+  · exact h
 
 /-! ### Through the copy's `do` blocks: `kp_step`'s combinators (`DoneKeptWalk.lean`), for `KeepsMain` -/
 
@@ -964,8 +976,8 @@ theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | (split <;> kmn_close ht)
 
 theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : KeepsMain a x) (ht : TaskMain a.s ti t) :
-    KeepsMain a (awaitChildren x ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild} (h : KeepsMain a x) (ht : TaskMain a.s ti t) :
+    KeepsMain a (awaitChildren x ti t mb c n reason kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kmn_step
   all_goals kmn_close ht
@@ -1020,7 +1032,7 @@ theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kmn_step
   all_goals first
     | (guard_target =ₛ EnterMain a t; exact ht)
-    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.forgetRunningAgent h) ht) t.id
+    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.clearSignOff (KeepsMain.forgetRunningAgent h)) ht) t.id
 
 /-- One round of the settle's finish: each task it makes done was passed, so it does not merge. -/
 theorem KeepsMain.finishPass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (finishPass x) := by
@@ -1168,7 +1180,7 @@ theorem passRecorded_kept (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;>
+  · split <;>
       refine ⟨rfl, fun h => ?_, rfl, rfl⟩ <;>
       first
         | exact ⟨h, rfl⟩

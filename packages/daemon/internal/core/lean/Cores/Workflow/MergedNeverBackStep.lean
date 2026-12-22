@@ -237,6 +237,8 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
       (fun _ _ hj => by
         rcases S6Judge.workerLostJudge_shape s e.«at» e.workerLost with h' | ⟨o, p, h'⟩ | ⟨o, p, l, h'⟩ <;>
           rw [h'] at hj <;> exact absurd hj (by simp))
+  split
+  · exact mout_signOff s e.«at» e.signOffTask hc
   · exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by

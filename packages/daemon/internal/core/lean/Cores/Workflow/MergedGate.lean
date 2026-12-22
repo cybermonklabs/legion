@@ -230,7 +230,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
-      simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
+      simp [childrenAreTaskInputs, mergedToMain, Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by

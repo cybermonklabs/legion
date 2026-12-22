@@ -65,7 +65,7 @@ def passNotice : ID := ⟨"notice", passOpen.subject, passOpen.episode⟩
 
 theorem pass_notice_made :
     (find? passNotice (openNotice defaultLimits opening passed).1.table.entries).isSome = true := by
-  decide
+  decide +kernel
 
 theorem open_notice_breaks_workflow_opens_no_notice : ¬ WorkflowNoNotice openNotice := by
   intro h
@@ -86,7 +86,7 @@ theorem open_notice_control :
     (stepWorkflow defaultLimits opening passed).1.table.entries.map (·.id.kind) = ["step"] ∧
     (openNotice defaultLimits opening passed).1.table.entries.map (·.id) =
       [openID passOpen, passNotice] := by
-  decide
+  decide +kernel
 
 /-- info: 'Daemon.Faults.RouteOpenNotice.pass_notice_made' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pass_notice_made

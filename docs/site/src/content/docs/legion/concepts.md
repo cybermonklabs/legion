@@ -151,24 +151,17 @@ child's first phase starts, the architect above it keeps the child.
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
 The child's dependencies, the tree's design gate and admission capacity still apply.
 
-**The children do the work first.** An issue starts no phase of its own while Dispatch shows an
-open child under it, a child the architect has filed and not released yet included. Before its
-first phase, the architect is told so once, with a notice naming each open child and the Dispatch
-status that holds it. A parent's own first phase can start once each of them has left the workflow
-or merged and stands in `verifying`, and its pull request then builds on a base that already
-carries their merges.
+**The default task integrates the children’s work.**
+An open child can hold the default task at its next start or completion.
+Filing a child does not stop a step already running or cancel a start already queued.
+Tasks in a plan the architect registered do not wait on children that the plan does not use, a task the plan names `default` included.
 
-The rule holds after the first phase too. A child filed under an issue whose phases have started
-holds its next phase, and the daemon stops a phase that is under way and tells its worker to push
-what it has and stop. The issue then waits in `awaiting_children`: it holds no admission slot,
-Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_off`,
-`request_backward_move` and `stop_task` on it are refused (`WAITING_ON_CHILDREN`). Once no child
-under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
-as the first step of its plan after the implementer's (`testing` on the default steps) unless its
-pull request merged during the wait, with a task that names the children that merged during
-the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
-return asks for no merge of the base into its branch, which takes its base under the
-rules of any other pull request.
+After its first step, the default task waits in `awaiting_children`.
+It releases its admission slot, and Dispatch shows the issue as `in_progress`.
+The daemon refuses `sign_off`, `request_backward_move` and `stop_task` for the waiting work (`WAITING_ON_CHILDREN`).
+A plan the architect registers that keeps the default task ends its wait before the children finish: the task goes back to its saved start.
+When the children finish, the daemon gives the task back its saved start.
+A held retro or merge starts where it waited. A held test, review or acceptance returns to the first step after implementation unless the task's pull request merged into the issue's default branch.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
 That scratch merge is pushed nowhere.
 Each parent result records the original parent head and identifies the tested base commit.
@@ -181,10 +174,7 @@ If the parent already merged, no backward move is needed merely for its last rou
 Independent evidence must still satisfy each check's current placement rules.
 A default-tip run names that actual commit, not a different final PR head required by a `before_merge` check.
 Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
-The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
-and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
-`verifying` included ([the close](#the-close)). A child's own architect starts with the child's
-first phase, so a child it files stops the child's phase in this way.
+An issue’s close still waits for included work, including a child in `verifying` ([the close](#the-close)).
 
 ## Phase workers
 
@@ -205,7 +195,7 @@ after origin rewrote or deleted its branch may not be kept.
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
-| `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
+| `awaiting_children` | none | The default task waits at its next start until its open children finish. The issue holds no admission slot and appears as `in_progress` in Dispatch. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
 | `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
@@ -374,14 +364,14 @@ architect, a child at the start of its first phase. An issue holds one of the ca
 stands in a phase that keeps one, from the moment the daemon starts it until it is done or Dispatch
 takes it out of the workflow, except while it waits on another issue there.
 In the default steps, the phases after review are `accepting` and `merging`, and `retro` before `merging` on a run that started before the retro moved beside the merge.
-In those phases an issue keeps its slot while it has a live binding to an effective review approval.
+In those phases an issue needs a live binding to an effective review approval to hold a slot.
 An approval is effective when it approves the current head and moves the issue past its review.
 The daemon records that approval with the issue's tree, generation, task, pull request and head.
 The binding is live while it belongs to the issue's current tree and generation and has not ended.
-An issue that holds no slot when that approval comes, because it gave its slot back for a wait,
-takes one at the approval, before its next start, and that slot counts against the cap, so no new
-issue starts while the count stands at or above the cap.
-A send-back of the same task after the approval starts at once on the slot the issue kept.
+An issue that gave its slot back for a wait normally takes one at approval before its next start.
+That slot counts against the cap, so no new issue starts while the count stands at or above the cap.
+If child work still holds sign-off, the parent waits without a slot.
+A send-back of the same task after the approval starts at once if the issue still holds its slot.
 An issue with no live binding holds no slot in `accepting`, `retro` or `merging`.
 Examples include a task with no review step, an owner's acceptance before review, and work already
 past review when the daemon upgrades to a release that records bindings.
@@ -400,9 +390,9 @@ On a new run, that hold is before both the merge and the retro.
 At release, a parent with a live binding takes its slot before the merger's start can be claimed.
 On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue that Dispatch shows
-blocked by an issue that is not `done`, or whose own first phase waits on an open child under
-it, holds no admission slot.
+A started issue releases its slot for an unfinished `blocked_by` issue, unless a live approval
+keeps the slot after review. It also releases its slot if an open child holds its first phase or
+child work holds its default task's sign-off. In the sign-off wait, the parent remains in `accepting`.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.

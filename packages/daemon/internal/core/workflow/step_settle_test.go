@@ -451,8 +451,8 @@ func settleSequences() []sequence {
 		{
 			name:    "a settle joins nothing where the issue's wait on its open children holds the task's start",
 			control: "the join reads no children wait",
-			start:   with(carried, func(s *State) { s.Tasks[0].AgentHeldByChildren = true }),
-			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Tasks[0].AgentHeldByChildren = true }))},
+			start:   with(carried, func(s *State) { s.Tasks[0].State = TaskAwaitingChildren }),
+			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Tasks[0].State = TaskAwaitingChildren }))},
 		},
 		{
 			name:    "a settle joins nothing in a tree that lingers",

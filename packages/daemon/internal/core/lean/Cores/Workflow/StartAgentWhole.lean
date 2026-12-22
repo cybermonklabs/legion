@@ -211,6 +211,9 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   by_cases h11 : (e.kind == EventWorkerLost) = true
   · rw [if_pos h11]; exact workerLost_keeps s e.«at» e.workerLost h
   rw [if_neg h11]
+  by_cases h12 : (e.kind == EventSignOff) = true
+  · rw [if_pos h12]; exact signOff_keeps s e.«at» e.signOffTask h
+  rw [if_neg h12]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

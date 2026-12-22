@@ -26,7 +26,7 @@ theorem shift_route_breaks_workflow_obligation_created : ¬ WorkflowCreated shif
   intro h
   obtain ⟨-, -, hmade, -, -⟩ := h defaultLimits opening passed
   cases hent : (shiftRoute defaultLimits opening passed).1.table.entries with
-  | nil => exact absurd hent (by decide)
+  | nil => exact absurd hent (by decide +kernel)
   | cons x rest =>
     have hfind : find? x.id (shiftRoute defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
@@ -35,7 +35,7 @@ theorem shift_route_breaks_workflow_obligation_created : ¬ WorkflowCreated shif
     have hb : ((shiftRoute defaultLimits opening passed).1.table.entries.headD default).deadline =
           3020200 ∧
         ((shiftRoute defaultLimits opening passed).1.table.entries.headD default).workPoint = 120200 := by
-      decide
+      decide +kernel
     rw [hent] at hb
     simp only [List.headD_cons] at hb
     rw [hb.1, hb.2] at hd
@@ -58,7 +58,7 @@ theorem shift_route_control :
       outageAsked).1.table.entries).map (·.outage) = some 1 ∧
     (find? madeRef (shiftRoute defaultLimits (shiftRoute defaultLimits opening passed).1
       outageAsked).1.table.entries).map (·.outage) = some 0 := by
-  decide
+  decide +kernel
 
 /--
 info: 'Daemon.Faults.RouteShift.shift_route_breaks_workflow_obligation_created' depends on axioms: [propext,

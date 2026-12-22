@@ -257,7 +257,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return err
 		}
 		if plan.kind == retroCloseOwed && !rs.walk.Stored {
-			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {
+			if err := e.takeFirstPlan(ctx, tx, stood, record.PlanVersion{}, nil); err != nil {
 				return err
 			}
 			if rs, err = e.retroScope(ctx, tx, stood); err != nil {

@@ -33,9 +33,6 @@ var heldWorks = []heldWork{
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
-// heldBeneath is the open issue beneath a parent held for its children: the transition writes
-// that hold only while a hold on the parent's acceptance holds it (retroHeld), here an issue
-// beneath it in the workflow, and the last one's leave starts the retro.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
@@ -186,6 +183,8 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 // escalation is refused the same way, since it would overwrite the reason. Each case has a
 // control with a stored failed-claim hold and no reason: retry restores the phase and starts
 // its role, and escalation records `escalated` and tells the controller.
+// The child hold uses a default plan, so the refusal must name the open child, not just the hold
+// reason.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
@@ -208,12 +207,18 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 				pool := migratedPool(t)
 				engine := returnEngine()
 				root := stepRoot(t, pool, h.from)
-				parent := root.Key
-				seedAt(t, pool, record.Issue{Key: beneath, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.GitHubRepo, Tree: root.Key, Parent: &parent,
-					Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
+				if h.reason != record.HoldForChildren {
+					parent := root.Key
+					seedAt(t, pool, record.Issue{Key: beneath, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.GitHubRepo, Tree: root.Key, Parent: &parent,
+						Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
+				}
 				want := record.Hold{From: h.from}
 				if h.held() {
 					h.stand(t, pool, root)
+					if h.reason == record.HoldForChildren {
+						// The refusal must still name children for a stored legacy hold on the default plan.
+						useDefaultPlanSource(t, pool, root.Key, root.Generation)
+					}
 					want.Reason = h.reason
 				} else {
 					root.Phase, root.Hold = phase.Held, &want

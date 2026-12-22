@@ -2,14 +2,15 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.Rows.EnterFields
 
 /-!
-# A task the settle leaves waiting for its attestation is one it found so
+# A task a pass of the settle leaves waiting for its attestation is one it found so
 
-The settle of the attestations repeats its pass until a pass changes nothing. A later pass moves on only a task that
-runs and waits for its attestation where it stands, and every such task is one the settle's
-input held so, unchanged (`waits_settle`): a pass leaves each task as it was, made done from passed, rejoined (waiting
-for its join), moved on (passed, done, or at its next place waiting for nothing or for its agent, `enter_wait`), or
-held at the merge's gate, unchanged (`passAttested_held_task`). So what holds of each task the input's settle can move
-on, such as the event's entry of the place after it (`C5.SettleOK`), holds of each task any pass moves on.
+One pass of the settle of the attestations moves on only a task that runs and waits for its attestation where it
+stands, and every such task the pass leaves is one its input held so, unchanged (`waits_pass`): a pass leaves each task
+as it was, made done from passed, rejoined (waiting for its join), moved on (passed, done, or at its next place waiting
+for nothing or for its agent, `enter_wait`), or held at the merge's gate, unchanged (`passAttested_held_task`). So what
+holds of each task the pass's input can move on, such as the event's entry of the place after it (`C5.SettleOK`),
+holds of each task the pass moves on. The settle's rounds also run the owner's sign-off pass, whose move a gate can hold
+waiting: `SettleFixpoint.lean` reads the whole settle.
 -/
 
 namespace Workflow
@@ -56,6 +57,13 @@ theorem Waits.frame {a b c : Stepping} {j : Nat} (h1 : Waits a b) (h2 : Frame j 
 theorem Waits.whole {a b c : Stepping} (h1 : Waits a b) (h2 : Whole b c) : Waits a c :=
   h1.frame (h2.frame 0) fun hs _ => DoneOrSame.running (h2.2 0) hs
 
+/-- The sign-off's mark of the accepted place (`acceptedMove`) writes no task. -/
+theorem Waits.acceptedMove {a y : Stepping} (h : Waits a y) (p : Phase) (t : Task) (k : Nat) :
+    Waits a (Workflow.acceptedMove p t k y) := by
+  intro j
+  rw [acceptedMove_s]
+  exact h j
+
 /-! ## An entry leaves the entered task's wait, or makes it wait for its agent -/
 
 theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u :=
@@ -65,20 +73,28 @@ theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (en
     (k : Nat) (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length)
     (hget : st.s.tasks.getD k default = t) :
     ((holdsStart st t mb c ended reason).2.s.tasks.getD k default).wait = t.wait := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
-  split
-  · unfold holdRetro
-    simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-    split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
-      putTask_getD hkl, ite_self]
-  · split
-    · unfold awaitChildren
-      simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
-      split <;> simp only [Rows.emit_tasks, putTask_getD hkl]
-    · split
+  have haw : ∀ (q : Stepping) (kids : List OpenChild), q.s.tasks = st.s.tasks →
+      ((awaitChildren q k t mb c ended reason kids).s.tasks.getD k default).wait = t.wait := by
+    intro q kids hq
+    unfold awaitChildren
+    simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
+    repeat' split
+    all_goals simp only [Rows.emit_tasks, hq, putTask_getD hkl]
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
+      split <;> dsimp only [Id.run, pure, bind]
       · simp only [putTask_getD hkl]
       · rw [hget]
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
+      exact haw st _ rfl
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure, hkk]
+    split
+    · unfold holdRetro
+      simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+      split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
+        putTask_getD hkl, ite_self]
+    · exact haw (tellEnded st ended) _ (Rows.tellEnded_tasks _ _)
 
 /-- `enterReady` leaves the task it enters, at its index, waiting as it did. -/
 theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -106,15 +122,16 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     ((enter st t mb c reason ended).s.tasks.getD k default).wait = t.wait ∨
       ((enter st t mb c reason ended).s.tasks.getD k default).wait = WaitAgent := by
   have hk : Rows.key t = Rows.key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hf := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c ended (reason := reason)
-    (by rw [Rows.forgetRunningAgent_tasks]; exact hk)
-  rw [Rows.forgetRunningAgent_tasks, hkk] at hf
-  have hH := holdsStart_wait (forgetRunningAgent st t.id) t mb c ended (reason := reason) k
-    (by rw [Rows.forgetRunningAgent_tasks]; exact hkk) (by rw [Rows.forgetRunningAgent_tasks]; exact hkl)
-    (by rw [Rows.forgetRunningAgent_tasks]; exact hget)
+  have hT : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
+    rw [clearSignOff_tasks, Rows.forgetRunningAgent_tasks]
+  have hf := Rows.holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (by rw [hT]; exact hk)
+  rw [hT, hkk] at hf
+  have hH := holdsStart_wait (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason) k
+    (by rw [hT]; exact hkk) (by rw [hT]; exact hkl) (by rw [hT]; exact hget)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at hf hH ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
@@ -335,16 +352,9 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
-      | with_reducible exact hrej _
-      | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
-          hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
-
-/-- The settle, its pass repeated until a pass changes nothing, leaves each task it holds running and waiting for its
-attestation as its input held it. -/
-theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settleAttestations st) :=
-  SettleRepeat.settle_rel (fun x => (x.s.tasks.map (·.id)).Nodup)
-    (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx) Waits Waits.refl
-    (fun _ _ _ => Waits.trans) waits_pass st hN
+      | with_reducible exact hrej
+      | exact ⟨(move_step hx.1 hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.1.len _ _,
+          (hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)).acceptedMove _ _ _⟩
 
 end SettleWaits
 

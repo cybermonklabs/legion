@@ -247,7 +247,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
 	}
@@ -271,11 +271,17 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
-// coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
-// move the core chose names in the engine's journal: the planner's, the implementer's, the tester's
-// and the reviewer's own, the architect's sign-off of the owner's acceptance it moved on (the core's
-// settle of attestations), and a step's pass or fail for any other role.
-func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
+// coreTrigger is the trigger of the engine's table a move the core chose names in the engine's
+// journal, from the phase from the move left ("" where the caller names none) and the report
+// handoff it carried: the architect's sign-off for a move out of the owner's acceptance that does
+// not go back (the core's settle of sign-offs, which carries the report of the step the owner
+// accepted, and its settle of attestations); else the planner's, the implementer's, the tester's
+// and the reviewer's own, the architect's sign-off for the architect's report, and a step's pass or
+// fail for any other role.
+func coreTrigger(from phase.Phase, handoff record.PhaseRow, movedBack bool) TriggerKind {
+	if from == phase.Accepting && !movedBack {
+		return TriggerSignOff
+	}
 	switch handoff.Role {
 	case claim.RolePlanner:
 		return TriggerPlannerCompleted
@@ -384,7 +390,7 @@ func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, coreTrigger(record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
+	return e.startReady(ctx, tx, issue, stored, coreTrigger("", record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
 }
 
 // NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or
@@ -467,24 +473,20 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, at
-// the standing of the work there, with the start's pull request and the fact's re-admission; the
-// issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left, movedBack
-// whether it went back and reason the move's own reason, which the held task names as the engine's
-// held move did (holdForChildren's taskReason). cause is what the held start was for as the core
-// names it (its heldCause: a move back's own notice words first, as the engine's heldCause read
-// the notice the move replaced); "" names it as the engine's own move would have. The core tells
-// the awaiting-children notice itself, so this tells none.
+// to, on issue's wait on open, the children the core selected for that wait, as holdForChildren
+// does after its move: the wait keeps the task that start would have given, built on the report of
+// the step that ended, handoff, at the standing of the work there, with the start's pull request and
+// the fact's re-admission; the issue is written where its tasks put it, the pod's backstops
+// cancelled and the merge forward dropped as awaitChildren does (holdChildrenWait). from is the
+// phase the move left, movedBack whether it went back and reason the move's own reason, which the
+// held task names as the engine's held move did (holdForChildren's taskReason). cause is what the
+// held start was for as the core names it (its heldCause: a move back's own notice words first, as
+// the engine's heldCause read the notice the move replaced); "" names it as the engine's own move
+// would have. The core tells the awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool, reason, cause string,
+	movedBack bool, reason, cause string, open []record.OpenChild,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return err
-	}
-	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}

@@ -37,17 +37,15 @@ type heldParent struct {
 	line []phase.Phase
 }
 
-// parentInReviewOn is the rig heldParentOn holds its parent in, as it stands before the pass that
-// holds it: LEGION-208 on `implementer reviewer` stands in reviewing, its task's last step, while
-// heldParentChild is in the workflow beneath it, on the line of the retro beside the merge, and
-// where oldLine marks its run as one whose row of run_retros holds retro_beside_merge false
-// (walksTodaysLine), on that line.
+// parentInReviewOn creates the reviewing parent used to seed a historical hold or to test
+// arrive's legacy hold writer. oldLine selects the run that has a separate retro phase.
 func parentInReviewOn(t *testing.T, oldLine bool) *retroRig {
 	t.Helper()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
 	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
+	useDefaultPlanSource(t, r.pool, key, 1)
 	firstStep(t, r.pool, r.engine, key)
 	if oldLine {
 		walksTodaysLine(t, r.pool, key, 1)
@@ -58,10 +56,26 @@ func parentInReviewOn(t *testing.T, oldLine bool) *retroRig {
 	return r
 }
 
-// heldParentOn is LEGION-208 on `implementer reviewer`, whose review passes while heldParentChild
-// is in the workflow beneath it (parentInReviewOn), so the pass holds it for its children: from
-// merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
-// one whose row of run_retros holds retro_beside_merge false (walksTodaysLine).
+// seedLegacyChildHold records a completed review and the hold an older release wrote instead
+// of starting the terminal phase. It does not ask current review logic to create a legacy hold.
+func seedLegacyChildHold(t *testing.T, r *retroRig, key string, from phase.Phase) *record.Hold {
+	t.Helper()
+	row := roleRowOf(t, r.pool, r.engine, key, claim.RoleReviewer)
+	row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, row.Summary = "review-record", 1, "c0ffee", "approved"
+	row.Decision = &record.ReviewDecision{State: "approved", Head: recordedPR(t, r.pool, key).HeadSHA}
+	seedPhase(t, r.pool, row)
+	issue := *issueRecord(t, r.pool, key)
+	issue.Phase = phase.Held
+	issue.Hold = &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
+	seedAt(t, r.pool, issue, phase.Held)
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return r.engine.store.MarkHoldBegan(t.Context(), tx, key, *issue.Hold.Since)
+	})
+	return issue.Hold
+}
+
+// heldParentOn seeds LEGION-208 with a stored child hold, from merging on the beside-merge
+// line and from retro on the old line.
 func heldParentOn(t *testing.T, oldLine bool) heldParent {
 	t.Helper()
 	const key = "LEGION-208"
@@ -70,8 +84,7 @@ func heldParentOn(t *testing.T, oldLine bool) heldParent {
 	if oldLine {
 		from = phase.Retro
 	}
-	approvesReviewOf(t, r.pool, r.engine, key)
-	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
+	want := seedLegacyChildHold(t, r, key, from)
 	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
 		t.Fatalf("%s after its review stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
 	}
@@ -203,13 +216,9 @@ func noticesSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) 
 // heldChildParent is the parent heldChildOn holds for its children: a child of LEGION-208.
 const heldChildParent = "LEGION-209"
 
-// heldChildOn is heldChildParent held for its children on one line, in a rig of its own, as
-// heldParentOn holds LEGION-208, but as a child of the root LEGION-208: on `implementer reviewer`,
-// its review passes while LEGION-210 is in the workflow beneath it, so the pass holds it from
-// merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
-// one whose row of run_retros holds retro_beside_merge false. It is where the writes of a held
-// parent that is a child run: a person's todo, which re-enters it, and a person's backlog or done,
-// which is its leave.
+// heldChildOn seeds the same two historical hold shapes as heldParentOn but on LEGION-209,
+// a child of the root LEGION-208, with LEGION-210 still open beneath it. The reader table uses it
+// to exercise re-entry and departure of a held parent that is itself a child.
 func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	t.Helper()
 	const key, generation = heldChildParent, 3
@@ -217,6 +226,7 @@ func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	r.root(t, phase.Implementing)
 	r.member(t, key, "LEGION-208", phase.Admitted, 43)
 	seedStepsPlan(t, r.pool, key, generation, "implementer", "reviewer")
+	useDefaultPlanSource(t, r.pool, key, generation)
 	firstStep(t, r.pool, r.engine, key)
 	from := phase.Merging
 	if oldLine {
@@ -226,8 +236,7 @@ func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	r.walkTo(t, key, phase.Reviewing)
 	r.member(t, "LEGION-210", key, phase.Implementing, 0)
 	r.at(time.Hour)
-	approvesReviewOf(t, r.pool, r.engine, key)
-	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
+	want := seedLegacyChildHold(t, r, key, from)
 	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
 		t.Fatalf("%s after its review stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
 	}
@@ -1154,16 +1163,10 @@ func heldParentReaders() []heldParentReader {
 	}
 }
 
-// A parent held from merging for its children, on the line of the retro beside the merge, is read
-// by every reader that decides from where an issue stands, from its running steps, or from the
-// phase a hold is from, as a parent held from retro for its children is on the line of a run whose
-// row of run_retros holds retro_beside_merge false: each reader gives the two the same answer,
-// since both stand at their retro (record.StandsAt) and run the implementer's step of it there
-// (record.RunningOf), and each write that can move such a parent while its hold stands leaves it
-// where the same write leaves the other. The one difference is the release of the hold
-// (StartHeldRetro): it starts the merger and the retro together where the hold is from merging,
-// and the retro alone where it is from retro, and the texts that name what the release starts say
-// so.
+// Both historical child holds, from merging and from retro, stand at retro for readers of the
+// phase and the implementer's running step. Writes that leave the hold in place give the same
+// result on both lines. Release is the exception: the hold from merging starts the merger and
+// retro together, and the hold from retro starts only the retro.
 func TestAParentHeldForItsChildrenIsReadAsOnTheOldLine(t *testing.T) {
 	t.Parallel()
 	newLine, oldLine := heldParentOn(t, false), heldParentOn(t, true)

@@ -227,6 +227,12 @@ theorem opensIn_forget {issue owner : String} (st : Stepping) (task : String) (h
   · dsimp only
     split <;> exact h
 
+theorem opensIn_clearSignOff {issue owner : String} (st : Stepping) (t : Task) (h : OpensIn issue owner st) :
+    OpensIn issue owner (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]
+  exact h
+
 theorem opensIn_remember {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (h : OpensIn issue owner st) : OpensIn issue owner (rememberRunningAgent st t step claim) := by
   unfold rememberRunningAgent
@@ -269,8 +275,8 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
   opens_in
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
-    OpensIn issue owner (awaitChildren st ti t mb c ended reason) := by
+    (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) {kids : List OpenChild} :
+    OpensIn issue owner (awaitChildren st ti t mb c ended reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
@@ -284,13 +290,17 @@ theorem opensIn_holdRetro {issue owner : String} (st : Stepping) (ti : Nat) (t :
 theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
     (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
     OpensIn issue owner (holdsStart st t mb c ended reason).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensIn_holdRetro _ _ _ _ _ h
-    | exact opensIn_awaitChildren _ _ _ _ _ _ h
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact h
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact opensIn_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact opensIn_holdRetro st (taskIndex st.s.tasks t.id).1 t _ ended h
+    · exact opensIn_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (opensIn_tellEnded st ended h)
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
@@ -307,10 +317,11 @@ theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (st
 by its open as doc.go words it. -/
 theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (enter st t mb c reason ended) := by
-  have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c ended (reason := reason) (opensIn_forget _ _ h)
+  have h1 := opensIn_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (opensIn_clearSignOff _ _ (opensIn_forget _ _ h))
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_in

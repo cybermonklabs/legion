@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 )
 
 // Step applies one event to one issue's state: the rules of the package documentation, in order.
@@ -38,6 +39,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventSignOff:
+		return signOff(s, e.At, e.SignOffTask)
 	}
 	return s, nil
 }
@@ -146,6 +149,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	current := reported == stands
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+	}
+	// A late report can resolve to a row on another task. Check the place of the row
+	// that would be completed: only a sign-off can complete an acceptance there.
+	rowTask, rowTaskKnown := ti, true
+	if row.Task != t.ID {
+		rowTask, rowTaskKnown = taskIndex(s.Tasks, row.Task)
+	}
+	if rowTaskKnown {
+		if rowStep, ok := stepAt(s.Tasks[rowTask], row.Place); ok && rowStep.Phase == Accepting {
+			return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
+		}
 	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
@@ -377,7 +391,10 @@ func returnPlace(t Task, returnTo int64) int64 {
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance.
+// acceptance. A sign-off is of one visit: the entry into the acceptance clears the completion of
+// each row of that place and role, a sign-off of an earlier visit, whether or not the move holds
+// the start, so no settle reads it as this visit's (SignedOff). It clears every row of that key, as
+// rejoinedRow's round does, so it reads no order of the rows.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.enterFresh(t, movedBack, carried, reason, ended, false)
 }
@@ -387,6 +404,17 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 // (retryJudge). Every move enters with fresh false.
 func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
+	if step := t.Line[t.At-1]; step.Phase == Accepting {
+		cloned := false
+		for i, row := range st.s.Rows {
+			if row.Task == t.ID && row.Place == t.At && row.Role == step.Role && row.Completed != 0 {
+				if !cloned {
+					st.s.Rows, cloned = slices.Clone(st.s.Rows), true
+				}
+				st.s.Rows[i].Completed = 0
+			}
+		}
+	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
@@ -480,7 +508,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	if s.RunningAgentsKnown {
 		for _, w := range s.AgentWaiters {
-			if w.Task != t.ID && w.Generation == s.Generation && !w.ChildrenHeld &&
+			if w.Task != t.ID && s.ChildrenWait.Owner != w.Task &&
 				invalidAgentWait(s, w) == "" && agentsMatch(identity, agentIdentity{planned: w.Agent, claim: w.ClaimAgent}) {
 				return true
 			}
@@ -489,7 +517,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	for _, u := range s.Tasks {
 		other, ok := stepAt(u, u.At)
-		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent && !u.AgentHeldByChildren &&
+		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent &&
 			agentsMatch(identity, agentOfStep(other, claimOf(s, u, u.At))) {
 			return true
 		}
@@ -765,6 +793,12 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
+	if t.State == TaskAwaitingChildren && s.ChildrenWait.Owner == t.ID &&
+		childwait.TerminalPhase(string(s.ChildrenWait.Start)) {
+		// Approval can finish the last review before the reviewer submits its report.
+		return r.Role == Reviewer && entry.Place == stepCount(t) && entry.Place+1 == t.At &&
+			ranUnreported(row, entry, r.Claim)
+	}
 	at := stoodAt(t)
 	if r.Role == Merger && at == Verifying && s.MergerOwed {
 		return ranUnreported(row, entry, r.Claim)

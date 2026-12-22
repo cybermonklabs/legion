@@ -75,12 +75,12 @@ export const LegionInstant = timestamp.regex(
  * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
  * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
  * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
- * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
- * starts while such a child stands under it, so the daemon moved it here in place of a phase
- * start, or stopped its phase under way. It keeps no slot, shows `in_progress`, and comes back to
- * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting`, or a
- * held `step` after the implementer's, as the first step of its walk after the implementer's
- * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
+ * `awaiting_children` means the default task has a start held for its open children. The issue
+ * keeps no slot and shows `in_progress`.
+ * A held retro or merge starts where it waited. For a held test, review or acceptance, it
+ * returns to the first step after implementation unless its pull request merged.
+ * Filing a child does not cancel a start already queued or interrupt a running step.
+ * `step` runs each step
  * of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
  * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
  * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
@@ -3881,24 +3881,22 @@ export const LegionStallStoppedRequest = z.strictObject({
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
  * (`SIGNOFF_STALE_GENERATION`), and where the run of `accepting` it read has ended
- * (`SIGNOFF_STALE_ENTRY`). Since
- * contract 51 it is also refused while an issue beneath that one is still in the workflow and
- * not in `verifying` (`SIGNOFF_CHILD_IN_WORKFLOW`, naming them): children are accepted and merged
- * before their parent, since a parent is accepted only once no issue beneath it is still in the
- * workflow and not in `verifying` (dispatch://INFRA-980), and it is accepted on a head that need
- * not carry their merges once its checks pass on a base commit that carries them
- * (dispatch://INFRA-3320 R14). Since entry 20261125161152
- * (gate-basis) it is refused after that while a root whose design-gate step rests on the issue's approval is
- * still in the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`, naming each), and last while a
- * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
- * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
+ * (`SIGNOFF_STALE_ENTRY`).
+ * Open children and issues beneath it can hold the default task's sign-off
+ * (`SIGNOFF_CHILD_OPEN` and `SIGNOFF_CHILD_IN_WORKFLOW`). They do not hold tasks in the owner's
+ * plan that do not use them. A root whose design-gate step rests on the issue's approval and is
+ * still in the workflow can hold sign-off (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
  * where two or more tasks of the issue each have a step that started and has not ended (entry
  * 20261214162916, open-steps-task-required) or two or more stand at `accepting`, and
- * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. A sign-off that accepts
+ * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. Since entry 20261219113849
+ * (signoff-joined-head) a task at `accepting` that still waits for the join of its needs is refused
+ * `409 SIGNOFF_JOIN_WAITING`, changing nothing: the architect signs it off once that join lands; and
+ * a task that implements nothing, where neither the step before the acceptance nor its pull
+ * request names a head, is signed off on the head it joined. A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The

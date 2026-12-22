@@ -84,8 +84,8 @@ func TestOnMainTable(t *testing.T) {
 			start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), on: []string{"b"},
 			event: msPullEvent(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep})),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
-			control: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
-				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
+			control: []string{"task b: at=2 state=awaiting_children wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect await_children", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
 		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
 		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
 		// merger's start is owed as usual (the copy's OnMainProbe trace).

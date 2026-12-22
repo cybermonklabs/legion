@@ -338,12 +338,10 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 // the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
 // recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
 // tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
-// (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
-// architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
-// longer, whatever tree its claim was registered in. A claim that ends in no architect role is
-// none; a member whose key yields no claim token holds no claim, so it matches nothing. The tree
-// root's architect, the owner of most issues, is answered from issue alone; only another
-// architect costs the read of the tree.
+// (FirstStepPlansOf). An architect whose issue moved to another tree, or whose tree the issue
+// left, is no longer its owner, whatever tree its claim was registered in. A claim that ends in no
+// architect role is none; a member whose key yields no claim token holds no claim.
+// The tree root's architect is answered from issue alone; only another architect costs a tree read.
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
 }

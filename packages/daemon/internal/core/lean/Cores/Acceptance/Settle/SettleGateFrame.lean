@@ -41,7 +41,7 @@ open Workflow SettleFrame SettleAttest SettlePasses SettleRules SettleKeeps Acce
 /-- A core-owned held start of task `o` at its place 1, episode 3. -/
 def w0 : AgentWaiter :=
   { generation := 0, task := "o", place := 1, role := Implementer, claim := "c", agent := "a", claimAgent := "a",
-    since := 1, episode := 3, childrenHeld := false, start := default }
+    since := 1, episode := 3, start := default }
 
 /-- `gateCase` with an issue key and owner, a read of `m`'s own head `h` standing, `o` waiting for its agent with its
 held start `w0`, the allocator at 3. -/
@@ -103,13 +103,12 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
       D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects := by
   have hAb : A = gateBase := hA.still fun y hy => by
-    have hc : SettleChain gateBase y := by
-      obtain ⟨-, -, -, -, -, m, -, -, hr⟩ := hy
-      exact (hr (by decide +kernel) (by decide +kernel)).2
-    rw [chain_is_the_copy (by decide +kernel) rfl rfl hc, base_still]
+    rw [round_eq (by decide +kernel) hy, SettleRepeat.attestRound_eq,
+      SettleFixpoint.signIdle_id (x := gateBase) (by decide +kernel), base_still]
   have hL : AttestationsSettled gateBase A := by
-    have h := hA.last
-    rw [hAb] at h ⊢
+    have h := pass_settled gateBase (by decide +kernel)
+    rw [base_still] at h
+    rw [hAb]
     exact h
   obtain ⟨hRW, hT⟩ := settled_chain (moves_of_settled hL)
   obtain ⟨-, -, -, -, hno, hlin, -⟩ := keeps4_fields hRW.1

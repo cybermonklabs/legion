@@ -16,17 +16,10 @@ architect's request fence (`intake.TaskNotAtPhase`, `TaskRequired`, `TaskOfNoPla
 
 namespace Workflow
 
-/-! ## The scope of an owner's act -/
+/-! ## The scope of an owner's act
 
-def taskNotAtPhaseWords (issue task : String) (stands «at» : Phase) : String :=
-  if stands == "" then s!"the plan of {issue} holds no task {task}, so it stands at no {«at»}."
-  else s!"task {task} of {issue} stands at {stands}, not at {«at»}."
-
-def taskRequiredWords (issue : String) (tasks : List String) («at» : Phase) : String :=
-  s!"tasks {", ".intercalate tasks} of {issue} each stand at {«at»}: name the task with task."
-
-def taskOfNoPlanWords (issue task : String) : String :=
-  s!"{issue} has no plan of tasks in Legion's record, so it has no task {task}; a call that names no task acts on {issue} itself. This call changed nothing."
+The scope's refusals (`taskNotAtPhaseWords`, `taskRequiredWords`, `taskOfNoPlanWords`) are `Tree.lean`'s, which the
+owner's sign-off reads too (cybermonklabs/legion#11517): one copy of the engine's words for both callers. -/
 
 /-! ## The architect's request fence -/
 
@@ -113,13 +106,6 @@ def backwardNoticeWords (to : Phase) (ended reason : String) : String :=
 /-! ## A move back of a parent waiting on its children -/
 
 def requestBackwardMove : String := "request_backward_move"
-
-/-- Go's `goesBack`: where the return out of awaiting_children takes the start `t` holds. -/
-def goesBackWords (t : Task) : String :=
-  let back := childrenReturnPlace t
-  if back != t.«at» then
-    s!"goes back to {startNamed t back} by itself, or to {startNamed t t.«at»}, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
-  else s!"goes back to {startNamed t t.«at»}, the start it holds, by itself"
 
 /-- Go's `waitingRefusal`'s words for a move back of `requester` while `t` waits in awaiting_children. -/
 def waitingRefusalWords (s : State) (t : Task) (requester : String) : String :=

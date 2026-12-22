@@ -140,6 +140,7 @@
       "Cores.Workflow.ProgressRequests",
       "Cores.Workflow.ProgressSelfCovered",
       "Cores.Workflow.ProgressSettle",
+      "Cores.Workflow.ProgressSignOff",
       "Cores.Workflow.ProgressStalls",
       "Cores.Workflow.ProgressStallsReview",
       "Cores.Workflow.ProgressStated",
@@ -163,7 +164,11 @@
       "Cores.Workflow.S6Bound",
       "Cores.Workflow.Faults.S6RestartUnbounded",
       "Cores.Workflow.Faults.S6RestartReadyClears",
-      "Cores.Workflow.RetroHeldMove"
+      "Cores.Workflow.RetroHeldMove",
+      "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "Cores.Workflow.SignOffRest",
+      "Cores.Workflow.Faults.SignOffStaleVisit",
+      "Cores.Workflow.Faults.AcceptanceReport"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -2681,9 +2686,9 @@
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles"
     },
     {
-      "name": "Workflow.settleMovesTo_iff",
-      "module": "Cores.Workflow.ReportRuleSettle",
-      "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
+      "name": "AccWf.AttestingStillDropsMergerOwed.settle_drops_mergerOwed_of_signedOff",
+      "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
+      "test": "TestLean_Acc_AttestingStillDropsMergerOwed_settle_drops_mergerOwed_of_signedOff"
     },
     {
       "name": "Workflow.settlesRule_iff",
@@ -2709,6 +2714,11 @@
       "name": "Workflow.SettleDetermined.settled_determines",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_settled_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.repeated_unique",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_repeated_unique"
     },
     {
       "name": "Workflow.SettleDetermined.settled_is_the_copy",
@@ -5646,6 +5656,11 @@
       "test": "TestLean_settleStart_keeps"
     },
     {
+      "name": "Workflow.signOff_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_signOff_keeps"
+    },
+    {
       "name": "Workflow.delivered_keeps",
       "module": "Cores.Workflow.StartAgentRelease",
       "test": "TestLean_delivered_keeps"
@@ -6159,6 +6174,501 @@
       "name": "Workflow.step_lostWorkers",
       "module": "Cores.Workflow.S6LostFrame",
       "test": "TestLean_S6LostFrame_step_lostWorkers"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffs_settled",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffs_settled"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffsFor_copy",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffsFor_copy"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffs_unique",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffs_unique"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffs_is_the_copy",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffs_is_the_copy"
+    },
+    {
+      "name": "Workflow.SignOffRules.refutes_of_differs",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_refutes_of_differs"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffs_frame",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffs_frame"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffs_none",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffs_none"
+    },
+    {
+      "name": "Workflow.SignOffRules.signed_place_left",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signed_place_left"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOffOne_held",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOffOne_held"
+    },
+    {
+      "name": "Workflow.SignOffCases.moves_on",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_moves_on"
+    },
+    {
+      "name": "Workflow.SignOffCases.beneath_refuses",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_beneath_refuses"
+    },
+    {
+      "name": "Workflow.SignOffCases.resting_refuses",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_resting_refuses"
+    },
+    {
+      "name": "Workflow.SignOffCases.open_child_refuses",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_open_child_refuses"
+    },
+    {
+      "name": "Workflow.SignOffCases.repeat_changes_nothing",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_repeat_changes_nothing"
+    },
+    {
+      "name": "Workflow.SignOffCases.unsigned_stays",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_unsigned_stays"
+    },
+    {
+      "name": "Workflow.SignOffCases.lingering_stays",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_lingering_stays"
+    },
+    {
+      "name": "Workflow.SignOffCases.last_step_done",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_last_step_done"
+    },
+    {
+      "name": "Workflow.SignOffCases.held_stays",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_held_stays"
+    },
+    {
+      "name": "Workflow.SignOffCases.acceptance_first_moves",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_acceptance_first_moves"
+    },
+    {
+      "name": "Workflow.SignOffCases.join_waiting_refused",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_join_waiting_refused"
+    },
+    {
+      "name": "Workflow.SignOffCases.attesting_held",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_attesting_held"
+    },
+    {
+      "name": "Workflow.SignOffCases.attesting_moves",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_attesting_moves"
+    },
+    {
+      "name": "Workflow.SignOffCases.attesting_moves_silently",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_attesting_moves_silently"
+    },
+    {
+      "name": "Workflow.Ok.settleAttestations",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_settleAttestations"
+    },
+    {
+      "name": "Workflow.Ok.settleSignOffs",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_settleSignOffs"
+    },
+    {
+      "name": "Workflow.report_moves_signed_off",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_report_moves_signed_off"
+    },
+    {
+      "name": "Workflow.report_signed_off_unentered",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_report_signed_off_unentered"
+    },
+    {
+      "name": "Workflow.AddsOwes.settleSignOffs",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_AddsOwes_settleSignOffs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffIgnored.differs",
+      "module": "Cores.Workflow.Faults.SignOffIgnored",
+      "test": "TestLean_Faults_SignOffIgnored_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffIgnored.refutes",
+      "module": "Cores.Workflow.Faults.SignOffIgnored",
+      "test": "TestLean_Faults_SignOffIgnored_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "module": "Cores.Workflow.Faults.SignOffIgnored",
+      "test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.pastHold_differs",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_pastHold_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.acceptanceReport_differs",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_acceptanceReport_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.tellsEnd_differs",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_tellsEnd_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.refutes_pastHold",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_refutes_pastHold"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.refutes_acceptanceReport",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_refutes_acceptanceReport"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.refutes_tellsEnd",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_refutes_tellsEnd"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.attestingLeft_differs",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_attestingLeft_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMutants.refutes_attestingLeft",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "test": "TestLean_Faults_SignOffMutants_refutes_attestingLeft"
+    },
+    {
+      "name": "Workflow.Faults.AttestSignOffTold.differs",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "test": "TestLean_Faults_AttestSignOffTold_differs"
+    },
+    {
+      "name": "Workflow.Faults.AttestSignOffTold.refutes",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "test": "TestLean_Faults_AttestSignOffTold_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestSignOffTold.copy_meets",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "test": "TestLean_Faults_AttestSignOffTold_copy_meets"
+    },
+    {
+      "name": "Workflow.SignOffEvent.judged_of_refused",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_judged_of_refused"
+    },
+    {
+      "name": "Workflow.SignOffEvent.judged_of_accepted",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_judged_of_accepted"
+    },
+    {
+      "name": "Workflow.SignOffEvent.refused_of_judged",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_refused_of_judged"
+    },
+    {
+      "name": "Workflow.SignOffEvent.accepted_of_judged",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_accepted_of_judged"
+    },
+    {
+      "name": "Workflow.SignOffEvent.refused_unique",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_refused_unique"
+    },
+    {
+      "name": "Workflow.SignOffEvent.refused_not_accepted",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_refused_not_accepted"
+    },
+    {
+      "name": "Workflow.SignOffEvent.refused_or_accepted",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_refused_or_accepted"
+    },
+    {
+      "name": "Workflow.SignOffEvent.signOff_refusal",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_signOff_refusal"
+    },
+    {
+      "name": "Workflow.SignOffEvent.signOff_applied",
+      "module": "Cores.Workflow.SignOffEvent",
+      "test": "TestLean_SignOffEvent_signOff_applied"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.moves_to_retro",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_moves_to_retro"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.named_moves_to_retro",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_named_moves_to_retro"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.repeat_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_repeat_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.outside_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_outside_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.back_reviewing",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_back_reviewing"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.beneath_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_beneath_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.resting_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_resting_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.open_child_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_open_child_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.open_child_back_none",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_open_child_back_none"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.waiting_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_waiting_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.two_at_acceptance",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_two_at_acceptance"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.one_of_two",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_one_of_two"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.before_reviewer",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_before_reviewer"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.no_plan_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_no_plan_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.first_step_moves",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_first_step_moves"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.lingering_writes_row",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_lingering_writes_row"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.attesting_writes_row",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_attesting_writes_row"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.attesting_settle_silent",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_attesting_settle_silent"
+    },
+    {
+      "name": "Workflow.good_signOff",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_good_signOff"
+    },
+    {
+      "name": "Workflow.Faults.SignOffHoldFirst.differs",
+      "module": "Cores.Workflow.Faults.SignOffHoldFirst",
+      "test": "TestLean_Faults_SignOffHoldFirst_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffHoldFirst.refutes",
+      "module": "Cores.Workflow.Faults.SignOffHoldFirst",
+      "test": "TestLean_Faults_SignOffHoldFirst_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffHoldFirst.copy_meets",
+      "module": "Cores.Workflow.Faults.SignOffHoldFirst",
+      "test": "TestLean_Faults_SignOffHoldFirst_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMovesHeld.differs",
+      "module": "Cores.Workflow.Faults.SignOffMovesHeld",
+      "test": "TestLean_Faults_SignOffMovesHeld_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMovesHeld.refutes",
+      "module": "Cores.Workflow.Faults.SignOffMovesHeld",
+      "test": "TestLean_Faults_SignOffMovesHeld_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffMovesHeld.copy_meets",
+      "module": "Cores.Workflow.Faults.SignOffMovesHeld",
+      "test": "TestLean_Faults_SignOffMovesHeld_copy_meets"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.markAccepted_names",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_markAccepted_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.signOffOne_names",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_signOffOne_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.movedStep_names",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_movedStep_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.copy_signOffs_name",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_copy_signOffs_name"
+    },
+    {
+      "name": "Workflow.AcceptedPlace.copy_attestation_moves_name",
+      "module": "Cores.Workflow.AcceptedPlace",
+      "test": "TestLean_AcceptedPlace_copy_attestation_moves_name"
+    },
+    {
+      "name": "Workflow.AcceptedOnly.step_accOut",
+      "module": "Cores.Workflow.AcceptedOnly",
+      "test": "TestLean_AcceptedOnly_step_accOut"
+    },
+    {
+      "name": "Workflow.AcceptedOnly.only_signOffs_name",
+      "module": "Cores.Workflow.AcceptedOnly",
+      "test": "TestLean_AcceptedOnly_only_signOffs_name"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.signOff_settle",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_signOff_settle"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.signOff_event",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_signOff_event"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.signOff_busy",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_signOff_busy"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.attest_names",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_attest_names"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.attest_first_place",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_attest_first_place"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.awaitAgent_zero",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_awaitAgent_zero"
+    },
+    {
+      "name": "Workflow.AcceptedPlaceCases.agentAvailable_zero",
+      "module": "Cores.Workflow.AcceptedPlaceCases",
+      "test": "TestLean_AcceptedPlaceCases_agentAvailable_zero"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.signOffs_differs",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.signOffs_refutes",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.signOffs_copy_meets",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.attestations_differs",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.attestations_refutes",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.attestations_copy_meets",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_copy_meets"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.handedKept_differs",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.handedKept_refutes",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AcceptedUnnamed.handedKept_copy_meets",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_copy_meets"
     },
     {
       "name": "Workflow.MergedRejectionRules.rejectedAttestation_rule",
@@ -7011,9 +7521,9 @@
       "test": "TestLean_Faults_ProgressUnreadWaits_control"
     },
     {
-      "name": "Workflow.ProgressReport.settle_keeps_of",
-      "module": "Cores.Workflow.ProgressAttestPass",
-      "test": "TestLean_ProgressReport_settle_keeps_of"
+      "name": "Workflow.SignOffRest.settleAttestations_of",
+      "module": "Cores.Workflow.SignOffRest",
+      "test": "TestLean_SignOffRest_settleAttestations_of"
     },
     {
       "name": "Workflow.ProgressReport.settle_preserves",
@@ -7034,6 +7544,16 @@
       "name": "Workflow.ProgressReport.settleAttestations_keeps",
       "module": "Cores.Workflow.ProgressAttestPass",
       "test": "TestLean_ProgressReport_settleAttestations_keeps"
+    },
+    {
+      "name": "Workflow.ProgressReport.grows_acceptedMove",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_grows_acceptedMove"
+    },
+    {
+      "name": "Workflow.ProgressReport.acceptedMove_keeps",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_acceptedMove_keeps"
     },
     {
       "name": "Workflow.ProgressAvailable.eventKeeps_agentAvailable_of",
@@ -8286,6 +8806,26 @@
       "test": "TestLean_ProgressSettle_eventKeeps_settle_of"
     },
     {
+      "name": "Workflow.ProgressSignOff.settleSignOffs_of",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_settleSignOffs_of"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.settleSignOffs_keeps",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_settleSignOffs_keeps"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.signOff_cases",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_signOff_cases"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.eventKeeps_signOff",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_eventKeeps_signOff"
+    },
+    {
       "name": "Workflow.Progress.Stalls.Stalls.refutes",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_Stalls_refutes"
@@ -8571,14 +9111,149 @@
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
     },
     {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.readings_agree",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_readings_agree"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.differs",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_differs"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_refutes"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_copy_meets"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.control",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_control"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.close_premises",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_close_premises"
+    },
+    {
+      "name": "Workflow.SignOffJoined.passHead_signOff",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_passHead_signOff"
+    },
+    {
+      "name": "Workflow.SignOffJoined.passHead_named",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_passHead_named"
+    },
+    {
+      "name": "Workflow.SignOffJoined.passHead_implements",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_passHead_implements"
+    },
+    {
+      "name": "Workflow.SignOffJoined.passHead_other",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_passHead_other"
+    },
+    {
+      "name": "Workflow.SignOffJoined.pass_records_passHead",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_pass_records_passHead"
+    },
+    {
+      "name": "Workflow.SignOffJoined.signOff_records",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_signOff_records"
+    },
+    {
+      "name": "Workflow.SignOffJoined.sign_off_moves",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_sign_off_moves"
+    },
+    {
+      "name": "Workflow.SignOffJoined.record_before_implements",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_record_before_implements"
+    },
+    {
+      "name": "Workflow.SignOffJoined.signsOff_not_joining",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_signsOff_not_joining"
+    },
+    {
+      "name": "Workflow.SignOffJoined.join_wait_refused",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_join_wait_refused"
+    },
+    {
+      "name": "Workflow.SignOffJoined.sign_off_rule",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_sign_off_rule"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.copy_planner_line",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_copy_planner_line"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.copy_acceptance_alone",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_copy_acceptance_alone"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.plant_planner_line",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_plant_planner_line"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.plant_acceptance_alone",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.plant_takes",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_plant_takes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.copy_refuses",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_copy_refuses"
+    },
+    {
+      "name": "Workflow.Faults.SignOffJoinedReplaces.copy_forward",
+      "module": "Cores.Workflow.Faults.SignOffJoinedReplaces",
+      "test": "TestLean_Faults_SignOffJoinedReplaces_copy_forward"
+    },
+    {
+      "name": "Workflow.Faults.SignOffJoinedReplaces.plant_forward",
+      "module": "Cores.Workflow.Faults.SignOffJoinedReplaces",
+      "test": "TestLean_Faults_SignOffJoinedReplaces_plant_forward"
+    },
+    {
+      "name": "Workflow.Faults.SignOffJoinedReplaces.copy_approved_over_pull",
+      "module": "Cores.Workflow.Faults.SignOffJoinedReplaces",
+      "test": "TestLean_Faults_SignOffJoinedReplaces_copy_approved_over_pull"
+    },
+    {
       "name": "Workflow.SettleRepeat.settleRounds_stop",
       "module": "Cores.Workflow.SettleRepeat",
       "test": "TestLean_SettleRepeat_settleRounds_stop"
     },
     {
-      "name": "Workflow.SettleRepeat.settle_of_pass_eq",
+      "name": "Workflow.SettleRepeat.settle_of_round_eq",
       "module": "Cores.Workflow.SettleRepeat",
-      "test": "TestLean_SettleRepeat_settle_of_pass_eq"
+      "test": "TestLean_SettleRepeat_settle_of_round_eq"
     },
     {
       "name": "Workflow.SettleWaits.waits_pass",
@@ -8586,9 +9261,9 @@
       "test": "TestLean_SettleWaits_waits_pass"
     },
     {
-      "name": "Workflow.SettleWaits.waits_settle",
-      "module": "Cores.Workflow.SettleWaits",
-      "test": "TestLean_SettleWaits_waits_settle"
+      "name": "Workflow.SettleFixpoint.waits_settle",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_waits_settle"
     },
     {
       "name": "Workflow.RejoinMono.joinInputs_rej",
@@ -8626,6 +9301,16 @@
       "test": "TestLean_SettleFixpoint_settle_pass_quiet"
     },
     {
+      "name": "Workflow.SettleFixpoint.round_quiet",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_round_quiet"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.rounds_passes",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_rounds_passes"
+    },
+    {
       "name": "Workflow.SettleFixpoint.moves_lower_waits",
       "module": "Cores.Workflow.SettleFixpoint",
       "test": "TestLean_SettleFixpoint_moves_lower_waits"
@@ -8636,9 +9321,24 @@
       "test": "TestLean_SettleFixpoint_settle_bound"
     },
     {
+      "name": "Workflow.SettleFixpoint.settle_bound_rounds",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_bound_rounds"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_round_fixpoint",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_round_fixpoint"
+    },
+    {
       "name": "Workflow.SettleFixpoint.settle_fixpoint",
       "module": "Cores.Workflow.SettleFixpoint",
       "test": "TestLean_SettleFixpoint_settle_fixpoint"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_signOffs_fixpoint",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_signOffs_fixpoint"
     },
     {
       "name": "Workflow.SettleFixpoint.settle_again",
@@ -8671,16 +9371,6 @@
       "test": "TestLean_pass_moves_frame"
     },
     {
-      "name": "Workflow.settle_repeats_to",
-      "module": "Cores.Workflow.ReportRuleSettle",
-      "test": "TestLean_settle_repeats_to"
-    },
-    {
-      "name": "Workflow.settleRepeatsTo_iff",
-      "module": "Cores.Workflow.ReportRuleSettle",
-      "test": "TestLean_settleRepeatsTo_iff"
-    },
-    {
       "name": "Workflow.SettlePasses.pass_settled",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_SettlePasses_pass_settled"
@@ -8699,6 +9389,16 @@
       "name": "Workflow.SettlePasses.AttestationsRepeated.is_the_copy",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_SettlePasses_AttestationsRepeated_is_the_copy"
+    },
+    {
+      "name": "Workflow.SettlePasses.round_settled",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_round_settled"
+    },
+    {
+      "name": "Workflow.SettlePasses.round_eq",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_round_eq"
     },
     {
       "name": "Workflow.Witnesses.SettleAgain.one_pass_leaves",
@@ -8796,54 +9496,104 @@
       "test": "TestLean_ReviewHandler_handler_cases"
     },
     {
-      "name": "Workflow.FirstJoinRules.unjoined_in",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_unjoined_in"
+      "name": "Workflow.Faults.SignOffStaleVisit.copy_meets",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_copy_meets"
     },
     {
-      "name": "Workflow.FirstJoinRules.fj_rejoins",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_fj_rejoins"
+      "name": "Workflow.Faults.SignOffStaleVisit.refutes",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes"
     },
     {
-      "name": "Workflow.FirstJoinRules.fj_settle_rejoins",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_fj_settle_rejoins"
+      "name": "Workflow.Faults.SignOffStaleVisit.differs",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_differs"
     },
     {
-      "name": "Workflow.FirstJoinRules.joined_waits",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_joined_waits"
+      "name": "Workflow.Faults.SignOffStaleVisit.control",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_control"
     },
     {
-      "name": "Workflow.FirstJoinRules.ran_waits",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_ran_waits"
+      "name": "Workflow.Faults.SignOffStaleVisit.copy_meets_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_copy_meets_rejoin"
     },
     {
-      "name": "Workflow.FirstJoinRules.not_ready_waits",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_not_ready_waits"
+      "name": "Workflow.Faults.SignOffStaleVisit.refutes_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes_rejoin"
     },
     {
-      "name": "Workflow.FirstJoinRules.unguarded_refuted",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_unguarded_refuted"
+      "name": "Workflow.Faults.SignOffStaleVisit.differs_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_differs_rejoin"
     },
     {
-      "name": "Workflow.FirstJoinRules.unguarded_control",
-      "module": "Cores.Workflow.FirstJoinRules",
-      "test": "TestLean_FirstJoinRules_unguarded_control"
+      "name": "Workflow.Faults.SignOffStaleVisit.control_rejoin",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "test": "TestLean_Faults_SignOffStaleVisit_control_rejoin"
     },
     {
-      "name": "Workflow.Faults.FirstJoinStalls.plant_fixed",
-      "module": "Cores.Workflow.Faults.FirstJoinStalls",
-      "test": "TestLean_Faults_FirstJoinStalls_plant_fixed"
+      "name": "Workflow.Faults.AcceptanceReport.copy_meets_A",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_meets_A"
     },
     {
-      "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
-      "module": "Cores.Workflow.Faults.FirstJoinStalls",
-      "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
+      "name": "Workflow.Faults.AcceptanceReport.refutes_A",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_A"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.copy_meets_B",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_meets_B"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.refutes_B",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_B"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.differs",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_differs"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.control_late",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_control_late"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.control_signOff",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_control_signOff"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.copy_meets_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_meets_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.refutes_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.differs_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_differs_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.control_C",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_control_C"
+    },
+    {
+      "name": "Workflow.Faults.AcceptanceReport.copy_is_real_guard",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "test": "TestLean_Faults_AcceptanceReport_copy_is_real_guard"
     }
   ],
   "faults": [
@@ -8852,6 +9602,16 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean_UnrelatedMootFault",
       "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "sign-off-targeted-resettle",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "refutes": "Workflow.SettlePasses.copy_repeated",
+      "witness": "Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_refutes",
+      "valid": "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
+      "valid_test": "TestLean_Witnesses_SignOffSettleUnfixed_copy_meets"
     },
     {
       "id": "open-on-resend-open-once",
@@ -9355,6 +10115,30 @@
       "module": "Cores.Workflow.Faults.OweAgain",
       "refutes": "Workflow.refused_again_opens_nothing",
       "witness": "Workflow.Faults.OweAgain.refutes"
+    },
+    {
+      "id": "go-child-hold-counts-tasks",
+      "kind": "go",
+      "test": "TestChildBoundariesAgreeWithLean/owner_one/next_step",
+      "refutes": "TestChildBoundariesAgreeWithLean"
+    },
+    {
+      "id": "go-retro-hold-ignores-plan-source",
+      "kind": "go",
+      "test": "TestChildBoundariesAgreeWithLean/owner_one/retro",
+      "refutes": "TestChildBoundariesAgreeWithLean"
+    },
+    {
+      "id": "go-legacy-child-hold-reads-current-merge",
+      "kind": "go",
+      "test": "TestLegacyChildHoldAfterOwnMerge/retro",
+      "refutes": "TestLegacyChildHoldAfterOwnMerge"
+    },
+    {
+      "id": "go-child-wait-owner-reserves-agent",
+      "kind": "go",
+      "test": "TestChildWaitOwnerDoesNotReserveAgent",
+      "refutes": "TestAgentWaitAgreesWithLean"
     },
     {
       "id": "lean-moved-at",
@@ -10623,6 +11407,116 @@
       "valid_test": "TestLean_Faults_S6RestartUnbounded_control"
     },
     {
+      "id": "sign-off-ignored",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffIgnored",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.SignOffIgnored.refutes",
+      "test": "TestLean_Faults_SignOffIgnored_refutes",
+      "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "sign-off-past-hold",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.SignOffMutants.refutes_pastHold",
+      "test": "TestLean_Faults_SignOffMutants_refutes_pastHold",
+      "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "sign-off-acceptance-report",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.SignOffMutants.refutes_acceptanceReport",
+      "test": "TestLean_Faults_SignOffMutants_refutes_acceptanceReport",
+      "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "sign-off-tells-end",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.SignOffMutants.refutes_tellsEnd",
+      "test": "TestLean_Faults_SignOffMutants_refutes_tellsEnd",
+      "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "sign-off-attesting-left",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffMutants",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.SignOffMutants.refutes_attestingLeft",
+      "test": "TestLean_Faults_SignOffMutants_refutes_attestingLeft",
+      "valid": "Workflow.Faults.SignOffIgnored.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffIgnored_copy_meets"
+    },
+    {
+      "id": "attest-sign-off-told",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestSignOffTold",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.AttestSignOffTold.refutes",
+      "test": "TestLean_Faults_AttestSignOffTold_refutes",
+      "valid": "Workflow.Faults.AttestSignOffTold.copy_meets",
+      "valid_test": "TestLean_Faults_AttestSignOffTold_copy_meets"
+    },
+    {
+      "id": "sign-off-hold-first",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffHoldFirst",
+      "refutes": "Workflow.SignOffEvent.signOff_refusal",
+      "witness": "Workflow.Faults.SignOffHoldFirst.refutes",
+      "test": "TestLean_Faults_SignOffHoldFirst_refutes",
+      "valid": "Workflow.Faults.SignOffHoldFirst.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffHoldFirst_copy_meets"
+    },
+    {
+      "id": "sign-off-moves-held",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffMovesHeld",
+      "refutes": "Workflow.SignOffEvent.signOff_refusal",
+      "witness": "Workflow.Faults.SignOffMovesHeld.refutes",
+      "test": "TestLean_Faults_SignOffMovesHeld_refutes",
+      "valid": "Workflow.Faults.SignOffMovesHeld.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffMovesHeld_copy_meets"
+    },
+    {
+      "id": "accepted-unnamed-sign-offs",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "refutes": "Workflow.SignOffRules.signOffs_settled",
+      "witness": "Workflow.Faults.AcceptedUnnamed.signOffs_refutes",
+      "test": "TestLean_Faults_AcceptedUnnamed_signOffs_refutes",
+      "valid": "Workflow.Faults.AcceptedUnnamed.signOffs_copy_meets",
+      "valid_test": "TestLean_Faults_AcceptedUnnamed_signOffs_copy_meets"
+    },
+    {
+      "id": "accepted-unnamed-attestations",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.AcceptedUnnamed.attestations_refutes",
+      "test": "TestLean_Faults_AcceptedUnnamed_attestations_refutes",
+      "valid": "Workflow.Faults.AcceptedUnnamed.attestations_copy_meets",
+      "valid_test": "TestLean_Faults_AcceptedUnnamed_attestations_copy_meets"
+    },
+    {
+      "id": "accepted-handed-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptedUnnamed",
+      "refutes": "Workflow.AcceptedOnly.only_signOffs_name",
+      "witness": "Workflow.Faults.AcceptedUnnamed.handedKept_refutes",
+      "test": "TestLean_Faults_AcceptedUnnamed_handedKept_refutes",
+      "valid": "Workflow.Faults.AcceptedUnnamed.handedKept_copy_meets",
+      "valid_test": "TestLean_Faults_AcceptedUnnamed_handedKept_copy_meets"
+    },
+    {
       "id": "merged-own-tester-returns",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.MergedReturns",
@@ -11343,14 +12237,44 @@
       "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
     },
     {
-      "id": "first-join-stalls",
+      "id": "sign-off-no-commit",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.FirstJoinStalls",
-      "refutes": "Workflow.FirstJoinRules.unjoined_in",
-      "witness": "Workflow.Faults.FirstJoinStalls.refutes",
-      "test": "TestLean_Faults_FirstJoinStalls_refutes",
-      "valid": "Workflow.Faults.FirstJoinStalls.control",
-      "valid_test": "TestLean_Faults_FirstJoinStalls_control"
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "refutes": "Workflow.SignOffJoined.sign_off_moves",
+      "witness": "Workflow.Faults.SignOffRefused.refutes",
+      "test": "TestLean_Faults_SignOffRefused_refutes",
+      "valid": "Workflow.Faults.SignOffRefused.control",
+      "valid_test": "TestLean_Faults_SignOffRefused_control"
+    },
+    {
+      "id": "sign-off-no-step-before",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "refutes": "Workflow.SignOffJoined.sign_off_moves",
+      "witness": "Workflow.Faults.SignOffRefused.refutes_alone",
+      "test": "TestLean_Faults_SignOffRefused_refutes_alone",
+      "valid": "Workflow.Faults.SignOffRefused.control",
+      "valid_test": "TestLean_Faults_SignOffRefused_control"
+    },
+    {
+      "id": "sign-off-before-join",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "refutes": "Workflow.SignOffEvent.signOff_refusal",
+      "witness": "Workflow.Faults.SignOffBeforeJoin.refutes",
+      "test": "TestLean_Faults_SignOffBeforeJoin_refutes",
+      "valid": "Workflow.Faults.SignOffBeforeJoin.control",
+      "valid_test": "TestLean_Faults_SignOffBeforeJoin_control"
+    },
+    {
+      "id": "sign-off-joined-replaces-named",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffJoinedReplaces",
+      "refutes": "Workflow.SignOffJoined.sign_off_moves",
+      "witness": "Workflow.Faults.SignOffJoinedReplaces.refutes",
+      "test": "TestLean_Faults_SignOffJoinedReplaces_refutes",
+      "valid": "Workflow.Faults.SignOffJoinedReplaces.control",
+      "valid_test": "TestLean_Faults_SignOffJoinedReplaces_control"
     },
     {
       "id": "settle-one-pass-finish-owed",
@@ -11381,6 +12305,56 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "sign-off-stale-visit",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "refutes": "Workflow.Faults.SignOffStaleVisit.copy_meets",
+      "witness": "Workflow.Faults.SignOffStaleVisit.refutes",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes",
+      "valid": "Workflow.Faults.SignOffStaleVisit.control",
+      "valid_test": "TestLean_Faults_SignOffStaleVisit_control"
+    },
+    {
+      "id": "sign-off-stale-visit-rejoin",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffStaleVisit",
+      "refutes": "Workflow.Faults.SignOffStaleVisit.copy_meets_rejoin",
+      "witness": "Workflow.Faults.SignOffStaleVisit.refutes_rejoin",
+      "test": "TestLean_Faults_SignOffStaleVisit_refutes_rejoin",
+      "valid": "Workflow.Faults.SignOffStaleVisit.control_rejoin",
+      "valid_test": "TestLean_Faults_SignOffStaleVisit_control_rejoin"
+    },
+    {
+      "id": "acceptance-report-role-only",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "refutes": "Workflow.Faults.AcceptanceReport.copy_meets_A",
+      "witness": "Workflow.Faults.AcceptanceReport.refutes_A",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_A",
+      "valid": "Workflow.Faults.AcceptanceReport.control_late",
+      "valid_test": "TestLean_Faults_AcceptanceReport_control_late"
+    },
+    {
+      "id": "acceptance-report-own-place",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "refutes": "Workflow.Faults.AcceptanceReport.copy_meets_B",
+      "witness": "Workflow.Faults.AcceptanceReport.refutes_B",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_B",
+      "valid": "Workflow.Faults.AcceptanceReport.control_late",
+      "valid_test": "TestLean_Faults_AcceptanceReport_control_late"
+    },
+    {
+      "id": "acceptance-report-reported-phase",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AcceptanceReport",
+      "refutes": "Workflow.Faults.AcceptanceReport.copy_meets_C",
+      "witness": "Workflow.Faults.AcceptanceReport.refutes_C",
+      "test": "TestLean_Faults_AcceptanceReport_refutes_C",
+      "valid": "Workflow.Faults.AcceptanceReport.control_C",
+      "valid_test": "TestLean_Faults_AcceptanceReport_control_C"
     }
   ]
 }
