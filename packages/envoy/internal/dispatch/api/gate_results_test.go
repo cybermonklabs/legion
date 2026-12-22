@@ -217,15 +217,15 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
-		// The listener's CI record holds a passing ci-ok run at the head, which carries no start
-		// and so proves no check (cichecks): the interim admits the pull request but does not give
-		// k1 a pass. Main's row offered the same ci-ok through the merge window's snapshot, which
-		// this branch's gate no longer reads.
+		// The listener's CI record holds a passing ci-ok run at the head that started after
+		// contracts.CIOKEvidenceEnd, so it proves no check (cichecks): the interim admits the pull
+		// request but does not give k1 a pass. Main's row offered a passing ci-ok through the merge
+		// window's snapshot, which this branch's gate no longer reads.
 		{name: "a check whose ci_check names ci-ok, with a passing ci-ok run in the head's record", verification: gateCIJobCheck, head: headCommit,
 			want: ready, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
 				r.holdCIOKCheck(t)
-				r.github.set("acme/widgets", headCommit, completedRun(81, mergebot.CIOKCheck, "success"))
+				r.github.set("acme/widgets", headCommit, ciOKRunStarted(81, mergebot.CIOKCheck, "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
 				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
 		{name: "a check that names no branch, with no result at the head", verification: gateCheck, head: headCommit,
