@@ -78,6 +78,9 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	})
 }
 
+// TestABaselineLineMatchesOnlyItsImport reads the checkout's module (realEnvoy) for the real
+// baseline's lines, beside a fixture tree's, so dispatch-modules_real_test runs it, the one target
+// that holds the module's files.
 func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	t.Parallel()
 	type checked struct {
@@ -119,7 +122,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 		tables.EnvoyTree + "/internal/cipher/oauthwire/o.go": "package oauthwire\n",
 	}))
 	mustWrite(t, root)
-	_, exclusions := readFixtureLint(t, root)
+	_, exclusions := readConfig(t, root)
 	fixtureRepo, err := findRepository(root + "/" + tables.EnvoyTree)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +132,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(exclusions) != 4 || !slices.Equal(exclusions[1:], fixtureModel.Exclusions) {
-		t.Fatalf("the fixture's lint file holds the depguard exclusions %v, want the hand-written one and then %v", exclusions, fixtureModel.Exclusions)
+		t.Fatalf("lint's copy of the fixture's lint file holds the depguard exclusions %v, want the hand-written one and then %v", exclusions, fixtureModel.Exclusions)
 	}
 	for i, line := range fixtureModel.Baseline {
 		rows = append(rows, checked{line, fixtureModel.Exclusions[i], importPathOf(fixtureRepo, line.Imported)})

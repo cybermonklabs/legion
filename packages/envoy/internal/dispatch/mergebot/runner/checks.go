@@ -62,6 +62,8 @@ const (
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
 	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
 		"on a group run; the runner's daily pair is plan task t-re-daily's."
+	workerTarCacheReason = "Not needed as a check: a native runner without the GitHub archive " +
+		"builds and checks the same worker image from source."
 )
 
 // recorded is the runner's own record of a check it runs as a script or as part of its run: a
@@ -222,6 +224,13 @@ var RequiredChecks = func() []Check {
 		"Hand the live tests the docker provider plugin",
 		"Generate en_US.UTF-8 where the runner lacks it",
 		"uses docker/setup-buildx-action",
+	} {
+		checks = append(checks, setup("test-x86_64", step))
+	}
+	checks = append(checks,
+		notNeeded("setup", "test-x86_64", "uses actions/cache/restore worker-tar-v1- #worker-tar-cache", workerTarCacheReason, true),
+		notNeeded("setup", "test-x86_64", "Give the worker image build its restored tar cache", workerTarCacheReason, true))
+	for _, step := range []string{
 		"Pull the test container images",
 		"Install the prepush strace recorder",
 		"Set up Bazel",
