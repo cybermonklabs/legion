@@ -197,136 +197,141 @@ test("rejects all five distinct controls, even while other evidence is intact", 
   ).toThrow("ineffective negative control was not recorded as fail");
 });
 
-test("role evidence binds a tester result and native tool exits to the captured pull head", async () => {
-  const dispatch = "https://staging.example.test";
-  const project = "TEST";
-  const repository = "example/legion-staging-sandbox";
-  const title = "[staging-run own-work-independent fixture]";
-  const branch = `legion/${issue}`;
-  const pull = {
-    number: 12,
-    head: { sha: basis, ref: branch, repo: { full_name: repository } },
-    base: { repo: { full_name: repository } },
-  };
-  const testerStep = {
-    id: "test",
-    role: "tester",
-    session: tester,
-    end_commit: basis,
-    repo: repository,
-    pull_request: pull.number,
-    issue,
-    task: "index",
-    started_at: "2026-01-01T00:02:00Z",
-    ended_at: "2026-01-01T00:04:00Z",
-    result: "passed",
-  };
-  const transcript = (controlAt = "2026-01-01T00:03:00Z") => ({
-    session: tester,
-    entries: [
-      { type: "session", id: tester },
-      ...independent.observedRuns.flatMap(({ id, command, exit }) => [
-        {
-          type: "message",
-          timestamp: exit === 0 ? testerStep.started_at : controlAt,
-          message: {
-            role: "assistant",
-            content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
-          },
-        },
-        {
-          type: "message",
-          timestamp: exit === 0 ? "2026-01-01T00:02:01Z" : controlAt,
-          message: {
-            role: "toolResult",
-            toolName: "bash",
-            toolCallId: id,
-            details: { exitCode: exit },
-          },
-        },
-      ]),
-    ],
-  });
-  const target = {
-    mode: "staging",
-    dispatch,
-    project,
-    repo: repository,
-    github: "https://api.github.com",
-  };
-  await withRoleRun(
-    "own-work-independent",
-    { target, issue, task: "index", pull: pull.number, implementationSession: implementer },
-    async ({ put, invoke }) => {
-      await put("manifest.json", {
-        target,
-        issue,
-        title,
-        branches: [branch],
-        pulls: [pull.number],
-        captured: true,
-      });
-      for (const label of ["before", "after"]) {
-        const dir = `snapshots/${label}`;
-        const transcriptPath = `sessions/${tester}.json`;
-        await put(`${dir}/index.json`, {
-          issue,
-          at: label === "before" ? "2026-01-01T00:01:00Z" : "2026-01-01T00:05:00Z",
-          files: [
-            "issue.json",
-            "steps.json",
-            "prs.json",
-            "results.json",
-            ...(label === "after" ? [transcriptPath] : []),
-          ],
-          errors: {},
-        });
-        await put(`${dir}/issue.json`, {
-          key: issue,
-          title,
-          project,
-          repo: null,
-          resolved_repo: repository,
-        });
-        await put(`${dir}/prs.json`, [pull]);
-        await put(`${dir}/steps.json`, {
-          issue,
-          tasks: label === "before" ? [] : [{ task: "index", steps: [testerStep] }],
-        });
-      }
-      await put("snapshots/before/results.json", {
-        issue,
-        checks: [
-          { block_id: "local-check", results: [{ ...authorResult, role: "" }] },
-          { block_id: "ci-only", ci_check: "fixture-ci", results: [] },
-        ],
-      });
-      await put(`snapshots/after/sessions/${tester}.json`, transcript());
-      // The index alone must not substitute for the native result file.
-      expectRefusal(invoke(), "prerequisite:staging-capture");
-
-      // A tester's valid result at the wrong head must not count.
-      await put("snapshots/after/results.json", {
-        issue,
-        checks: [
+test.each([
+  ["staging", "https://staging.example.test", "example/legion-staging-sandbox"],
+  ["single-node", "http://127.0.0.1:1234", "example/legion-smoke"],
+])(
+  "role evidence on %s binds a tester result and native tool exits to the captured pull head",
+  async (mode, dispatch, repository) => {
+    const project = "TEST";
+    const title = "[staging-run own-work-independent fixture]";
+    const branch = `legion/${issue}`;
+    const pull = {
+      number: 12,
+      head: { sha: basis, ref: branch, repo: { full_name: repository } },
+      base: { repo: { full_name: repository } },
+    };
+    const testerStep = {
+      id: "test",
+      role: "tester",
+      session: tester,
+      end_commit: basis,
+      repo: repository,
+      pull_request: pull.number,
+      issue,
+      task: "index",
+      started_at: "2026-01-01T00:02:00Z",
+      ended_at: "2026-01-01T00:04:00Z",
+      result: "passed",
+    };
+    const transcript = (controlAt = "2026-01-01T00:03:00Z") => ({
+      session: tester,
+      entries: [
+        { type: "session", id: tester },
+        ...independent.observedRuns.flatMap(({ id, command, exit }) => [
           {
-            block_id: "local-check",
-            results: [authorResult, { ...testerResult, commit_sha: cleaned }],
+            type: "message",
+            timestamp: exit === 0 ? testerStep.started_at : controlAt,
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
+            },
           },
-          { block_id: "ci-only", ci_check: "fixture-ci", results: [] },
-        ],
-      });
-      expectRefusal(invoke(), "tester result at the tested head");
+          {
+            type: "message",
+            timestamp: exit === 0 ? "2026-01-01T00:02:01Z" : controlAt,
+            message: {
+              role: "toolResult",
+              toolName: "bash",
+              toolCallId: id,
+              details: { exitCode: exit },
+            },
+          },
+        ]),
+      ],
+    });
+    const target = {
+      mode,
+      dispatch,
+      project,
+      repo: repository,
+      github: "https://api.github.com",
+    };
+    await withRoleRun(
+      "own-work-independent",
+      { target, issue, task: "index", pull: pull.number, implementationSession: implementer },
+      async ({ put, invoke }) => {
+        await put("manifest.json", {
+          target,
+          issue,
+          title,
+          branches: [branch],
+          pulls: [pull.number],
+          captured: true,
+        });
+        for (const label of ["before", "after"]) {
+          const dir = `snapshots/${label}`;
+          const transcriptPath = `sessions/${tester}.json`;
+          await put(`${dir}/index.json`, {
+            issue,
+            at: label === "before" ? "2026-01-01T00:01:00Z" : "2026-01-01T00:05:00Z",
+            files: [
+              "issue.json",
+              "steps.json",
+              "prs.json",
+              "results.json",
+              ...(label === "after" ? [transcriptPath] : []),
+            ],
+            errors: {},
+          });
+          await put(`${dir}/issue.json`, {
+            key: issue,
+            title,
+            project,
+            repo: null,
+            resolved_repo: repository,
+          });
+          await put(`${dir}/prs.json`, [pull]);
+          await put(`${dir}/steps.json`, {
+            issue,
+            tasks: label === "before" ? [] : [{ task: "index", steps: [testerStep] }],
+          });
+        }
+        await put("snapshots/before/results.json", {
+          issue,
+          checks: [
+            { block_id: "local-check", results: [{ ...authorResult, role: "" }] },
+            { block_id: "ci-only", ci_check: "fixture-ci", results: [] },
+          ],
+        });
+        await put(`snapshots/after/sessions/${tester}.json`, transcript());
+        // The index alone must not substitute for the native result file.
+        expectRefusal(invoke(), "prerequisite:staging-capture");
 
-      await put("snapshots/after/results.json", independent.after);
-      await put(`snapshots/after/sessions/${tester}.json`, transcript("2026-01-01T00:01:30Z"));
-      expectRefusal(invoke(), "no distinct tester calls for the check and its negative control");
+        // A tester's valid result at the wrong head must not count.
+        await put("snapshots/after/results.json", {
+          issue,
+          checks: [
+            {
+              block_id: "local-check",
+              results: [authorResult, { ...testerResult, commit_sha: cleaned }],
+            },
+            { block_id: "ci-only", ci_check: "fixture-ci", results: [] },
+          ],
+        });
+        expectRefusal(invoke(), "tester result at the tested head");
 
-      await put(`snapshots/after/sessions/${tester}.json`, transcript());
-      expectReceipt(invoke(), { kind: "independent", issue, head: basis });
-    }
-  );
-}, 60_000);
+        await put("snapshots/after/results.json", independent.after);
+        await put(`snapshots/after/sessions/${tester}.json`, transcript("2026-01-01T00:01:30Z"));
+        expectRefusal(invoke(), "no distinct tester calls for the check and its negative control");
+
+        await put(`snapshots/after/sessions/${tester}.json`, transcript());
+        expectReceipt(invoke(), { kind: "independent", issue, head: basis });
+      }
+    );
+  },
+  60_000
+);
 
 test("the captured neutral review needs both the original commit patch and an independent review", async () => {
   const target = {

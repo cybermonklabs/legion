@@ -14,20 +14,32 @@ const pin = z.string().regex(/^[a-f0-9]{40}$/);
 const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 const timestamp = z.iso.datetime({ offset: true });
 const number = z.number().int().positive();
-const target = z.object({
-  mode: z.literal("staging"),
-  dispatch: z.url().refine((origin) => {
-    const url = new URL(origin);
-    return (
-      origin === url.origin &&
-      url.protocol === "https:" &&
-      url.hostname.split(".").includes("staging")
-    );
-  }),
-  project: z.string().regex(/^[A-Z][A-Z0-9]*$/),
-  repo: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+-staging-sandbox$/),
-  github: z.literal("https://api.github.com"),
-});
+const target = z
+  .object({
+    mode: z.enum(["staging", "single-node"]),
+    dispatch: z.url(),
+    project: z.string().regex(/^[A-Z][A-Z0-9]*$/),
+    repo: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/),
+    github: z.literal("https://api.github.com"),
+  })
+  .refine(
+    ({ mode, dispatch, repo }) => {
+      const url = new URL(dispatch);
+      if (dispatch !== url.origin) return false;
+      if (mode === "single-node") {
+        return url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+      }
+      return (
+        url.protocol === "https:" &&
+        url.hostname.split(".").includes("staging") &&
+        repo.endsWith("-staging-sandbox")
+      );
+    },
+    {
+      path: ["dispatch"],
+      message: "the Dispatch origin and test repository must match the selected mode",
+    }
+  );
 const fixture = z.strictObject({
   target,
   issue: issueKey,

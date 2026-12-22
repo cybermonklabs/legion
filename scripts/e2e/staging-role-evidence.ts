@@ -13,9 +13,9 @@ other commands and writes no files. It prints a receipt only if every assertion 
 
 Cases and fixture metadata:
   own-work-neutral | own-work-behavior | own-work-independent | own-work-ineffective
-    { target: {mode: "staging", dispatch, project, repo, github}, issue, task, pull }
-    The target is the staging Dispatch origin, project, sandbox repository and GitHub
-    API origin. The review cases also require reviewerLogin, the fixture reviewer's
+    { target: {mode: "staging" | "single-node", dispatch, project, repo, github}, issue, task, pull }
+    Bind the fixture to the captured Dispatch origin (loopback for single-node), project,
+    test repository and GitHub API origin. The review cases also require reviewerLogin, the fixture reviewer's
     GitHub login. Read the shared runner's manifest and before/after snapshots. The
     tester transcript reader must export {session, entries} with the native Oh My Pi
     session header, shell tool calls and tool results with details.exitCode.
