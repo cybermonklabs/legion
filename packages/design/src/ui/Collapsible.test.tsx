@@ -1,0 +1,29 @@
+import { expect, test } from "bun:test";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { Collapsible } from "./Collapsible";
+
+test("a collapsible's button opens and closes its panel", () => {
+  render(
+    <Collapsible label="Details">
+      <p>The panel</p>
+    </Collapsible>
+  );
+  const button = screen.getByRole("button", { name: "Details" });
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("The panel")).toBeNull();
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("The panel")).toBeDefined();
+});
+
+test("a collapsible drawn open shows its panel", () => {
+  render(
+    <Collapsible defaultOpen label="Details">
+      <p>The panel</p>
+    </Collapsible>
+  );
+  expect(screen.getByRole("button", { name: "Details" }).getAttribute("aria-expanded")).toBe(
+    "true"
+  );
+  expect(screen.getByText("The panel")).toBeDefined();
+});

@@ -27,8 +27,8 @@ const heldListingLine = "admission reconcile: the stream may still hold or redel
 // committed (retryListedWritesOnce).
 const retryCommittedLine = "workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again"
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark, _ := closeWithVerifyingListingHeld(t, false, false)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 ||
@@ -46,8 +46,8 @@ func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testi
 	r.parentKeeps(before, mark, "the done echo after the held boot listing interrupted the parent")
 }
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark, historyReads := closeWithVerifyingListingHeld(t, true, false)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 ||
@@ -68,8 +68,8 @@ func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.
 	r.parentKeeps(before, mark, "the done echo after the held retry listing interrupted the parent")
 }
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, _, _, _ := closeWithVerifyingListingHeld(t, false, true)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != "testing" || child.Generation != 1 ||
@@ -80,8 +80,8 @@ func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *test
 	r.heldOn(r.child, "the person's move from the original held listing holds the parent")
 }
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, _, _ := closeBeforeTheFirstRetry(t, true)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Status != "testing" || child.Generation != 1 || child.DispatchStatus != "testing" || child.LastDispatchSeq != 4 {
@@ -91,8 +91,8 @@ func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testi
 	r.heldOn(r.child, "the person's move the retry applied after the checks close holds the parent")
 }
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTheFirstRetry(t, false)
 	child, mirror := r.childAndMirror(r.child)
 	// The applied sequence tells a kept obligation from a dropped one, whose child stays at retro at 1.

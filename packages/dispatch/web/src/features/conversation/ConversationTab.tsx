@@ -756,15 +756,13 @@ export const ConversationTab = memo(function ConversationTab({
             the Conversation it acts on, at an edge the docked composer leaves free, so it covers
             none of the composer's controls, nor the margin's or its collapsed rail's beside the
             column. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
-            lists the foot's layers and the elements in each): it stands 1rem above the status
-            layer's property, which the hook chooses so the pill lies over no foot element and
-            stays on the screen, however a refusal's row grows a composer, and never lower than its
-            floor (`--foot-floor`, which its classes set per breakpoint). The list scrolls behind the
-            pill as it scrolls behind any floating control, so a card crossing that foot band passes
-            under it: while the card is there the pill covers its Reply and Pin. That cover lasts no
-            longer than the passage - scrolling the card on clears it, and so does the pill's own
-            tap, which jumps to the latest and takes the pill off the screen. The newest card is
-            never one of them: the pill is gone while any part of that card is in the visible band
+            lists the foot's layers and the elements in each): the hook writes `--foot-layer-inset`
+            on the pill so it clears foot elements and stays on screen even when a refusal grows
+            the composer, and never goes below its breakpoint floor (`--foot-floor`). The list
+            scrolls behind the pill as it does behind any floating control. While a card passes
+            under it, the pill covers its Reply and Pin. Scrolling the card on clears it, as does
+            tapping the pill to jump to the latest. The newest card is never covered: the pill is
+            gone while any part of that card is in the visible band
             (`newestCardOnScreen`), because a reader who can see the card the pill carries them to
             has nothing to jump to, and a pill over it would cover the one card whose Accept and
             Reject, or whose Reply and Pin, the reader is looking at - however tall the card is.
@@ -772,7 +770,7 @@ export const ConversationTab = memo(function ConversationTab({
             composer sits at the foot, so the pill waits for Back. */}
           {jumpShown ? (
             <button
-              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToLatest}
               ref={jumpRef}
