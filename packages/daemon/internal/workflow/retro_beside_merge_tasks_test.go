@@ -172,6 +172,11 @@ func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	}
 }
 
+// Each task that merges keeps one retro beside its merge through a merge retry: a and b each open
+// their own retro, on their own claim and pull request; a's merger returns a after GitHub refused
+// the merge, which keeps a's retro open for its report (the core's request_backward_move, S6), so
+// a's one start stays queued and its record is not ended; a passes again and its merger starts
+// anew, with no second retro. The carry to a next generation keeps each task's first start.
 func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -256,8 +261,10 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 		Issue: key, Requester: claim.RoleMerger, Task: "a", To: phase.Implementing, Reason: "GitHub refused the merge"}))
 	assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasksOf(t, r.pool, r.engine, key), "b", record.TaskDone, merge)
-	if pending := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(pending) != 1 || pending[0].PlanTask != "b" {
-		t.Fatalf("queued retro starts after a returned = %+v, want only b's start kept", pending)
+	// The merger's move back through the core keeps a's retro open for its report (S6), so its one
+	// start stays queued beside b's, and no move ends either retro.
+	if pending := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(pending) != 2 || pending[0].PlanTask != "a" || pending[1].PlanTask != "b" {
+		t.Fatalf("queued retro starts after a returned = %+v, want a's and b's, each kept", pending)
 	}
 
 	taskMoves(t, r.pool, r.engine, key, "a", TriggerImplementationReady, "")
@@ -301,11 +308,11 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 		return facts
 	}
 	want := []retroFact{
-		{task: "a", agent: string(agentClaim(t, key, "implementer")), started: startA, outcome: "stopped", endedBy: "return"},
+		{task: "a", agent: string(agentClaim(t, key, "implementer")), started: startA, open: true},
 		{task: "b", agent: string(agentClaim(t, key, "implementer-2")), started: startB, open: true},
 	}
 	if got := retroFacts(generation); !slices.Equal(got, want) {
-		t.Fatalf("retro records after a's retry = %+v, want %+v: a is stopped and b is still open", got, want)
+		t.Fatalf("retro records after a's retry = %+v, want %+v: a's retro stays open through its merger's return and its retry, and b's is open", got, want)
 	}
 	for i, pr := range pulls {
 		var total, own int

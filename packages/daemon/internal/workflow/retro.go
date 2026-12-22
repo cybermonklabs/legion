@@ -722,7 +722,15 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	name := record.RetroName(*issue, fact.Generation)
 	var run *record.RunRetro
 	if fact.Task == "" {
-		run, err = e.store.RetroOfAgent(ctx, tx, fact.Issue, fact.Generation, fact.Claim)
+		// A report that names no task, from a plugin of the release before, is of its claim's retro
+		// on the run, else of the run's newest retro, so a claim that is not that retro's agent is
+		// refused as such (RETRO_AGENT_MISMATCH) rather than as no retro open.
+		if run, err = e.store.RetroOfAgent(ctx, tx, fact.Issue, fact.Generation, fact.Claim); err == nil && run == nil {
+			var task string
+			if task, err = record.RetroTaskOf(ctx, tx, fact.Issue, fact.Generation); err == nil && task != "" {
+				run, err = e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: fact.Issue, Generation: fact.Generation, Task: task})
+			}
+		}
 	} else {
 		run, err = e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: fact.Issue, Generation: fact.Generation, Task: fact.Task})
 	}
@@ -775,19 +783,52 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
 }
 
-// A later plan may remove the task while its retro still serves the recorded claim. Use
-// the run's own record for its rating instead of looking up a step on the newer plan.
+// rateReportedRetro writes rating onto the record of retro, the retro of its task on its run: the
+// newest run of that task's retro place on the run (record.Store.LatestRun) carries it, from the
+// run's own record, so a later plan that removed the task still rates the run the recorded claim
+// served. Where no run of the retro is recorded on its run, the rating goes onto the retro step of
+// the task's walk on that run (rateRetro), whose record the write makes where neither its start nor
+// its end has landed yet. A task the run's plan no longer holds has no walk: the rating goes onto
+// that task's retro place, as the walk would name it, under the role of the retro's own claim's
+// newest run of that task on that run (record.Store.RunOfClaim), or the implementer's where that
+// run names none, and with no type, as every retro's record (stepOfWalk). A record key that is no
+// issue key writes nothing.
 func (e *Engine) rateReportedRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, retro record.RunRetro, rating record.PlanRating) error {
 	if retro.Task == "" || !recordsSteps(issue) {
 		return nil
 	}
+	stood := retroStood(issue, retro.Generation)
 	place := record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(retro.Task)
 	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, place)
-	if err != nil || !found || run.Ref.Generation() != retro.Generation {
+	if err != nil {
 		return err
 	}
-	write := stepWrite(retroStood(issue, retro.Generation), run.Kept.StepExperiment, place, stepRole(run.Kept.Role),
-		plan.Type(run.Kept.Type), string(run.Claim), run.Ref.Starts())
+	if !found || run.Ref.Generation() != retro.Generation {
+		stored, err := e.store.Plan(ctx, tx, stood.Key, stood.Generation)
+		if err != nil {
+			return err
+		}
+		if _, held := stored.TaskOf(retro.Task); !held && (stored != nil || retro.Task != plan.DefaultTask) {
+			own, ran, err := e.store.RunOfClaim(ctx, tx, issue.Key, retro.Generation, retro.Agent)
+			if err != nil || !ran || own.Ref.Place().Task != retro.Task {
+				return err
+			}
+			role := stepRole(own.Kept.Role)
+			if role == "" {
+				role = stepRole(claim.RoleImplementer)
+			}
+			write := stepWrite(stood, own.Kept.StepExperiment, place, role, "", string(retro.Agent), 0)
+			write.PlanRating = &rating
+			return e.enqueue(ctx, tx, issue.Key, write)
+		}
+		s, err := e.retroScope(ctx, tx, stood, retro.Task)
+		if err != nil {
+			return err
+		}
+		return e.rateRetro(ctx, tx, s, rating)
+	}
+	write := stepWrite(stood, run.Kept.StepExperiment, place, stepRole(run.Kept.Role), plan.Type(run.Kept.Type), string(run.Claim),
+		run.Ref.Starts())
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }

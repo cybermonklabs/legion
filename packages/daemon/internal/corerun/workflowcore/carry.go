@@ -66,6 +66,9 @@ var carriers = map[workflow.EffectKind]carrier{
 		return c.flow.CarryReturn(ctx, tx, issue, f.Step.Task)
 	}},
 	workflow.EffectEndStep: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		if f.Step.Auxiliary {
+			return c.endAuxiliary(ctx, tx, subject, f.Step)
+		}
 		if f.Step.Result == workflow.ResultStopped {
 			return c.endOverRun(ctx, tx, subject, f.Step)
 		}
@@ -253,6 +256,14 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	if s.waited || s.release {
 		return s, nil
 	}
+	if h := o.Report; h.Auxiliary != nil {
+		s.handoff = record.PhaseRow{Issue: on.issue.Key, Role: claim.Role(h.Role), StepTask: o.Failed.Task,
+			StepPlace: int(o.Failed.Place), HandoffCommit: h.Head, HandoffRecord: h.Auxiliary.Record,
+			HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session, Verdict: h.Verdict, Summary: h.Summary}
+		s.from = phase.Phase(h.Auxiliary.Phase)
+		s.reason = failedReason(o.Failed, int(o.Failed.Place), c.flow.AttestationReport(on.issue, s.handoff))
+		return s, nil
+	}
 	reported := on
 	var err error
 	if o.Failed.Input != "" {
@@ -396,6 +407,8 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	since := awaitSince(s.owe)
 	started := true
 	switch {
+	case o.AuxiliaryRead != nil:
+		started, err = c.startAuxiliary(ctx, tx, issue, s.on, o, identity)
 	case s.enters:
 		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
 	case s.release:
@@ -414,6 +427,15 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)
+}
+
+func (c Core) startAuxiliary(ctx context.Context, tx pgx.Tx, issue record.Issue, on owed, o workflow.Owe, identity owedIdentity) (bool, error) {
+	read := record.AuxiliaryRead{Head: o.AuxiliaryRead.Head, Inputs: make(map[string]string, len(o.AuxiliaryRead.Inputs))}
+	for _, in := range o.AuxiliaryRead.Inputs {
+		read.Inputs[in.Key] = in.Head
+	}
+	return c.flow.StartAuxiliaryStep(ctx, tx, issue, on.place.StepPlace(on.line.runTask()), claim.Role(o.Role),
+		claim.Token(o.Claim), o.Entry, read, identity.ref, identity.generation)
 }
 
 // awaitSince is the moment f, an await_agent, holds its start from (its AgentWait.Since), which the
@@ -621,7 +643,7 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 	if err != nil {
 		return err
 	}
-	if entry := entryAt(runs, on, o.Role); entry != o.Entry {
+	if entry := entryAt(runs, on, o); entry != o.Entry {
 		return fmt.Errorf("start the %s's step at place %d of task %s of %s: the core owes entry %d, and the engine's start left that place's run at entry %d (0: no run, the step waits for its agent or for its task's join)",
 			o.Role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
 	}
@@ -630,11 +652,12 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 
 // entryAt is the latest entry a run of role at on's place raised there in on's issue's generation,
 // 0 for none, read from runs (record.Store.EntryRuns).
-func entryAt(runs []record.Run, on owed, role string) int64 {
+func entryAt(runs []record.Run, on owed, owe workflow.Owe) int64 {
 	at := on.place.StepPlace(on.line.runTask())
 	var entry int64
 	for _, run := range runs {
-		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == role && run.Entry.Entry > entry {
+		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == owe.Role &&
+			(run.AuxiliaryRead == nil) == (owe.AuxiliaryRead == nil) && run.Entry.Entry > entry {
 			entry = run.Entry.Entry
 		}
 	}
@@ -705,7 +728,8 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			continue
 		}
 		on := owed{issue: issue, line: l, place: l.taskPlace(f.Owe.Place)}
-		if l.task.State != record.TaskRunning || l.task.Place != on.place || entryAt(runs, on, f.Owe.Role) >= f.Owe.Entry {
+		if f.Owe.AuxiliaryRead == nil && (l.task.State != record.TaskRunning || l.task.Place != on.place) ||
+			entryAt(runs, on, f.Owe) >= f.Owe.Entry {
 			continue
 		}
 		refused = append(refused, refusedStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})
@@ -768,8 +792,13 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 			return err
 		}
 		o := r.owe.Owe
-		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
-			r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
+		var started bool
+		if o.AuxiliaryRead != nil {
+			started, err = e.core.startAuxiliary(ctx, tx, r.on.issue, r.on, o, r.identity)
+		} else {
+			started, err = e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
+				r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
+		}
 		if err != nil {
 			return err
 		}
@@ -913,7 +942,9 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 	}
 	at := on.place.StepPlace(on.line.runTask())
 	for _, run := range runs {
-		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
+		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry ||
+			(run.AuxiliaryRead == nil) != (o.AuxiliaryRead == nil) ||
+			run.AuxiliaryRead != nil && (run.Mark != record.RunOpen || string(run.Claim) != o.Claim) {
 			continue
 		}
 		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
@@ -982,6 +1013,15 @@ func (c Core) endOverRun(ctx context.Context, tx pgx.Tx, subject string, s workf
 		}
 	}
 	return nil
+}
+
+func (c Core) endAuxiliary(ctx context.Context, tx pgx.Tx, subject string, s workflow.StepRecord) error {
+	run, found, err := c.store.RunOfEntry(ctx, tx, subject, uint64(s.Generation), claim.Token(s.Claim), claim.Role(s.Role), s.Entry)
+	if err != nil || !found || run.AuxiliaryRead == nil || run.Ref.Task().String() != s.Task ||
+		s.Place > 0 && run.Ref.Position() != int(s.Place) {
+		return err
+	}
+	return c.flow.EndAuxiliaryStep(ctx, tx, run, s.Result, s.Record, s.Commit)
 }
 
 // reportStep adds s's handoff record to the record of the run of s's claim, role and entry, which
@@ -1183,7 +1223,7 @@ type queued struct {
 
 // deferred is a move Save left to its carrier: the task of subject, on its line, from the core's
 // place from into the place at, in state, which runStarts writes where no carrier entered the place;
-// where take, the move of the core's take of the task's merge (Save's takenMerge, deferTake), done
+// where take, the movement of the core's take of the task's merge (Save's deferTake), done
 // or verifying at the merge place the task moved into, was released into or already stood at,
 // which only the take's carrier claims (claimTake) and runStarts never writes; or, where release,
 // the rest of the release of the task held before its retro at the place at, which Save wrote
@@ -1203,16 +1243,15 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 }
 
 // deferMove leaves the move of l's task of subject from the core's place from into at, in state, to
-// the carrier that enters it, where take the core's take of the task's merge; false, leaving it to
-// the caller, where ctx holds no queue.
-func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState, take bool) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state, take: take})
+// the carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
+	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state})
 }
 
 // deferRelease leaves the rest of the release of l's task of subject, held before its retro at the
 // core's place at, to the start carrier of that place (Engine.ReleaseHeldStep); false, leaving it
 // to the caller, where ctx holds no queue. state is where the release puts the task: a release into
-// verifying is the take of a merge already made, which runStarts leaves for the take to claim.
+// verifying that is no take (deferTake) runStarts leaves unwritten, and the settle fails it.
 func deferRelease(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
 	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: state, release: true})
 }

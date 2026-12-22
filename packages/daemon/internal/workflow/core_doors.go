@@ -374,6 +374,10 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
+	if run.AuxiliaryRead != nil {
+		s.walk.Place, s.walk.State, s.walk.Wait = step.Place, record.TaskRunning, record.StepWaitNone
+		return e.queueAuxiliaryStart(ctx, tx, s, run.Role, run.Claim, run.Entry.Task, run.Entry.Entry, marks)
+	}
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
 		return err
 	}

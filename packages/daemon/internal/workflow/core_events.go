@@ -63,6 +63,8 @@ type CoreEvents interface {
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
 	// never written: its refusal, or else the task it accepts.
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
+	// MergeGateJudgement loads the current task and asks the same gate as core settle.
+	MergeGateJudgement(ctx context.Context, tx pgx.Tx, issue, task string) (ready, read bool, err error)
 	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
 	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes

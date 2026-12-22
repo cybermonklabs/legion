@@ -150,7 +150,7 @@ func TestRoundHeadGap(t *testing.T) {
 			PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean},
 			Tasks: []Task{
 				{ID: "a", At: 1, State: TaskPassed, PassedHead: "h1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}},
-				{ID: "d", At: 1, State: TaskRunning, Needs: []string{"a"}, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true}}},
+				{ID: "d", At: 1, State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true}}},
 			},
 			Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 				{Task: "d", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}},

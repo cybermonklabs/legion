@@ -1,6 +1,7 @@
 package record
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -25,13 +26,15 @@ type CloseFacts struct {
 	// Repo is the issue's own repository as Dispatch resolves it (Issue.Repo): the repository of
 	// every basis of a read that names no repository of its own.
 	Repo string
-	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first
-	// merge. Unscoped checks retain this snapshot; scoped checks select from Merges.
+	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first merge.
 	Merge Merge
 	// Merges are the merged pull requests of this issue's actual set, not another issue's.
 	// Scoped checks select their repository's newest merge independently of Merge.
 	Merges  []Merge
 	Renames ghrepo.Renames
+	// EarlierTaskMerges are the run's other actual task merges. An unscoped before-merge
+	// check must pass at these heads as well as the newest merge's head.
+	EarlierTaskMerges []Merge
 	// Entered is the issue's newest entry into verifying, the stored wait's `entered`: a read
 	// counts only where it began after it. Zero before the issue's first entry.
 	Entered time.Time
@@ -117,6 +120,46 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 		}
 	}
 	return newest, newest.Merged()
+}
+
+// EarlierTaskMergesOfRun reads the other task merges beside the issue's newest snapshot.
+// A stacked merge is not an actual merge into the issue's base. A prior run's row does
+// not count unless it was taken as this task's own merge.
+func EarlierTaskMergesOfRun(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames) ([]Merge, error) {
+	if !issue.Merge.Merged() {
+		return nil, nil
+	}
+	rows, err := records.MergePullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	newestRepo := cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo)
+	var start time.Time
+	var readStart bool
+	var earlier []Merge
+	for i := range rows {
+		row := &rows[i]
+		if !IssueMerged(row) || row.Number == issue.Merge.Number && renames.Same(row.Repo, newestRepo) {
+			continue
+		}
+		if !row.MergedAsOwn && !row.MergedAt.IsZero() {
+			if !readStart {
+				run, err := records.RunRetro(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return nil, err
+				}
+				if run != nil {
+					start = run.StartedAt.Truncate(time.Second)
+				}
+				readStart = true
+			}
+			if row.MergedAt.Before(start) {
+				continue
+			}
+		}
+		earlier = append(earlier, row.MergeSnapshot())
+	}
+	return earlier, nil
 }
 
 func (f CloseFacts) basisRepository(basis dispatch.CheckBasis) string {
@@ -238,12 +281,14 @@ type CheckWait struct {
 // approval and what it approved, nil where the issue has no Verification document. MergeAncestry
 // is positive directed evidence collected by the daemon, bound to the recorded merge and the
 // selected after_merge basis.
+// AtEarlierMergeHeads holds the same named-head reads for earlier task merges, keyed by head.
 type CheckReadAnswer struct {
-	Results       dispatch.IssueResults  `json:"results"`
-	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children      []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval      *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Results             dispatch.IssueResults            `json:"results"`
+	AtMergeHead         *dispatch.IssueResults           `json:"at_merge_head,omitempty"`
+	AtEarlierMergeHeads map[string]dispatch.IssueResults `json:"at_earlier_merge_heads,omitempty"`
+	Children            []dispatch.IssueChild            `json:"children,omitempty"`
+	Approval            *CheckApproval                   `json:"approval,omitempty"`
+	MergeAncestry       []MergeAncestry                  `json:"merge_ancestry,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -327,7 +372,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		return wait
 	}
 	for _, check := range answer.Results.Checks {
-		state, fresh := f.checkAtNewestMerge(check, answer)
+		state, fresh := f.checkForClose(check, answer)
 		switch {
 		case !fresh:
 			wait.Unread = true
@@ -407,8 +452,8 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 	return answer, true
 }
 
-// checkAtNewestMerge is check as the close reads it, and whether the read holds the issue's newest
-// merge for it, by the check's class:
+// checkForClose is check as the close reads it, and whether the read holds its merge evidence,
+// by the check's class:
 //
 //   - An after_merge check: its first matching branch basis names the recorded merge, or
 //     daemon-collected ancestry binds that merge to the selected containing basis. A basis
@@ -424,11 +469,11 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     once every subject has merged, then uses its subject at the final head of the merge it
 //     proves or the one that merged last, which must be in that merge's repository where the
 //     check carries ci_repo. Every other check uses its subject at that head in that merge's
-//     repository, else, for the recorded merge alone, the check in atMergeHead, whose named basis
-//     must hold that head (checkAtMergeHead).
+//     repository, else the named-head read. An unscoped check requires that proof at the final
+//     head of every actual task merge in the run.
 //
 // A check of another class is not fresh.
-func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
+func (f CloseFacts) checkForClose(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
 	switch check.When {
 	case dispatch.CheckAfterMerge:
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
@@ -444,7 +489,26 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckRe
 		}
 		return CloseCheckOf(check), true
 	case dispatch.CheckBeforeMerge:
-		return f.checkAtMergeHead(check, answer.AtMergeHead)
+		merge, known := f.CheckMerge(check)
+		if !known {
+			return CheckWait{}, false
+		}
+		state, fresh := f.checkAtMergeHead(check, merge, answer.AtMergeHead)
+		if UnscopedBeforeMerge(check) {
+			for _, earlier := range f.EarlierTaskMerges {
+				at, found := answer.AtEarlierMergeHeads[strings.ToLower(earlier.Head)]
+				var named *dispatch.IssueResults
+				if found {
+					named = &at
+				}
+				got, counts := f.checkAtMergeHead(check, earlier, named)
+				fresh = fresh && counts
+				if counts && (state.State == CheckStatePass || state.State != CheckStateFail && got.State == CheckStateFail) {
+					state = got
+				}
+			}
+		}
+		return state, fresh
 	}
 	return CheckWait{}, false
 }
@@ -502,7 +566,7 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 			if target == "" && f.Renames.Same(f.basisRepository(basis), f.Merge.Repo) {
 				target = basis.MergeCommit
 			}
-		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
+		} else if _, fresh := f.checkForClose(check, answer); !fresh {
 			return f.Merge.SHA
 		}
 	}
@@ -537,9 +601,8 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 //
 // It answers false where no read holds the head the check is read at, and where the merge it
 // proves is not known or has no final head, as before the first merge.
-func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
-	merge, known := f.CheckMerge(check)
-	if !known || merge.Head == "" {
+func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, merge Merge, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
+	if merge.Head == "" {
 		return CheckWait{}, false
 	}
 	if check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue ||
@@ -556,7 +619,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	}
 	subject, atHead := f.subjectAtHead(check, merge)
 	if !atHead && len(check.Branches) == 0 {
-		if atMergeHead == nil || !sameCommit(merge.Head, f.Merge.Head) || !f.Renames.Same(merge.Repo, f.Merge.Repo) {
+		if atMergeHead == nil || !UnscopedBeforeMerge(check) {
 			return CheckWait{}, false
 		}
 		for _, read := range atMergeHead.Checks {
@@ -585,24 +648,19 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	return CloseCheckOf(atSubject), true
 }
 
-// ReadAtMergeHead says whether check needs the results read at the recorded merge's final head
-// (CheckReadAnswer.AtMergeHead) for the close to judge it: a due before_merge check that carries
-// no ci_repo, names no branch and has no subject at that head in the merge's repository, since
-// while another pull request of the issue is open Dispatch's subjects are the open heads alone. A
-// check with a subject at that head is read at that subject. A check that carries ci_repo never
-// needs it: it is read at its own repository's heads, never at the primary's instead. A check that
-// names branches never needs it either: Dispatch compares it only with the heads of pull requests
-// on its branches, and a read at one commit ignores them, so where the newest merge is of another
-// pull request, its head is no head of the check, and the read at that head would wait for a
-// result no role records there; the close reads it at those heads (checkAtMergeHead). The close
-// read makes the read at that head where such a check has subjects (the daemon's
-// needsReadAtHead). Before the first merge there is no head to read at.
-func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) bool {
-	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" ||
-		len(check.Branches) > 0 || check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue {
+// UnscopedBeforeMerge identifies checks that apply to every actual task merge,
+// rather than just a named repository or the pull requests on named branches.
+func UnscopedBeforeMerge(check dispatch.CheckBlock) bool {
+	return check.When == dispatch.CheckBeforeMerge && strings.TrimSpace(check.CIRepo) == "" && len(check.Branches) == 0
+}
+
+// ReadAtMergeHead says whether an unscoped check needs a supplemental read at merge's head.
+// A subject at that head already carries its answer. A read at a commit ignores branch scope.
+func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock, merge Merge) bool {
+	if merge.Head == "" || !UnscopedBeforeMerge(check) || check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue {
 		return false
 	}
-	_, atHead := f.subjectAtHead(check, f.Merge)
+	_, atHead := f.subjectAtHead(check, merge)
 	return !atHead
 }
 
