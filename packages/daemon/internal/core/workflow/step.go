@@ -159,6 +159,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
 	if code != "" {
+		if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") && staleListedJoin(s, t) {
+			if _, ready := joinInputs(s.Tasks, t); ready {
+				st.rejoinAttester(ti, false)
+			}
+		}
 		return st.refuse(409, code, words)
 	}
 	word, writer := handoffOf(reported)

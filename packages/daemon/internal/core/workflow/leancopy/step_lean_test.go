@@ -3239,6 +3239,45 @@ func stepCases() []stepCase {
 	failListed := passOwnPlusListed
 	failListed.Verdict, failListed.FailedTasks, failListed.Body = workflow.VerdictFail, []string{"a"}, caseFailBody
 
+	listedRejoin := func(wait string) workflow.State {
+		s := caseAttesting()
+		s.Tasks = s.Tasks[:3]
+		s.Tasks[0].PassedHead = "a2"
+		c := &s.Tasks[2]
+		c.Line = []workflow.LineStep{
+			s.Tasks[1].Line[0],
+			{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Attests: true},
+			c.Line[0],
+		}
+		c.At, c.Wait, c.PassedHead, c.JoinedHead = 3, wait, "c1", "c1"
+		c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+		c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}}
+		s.Runs = append(s.Runs[:2], caseRun("c", 2, workflow.Reviewer, 1), caseRun("c", 3, workflow.Tester, 1))
+		s.Rows = append(s.Rows, workflow.Row{Task: "c", Place: 2, Role: workflow.Reviewer, Completed: 150,
+			Commit: "c1", Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}})
+		s.Evidence = []workflow.Attestation{
+			{Task: "a", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: workflow.VerdictPass},
+			{Task: "c", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "c1", ReadHead: "c1", Verdict: workflow.VerdictPass},
+		}
+		if wait == workflow.WaitAttestation {
+			s.Evidence = append(s.Evidence, workflow.Attestation{Task: "a", Attester: "c", Position: 3, Entry: 1,
+				Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: workflow.VerdictFail})
+		}
+		return s
+	}
+	staleListedReport := passOwnPlusListed
+	staleListedReport.Read.Position = 3
+	checkListedRejoin := func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		t.Helper()
+		c := states[0].Tasks[2]
+		if c.At != 2 || c.Wait != workflow.WaitJoin || c.PassedHead != "c1" ||
+			!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectJoin && f.Join.Task == "c" && f.Join.Place == 2 && f.Join.Attempt == 2
+			}) {
+			t.Fatalf("C did not rejoin at review after A passed %s: %+v, effects %+v", states[0].Tasks[0].PassedHead, c, effects[0])
+		}
+	}
+
 	earlyCritic := caseAttesting()
 	earlyCritic.Tasks = earlyCritic.Tasks[:3]
 	earlyCritic.PlanRoles = []string{genCritic}
@@ -3553,6 +3592,41 @@ func stepCases() []stepCase {
 					t.Fatalf("listed failure kept a %s at pass %d, c at step %d waiting for %q, with effects %+v", a.State, a.Pass, c.At, c.Wait, effects[0])
 				}
 			},
+		},
+		{
+			name:   "repair_of_failed_listed_input_reruns_earlier_attester",
+			start:  listedRejoin(workflow.WaitAttestation),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  checkListedRejoin,
+		},
+		{
+			name:   "changed_listed_input_rejoins_before_report",
+			start:  listedRejoin(""),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  checkListedRejoin,
+		},
+		{
+			name:   "stale_listed_input_read_refuses_and_rejoins",
+			start:  listedRejoin(""),
+			events: []workflow.Event{workflow.NewReport(300, staleListedReport)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				checkListedRejoin(t, states, effects)
+				if len(states[0].Applied) != 0 || !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectRefuse && f.Refuse.Code == "ATTESTATION_STALE_READ"
+				}) {
+					t.Fatalf("the stale report was not refused unspent: %+v", effects[0])
+				}
+			},
+		},
+		{
+			name: "changed_listed_input_already_at_joined_head_still_rejoins",
+			start: func() workflow.State {
+				s := listedRejoin("")
+				s.Tasks[0].PassedHead = "c1"
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(300, staleListedReport)},
+			check:  checkListedRejoin,
 		},
 		{
 			name:   "attest_explicit_target_refuses_unselected_need",

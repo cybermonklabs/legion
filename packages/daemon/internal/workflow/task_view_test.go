@@ -157,9 +157,8 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // A's last-step pass queues C's join in the same transaction, before A is attested. C starts
 // testing only when its join ends. Even a verified head and A's own approved review leave A
 // passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
+// issue stays in the workflow with no done status and no linger. A later failing attestation of A
+// returns it to its last implementation step while C waits for the repair.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -288,12 +287,11 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		}
 		return engine.returnAttested(ctx, tx, s, TriggerStepFailed, row)
 	})
-	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskDone || a.Place != stepPlace(2) {
-		t.Errorf("task a returned after it was done: a done task cannot return; it stands %s at %+v, want %s at %+v",
-			a.State, a.Place, record.TaskDone, stepPlace(2))
-	}
-	if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
-		t.Errorf("task a returned after it was done: a done task cannot return; its implementer's starts went from %d to %d", before, after)
+	updated := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, updated, "a", record.TaskRunning, stepPlace(1))
+	assertWaits(t, updated, "c", stepPlace(1), record.StepWaitAttestation)
+	if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before+1 {
+		t.Errorf("A's implementer has %d starts, want %d after the failure returned A", after, before+1)
 	}
 }
 

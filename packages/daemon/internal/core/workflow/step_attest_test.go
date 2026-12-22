@@ -229,6 +229,88 @@ func TestAnImplementingReviewReturnsTheListedWorkItFails(t *testing.T) {
 	}
 }
 
+func TestListedInputRejoin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		fail       bool
+		inputState TaskState
+		newHead    string
+	}{
+		{name: "failed input sends the test back through its review", fail: true, inputState: TaskPassed, newHead: "a2"},
+		{name: "stale test read sends the test back through its review", inputState: TaskPassed, newHead: "a2"},
+		{name: "the new input head already equals the joined head", inputState: TaskPassed, newHead: "m1"},
+		{name: "failed done input sends the test back through its review", fail: true, inputState: TaskDone, newHead: "a2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mergingTask()
+			m := &s.Tasks[0]
+			m.Line = []LineStep{m.Line[0], {Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}, m.Line[1]}
+			m.At, m.JoinAttempt, m.AttestationTargets = 3, 1, []string{"a"}
+			m.Needs = []string{"a"}
+			m.JoinedInputs = []Input{{Key: "a", Head: "a1"}}
+			s.Runs[1].Place = 3
+			s.Runs = append(s.Runs, Run{Task: "m", Place: 2, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true})
+			s.Rows = []Row{{Task: "m", Place: 2, Role: Reviewer, Completed: 150, Commit: "m1",
+				Decision: ReviewDecision{State: DecisionApproved, Head: "m1"}}}
+			s.Evidence = []Attestation{
+				{Task: "a", Attester: "m", Position: 2, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "m1", Verdict: VerdictPass},
+				{Task: "m", Attester: "m", Position: 2, Entry: 1, Attempt: 1, SourceHead: "m1", ReadHead: "m1", Verdict: VerdictPass},
+			}
+			a := attesting().Tasks[0]
+			a.State = tc.inputState
+			s.Tasks = append(s.Tasks, a)
+			r := mReport(true)
+			r.Read.Position, r.Read.Attempt = 3, 1
+			r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "m", Head: "m1"}}
+
+			var effects []Effect
+			if tc.fail {
+				r.Verdict, r.Body, r.FailedTasks = VerdictFail, failBody, []string{"a"}
+				s, effects = Step(s, NewReport(200, r))
+				if a, m := s.Tasks[1], s.Tasks[0]; a.State != TaskRunning || a.At != 1 || m.Wait != WaitAttestation ||
+					!slices.Equal(owedTasks(effects), []string{"a"}) {
+					t.Fatalf("the failure did not return only A: A is %s at %d, M waits for %q, effects %+v", a.State, a.At, m.Wait, effects)
+				}
+			}
+			s.Tasks[1].State, s.Tasks[1].PassedHead = TaskPassed, tc.newHead
+			if tc.fail {
+				s, effects = Step(s, NewSettle(300))
+			} else {
+				s, effects = Step(s, NewReport(300, r))
+				if len(s.Applied) != 0 || !slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectRefuse && e.Refuse.Code == "ATTESTATION_STALE_READ"
+				}) {
+					t.Fatalf("the stale report was not refused unspent: applied %v, effects %+v", s.Applied, effects)
+				}
+			}
+			if m := s.Tasks[0]; m.At != 2 || m.Wait != WaitJoin || m.PassedHead != "m1" ||
+				!slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectJoin && e.Join.Task == "m" && e.Join.Place == 2 && e.Join.Attempt == 2
+				}) {
+				t.Fatalf("M did not rejoin before rerunning both attesting steps: at %d, waiting for %q, effects %+v", m.At, m.Wait, effects)
+			}
+			if heads, ready := joinInputs(s.Tasks, s.Tasks[0]); !ready || headOf(heads, "a") != tc.newHead {
+				t.Fatalf("the rejoin does not take A at %s: %v, ready %t", tc.newHead, heads, ready)
+			}
+		})
+	}
+}
+
+func TestDirectAttestationTargetsDoNotAliasInput(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	explicit := s.Tasks[2].AttestationTargets
+	targets := attestationTargets(s.Tasks, s.Tasks[2], false)
+	if !slices.Equal(targets, explicit) {
+		t.Fatalf("targets = %q, want %q", targets, explicit)
+	}
+	targets[0] = "changed"
+	if explicit[0] != "a" {
+		t.Fatalf("editing the returned targets changed attests to %q", explicit)
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()

@@ -170,6 +170,7 @@ go_test(
         "ask_mirror_test.go",
         "attestation_implementing_review_test.go",
         "attestation_onmain_test.go",
+        "attestation_rejoin_explicit_test.go",
         "attestation_round_test.go",
         "attestation_test.go",
         "awaiting_children_readers_test.go",

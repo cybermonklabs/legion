@@ -211,6 +211,15 @@ def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
   !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
     (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
 
+def staleListedJoin (s : State) (t : Task) : Bool :=
+  implements t && !onMain t && !t.joinBlocked && t.wait == "" &&
+    ((stepAt t t.«at»).2 && (stepAt t t.«at»).1.attests) &&
+    (t.attestationTargets.getD []).any (fun id =>
+      let (input, found) := taskOf s.tasks id
+      let joined := headOf t.joinedInputs id
+      id != t.id && found && implements input && stepsPassed input && joined != "" &&
+        input.passedHead != "" && input.passedHead != joined)
+
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
   if ok && (compare a.attempt old.attempt).then (compare a.entry old.entry) == .lt then evidence

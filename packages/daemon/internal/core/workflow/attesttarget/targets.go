@@ -25,7 +25,7 @@ func Direct(task string, implements bool, explicit []string, implementing func(s
 		}
 	}
 	if targets == nil && len(explicit) != 0 {
-		return explicit
+		return slices.Clone(explicit)
 	}
 	if len(targets) == 0 {
 		return nil
