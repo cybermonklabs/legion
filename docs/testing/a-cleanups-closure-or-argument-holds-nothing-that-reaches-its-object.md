@@ -27,12 +27,19 @@ CI runs it in the document package's race tests, `docs_test` and its numbered sh
 The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_test` checks room memory and read-cache weight.
+
 - `docs_norace_settlement_test` checks settlement past ygo's default pending queue.
+
 - `docs_norace_rebuild_test` checks upload and decisions rebuilds past the decode cap.
+
 - `docs_norace_placement_test` checks insert placement past the decode cap.
+
 - `docs_norace_heap_test` checks the memory an edited room retains.
+
 - `docs_norace_render_test` runs the full-size render storms.
+
 - `docs_edit_rebuild_test` checks edit rebuilds past the decode cap.
+
 - `docs_alone_test` checks the transaction ID window and runs alone when Bazel executes it locally (`exclusive-if-local`).
 
 Each run of the package's tests carries a second check Go's detector does not make, in the binary's own output (the target's `test.log`):
