@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -463,9 +463,9 @@ type windowPerHeadCI struct {
 	per   time.Duration
 }
 
-func (c windowPerHeadCI) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+func (c windowPerHeadCI) Read(context.Context, string, string) (cievents.Head, error) {
 	c.clock.Advance(c.per)
-	return windowGreenRecord, true, nil
+	return windowGreenRecord, nil
 }
 
 // Review11175Final's control: two repositories that require a code owner's review, three open pull
@@ -543,15 +543,17 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	}
 }
 
+// windowSlowCI answers every head green and moves the clock by 237 seconds on each read of an
+// acme/widgets head, and by 5 seconds on each read of another repository's.
 type windowSlowCI struct{ clock *clocktest.Fake }
 
-func (c windowSlowCI) Head(_ context.Context, _, repo, _, _ string) (cistore.State, bool, error) {
-	if repo == "widgets" {
+func (c windowSlowCI) Read(_ context.Context, repo, _ string) (cievents.Head, error) {
+	if repo == "acme/widgets" {
 		c.clock.Advance(237 * time.Second)
 	} else {
 		c.clock.Advance(5 * time.Second)
 	}
-	return windowGreenRecord, true, nil
+	return windowGreenRecord, nil
 }
 
 // A repository entered with only seconds left must lead the next pass, even if the first
