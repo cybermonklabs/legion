@@ -1611,6 +1611,46 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `largest_segment` | `Nullable(String)` | As `events.issue_type_summaries`. |
 | `largest_share` | `Nullable(Float64)` | As `events.issue_type_summaries`. |
 
+## Each stage visit's workflow version
+
+Migration `20261222063453_stage_visit_versions`. LINUX-2194 R16's "The workflow version": the commit of the role files that governed each stage visit, read from the visit's own records, never guessed. R18's figures and flags, R22's filter and R29's map are each per stage and workflow version, and read it from here.
+
+### events.stage_visit_versions
+
+Each stage visit of each issue (`events.stage_visits`, read from its stored row in `events.issue_timeline_rows`, so as far behind as "Each issue's timeline" says) with its workflow version. A farm stage's `Stage started: <stage> <launch>` comment names the commit its launcher rendered the stage's role file from on a line `Role files: <commit>`, and the worker's resolved base for the issue-type files on a line `Base: <commit>`; a visit that such a comment starts takes both. A comment with no `Role files:` line, or an empty one, gives its visit no version. A Legion daemon records no role-file commit for its steps, and the store holds no list of the commits that changed the role files, so a visit that a step record, a phase or a hand-off starts has no version either: each such visit reads `missing` with its reason. A reader filters by `project` and `issue_key`, which reach both reads by their tables' sort keys.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.stage_visits`. |
+| `issue_key` | `String` | As `events.stage_visits`. |
+| `stage` | `String` | As `events.stage_visits`. |
+| `visit` | `UInt16` | As `events.stage_visits`. |
+| `vid` | `String` | As `events.stage_visits`: `comment/<id>` for a visit a `Stage started` comment starts. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visits`. |
+| `start_record` | `String` | As `events.stage_visits`. |
+| `workflow_version` | `String` | The `Role files:` commit of the visit's `Stage started` comment; empty where it is missing. |
+| `base` | `String` | The `Base:` commit of that comment; empty where the comment gives none, or no such comment starts the visit. |
+| `version_source` | `LowCardinality(String)` | `role_files` where the comment gives the version; `missing` otherwise. |
+| `missing_reason` | `String` | Why the version is missing: `its Stage started comment has no Role files line`, `its Stage started comment gives an empty Role files line`, or `no record of the visit names the role files` (a Legion step, phase or hand-off); empty where it is not. |
+
+### events.stage_visit_versions_public
+
+`events.stage_visit_versions`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.stage_visit_versions`. |
+| `issue_key` | `String` | As `events.stage_visit_versions`. |
+| `stage` | `String` | As `events.stage_visit_versions`. |
+| `visit` | `UInt16` | As `events.stage_visit_versions`. |
+| `vid` | `String` | As `events.stage_visit_versions`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visit_versions`. |
+| `start_record` | `String` | As `events.stage_visit_versions`. |
+| `workflow_version` | `String` | As `events.stage_visit_versions`. |
+| `base` | `String` | As `events.stage_visit_versions`. |
+| `version_source` | `LowCardinality(String)` | As `events.stage_visit_versions`. |
+| `missing_reason` | `String` | As `events.stage_visit_versions`. |
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
