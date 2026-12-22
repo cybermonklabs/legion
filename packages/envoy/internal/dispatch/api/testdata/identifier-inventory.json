@@ -29802,7 +29802,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v1-me-asks-by-session-q-session-person-token",
@@ -29880,7 +29880,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v1-me-agreements-q-session-person-token",
@@ -30114,7 +30114,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v2-me-asks-by-session-q-session-person-token",
@@ -30192,7 +30192,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getSessionAskCounts",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v1-me-asks-waiting-count-q-session-person-token",
@@ -30270,7 +30270,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v1-me-asks-waiting-count-q-session-person-token",
@@ -30348,7 +30348,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v2-me-asks-waiting-count-q-session-person-token",
@@ -30426,7 +30426,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v2-me-asks-waiting-count-q-session-person-token",
@@ -30504,7 +30504,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v1-projects-key-asks-waiting-count-q-session-person-token",
@@ -30582,7 +30582,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v1-projects-key-asks-waiting-count-q-session-person-token",
@@ -30660,7 +30660,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-get-api-v2-projects-key-asks-waiting-count-q-session-person-token",
@@ -30738,7 +30738,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r02-head-api-v2-projects-key-asks-waiting-count-q-session-person-token",
@@ -30816,7 +30816,7 @@
       "ordinary": { "status": 403 },
       "boundary": "inbox_counts.go getProjectAsksWaitingCount",
       "via": ["actingPerson"],
-      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2412 at 9e78cb99), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
+      "notes": "W does not mount this route (warningBuild absent), so the read baseline is B's observed answer, which H keeps with no warning line. The ordinary, lf, crlf, leading, interior and trailing forms name another session and answer 403 ACTOR_SESSION_MISMATCH. The only form (?session=%0D) cannot reach this branch: actingPerson trims it to empty (server.go:2649 at da72fb0f), skips the mismatch check (server.go:2650-2655) and keeps the token's own session (server.go:2648), so it answers the no-session-named 200 that reads/<entry>/only observes."
     },
     {
       "id": "r03-put-api-v1-asks-id-followers-session-id-path-session-id",

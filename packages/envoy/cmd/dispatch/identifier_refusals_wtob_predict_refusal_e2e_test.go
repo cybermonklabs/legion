@@ -89,9 +89,9 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"POST /api/v2/projects":                                          {"project.created"},                           // api/projects.go:234
 	"POST /api/v2/projects/{key}/artifacts":                          {"artifact.created"},                          // api/artifacts.go:1179
 	"PUT /api/v1/issues/{key}/role-holders":                          {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
-	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},                  // api/state.go:392
+	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},                  // internal/dispatch/api/state.go:392
 	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:257
-	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // api/state.go:261
+	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // internal/dispatch/api/state.go:261
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
 	"PUT /api/v1/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:195
 	"PUT /api/v1/projects/{key}/default-assignee":                    {"settings.project_default_assignee.updated"}, // api/project_default_assignee.go:175
