@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,7 +143,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// GitHub answers that the approver can write to the repository; the count is every review the
 	// consumer asked GitHub about.
 	var asked atomic.Int64
-	consumers, err := intake.OpenConsumers(requests, js, testpg.Counted(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(requests, js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
@@ -199,12 +198,17 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	go func() {
 		done <- consumers.Run(run, handlers...)
 	}()
-	stop := sync.OnceFunc(func() {
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
-	})
+	}
 	defer stop()
 
 	// The wait is a hang guard, bounded by testwait.Remaining and not by a span fitted to the

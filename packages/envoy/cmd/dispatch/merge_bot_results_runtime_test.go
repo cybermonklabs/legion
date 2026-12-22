@@ -16,13 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runtimeResultsVerification is ACME-1's Verification document in TestMergeBotResultsReadsRuntime:
-// two checks CI proves, c1 of the run lint and c2 of the run go-checks, in the spelling Dispatch
-// stores, which the CLI refuses any other text for. Neither names ci-ok, whose runs prove no check
-// from contracts.CIOKEvidenceEnd on and which a write may not name.
+// The fixture distinguishes the check for feature-2 from the check for unnamed branches.
 const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose lint fails.\" ci_check=\"lint\"}\n" +
 	"The lint passes at the head.\n:::\n\n" +
-	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\"}\n" +
+	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\" branches=\"feature-2\"}\n" +
 	"The Go checks pass at the head.\n:::\n"
 
 // runtimeResultsLine is the line the merge bot writes for each step that read issues' results,
@@ -49,17 +46,7 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 	return strings.Count(after, runtimeResultsLine)
 }
 
-// TestMergeBotResultsReadsRuntime is the whole process's proof that the merge bot answers its
-// issue's checks CI proves from the window's snapshot: a real envoy-dispatch in print mode, with
-// real NATS, the real conflict worker and the real CLI, judges twelve open pull requests of
-// ACME-1, whose Verification document holds c1 (lint) and c2 (go-checks). Every pull request's
-// lint run passed, and every go-checks run passed but #2's, which failed; neither is a required
-// check, so the window and
-// Ready take #2 as they take the others. From the first pull request published through the bot's
-// runtimeResultsSteps steps of results reads after the first group it records, the GitHub
-// stand-in lists no commit's check runs, a group leaves #2 out for its issue's results and none
-// leaves out another pull request for them, and the bot's log reads a step whose reads selected
-// the twelve heads a listing would have listed.
+// TestMergeBotResultsReadsRuntime exercises the snapshot and branch applicability through Dispatch.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
@@ -80,11 +67,14 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	const pulls = 12
 	extra := map[int]map[string]string{}
 	for number := 1; number <= pulls; number++ {
-		conclusion := "success"
-		if number == 2 {
-			conclusion = "failure"
+		goChecks, lint := "success", "success"
+		if number == 2 || number == 5 {
+			goChecks = "failure"
 		}
-		extra[number] = map[string]string{"go-checks": conclusion, "lint": "success"}
+		if number == 3 {
+			lint = "failure"
+		}
+		extra[number] = map[string]string{"go-checks": goChecks, "lint": lint}
 	}
 	h := startMergeBotRuntime(t, "print", runtimeScenario{Name: "results-snapshot", Pulls: pulls, OneIssue: true,
 		Verification: runtimeResultsVerification, ExtraChecks: extra})
@@ -133,10 +123,17 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			return left.Number == 2 && left.Reason == mergebot.LeftOutIssueResultsNotPassed
 		})
 	})
-	var others []mergebot.LeftOut
+	leftOutThree := false
+	var namedElsewhere, others []mergebot.LeftOut
 	for _, g := range groups {
 		for _, left := range g.LeftOut {
-			if left.Number != 2 && forResults(left) {
+			if left.Number == 3 && left.Reason == mergebot.LeftOutIssueResultsNotPassed {
+				leftOutThree = true
+			}
+			if left.Number == 5 && forResults(left) {
+				namedElsewhere = append(namedElsewhere, left)
+			}
+			if left.Number != 2 && left.Number != 3 && forResults(left) {
 				others = append(others, left)
 			}
 		}
@@ -153,12 +150,49 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d steps after the first group: %d listings of a commit's check runs; %d groups, #2 left out for its issue's results in one: %t; "+
-		"other pull requests left out for theirs: %v; %d lines of the bot's reads, the most heads one step's reads selected: %d",
-		runtimeResultsSteps, listed, len(groups), leftOutTwo, others, lines, most)
+	report := h.cli("results", "--issue", "ACME-1")
+	subjectLine := regexp.MustCompile(`^  - #([0-9]+)\b`)
+	subjects := map[string][]int{}
+	headings := map[string]int{}
+	section := ""
+	for line := range strings.Lines(report) {
+		if strings.HasPrefix(line, "- ") {
+			section = ""
+			for _, id := range []string{"c1", "c2"} {
+				if strings.HasPrefix(line, "- "+id+" ") {
+					section = id
+					headings[id]++
+				}
+			}
+		}
+		if match := subjectLine.FindStringSubmatch(line); section != "" && match != nil {
+			number, err := strconv.Atoi(match[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			subjects[section] = append(subjects[section], number)
+		}
+	}
+	slices.Sort(subjects["c1"])
+	slices.Sort(subjects["c2"])
+	cliMatches := headings["c1"] == 1 && headings["c2"] == 1 &&
+		slices.Equal(subjects["c1"], []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}) &&
+		slices.Equal(subjects["c2"], []int{2})
+	assertApplicability := func(name string, controls []string, ok bool, observed any) {
+		t.Helper()
+		h.assertions = append(h.assertions, runtimeAssertion{name, "c-results-snapshot", controls, ok, fmt.Sprintf("%+v", observed)})
+		if !ok {
+			t.Errorf("assertion %s (c-results-snapshot): %v", name, observed)
+		}
+	}
+	t.Logf("%d steps after the first group: %d check-run listings; %d groups, #2 left out: %t, #3 left out: %t, others: %v; %d results lines, most heads: %d",
+		runtimeResultsSteps, listed, len(groups), leftOutTwo, leftOutThree, others, lines, most)
 	h.assert("no-check-run-listing", "c-results-snapshot", []string{"results-lists-github"}, listed == 0,
 		fmt.Sprintf("%d listings of a commit's check runs", listed))
 	h.assert("failed-ci-left-out", "c-results-snapshot", []string{"snapshot-failed-is-pass"}, leftOutTwo, groups)
+	assertApplicability("results-cli-applies-by-branch", []string{"named-check-everywhere"}, cliMatches, report)
+	assertApplicability("named-check-gates-its-branch-alone", []string{"named-check-everywhere"}, len(namedElsewhere) == 0, namedElsewhere)
+	h.assert("unnamed-check-gates-unnamed-branches", "c-results-snapshot", []string{"unnamed-check-nowhere"}, leftOutThree, groups)
 	h.assert("no-other-left-out-for-results", "c-results-snapshot", nil, len(others) == 0, others)
 	h.assert("heads-not-listed-logged", "c-results-snapshot", nil, most >= pulls, fmt.Sprintf("the most heads one step's reads selected: %d", most))
 }

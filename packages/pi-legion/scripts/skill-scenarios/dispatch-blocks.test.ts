@@ -1130,6 +1130,12 @@ test("a quote in a plan task that holds a stored size is anchored, not refused",
   schema.version =
     schema.types.find((type: { name: string }) => type.name === "plan_task").attributes.size
       .creatable_since - 1;
+  // That build's manifest holds no attribute a later version adds (attests, pull_request).
+  for (const type of schema.types as { attributes?: Record<string, { since?: number }> }[]) {
+    for (const [name, attribute] of Object.entries(type.attributes ?? {})) {
+      if ((attribute.since ?? 0) > schema.version) delete type.attributes?.[name];
+    }
+  }
   const parser = built.under(caseBlockSchema(schema).staged);
   const plan = (attributes: string) =>
     `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;
