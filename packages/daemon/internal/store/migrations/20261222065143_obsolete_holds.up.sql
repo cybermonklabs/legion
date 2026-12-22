@@ -13,7 +13,10 @@
 -- obligation or point is written for the issue while its plan's needs stay unrecorded. The version
 -- that records them ends the hold and starts each released task that stands at a step with no
 -- open run (workflow's endSinksHold); a step whose run stays open under a failed claim is the
--- ordinary failed claim, which `legion claims retry` starts again.
+-- ordinary failed claim, which `legion claims retry` starts again. A released task whose step waits
+-- for its agent with no held start behind it (agent_wait_effect 0) has that wait cleared, as the
+-- record ends a step's wait: the core keeps no wait it holds no start for, so that version starts
+-- the step.
 --
 -- Way back to the preceding release, with all daemons sharing this database stopped: leave the
 -- ordinary starts, obligations, points, run identities and receipts in place. Do not restore holds
@@ -555,6 +558,16 @@ end $$;
 update plan_tasks t set state=case when t.running_kind='' then 'waiting' else 'running' end,
   hold_reason='',hold_origin_unknown=false
 from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.generation,h.task);
+
+-- A task released beneath a hold for its plan's unrecorded needs whose step waits for its agent
+-- with no held start behind it: the core's loader builds no waiter for that wait, and nothing above
+-- writes a held start beneath the hold, so the wait ends here with what its start kept (the
+-- record's endsStepWait), and the version that ends the hold starts the step.
+update plan_tasks t set step_wait='',step_wait_since=null,start_reason='',step_wait_from='',start_report='',start_task='',
+  start_moved_back=false,start_fresh=false,start_readmission=null,start_pull_known=false,start_pull_repo='',
+  start_pull_number=0,start_first=false
+from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.generation,h.task)
+  and h.sinks_held and t.step_wait='agent' and t.agent_wait_effect=0;
 
 -- A copy held for an owner's stop of a task that ranked first is recomputed too: a task this
 -- migration released and that runs stands the issue at its phase, and with none running the
