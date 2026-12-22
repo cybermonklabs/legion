@@ -282,7 +282,9 @@ for (const [label, text, cap] of [
 }
 const summary = section("Summary");
 assert.ok(summary.startsWith(`## Summary\nSpec summary version ${fixture.approved}. 🧭`));
-assert.ok(summary.endsWith(`\n… rest: dispatch://${root}/spec@v${fixture.approved}`));
+assert.ok(
+  summary.endsWith(`\n… rest: dispatch://${root}/artifact/${specSlug}@v${fixture.approved}`)
+);
 assert.ok(!summary.includes("SUMMARY-TAIL"));
 const outcome = section("Last goal-check outcome");
 if (defaultRoot) {
