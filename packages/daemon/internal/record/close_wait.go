@@ -275,9 +275,7 @@ const (
 // the workflow read. Each term is read as follows.
 //
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
-//   - The read counts only where it answered and began after the issue's newest entry into
-//     verifying. A check that is not fresh under its class's rule (checkAtNewestMerge)
-//     makes the read Unread and is not listed.
+//   - The read counts only where it answered and began after the issue's newest entry into verifying.
 //     Each check that counts and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
@@ -406,9 +404,6 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     a merge_commit only where a pull request that landed that branch holds the newest merge.
 //     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
 //     work has not reached the default branch and Dispatch's answer is no result.
-//   - A before_merge check follows Dispatch's applicable heads (checkAtMergeHead).
-//
-// A check of another class is not fresh.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
 	switch check.When {
 	case dispatch.CheckAfterMerge:
@@ -497,9 +492,7 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 // read_failed: Dispatch could have missed a pull request the check applies to.
 //
 // Dispatch's ordinary read lists all applicable heads as bases but keeps only open heads as
-// subjects, or the newest merged head once none are open. A check that names branches, or
-// does not apply at the selected merge head, waits for all its subjects to merge before it
-// uses one. A check scoped to a repository cannot borrow a subject from another repository.
+// subjects, or the newest merged head once none are open.
 // Use the subject's answer rather than the aggregate, which can omit a failure's reason
 // and result.
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
