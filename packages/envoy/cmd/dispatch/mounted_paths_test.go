@@ -51,6 +51,7 @@ func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 		{process, "process", "GET", "/healthz"},
 		{process, "process", "GET", "/livez"},
 		{process, "process", "GET", "/metrics"},
+		{process, "process", "GET", "/readyz"},
 		{routes, "router", "", "/"},
 		{routes, "router", "POST", "/api/csp-reports"},
 		{routes, "router", "", "/api/github/rest/"},
