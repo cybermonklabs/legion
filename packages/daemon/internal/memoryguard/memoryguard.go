@@ -465,10 +465,10 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 //
 // Session is a process whose end ends its role's session: the role's role-init, its shim, and
 // every direct child of the shim. The classifier marks them by their place in the tree, the agent
-// and the shim's other direct children (the secrets renewer, the working copy's adoption, the
+// and the shim's other direct children (the secrets renewer, the jj of a workspace read, the
 // CodeGraph warm-up) alike, a superset of the agent whose only cost is a kill left unnamed, never
-// a wrong name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The guest
-// watch reads it; the guard ignores it.
+// a wrong name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The
+// guest watch reads it; the guard ignores it.
 //
 // Agent is a role's agent, the Oh My Pi process the role's shim started, one process of each role
 // at most: the classifier marks it by the session peer's rule, the oldest direct child of the
@@ -480,9 +480,10 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 // ignores it.
 //
 // WarmUp is the pid of the CodeGraph warm-up whose set the process is of, the warm-up's own pid
-// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's
-// classifier marks the warm-up a role's shim started and every process under it, from the tree of
-// each scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
+// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's classifier marks
+// the warm-up a role's shim started, and each detached build of a task's working copy's index a
+// role's `legion working-copy` started, with every process under each, from the tree of each
+// scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
 // order of ends ranks, the guard ends the largest set whose processes hold the floor between them
 // before every other process, in one batch (warmUpSet, sendRanked), and it hands the sink no report
 // of the kill of a process the classification it decided on or any earlier one marked, whatever
