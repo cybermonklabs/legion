@@ -672,12 +672,14 @@ func TestVectorReachChoosesWhereEachArmWalksReadsExactlyOrSkips(t *testing.T) {
 
 // TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks holds ExplainSearch's meaning branch to
 // binding its arms' choice of projects (explainSearchReach) after the BM25 read: nothing where the
-// set ranks no arm's kind, or for keywords alone, and, where the set ranks an arm, the arguments it
-// bound without one followed by the choice's (each arm's walked and exact projects, and the
-// no-project flag). The statement keeps the parameters of the arms registered when this process
-// first wrote it (searchStatements), which the probe arms the test registers in their place do not
-// match, so that explain is refused on its argument count; the test reads what it sent from the
-// pool's trace.
+// set ranks no registered arm's kind, or for keywords alone, and, where the set ranks an arm, the
+// arguments it binds without a choice followed by the choice of the arms registered then (each
+// arm's walked and exact projects, and the no-project flag). Every arm of this build registers as
+// the package initializes (searchMeaningVectorArms), so no explain runs with none registered; the
+// test swaps probe arms in to see the choice follow the registry. The statement keeps the
+// parameters of the arms registered when this process first wrote it (searchStatements), so under
+// the probes the explain of a set that ranks one is refused on its argument count, and the test
+// reads what it sent from the pool's trace.
 func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 	// Not parallel: it replaces the package variable meaningVectorArmKinds, which the explain reads.
 	const words = "celestial navigation"
@@ -699,13 +701,30 @@ func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 		return SearchPlanRequest{Words: words, Kind: kind, Vector: queryVector(), Embedder: embedder.Identity()}
 	}
 	keywords := SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}
+	if !slices.Equal(meaningVectorArmKinds, []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm}) {
+		t.Fatalf("the registered arms are %v, want the issue, ask and message arms in that order, the choice the test is written for", meaningVectorArmKinds)
+	}
+	// Each explain succeeds, so each binds exactly the parameters its statement holds: a choice where
+	// the set ranks a registered arm, and none for documents, whose arm is not registered, or for
+	// keywords alone.
 	bound := map[string][]any{}
 	for name, request := range map[string]SearchPlanRequest{"issues by meaning": meaning("issue"), "documents by meaning": meaning("document"), "issues by keywords": keywords} {
 		plan, err := ExplainSearch(ctx, database.Pool, request)
 		if err != nil {
-			t.Fatalf("control: the explain of %s with no arm registered: %v", name, err)
+			t.Fatalf("control: the explain of %s with the registered arms: %v", name, err)
 		}
 		bound[name] = plan.Arguments
+	}
+	// The issue arm reads every project exactly, none holding a copy; the ask and message arms are
+	// not ranked, so they reach nothing, and nothing reads the rows of no project.
+	registered := []any{[]string{}, projects, []string{}, []string{}, []string{}, []string{}, false}
+	issuesByMeaning := bound["issues by meaning"]
+	if len(issuesByMeaning) < len(registered) {
+		t.Fatalf("the explain of issues by meaning with the registered arms bound %d arguments, fewer than the registered arms' choice of %d", len(issuesByMeaning), len(registered))
+	}
+	unchosen := issuesByMeaning[:len(issuesByMeaning)-len(registered)]
+	if chosen := issuesByMeaning[len(unchosen):]; !reflect.DeepEqual(chosen, registered) {
+		t.Errorf("the explain of issues by meaning with the registered arms ended its arguments with %#v, want the registered arms' choice %#v", chosen, registered)
 	}
 	issues := &meaningVectorArmKind{name: "probe_issue", kind: "issue", search: searchIssueKind}
 	comments := &meaningVectorArmKind{name: "probe_comment", kind: "comment_block", search: searchCommentKind, none: &meaningVectorNoProjectRead{}}
@@ -714,13 +733,13 @@ func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
 	for name, request := range map[string]SearchPlanRequest{"documents by meaning": meaning("document"), "issues by keywords": keywords} {
 		if plan, err := ExplainSearch(ctx, database.Pool, request); err != nil || !reflect.DeepEqual(plan.Arguments, bound[name]) {
-			t.Errorf("the explain of %s, a set that ranks no arm or no meaning, bound %#v and answered %v, want what it bound with no arm and no error",
+			t.Errorf("the explain of %s, a set that ranks no arm or no meaning, bound %#v and answered %v, want what it bound with the registered arms and no error",
 				name, plan.Arguments, err)
 		}
 	}
 	mark := trace.mark()
 	if _, err := ExplainSearch(ctx, database.Pool, meaning("issue")); err == nil || !strings.Contains(err.Error(), "arguments") {
-		t.Fatalf("the explain of issues by meaning with an issue arm registered answered %v, want the statement's refusal of the choice's arguments", err)
+		t.Fatalf("the explain of issues by meaning with a probe issue arm registered answered %v, want the statement's refusal of the probes' arguments", err)
 	}
 	var sent []any
 	for _, statement := range trace.since(mark) {
@@ -728,11 +747,11 @@ func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 			sent = statement.arguments
 		}
 	}
-	// The issue arm reads every project exactly, none holding a copy; the comment arm is not ranked,
-	// so it reaches nothing, and nothing reads the rows of no project.
-	want := append(slices.Clone(bound["issues by meaning"]), []string{}, projects, []string{}, []string{}, false)
+	// The probe issue arm reads every project exactly; the probe comment arm is not ranked, so it
+	// reaches nothing, and nothing reads the rows of no project.
+	want := append(slices.Clone(unchosen), []string{}, projects, []string{}, []string{}, false)
 	if !reflect.DeepEqual(sent, want) {
-		t.Errorf("the explain of issues by meaning with an issue arm registered sent %#v, want what it sent with no arm, then the choice: %#v", sent, want)
+		t.Errorf("the explain of issues by meaning with a probe issue arm registered sent %#v, want what it bound before any choice, then the probes' choice: %#v", sent, want)
 	}
 }
 

@@ -23,17 +23,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1655,6 +1659,192 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	}
 	searchHit(t, response, "issue", issueKey)
 	searchHit(t, response, "message", messageID)
+}
+
+// A search at a cut reads the fill's record before its transaction opens
+// (embeddingProjectKeysFilledAtACut), in a transaction of its own under the lock bound the
+// present's read takes (embeddingProjectKeysFilledLockWait). So behind an ACCESS EXCLUSIVE lock on
+// embeddings_project_key_backfill the read gives up at that bound with lock_not_available
+// (SQLSTATE 55P03), where a read with no bound would wait out the search's own. A read that gives
+// up answers not done, so the search naming the project, whose fill is recorded done, takes the
+// statement written for before the fill (searchAsOfMeaningQuery, which also reads the rows labelled
+// with no project; shape meaning-as-of), and answers what the same search answers once the lock is
+// gone and the server has read the record done (searchAsOfMeaningScopedQuery, meaning-as-of-scoped).
+// Each search runs under a request context that ends at searchStatementBound, the bound a meaning
+// statement may take, so a read that waits that bound out fails the search here by name.
+//
+// The read's time behind the lock is taken on the read alone, with the lock still held, and that
+// read must end at its lock bound too. Control: the same read with no lock bound (lock_timeout 0)
+// waits until its context ends, cutProgressReadControlWait, far past the bound, and fails that
+// check. How soon the search answers is a service level, which
+// TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound holds in benchtime's timing
+// lane.
+func TestASearchAtACutDoesNotWaitOutItsBoundForALockedProgressRow(t *testing.T) {
+	t.Parallel()
+	cutSearchBehindALockedProgressRow(t, benchtime.EveryRun)
+}
+
+// TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound is the row above in
+// benchtime's timing lane (benchtime.TimedRow): the search at a cut behind the ACCESS EXCLUSIVE
+// lock answers within 5 s on the machine's clock, as the present's scoped search does
+// (TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound).
+func TestASearchAtACutBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
+	// Not parallel: it holds the search's time on the machine's clock to 5 s, which the load of the
+	// package's parallel tests could push past.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), cutSearchBehindALockedProgressRow)
+}
+
+// cutProgressReadControlWait is how long the read of the fill's record waits behind the lock in
+// the control of cutSearchBehindALockedProgressRow: ten times the read's lock bound.
+const cutProgressReadControlWait = 2 * time.Second
+
+// cutSearchBehindALockedProgressRow is the scene of the two rows above; lane says whether the
+// search is timed and held to 5 s (benchtime.Lane).
+func cutSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
+	const project, title, spec = "CUTLCKD", "Quillmotor gearbox maintenance", "Routine upkeep notes."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		searchAtCutQuery:                queryVector(),
+	}}
+	trace := &statementTrace{}
+	logged, logger := serverLog()
+	held := clocktest.Held()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, logger: logger, clock: held})
+	issue := createInteractionIssue(t, handler, project, title, spec)
+	processAllPending(t, database, embedder)
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	recordEmbeddingProjectKeyFill(t, database, true)
+
+	// The two statements the search can send, as the store binds them to the cut: it names no
+	// kind and no filter, so it ranks first over every kind.
+	versions := store.TextVersions{Cut: cut.Time()}
+	beforeFill := !served.meaningVectorsFilled(t.Context())
+	boundAtTheCut := func(name, statement string) string {
+		t.Helper()
+		bound, err := asof.Bind(statement, cut)
+		if err != nil {
+			t.Fatalf("bind %s to the cut: %v", name, err)
+		}
+		return bound
+	}
+	unlabelled := boundAtTheCut("the statement written for before the fill", searchAsOfMeaningQuery(versions, true, 0, beforeFill, false))
+	scoped := boundAtTheCut("the scoped statement", searchAsOfMeaningScopedQuery(versions, true, 0, beforeFill))
+	query := url.Values{"q": {searchAtCutQuery}, "project": {project}, asOfParameter: {cut.String()}}.Encode()
+
+	type answered struct {
+		took     time.Duration
+		shape    string
+		reads    []string
+		sent     map[string]int
+		response displaymodel.SearchResponse
+	}
+	search := func(name string) answered {
+		t.Helper()
+		mark, lines := len(trace.recorded()), len(accessLines(t, logged))
+		ctx, cancel := context.WithTimeout(context.Background(), searchStatementBound)
+		defer cancel()
+		request, response := aliceSearch(ctx, "/api/v1/search", query), httptest.NewRecorder()
+		started := time.Now()
+		testwait.Returns(t, name+" to answer", func() { handler.ServeHTTP(response, request) })
+		took := time.Since(started)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s answered %d after %v: %s", name, response.Code, took.Round(time.Millisecond), response.Body.String())
+		}
+		written := accessLines(t, logged)[lines:]
+		if len(written) != 1 {
+			t.Fatalf("%s wrote %d request lines, want one:\n%s", name, len(written), strings.Join(written, "\n"))
+		}
+		shape, _ := horizontest.Field(written[0], "search_shape")
+		search := answered{took: took, shape: shape, sent: map[string]int{}, response: decodeBody[displaymodel.SearchResponse](t, response)}
+		for _, event := range trace.recorded()[mark:] {
+			switch {
+			case event.ended && event.sql == embeddingProjectKeysFilledQuery:
+				code := "answered"
+				if event.err != nil {
+					code = event.err.Error()
+					if failure := store.ReadSQLState(event.err).PgError(); failure != nil {
+						code = failure.Code
+					}
+				}
+				search.reads = append(search.reads, code)
+			case !event.ended && (event.sql == unlabelled || event.sql == scoped):
+				search.sent[event.sql]++
+			}
+		}
+		if search.response.Degraded != "" || len(search.response.Results) == 0 || search.response.Results[0].ID != issue.Key {
+			t.Fatalf("%s answered %+v, degraded %q; want %s first, not degraded: the fixture no longer reaches this path",
+				name, search.response.Results, search.response.Degraded, issue.Key)
+		}
+		return search
+	}
+	requireStatement := func(name string, search answered, statement, statementName, shape string) {
+		t.Helper()
+		if want := map[string]int{statement: 1}; !maps.Equal(search.sent, want) {
+			t.Errorf("%s sent the statement written for before the fill %d times and the scoped one %d times, want %s once",
+				name, search.sent[unlabelled], search.sent[scoped], statementName)
+		}
+		if search.shape != shape {
+			t.Errorf("%s names search_shape=%q on its request line, want %q", name, search.shape, shape)
+		}
+	}
+
+	release := holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")
+	locked := search("the search at the cut behind the lock")
+	t.Logf("the search at the cut behind the lock on the fill's progress row answered in %v", locked.took.Round(time.Millisecond))
+	if lane == benchtime.OnTheClock && locked.took > 5*time.Second {
+		t.Errorf("the search at the cut behind an ACCESS EXCLUSIVE lock on the fill's progress row took %v, want within 5s",
+			locked.took.Round(time.Millisecond))
+	}
+	if !slices.Equal(locked.reads, []string{pgerrcode.LockNotAvailable}) {
+		t.Errorf("the search at the cut's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want one that ends at its lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (%s)",
+			locked.reads, pgerrcode.LockNotAvailable)
+	}
+	requireStatement("the search at the cut behind the lock", locked, unlabelled, "the statement written for before the fill", searchShapeMeaningAsOf)
+
+	readBehindTheLock := func(lockWait string) (time.Duration, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), cutProgressReadControlWait)
+		defer cancel()
+		started := time.Now()
+		_, err := served.readEmbeddingProjectKeysFilled(ctx, lockWait)
+		return time.Since(started), err
+	}
+	endsAtItsLockBound := func(tb testing.TB, what string, took time.Duration, err error) {
+		if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			tb.Errorf("%s behind an ACCESS EXCLUSIVE lock ended after %v with %v, want its lock bound's lock_not_available (%s)",
+				what, took.Round(time.Millisecond), err, pgerrcode.LockNotAvailable)
+		}
+	}
+	took, err := readBehindTheLock(embeddingProjectKeysFilledLockWait)
+	t.Logf("the read of the fill's record at a cut behind the lock ended after %v: %v", took.Round(time.Millisecond), err)
+	endsAtItsLockBound(t, "the read of the fill's record at a cut", took, err)
+	explaintest.RequireControlFails(t, "the read of the fill's record at a cut with no lock bound (lock_timeout 0)", "the control",
+		"a read that gives up at its lock bound from one that waits until its context ends", nil, func(tb testing.TB) {
+			took, err := readBehindTheLock("set local lock_timeout = 0")
+			endsAtItsLockBound(tb, "the read with no lock bound", took, err)
+		})
+	release()
+
+	// The server reads a not-done record again a fillRecordReread after it last read it.
+	held.Advance(fillRecordReread)
+	unlocked := search("the search at the cut once the lock is gone")
+	if !slices.Equal(unlocked.reads, []string{"answered"}) {
+		t.Errorf("the search at the cut once the lock is gone read the fill's progress row with %q, want one read that answered", unlocked.reads)
+	}
+	requireStatement("the search at the cut once the lock is gone", unlocked, scoped, "the scoped statement", searchShapeMeaningAsOfScoped)
+	hits := func(response displaymodel.SearchResponse) []string {
+		var named []string
+		for _, result := range response.Results {
+			named = append(named, result.Kind+" "+result.ID)
+		}
+		return named
+	}
+	if !slices.Equal(hits(locked.response), hits(unlocked.response)) || locked.response.Total != unlocked.response.Total {
+		t.Errorf("the search at the cut behind the lock answered %v (total %d), want what it answers once the lock is gone, %v (total %d)",
+			hits(locked.response), locked.response.Total, hits(unlocked.response), unlocked.response.Total)
+	}
 }
 
 // cacheTheProgressRead reads the fill's progress row once on database's connection, which leaves

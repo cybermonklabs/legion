@@ -3328,17 +3328,41 @@ func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters
 }
 
 // embeddingProjectKeysFilledAtACut is embeddingProjectKeysFilled for a search at a cut, read as the
-// server reads its other fills' records (fillRecordRead, store.EmbeddingProjectKeyFillDone): on a
-// pooled connection of its own before the search's transaction opens, a true answer kept for the
-// life of the process and a false one read again at most once a fillRecordReread, so a deployment
-// whose fill is done pays no read of the record for a search at a cut, and a process that skipped
-// the pass learns within a second that another finished it. It reads the record past
-// fillRecordRead.done's answer of not done at a cut, since the record holds no history. A read that
+// server reads its other fills' records (fillRecordRead): before the search's transaction opens,
+// a true answer kept for the life of the process and a false one read again at most once a
+// fillRecordReread, so a deployment whose fill is done pays no read of the record for a search at
+// a cut, and a process that skipped the pass learns within a second that another finished it. It
+// reads the record past fillRecordRead.done's answer of not done at a cut, since the record holds
+// no history, and under the present's lock bound (readEmbeddingProjectKeysFilled). A read that
 // fails answers false: the statement of every project, whose exact reads also take the rows
 // labelled with no project, which of the two drops no row.
 func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context) bool {
-	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), s.deps.Store.EmbeddingProjectKeyFillDone,
-		"dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
+	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
+		return s.readEmbeddingProjectKeysFilled(ctx, embeddingProjectKeysFilledLockWait)
+	}, "dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
+}
+
+// readEmbeddingProjectKeysFilled is embeddingProjectKeysFilledAtACut's read of the fill's record:
+// embeddingProjectKeysFilledQuery in a read-only transaction of its own on the server's pool, after
+// lockWait, a `set local` of lock_timeout that ends with that transaction. The server passes
+// embeddingProjectKeysFilledLockWait, the bound the present's read takes inside its savepoint
+// (embeddingProjectKeysFilled), so behind a lock somebody holds on embeddings_project_key_backfill
+// the read fails at 200 ms with lock_not_available (SQLSTATE 55P03) rather than waiting out the
+// search's own bound, and fillRecordRead.done answers not done for it. That costs the search only
+// speed: the statement it then runs is the one written for before the fill, which drops no row
+// whatever the fill has reached.
+func (s *server) readEmbeddingProjectKeysFilled(ctx context.Context, lockWait string) (bool, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, lockWait); err != nil {
+		return false, err
+	}
+	var done bool
+	err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
+	return done, err
 }
 
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
@@ -3471,11 +3495,13 @@ const (
 )
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
-// queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms
-// is far above what taking an uncontended lock on a one-row table costs and far below the 15
-// seconds a search may not spend on a flag: a read that waits that long is behind a lock
-// somebody holds on embeddings_project_key_backfill - a hand repair, a migration of a later
-// release - and the answer it would give is the one a failed read already gives.
+// queue behind, set inside the savepoint the present's read runs in (embeddingProjectKeysFilled)
+// and inside the transaction of its own a search at a cut reads it in
+// (readEmbeddingProjectKeysFilled). 200 ms is far above what taking an uncontended lock on a
+// one-row table costs and far below the 15 seconds a search may not spend on a flag: a read that
+// waits that long is behind a lock somebody holds on embeddings_project_key_backfill - a hand
+// repair, a migration of a later release - and the answer it would give is the one a failed read
+// already gives.
 const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 
 // embeddingProjectKeysFilledQuery reads that row's done and nothing else of it: the kind and id
