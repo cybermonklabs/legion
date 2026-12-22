@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,16 @@ import (
 
 func TestTheDaemonRunsItsOwnRecoveryAfterRootLingersBeforeFreshStart(t *testing.T) {
 	t.Parallel()
+	t.Run("an unleased row during admission", func(t *testing.T) {
+		testLateRecoveryLinger(t, false)
+	})
+	t.Run("a leased row after validation", func(t *testing.T) {
+		testLateRecoveryLinger(t, true)
+	})
+}
+
+func testLateRecoveryLinger(t *testing.T, leased bool) {
+	t.Helper()
 	r := newOwnRecoveryRig(t)
 	root := r.root(r.issue(919), phase.Admitted)
 	child := r.root(r.issue(921), phase.Implementing)
@@ -27,14 +38,36 @@ func TestTheDaemonRunsItsOwnRecoveryAfterRootLingersBeforeFreshStart(t *testing.
 	r.seed(root)
 	worker, active := seedOpenRecoveryChild(t, r, child)
 
+	executing, release := make(chan record.OutboxRow, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	resume := func() { releaseOnce.Do(func() { close(release) }) }
+	defer resume()
+	if leased {
+		r.o.outboxAttached = func(runner *outbox) {
+			runner.beforeExecute = func(row record.OutboxRow) {
+				if row.Issue != child.Key || row.Kind != record.OutboxKindSupervise {
+					return
+				}
+				var start record.SuperviseRequest
+				if json.Unmarshal(row.Payload, &start) != nil || !start.RecoveryRestart {
+					return
+				}
+				select {
+				case executing <- row:
+				case <-release:
+				}
+				<-release
+			}
+		}
+	}
 	holdRecovery := r.o.holdOutbox
 	r.o.holdOutbox = func(row record.OutboxRow) bool {
 		if row.Issue == child.Key && row.Kind == record.OutboxKindSupervise {
 			var start record.SuperviseRequest
 			if json.Unmarshal(row.Payload, &start) == nil && start.Op == "start" && start.Role == worker.Role {
-				// Hold the typed restart before it takes a lease. Also hold the ordinary
-				// retry that the owning core may owe when it handles the refusal.
-				return true
+				// Always hold the ordinary retry that the owning core may owe.
+				// In the unleased case also return the typed row before admission.
+				return !start.RecoveryRestart || !leased
 			}
 		}
 		return holdRecovery(row)
@@ -63,20 +96,34 @@ func TestTheDaemonRunsItsOwnRecoveryAfterRootLingersBeforeFreshStart(t *testing.
 
 	var startID int64
 	var payload []byte
-	// Only RestartPhase writes this typed resend. Read the live outbox row that the
-	// daemon actually held, not just the original recovery row or its audit copy.
-	r.eventually("RestartPhase to commit a typed start held before launch", func() bool {
-		err := r.pool.QueryRow(r.ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' = 'start' and payload->>'recoveryRestart' = 'true'
-			and last_error = $2 and coalesce(lease_token, '') = ''`, child.Key, errOutboxRowHeld.Error()).Scan(&startID, &payload)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("read the held recovery start: %v", err)
-		}
-		return true
-	})
+	if leased {
+		r.eventually("the lifecycle lane to validate the leased restart", func() bool {
+			select {
+			case row := <-executing:
+				if row.LeaseToken == "" || r.count(`select count(*) from outbox where id = $1 and lease_token = $2`, row.ID, row.LeaseToken) != 1 {
+					t.Fatalf("restart row %d did not retain the lifecycle lane's lease", row.ID)
+				}
+				startID, payload = row.ID, row.Payload
+				return true
+			default:
+				return false
+			}
+		})
+	} else {
+		// Read the live row, not just its audit copy. It must be unleased.
+		r.eventually("RestartPhase to commit a typed start held before launch", func() bool {
+			err := r.pool.QueryRow(r.ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'start' and payload->>'recoveryRestart' = 'true'
+				and last_error = $2 and coalesce(lease_token, '') = ''`, child.Key, errOutboxRowHeld.Error()).Scan(&startID, &payload)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false
+			}
+			if err != nil {
+				t.Fatalf("read the held recovery start: %v", err)
+			}
+			return true
+		})
+	}
 	var start record.SuperviseRequest
 	if err := json.Unmarshal(payload, &start); err != nil {
 		t.Fatalf("decode recovery start row %d: %v", startID, err)
@@ -118,14 +165,27 @@ func TestTheDaemonRunsItsOwnRecoveryAfterRootLingersBeforeFreshStart(t *testing.
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("set only the root's legacy linger while the child still has a slot: wrote %d rows, error %v", tag.RowsAffected(), err)
 	}
-	// Run an ordinary admission pass with the hook still holding the typed start.
-	// Removing only the late refusal leaves the old silent deletion in this pass.
-	r.pass("root-lingers-before-fresh-start")
+	if leased {
+		// No admission pass races the leased executor. Its own recheck must
+		// settle the row with the refusal before any start reaches the machine.
+		resume()
+		r.awaitFinished(ownRecoveryRow{id: startID, op: "start"})
+	} else {
+		r.pass("root-lingers-before-fresh-start")
+	}
 	if n := r.count(`select count(*) from outbox where id = $1`, startID); n != 0 {
-		t.Fatalf("the fenced typed recovery start %d is still pending after admission", startID)
+		t.Fatalf("the typed recovery start %d is still pending after its linger refusal", startID)
 	}
 	rows := r.effects(child.Key)
-	rows.want(t, "admission fenced the typed recovery start under a lingering root", []string{"fresh_session"}, []string{"notice/worker-died"})
+	rows.want(t, "the typed recovery start under a lingering root", []string{"fresh_session"}, []string{"notice/worker-died"})
+	const refusalLog = "workflow: recovery refusal recorded"
+	r.eventually("the RecoveryRefused fact to commit", func() bool {
+		return len(r.linesOf(refusalLog, worker.Token)) != 0
+	})
+	if got := r.linesOf(refusalLog, worker.Token); len(got) != 1 || got[0]["issue"] != child.Key ||
+		got[0]["launch"] != float64(failed.Generation) {
+		t.Fatalf("committed RecoveryRefused facts = %v, want exactly one for %s's launch %d", got, worker.Token, failed.Generation)
+	}
 	notice := rows.notices[0]
 	if notice.phase != string(phase.Implementing) || notice.cause != string(supervise.CauseProviderError) ||
 		notice.detail != failed.Failure || !strings.Contains(notice.reason, "linger") {
@@ -143,9 +203,11 @@ func TestTheDaemonRunsItsOwnRecoveryAfterRootLingersBeforeFreshStart(t *testing.
 		and fx #>> '{Workflow,Kind}' = 'end_step' and fx #>> '{Workflow,Step,Claim}' = $3
 		and fx #>> '{Workflow,Step,Task}' = $4 and (fx #>> '{Workflow,Step,Entry}')::bigint = $5
 		and (fx #>> '{Workflow,Step,Generation}')::bigint = $6 and fx #>> '{Workflow,Step,Result}' = 'failed'
-		and (fx #>> '{Workflow,Step,Place}')::bigint = $7 and (fx #>> '{Workflow,Step,ReturnedTo}')::bigint = $7`,
-		child.Key, key, string(worker.Token), task, entry, generation, place); n != 1 {
-		t.Fatalf("the owning core recorded %d failed ends of the original entry %d, want one", n, entry)
+		and (fx #>> '{Workflow,Step,Place}')::bigint = $7 and (fx #>> '{Workflow,Step,ReturnedTo}')::bigint = $7
+		and position('fresh session refused: ' in fx #>> '{Workflow,Step,Reason}') > 0
+		and position($8 in fx #>> '{Workflow,Step,Reason}') > 0`,
+		child.Key, key, string(worker.Token), task, entry, generation, place, mark.refusal); n != 1 {
+		t.Fatalf("the owning core recorded %d failed ends of the original entry %d with the exact recovery refusal, want one", n, entry)
 	}
 	if n := r.count(`select count(*) from core_events e cross join lateral jsonb_array_elements(e.effects) fx
 		where e.core = 'workflow' and e.subject = $1 and e.key = $2
@@ -159,6 +221,9 @@ func TestTheDaemonRunsItsOwnRecoveryAfterRootLingersBeforeFreshStart(t *testing.
 	r.applyFact("supervise", "same-failure-after-fencing-the-recovery-start", intake.ClaimFailedOf(failed, r.supervisor().deps.Limits))
 	r.pass("root-still-lingers-after-refusal")
 	r.effects(child.Key).want(t, "after replaying the failure and the admission pass", []string{"fresh_session"}, []string{"notice/worker-died"})
+	if n := len(r.linesOf(refusalLog, worker.Token)); n != 1 {
+		t.Fatalf("replaying the failure left %d committed RecoveryRefused facts, want one", n)
+	}
 	r.sameSessionAndLaunches(beforeLinger, launches, "the fenced recovery and its replay")
 	if got := r.recordOf(root.Key); got == nil || got.LingerUntil == nil || !got.LingerUntil.Equal(until) || got.Status != "in_progress" {
 		t.Fatalf("the refusal changed the root's legacy linger: %+v", got)

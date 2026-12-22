@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -445,6 +446,53 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 			})
 		}
 	})
+	t.Run("recovery readers leave unreadable starts alone", func(t *testing.T) {
+		ctx, pool := t.Context(), isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		const tree = "LEGION-1"
+		readable := mustOutboxRow(t, tree, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: 1, Entry: 11, Task: "continue", FreshSession: true, RecoveryRestart: true}, time.Now())
+		malformed := readable
+		malformed.Payload = json.RawMessage(`{"op":"start","tree":"LEGION-1","role":"implementer",
+			"generation":"future","freshSession":true,"recoveryRestart":true}`)
+		opaque := readable
+		opaque.Payload = json.RawMessage(`{"op":"start","tree":"LEGION-1","role":"implementer","generation":1,
+			"needsSlot":true,"freshSession":true,"recoveryRestart":true,"crit":["future"],"future":true}`)
+		readable.ID = enqueueReaderRow(t, pool, records, readable)
+		malformed.ID = enqueueReaderRow(t, pool, records, malformed)
+		opaque.ID = enqueueReaderRow(t, pool, records, opaque)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			owed, err := records.OwedStarts(ctx, tx, "LEGION")
+			if err != nil {
+				return fmt.Errorf("the unreadable recovery start blocked the admission reader: %w", err)
+			}
+			if len(owed) != 2 || owed[0].ID != readable.ID || !owed[0].RecoveryRestart ||
+				owed[1].ID != opaque.ID || owed[1].RecoveryRestart || owed[1].RecoveryCurrent {
+				t.Fatalf("owed starts = %+v, want the readable restart and the opaque ordinary slot wait", owed)
+			}
+			closing, err := records.RecoveryRestartsOfTree(ctx, tx, "LEGION", tree)
+			if err != nil {
+				return err
+			}
+			if len(closing) != 1 || closing[0].ID != readable.ID {
+				t.Fatalf("closing starts = %+v, want only readable restart %d", closing, readable.ID)
+			}
+			return records.DropTreeRecoveryRestarts(ctx, tx, "LEGION", tree, []int64{readable.ID, malformed.ID, opaque.ID})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var exists bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, readable.ID).Scan(&exists); err != nil || exists {
+			t.Fatalf("readable restart %d still present = %t, %v, want it gone", readable.ID, exists, err)
+		}
+		for _, row := range []record.OutboxRow{malformed, opaque} {
+			var unchanged bool
+			if err := pool.QueryRow(ctx, `select payload = $2::jsonb from outbox where id = $1`, row.ID, string(row.Payload)).Scan(&unchanged); err != nil || !unchanged {
+				t.Fatalf("unreadable restart %d unchanged = %t, %v, want it intact", row.ID, unchanged, err)
+			}
+		}
+	})
 	// An added reader needs an explicit choice rather than inheriting another reader's behavior.
 	choices := map[string]string{
 		"daemon/daemon_state.go:pacedCatchUps":                   "skip",
@@ -489,6 +537,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"record/store_generation.go:queuedChanges":               "skip",
 		"record/store_outbox_readers.go:pauseHeldClaim":          "opaque",
 		"record/store_outbox_queue.go:NameUndeliveredHookPrompt": "skip",
+		"record/store_outbox_queue.go:OwedStarts":                "opaque",
+		"record/store_outbox_queue.go:RecoveryRestartsOfTree":    "skip",
 		"record/store_role_runs.go:RoleRuns":                     "opaque",
 		"record/store_outbox_readers.go:QueuedLookStarts":        "opaque",
 		"store/noticelog/noticelog.go:Queued":                    "not-a-stored-row",

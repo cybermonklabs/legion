@@ -33,9 +33,9 @@ func LockRecoveryClaim(ctx context.Context, tx pgx.Tx, token claim.Token, projec
 func (s *Postgres) RecoveryMark(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase) (RecoveryMark, bool, error) {
 	var mark RecoveryMark
 	var ended, told *time.Time
-	err := tx.QueryRow(ctx, `select step, op, outcome, refusal, acting_launch, failed_launch, queued_at, ended_at, told_at
+	err := tx.QueryRow(ctx, `select step, op, outcome, refusal, acting_launch, failed_launch, restart_row, queued_at, ended_at, told_at
 		from recoveries where claim = $1 and recovery = $2 and outcome is not null`, string(token), string(c)).Scan(
-		&mark.Step, &mark.Op, &mark.Outcome, &mark.Refusal, &mark.ActingLaunch, &mark.FailedLaunch, &mark.QueuedAt, &ended, &told)
+		&mark.Step, &mark.Op, &mark.Outcome, &mark.Refusal, &mark.ActingLaunch, &mark.FailedLaunch, &mark.RestartRow, &mark.QueuedAt, &ended, &told)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RecoveryMark{}, false, nil
 	}
@@ -59,7 +59,7 @@ func (s *Postgres) QueueRecovery(ctx context.Context, tx pgx.Tx, token claim.Tok
 		values ($1, $2, $3, $4, 'queued', $5, $6)
 		on conflict (claim, recovery) do update set
 			step = excluded.step, op = excluded.op, outcome = excluded.outcome, refusal = '',
-			acting_launch = 0, failed_launch = excluded.failed_launch, queued_at = excluded.queued_at, ended_at = null
+			acting_launch = 0, failed_launch = excluded.failed_launch, restart_row = 0, queued_at = excluded.queued_at, ended_at = null
 		where (recoveries.outcome is null and excluded.step = 1)
 		   or (recoveries.step < excluded.step and recoveries.outcome in ('ran', 'refused'))`,
 		string(token), string(c), step, string(op), failedLaunch, at)
@@ -112,10 +112,10 @@ func (s *Postgres) SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Tok
 	return tag.RowsAffected() == 1, nil
 }
 
-func (s *Postgres) RefuseRecoveryRestart(ctx context.Context, tx pgx.Tx, token claim.Token, failedLaunch uint64, refusal string, at time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update recoveries set outcome = 'spent', refusal = $4, ended_at = $5
-		where claim = $1 and recovery = $2 and step = 1 and failed_launch = $3 and outcome in ('acting', 'ran')`,
-		string(token), string(RecoveryFailedWorker), failedLaunch, refusal, at)
+func (s *Postgres) RefuseRecoveryRestart(ctx context.Context, tx pgx.Tx, token claim.Token, failedLaunch uint64, row int64, refusal string, at time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update recoveries set outcome = 'spent', refusal = $5, ended_at = $6
+		where claim = $1 and recovery = $2 and step = 1 and failed_launch = $3 and restart_row = $4 and outcome in ('acting', 'ran')`,
+		string(token), string(RecoveryFailedWorker), failedLaunch, row, refusal, at)
 	if err != nil {
 		return false, fmt.Errorf("refuse recovery restart of %s at launch %d: %w", token, failedLaunch, err)
 	}

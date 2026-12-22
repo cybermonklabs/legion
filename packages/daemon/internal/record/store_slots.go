@@ -19,6 +19,8 @@ type Slot struct {
 	Issue      string
 	Index      int
 	AdmittedAt time.Time
+	// RecoveryRestart restricts the slot to this exact restart row; zero is an ordinary slot.
+	RecoveryRestart int64
 	// WaitsSince is when the holder began to wait on another issue while it keeps the slot
 	// (blockers.KeptWaits), and nil while it waits on none or where the record holds no such
 	// time. The admission pass writes it when the holder's waits go from none to some and clears
@@ -34,7 +36,7 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select slots.issue, slots.index, slots.admitted_at, slot_waits.since from slots
+	rows, err := tx.Query(ctx, `select slots.issue, slots.index, slots.admitted_at, slots.recovery_restart, slot_waits.since from slots
 		left join slot_waits on slot_waits.issue = slots.issue order by slots.index, slots.issue`)
 	if err != nil {
 		return nil, fmt.Errorf("list slots: %w", err)
@@ -44,7 +46,7 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 	for rows.Next() {
 		var slot Slot
 		var waitsSince *time.Time
-		if err := rows.Scan(&slot.Issue, &slot.Index, &slot.AdmittedAt, &waitsSince); err != nil {
+		if err := rows.Scan(&slot.Issue, &slot.Index, &slot.AdmittedAt, &slot.RecoveryRestart, &waitsSince); err != nil {
 			return nil, fmt.Errorf("list slots: %w", err)
 		}
 		if waitsSince != nil {
@@ -92,9 +94,10 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 		}
 	}
 	var due time.Time
-	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)
-		on conflict (issue) do update set index = excluded.index, admitted_at = excluded.admitted_at
-		returning now()`, slot.Issue, slot.Index, slot.AdmittedAt).Scan(&due); err != nil {
+	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at, recovery_restart) values ($1, $2, $3, $4)
+		on conflict (issue) do update set index = excluded.index, admitted_at = excluded.admitted_at,
+			recovery_restart = excluded.recovery_restart
+		returning now()`, slot.Issue, slot.Index, slot.AdmittedAt, slot.RecoveryRestart).Scan(&due); err != nil {
 		return fmt.Errorf("put slot for %s: %w", slot.Issue, err)
 	}
 	noteRecordWrite(ctx)

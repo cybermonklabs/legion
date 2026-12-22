@@ -558,6 +558,7 @@ func (e *Engine) recoveryRefused(ctx context.Context, tx pgx.Tx, fact intake.Rec
 				return record.Issue{}, record.Run{}, err
 			}
 		}
+		e.logOnCommit(ctx, "workflow: recovery refusal recorded", "issue", failed.Issue, "claim", token, "launch", failed.Launch)
 		return *issue, run, nil
 	}
 	return e.finishWorkerFailure(ctx, tx, token, failed, false, fact.Refusal, prepare)

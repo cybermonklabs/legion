@@ -151,6 +151,29 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
+var outOfWorkflowStatuses = []string{"triage", "icebox", "backlog", "done"}
+
+// OutOfWorkflowStatuses returns the statuses that take an issue out of the workflow.
+func OutOfWorkflowStatuses() []string { return slices.Clone(outOfWorkflowStatuses) }
+
+// StartWaitsForSlotSQL is shared by leasing and idle pod accounting. An ordinary
+// start whose issue has a restricted slot cannot use it, even without NeedsSlot.
+// A recovery of a child outside its root's workflow can only use its own counted slot.
+func StartWaitsForSlotSQL(row string) string {
+	recovery := `coalesce(` + row + `.payload->'recoveryRestart' = 'true'::jsonb, false)`
+	tree := row + `.payload->>'tree'`
+	outside := recovery + ` and (` + tree + `) <> ` + row + `.issue and not exists (
+		select 1 from issues root where root.key = (` + tree + `) and root.tree = root.key
+			and root.phase <> '` + string(phase.Done) + `' and root.status not in ('` + strings.Join(outOfWorkflowStatuses, `', '`) + `'))`
+	return `(` + row + `.kind = 'supervise' and coalesce(` + row + `.payload->>'op', '') = 'start' and case when ` + outside + `
+		then not exists (select 1 from slots where slots.issue = ` + row + `.issue and slots.recovery_restart = ` + row + `.id)
+		else exists (select 1 from slots where slots.issue = ` + row + `.issue and slots.recovery_restart > 0
+			and (slots.recovery_restart <> ` + row + `.id or not ` + recovery + `))
+		or (coalesce(` + row + `.payload->>'needsSlot', '') = 'true'
+			and not exists (select 1 from slots where slots.issue = ` + row + `.issue))
+		end)`
+}
+
 // RunPhase is the phase of a run's stored kind and role, independent of later plan changes.
 // A run no plan step named has no phase. Both the record's Run.Phase and its SQL fence of a run's
 // phase (record's stepRolePhasesSQL) use this mapping.

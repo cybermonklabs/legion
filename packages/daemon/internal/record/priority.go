@@ -112,8 +112,8 @@ func (i Issue) StartsNow() bool { return i.AdmissionPriority() == P0 }
 // P0, the holders that admission treats as P0 (Issue.StartsNow: Dispatch's resolved P0, or own P0
 // with an older Dispatch release), which the cap does not count and the P0 bound does, and Capped,
 // every other holder, which the cap counts. A holder is counted by the priority its record carries
-// at the read, so one raised to P0 leaves the cap's count at the next read and one lowered below
-// P0 counts against the cap from then on, while its slot stays.
+// at the read, except a slot restricted to a recovery always counts against the ordinary cap.
+// With an unrestricted slot, raising or lowering the priority can move it between counts.
 type SlotHolders struct {
 	Capped int
 	P0     int
@@ -132,7 +132,7 @@ func HoldersOf(issues []Issue, slots []Slot) SlotHolders {
 	var held SlotHolders
 	for _, slot := range slots {
 		if p0, known := startsNow[slot.Issue]; known {
-			if p0 {
+			if p0 && slot.RecoveryRestart == 0 {
 				held.P0++
 			} else {
 				held.Capped++

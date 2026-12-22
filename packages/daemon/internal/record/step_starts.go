@@ -501,13 +501,30 @@ func queuedStartClaimSQL(row string) string {
 // with its issue's current generation fence. Admission projects the answer beside each owed row
 // (OwedStarts) rather than comparing aggregate phases.
 func queuedStartStandsSQL(row string) string {
-	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
 	task := `coalesce(` + row + `.payload->>'planTask', '')`
 	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
-		and current_issue.generation = ` + generation + ` and ` +
-		stepStandsFence(row+".issue", generation, queuedStartClaimSQL(row), row+".payload->>'phase'",
+		and to_jsonb(current_issue.generation) = coalesce(` + row + `.payload->'generation', '0'::jsonb) and ` +
+		stepStandsFence(row+".issue", "current_issue.generation", queuedStartClaimSQL(row), row+".payload->>'phase'",
 			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
+
+// recoveryStartCurrentSQL adds the failed launch and exact numbered run to the
+// normal phase fence. The same row can continue once it has recorded its own
+// start, but it cannot use a later start of that claim as its authority.
+var recoveryStartCurrentSQL = builtSQL(`exists (select 1 from recoveries m
+		join claims c on c.token = m.claim
+		join issues i on i.key = outbox.issue
+		where m.claim = ` + queuedStartClaimSQL("outbox") + `
+			and m.recovery = 'failed-worker' and m.step = 1 and m.op = 'fresh_session'
+			and m.outcome in ('acting', 'ran') and m.restart_row = outbox.id
+			and m.acting_launch = m.failed_launch
+			and c.issue = i.key and c.project = lower(outbox.project) and c.tree = i.tree
+			and c.role = outbox.payload->>'role' and c.tree = outbox.payload->>'tree'
+			and to_jsonb(i.generation) = outbox.payload->'generation' and c.last_start_row <= outbox.id
+			and ((c.generation = m.failed_launch and c.state in ('queued', 'failed')) or c.last_start_row = outbox.id)
+			and ` + stepStandsFence("i.key", "i.generation", "c.token", "outbox.payload->>'phase'",
+	` and r.task = coalesce(outbox.payload->>'planTask', '') and `+runRoleSQL("r")+` = c.role
+			and r.entry > 0 and to_jsonb(r.entry) = outbox.payload->'entry'`) + `)`)
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that
 // works the run (runRole) last. Each statement that reads them names the table step_starts with no

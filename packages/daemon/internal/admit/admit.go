@@ -1054,7 +1054,7 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	taking := 0
 	for _, candidate := range judged.line {
 		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
-			rule.StartsOutsideCap(candidate.Issue) {
+			startsOutsideCap(candidate, rule) {
 			continue
 		}
 		taking++
@@ -2752,14 +2752,9 @@ func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string
 // re-admission of a tree's own root frees every row and mark of its tree (releaseTreeSlots): the
 // ones this would have freed while the tree lingered, had a pause not held the project's passes.
 //
-// It reads the slotted issues in one query (record.Store.SlottedIssues), never a record per slot
-// and never the whole issues table: every pass makes this read under the one fact lock
-// (intake.ApplyFact), so a read per slot cost every pass of every consumer, the API and the
-// boot's replay a round trip to the database for each slot of the shared table, and a read of
-// every record would grow with every issue the project has ever recorded. The read leaves out
-// another project's slot, whose own daemon releases it. The further facts the predicate needs of
-// each slotted issue — its tree root, and whether that root's tree is live — come from issues
-// and facts, which the pass read once for all of them, so this still makes exactly one query.
+// It reads the slots and issues the pass already holds, in slot order. A slot
+// may survive outside the ordinary workflow only for its exact recovery
+// restart. A slot that was not counted must return through the counted line.
 //
 // It also clears the mark of a release for a wait from every issue that needs no slot at all
 // (record.Issue.ReleasedForWaitAt, over issues rather than over the slotted rows): an issue
@@ -2771,24 +2766,57 @@ func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string
 //
 // Each release is recorded on moves with the term of the predicate that failed (releaseReason),
 // for the pass's record line.
-func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, moves *passMoves) ([]string, error) {
-	own, err := a.store.SlottedIssues(ctx, tx, a.project)
-	if err != nil {
-		return nil, fmt.Errorf("list this project's slotted issues: %w", err)
-	}
+func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
+	facts record.LineFacts, moves *passMoves,
+) ([]string, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
 	live := record.LiveRoots(issues, facts)
-	inUse := len(own)
+	inUse := 0
+	for _, slot := range slots {
+		if _, own := byKey[slot.Issue]; own {
+			inUse++
+		}
+	}
 	var released []string
-	for _, issue := range own {
-		// A slotted issue whose root the live records do not hold belongs to a tree that has
-		// finished: LiveRoots does not name it either, so the predicate releases it.
+	for i, slot := range slots {
+		issue, own := byKey[slot.Issue]
+		if !own {
+			continue
+		}
 		_, running := live[issue.Tree]
-		root := byKey[issue.Tree]
-		if facts.NeedsSlot(issue, root, running) {
+		root, rooted := byKey[issue.Tree]
+		if !rooted {
+			root = facts.Roots[issue.Tree]
+		}
+		running = running && (issue.Key == issue.Tree || record.InWorkflow(root))
+		normal := facts.NeedsSlot(issue, root, running)
+		restart := facts.RecoveryRestarts[issue.Key].ID
+		if restart != 0 && slot.RecoveryRestart != 0 && slot.RecoveryRestart != restart {
+			// A second worker's restart does not replace a row that already
+			// holds this slot and still has work.
+			for _, row := range facts.StartRowsForRepair() {
+				if row.ID == slot.RecoveryRestart && row.Issue == issue.Key && facts.KeepsRecoveryRestart(row) {
+					restart = row.ID
+					break
+				}
+			}
+		}
+		keepRecovery := restart != 0 && (slot.RecoveryRestart == restart ||
+			(slot.RecoveryRestart == 0 && !facts.Rule.StartsOutsideCap(issue)))
+		if normal || keepRecovery {
+			if normal {
+				restart = 0
+			}
+			if slot.RecoveryRestart != restart {
+				slot.RecoveryRestart = restart
+				if err := a.store.PutSlot(ctx, tx, slot); err != nil {
+					return nil, fmt.Errorf("set the recovery restriction of %s's admission slot: %w", issue.Key, err)
+				}
+				slots[i] = slot
+			}
 			continue
 		}
 		if err := a.store.ReleaseSlot(ctx, tx, issue.Key); err != nil {
@@ -2843,7 +2871,13 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		if !waiting {
 			continue
 		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
+		var err error
+		if slot.RecoveryRestart != 0 {
+			err = a.store.ReleaseSlot(ctx, tx, slot.Issue)
+		} else {
+			err = a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now())
+		}
+		if err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
 		}
 		inUse--
@@ -3164,10 +3198,10 @@ func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int
 	pg.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
 }
 
-// grantSlot gives an issue a slot using the next index, and clears its place in the waiting
-// line for a slot it had given back. The caller accounts for the new holder.
-func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue, slots []record.Slot, now time.Time) (record.Slot, error) {
-	slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(slots), AdmittedAt: now}
+// grantSlot allocates the next index, and clears an ordinary return's wait
+// mark. A recovery-restricted slot can only release its exact outbox row.
+func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue, slots []record.Slot, now time.Time, restart int64) (record.Slot, error) {
+	slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(slots), AdmittedAt: now, RecoveryRestart: restart}
 	if err := a.store.PutSlot(ctx, tx, slot); err != nil {
 		return record.Slot{}, fmt.Errorf("put admission slot for %s: %w", issue.Key, err)
 	}
@@ -3175,7 +3209,7 @@ func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// its place against the cap back, and a mark left standing would say it gave that place up
 	// (record.Issue.ReleasedForWaitAt). Only an issue that carries the mark is written, so an
 	// ordinary grant costs no statement.
-	if issue.ReleasedForWaitAt != nil {
+	if restart == 0 && issue.ReleasedForWaitAt != nil {
 		if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 			return record.Slot{}, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 		}
@@ -3212,7 +3246,7 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 		}
 		_, running := live[issue.Tree]
 		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
-			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
+			slot, err := a.grantSlot(ctx, tx, issue, slots, now, 0)
 			if err != nil {
 				return false, err
 			}
@@ -3370,7 +3404,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
-	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
+	released, err = a.releaseSlots(ctx, tx, issues, slots, facts, &moves)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -3608,7 +3642,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				//
 				// An issue that starts outside the cap is held here by the P0 bound alone, never
 				// by the cap: the bound is set and as many such issues as it allows hold a slot.
-				if takes && rule.StartsOutsideCap(issue) {
+				if takes && startsOutsideCap(candidate, rule) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
 				}
@@ -3681,21 +3715,29 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// row and still owes a start both as a return and as a first phase, but every owed
 				// start names a worker phase, and finishFencedStarts ends each one whose phase is
 				// not the issue's own before the line is built, so none is left owed at admitted.
-				slot, err := a.grantSlot(ctx, tx, issue, slots, now)
+				slot, err := a.grantSlot(ctx, tx, issue, slots, now, candidate.RecoveryRestart)
 				if err != nil {
 					return admitted, released, err
 				}
 				slots = append(slots, slot)
-				held.Add(issue)
+				if candidate.RecoveryRestart != 0 {
+					held.Capped++
+				} else {
+					held.Add(issue)
+				}
 				a.logSlot(ctx, "taken", issue.Key, held.Total())
 				moves.give(issue.Key, candidate.Kind, held.Total())
 				// A start outside the cap is the one start the cap does not count, so it says so
 				// with what the cap and the bound count: the P0 holders, this one among them, the
 				// other holders, the cap and the bound.
-				if rule.StartsOutsideCap(issue) {
+				if startsOutsideCap(candidate, rule) {
 					a.logOnCommit(ctx, P0StartLine, "issue", issue.Key, "p0_holders", held.P0, "other_holders", held.Capped,
 						"cap", a.cap, "p0_bound", boundWords(gate.p0Bound))
 				}
+			}
+			if candidate.RecoveryRestart != 0 {
+				admitted++
+				continue
 			}
 			switch candidate.Kind {
 			case record.LineReturning:
@@ -3901,6 +3943,9 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
 	}
 	facts, err := a.lineFacts(ctx, tx, issues)
+	if err == nil {
+		facts.SelectRecoveryRestarts(issues, a.recoveryStops)
+	}
 	return issues, slots, facts, err
 }
 
@@ -3944,7 +3989,11 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 // record.LineEntry.Holds names). A candidate that takes no slot is promoted whatever the cap:
 // holding it back would bound nothing and would leave its tree closed for no reason.
 func slotFor(entry record.LineEntry, facts record.LineFacts) bool {
-	return !entry.Holds && facts.KeepsSlot(entry.Issue)
+	return !entry.Holds && (entry.RecoveryRestart != 0 || facts.KeepsSlot(entry.Issue))
+}
+
+func startsOutsideCap(entry record.LineEntry, rule record.SlotRule) bool {
+	return entry.RecoveryRestart == 0 && rule.StartsOutsideCap(entry.Issue)
 }
 
 // capLets says whether the cap and the P0 bound let the promotion start entry, given held, the
@@ -3994,7 +4043,7 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 		return ""
 	}
 	rule := facts.Rule.OrMain()
-	if rule.StartsOutsideCap(entry.Issue) {
+	if startsOutsideCap(entry, rule) {
 		if gate.p0Bound == nil || held.P0 < *gate.p0Bound {
 			return ""
 		}
@@ -4465,6 +4514,9 @@ func (a *Admission) markSlotWaits(ctx context.Context, tx pgx.Tx, issues []recor
 		byKey[issue.Key] = issue
 	}
 	for _, slot := range record.OwnSlots(issues, slots) {
+		if slot.RecoveryRestart != 0 {
+			continue
+		}
 		waits := len(blockers.KeptWaits(rows, byKey[slot.Issue], facts)) > 0
 		if waits == (slot.WaitsSince != nil) {
 			continue
@@ -5171,6 +5223,10 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt})
 	}
 	for _, slot := range slots {
+		if slot.RecoveryRestart != 0 {
+			seen[slot.Issue] = struct{}{}
+			continue
+		}
 		if issue, recorded := byKey[slot.Issue]; recorded {
 			take(issue, slot.AdmittedAt)
 		}
@@ -5180,7 +5236,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 			continue
 		}
 		root, rooted := byKey[issue.Tree]
-		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
+		if !rooted || !record.InWorkflow(root) || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 			continue
 		}
 		take(issue, time.Time{})
@@ -5221,7 +5277,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	}
 	for _, c := range candidates {
 		if !c.architectOnly && architectOf == "" {
-			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
+			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok && record.InWorkflow(root) {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
 					hold(worker, c.admittedAt)
 				}
@@ -5530,8 +5586,9 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // issue stood in the line's first part with the old row's place and took a slot ahead of its
 // own root.
 //
-// Before dropping a recovery restart, ask the daemon to check the actual root and restart
-// identity. It can finish the row as a refusal instead of silently dropping it.
+// An open child with a current recovery restart may still need a counted slot
+// when its root is absent or out of the workflow. Otherwise ask the daemon to
+// check for linger before dropping a typed row, so it can record that refusal.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
@@ -5546,15 +5603,22 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		byKey[issue.Key] = issue
 	}
 	finished := false
-	for _, owed := range facts.OwedRows {
+	for _, owed := range facts.StartRowsForRepair() {
+		if owed.LeaseActive {
+			continue
+		}
+		if facts.KeepsRecoveryRestart(owed) {
+			continue
+		}
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Stands {
+			(issue.Key == issue.Tree || record.InWorkflow(root)) && owed.Generation == issue.Generation && owed.Stands &&
+			(!owed.RecoveryRestart || (owed.RecoveryCurrent && owed.Tree == issue.Tree)) {
 			continue
 		}
 		handled := false
-		if owed.RecoveryRestart && a.refuseRecoveryRestart != nil {
+		if owed.RecoveryRestart && owed.RecoveryCurrent && a.refuseRecoveryRestart != nil {
 			var err error
 			handled, err = a.refuseRecoveryRestart(ctx, tx, owed)
 			if err != nil {

@@ -82,8 +82,8 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
 // ReadLineFacts): the issue records with the moment each hold began (issue_holds, Hold.Since),
 // the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
-// lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
-// mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
+// lifecycles, the design gates, the starts owed and their recovery marks (OwedStarts),
+// the Dispatch mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
@@ -93,7 +93,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank", "recoveries"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -1255,17 +1255,21 @@ func roleHoldingStatesOf() []string {
 var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
-		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0),
+		coalesce(payload->>'phase', ''), coalesce(payload->>'generation', ''), lease_token,
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce(payload->>'owedEffect', ''),
 		case when jsonb_typeof(payload->'tree') = 'string' then payload->>'tree' else '' end,
 		case when jsonb_typeof(payload->'planTask') = 'string' then payload->>'planTask' else '' end,
 		case when jsonb_typeof(payload->'entry') = 'number' then payload->>'entry' else '' end,
+		coalesce(payload->>'needsSlot', '') = 'true', coalesce(lease_until > now(), false),
+		case when payload->'recoveryRestart' = 'true'::jsonb then ` + string(recoveryStartCurrentSQL) + `
+			else false end,
 		case when payload->'recoveryRestart' = 'true'::jsonb then
 			case when ` + string(outboxReadable) + ` then payload end
 		end
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
-		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
-		and (lease_until is null or lease_until <= now())
+		and payload->>'op' = 'start' and (
+			(coalesce(payload->>'needsSlot', '') = 'true' and (lease_until is null or lease_until <= now()))
+			or payload->'recoveryRestart' = 'true'::jsonb)
 	order by created_at, id`)
 
 // The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their
@@ -1392,11 +1396,9 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and attested.payload->>'attester' = outbox.payload->>'attester' and attested.payload->'place' = outbox.payload->'place'
 			and attested.id < outbox.id))`)
 
-// startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start
-// marked as waiting for its issue's admission slot (SuperviseRequest.NeedsSlot) while the slots
-// table names no slot of that issue.
-const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
-			and not exists (select 1 from slots where slots.issue = outbox.issue)`
+// startWaitsForSlot holds back starts without the slot their row needs. The idle
+// reader shares this predicate so such a start never holds a pod.
+var startWaitsForSlot = pods.StartWaitsForSlotSQL("outbox")
 
 // supervisedClaimSQL is the claim token the supervise row named alias is for: the claim it names,
 // or its role's own token where it names none (SuperviseRequest.ClaimOf), spelled with the row's

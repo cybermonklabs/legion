@@ -32,6 +32,7 @@ type RecoveryMark struct {
 	Outcome                    RecoveryOutcome
 	Refusal                    string
 	ActingLaunch, FailedLaunch uint64
+	RestartRow                 int64 // The exact phase start written by a failed worker's recovery.
 	QueuedAt, EndedAt          time.Time
 	ToldAt                     time.Time // Zero if no controller notice was queued.
 }

@@ -53,7 +53,7 @@ func (r *outbox) runRecovery(ctx context.Context, effects *api.Recoveries, run r
 		func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			mark, found, err = r.records.RecoveryMark(ctx, tx, run.token, ref.Case)
-			if err != nil || !found || !recoveryOwnsStep(run, mark) {
+			if err != nil || !found || !recoveryOwnsStep(run, mark) || mark.RestartRow != 0 {
 				return err
 			}
 			c, guard, err = r.recoveryGuard(ctx, tx, run)
@@ -70,6 +70,9 @@ func (r *outbox) runRecovery(ctx context.Context, effects *api.Recoveries, run r
 		return r.finish(ctx, run.row)
 	}
 	ended := r.coreTime()
+	if mark.RestartRow != 0 {
+		return r.finishRecovery(ctx, run, c, mark, record.RecoveryRan, "", false, ended)
+	}
 	if guard != "" {
 		return r.finishRecovery(ctx, run, c, mark, record.RecoveryRefused, guard, true, ended)
 	}
@@ -239,24 +242,58 @@ func readRecoveryHold(ctx context.Context, tx pgx.Tx, records record.Store, issu
 	return hold.Reason, nil
 }
 
-// A daemon-owned phase restart carries its provenance to the ordinary start
-// lane. Read the same actual stop predicate again, not a legacy root linger.
-func (r *outbox) recoveryRestartBlocked(ctx context.Context, key string) (string, error) {
+// startExecutionFence rechecks the leased row before it can record a start.
+// Recovery alone can settle a new linger with a workflow failure decision.
+func (r *outbox) startExecutionFence(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (string, error) {
 	var why string
+	var gate record.StartLeaseGate
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := r.records.Issue(ctx, tx, key)
+			var err error
+			gate, err = record.ReadStartLeaseGate(ctx, tx, row, payload.RecoveryRestart)
+			if err != nil || !payload.RecoveryRestart {
+				return err
+			}
+			issue, err := r.records.Issue(ctx, tx, row.Issue)
 			if err != nil {
 				return err
 			}
-			if issue == nil || record.OutOfWorkflow(issue.Status) {
+			if issue == nil || !record.InWorkflow(*issue) {
 				why = "its issue has left the workflow"
 				return nil
 			}
 			why, err = r.recoveryHold(ctx, tx, *issue)
+			if err != nil || why != "" {
+				return err
+			}
+			lifecycle, found, err := r.records.TreeLifecycle(ctx, tx, r.project, issue.Tree)
+			if err == nil && found && !lifecycle.OpenUnderWorkflow() {
+				why = "its tree lifecycle no longer belongs to the workflow"
+			}
 			return err
 		})
-	return why, err
+	if err != nil || why != "" {
+		return why, err
+	}
+	if !gate.Current {
+		return "its recovery no longer owns that launch and entry", nil
+	}
+	if gate.Paused {
+		return "", routineWaiting{err: wait.Errorf("the project's pause holds recovery start row %d", row.ID)}
+	}
+	if payload.RecoveryRestart {
+		handled, err := r.refuseLingeringRecoveryRestart(ctx, row, payload)
+		if err != nil {
+			return "", err
+		}
+		if handled {
+			return "", errRecoverySettled
+		}
+	}
+	if gate.WaitsForSlot {
+		return "", routineWaiting{err: wait.Errorf("start row %d waits for its admission slot", row.ID)}
+	}
+	return "", nil
 }
 
 // finishRecovery settles the mark, the follow-up and the leased row together.
@@ -267,11 +304,19 @@ func (r *outbox) finishRecovery(ctx context.Context, run recoveryRun, failed sup
 	return r.settling(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		ref := run.payload.Recovery
 		last := endedStep.Step == len(record.RecoveryLadder(ref.Case))
-		finish := func(ctx context.Context, tx pgx.Tx) error {
-			mark, found, err := r.records.RecoveryMark(ctx, tx, run.token, ref.Case)
-			if err != nil {
-				return err
+		mark, found, err := r.records.RecoveryMark(ctx, tx, run.token, ref.Case)
+		if err != nil {
+			return err
+		}
+		if found && mark.RestartRow != 0 && mark.FailedLaunch == ref.FailedLaunch {
+			// RestartPhase already committed the typed start. A wait for its
+			// admission slot is not a refusal; the start row now owns the decision.
+			if mark.Outcome == record.RecoverySpent {
+				return r.records.FinishLeasedOutbox(ctx, tx, run.row.ID, run.row.LeaseToken)
 			}
+			outcome, refusal, guard = record.RecoveryRan, "", false
+		}
+		finish := func(ctx context.Context, tx pgx.Tx) error {
 			if !found || !recoveryOwnsStep(run, mark) {
 				return record.ErrOutboxLeaseLost
 			}
@@ -349,10 +394,8 @@ func (w *workflowRuntime) refuseLingeringRestart(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return false, err
 	}
-	if !found {
-		return false, fmt.Errorf("recovery restart row %d has no failed-worker mark", start.ID)
-	}
-	if mark.Outcome != record.RecoveryActing && mark.Outcome != record.RecoveryRan {
+	if !found || mark.RestartRow != start.ID ||
+		mark.Outcome != record.RecoveryActing && mark.Outcome != record.RecoveryRan {
 		return false, nil
 	}
 	project, err := claim.ProjectToken(issue.Project)
@@ -373,7 +416,7 @@ func (w *workflowRuntime) refuseLingeringRestart(ctx context.Context, tx pgx.Tx,
 	const refusal = "the tree's root lingers before the replacement process could start"
 	err = applyRecoveryRefusal(ctx, tx, w.handlers, limits, failed, start.Tree, start.PlanTask, start.Generation, start.Entry, refusal,
 		func(ctx context.Context, tx pgx.Tx) error {
-			spent, err := w.records.RefuseRecoveryRestart(ctx, tx, start.Claim, failed.Generation, refusal, w.engine.Now())
+			spent, err := w.records.RefuseRecoveryRestart(ctx, tx, start.Claim, failed.Generation, start.ID, refusal, w.engine.Now())
 			if err != nil {
 				return err
 			}

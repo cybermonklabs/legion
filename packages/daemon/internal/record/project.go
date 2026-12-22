@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -56,7 +57,7 @@ const BasisNotYetAccepted = "a basis is an ancestor not yet accepted, so request
 // project at once — the candidate list of the release of a pod no claim owns
 // (store.Store.UnownedPods) — is handed this list and writes it into its filter. Handing the
 // list rather than spelling the four statuses into the SQL is what keeps the rule in one place.
-var OutOfWorkflowStatuses = []string{"triage", "icebox", "backlog", "done"}
+var OutOfWorkflowStatuses = pods.OutOfWorkflowStatuses()
 
 // OutOfWorkflow says whether a Dispatch status takes an issue out of the workflow: every status
 // but todo that no phase writes. Admission holds no slot for such an issue, and the engine leaves
@@ -742,6 +743,9 @@ type LineEntry struct {
 	// them in the daemon's code: its other comments on a holder in the line point here, and the
 	// line carries the fact rather than making each reader read the slots again.
 	Holds bool
+	// RecoveryRestart is the only outbox row the slot for this return may serve.
+	// Zero means the entry takes an ordinary slot.
+	RecoveryRestart int64
 	// Waits is what the issue waits on, by issue key, for an issue the daemon started and
 	// released for that wait (LineWaitingOnIssue, LineFacts.Waits), and empty for every other
 	// entry: a candidate of another kind is judged against the mirror rows by the rule of its
@@ -763,8 +767,8 @@ type LineEntry struct {
 // pass (the pass rule on admit's Admission.Apply): a read per tree, per gate or per slot would
 // cost the daemon a round trip for each of them on each pass.
 type LineFacts struct {
-	// Lifecycles is the lifecycle of each tree root of the records, by root key. A tree with no
-	// row has no entry, which reads as a tree nothing has opened.
+	// Lifecycles is keyed by tree root. It covers roots of the records and
+	// trees of current recovery restarts. A missing row has no entry.
 	Lifecycles map[string]treelifecycle.Lifecycle
 	// Gates is the design gate of each tree root of the records, by root key: one entry for
 	// every root, holding the steps the deployment gates and whatever rows that root has
@@ -773,23 +777,25 @@ type LineFacts struct {
 	// leaves out (Roots) — so that classification reads a gate for every tree a member of it
 	// stands in, whichever of the two readers built the facts (ReadLineFacts, HeldReasonOf).
 	Gates map[string]TreeGate
-	// Owed is the oldest pending start each issue owes its worker, by issue; an issue owing none
-	// has no entry. OwedRows is every one of those rows, oldest first, which the repair of a row
-	// that has outlived its fences walks (admit's finishFencedStarts).
+	// Owed is the oldest unleased start waiting for an ordinary slot on each
+	// issue. OwedRows is every such row, in oldest-first order.
 	Owed     map[string]OwedStart
 	OwedRows []OwedStart
+	// RecoveryRestarts names only validated starts of open children whose root
+	// is absent or out of the workflow. A leased row can keep its slot but
+	// cannot compete for a new one.
+	RecoveryRestarts map[string]OwedStart
+	startRows        []OwedStart
 	// Parents is the record of each issue on a parent chain above the pass's own records that
 	// those records leave out — an ancestor already done — by key, so that the one chain walk
 	// (Ancestors) crosses a done parent rather than stopping at it. A pass whose records hold
 	// every parent they name reads nothing for it and has no entry here.
 	Parents map[string]Issue
-	// Roots is the record of each tree root the pass's own issues do not hold, by tree key
-	// (ReadTreeRoots): the tick reads the project's live issues, which hold no root that is
-	// done and no parked one, and without their records it could not tell a closed tree from a
-	// parked one. Their gates are read beside them (ReadLineFacts), so the two words that speak
-	// of a root read one record and one gate of it. Waiting's placement reads this map nowhere
-	// — classification alone does (HeldFacts.treeRoot) — and the gates it reads are the gates
-	// of roots among the pass's own issues, so the line cannot change for either read.
+	// Roots is the record of each tree root the pass's own issues do not hold
+	// (ReadTreeRoots), by tree key. It distinguishes a parked or lingering
+	// root from a missing one. It cannot make a tree live, but the recovery
+	// decision reads that record and, when returning work is ordered by board
+	// rank, the line can compare the rank of a root it knows.
 	Roots map[string]Issue
 	// Now is the time JudgeLine uses to check linger and the expiry of a rank decision.
 	Now time.Time
@@ -898,11 +904,11 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 	return f.Rule.KeepsSlot(issue)
 }
 
-// NeedsSlot is NeedsSlot under the facts' rule: issue's tree is live, its root does not linger,
-// and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
-// line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
+// NeedsSlot says whether the issue needs an ordinary slot. In addition to the
+// slot rule, a child's root must be in the workflow. An open lifecycle alone
+// does not give a child a general admission slot after its root has finished.
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+	return (issue.Key == issue.Tree || InWorkflow(root)) && f.Rule.NeedsSlot(issue, root, live)
 }
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases
@@ -954,11 +960,106 @@ func treeRoots(issues []Issue) []string {
 // key; the lifecycles are keyed by the claim project token the tree_lifecycles table uses
 // (claim.ProjectToken), which is derived here so no caller has to remember the difference.
 func ReadLifecycles(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]treelifecycle.Lifecycle, error) {
+	return readLifecycles(ctx, tx, store, project, treeRoots(issues))
+}
+
+func readLifecycles(ctx context.Context, tx pgx.Tx, store Store, project string, trees []string) (map[string]treelifecycle.Lifecycle, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
-	return store.TreeLifecycles(ctx, tx, token, treeRoots(issues))
+	return store.TreeLifecycles(ctx, tx, token, trees)
+}
+
+// StartRowsForRepair includes typed starts that the ordinary waiting line
+// does not read. The caller must leave rows with an active lease alone.
+func (f LineFacts) StartRowsForRepair() []OwedStart {
+	return f.startRows
+}
+
+func (row OwedStart) currentRecoveryRestart() bool {
+	return row.ID > 0 && row.RecoveryRestart && row.RecoveryCurrent && row.Stands && row.Claim != "" && row.Entry > 0
+}
+
+// KeepsRecoveryRestart says whether the exact row still has work and may
+// wait for a slot, even if an older restart of the same issue is first in line.
+func (f LineFacts) KeepsRecoveryRestart(row OwedStart) bool {
+	first, ok := f.RecoveryRestarts[row.Issue]
+	return ok && row.currentRecoveryRestart() && row.Tree == first.Tree && row.Generation == first.Generation
+}
+
+// SelectRecoveryRestarts leaves the tree's ordinary admission facts unchanged.
+// The stop judgement uses the same tree members as the outbox, including
+// recorded roots and ancestors that the live issue read omits.
+func (f *LineFacts) SelectRecoveryRestarts(issues []Issue, stops RecoveryStops) {
+	f.RecoveryRestarts = nil
+	var own map[string]Issue
+	var candidates map[string]OwedStart
+	for _, row := range f.startRows {
+		if !row.currentRecoveryRestart() {
+			continue
+		}
+		if own == nil {
+			own = passOver(issues, *f).own()
+		}
+		issue, ok := own[row.Issue]
+		if !ok || issue.Tree == "" || issue.Tree == issue.Key || issue.Tree != row.Tree ||
+			issue.Generation != row.Generation || !InWorkflow(issue) || issue.Lingers() {
+			continue
+		}
+		root, found := own[issue.Tree]
+		if !found {
+			root, found = f.Roots[issue.Tree]
+		}
+		// A record with the root's key can belong to a different tree.
+		if found && root.Tree == issue.Tree && (InWorkflow(root) || root.Lingers()) {
+			continue
+		}
+		// A missing lifecycle is not evidence of a stop. A recorded lifecycle
+		// whose cleanup started, or which is not the workflow's, is.
+		if lifecycle, found := f.Lifecycles[issue.Tree]; found && !lifecycle.OpenUnderWorkflow() {
+			continue
+		}
+		if candidates == nil {
+			candidates = make(map[string]OwedStart)
+		}
+		// Otherwise keep the oldest row. If a row already has a lease when its
+		// root leaves the workflow, the slot must serve that row first.
+		if first, seen := candidates[issue.Key]; !seen || (row.LeaseActive && !first.LeaseActive) {
+			candidates[issue.Key] = row
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	members := make(map[string][]Issue, len(candidates))
+	for _, row := range candidates {
+		members[row.Tree] = nil
+	}
+	add := func(issue Issue) {
+		if tree, selected := members[issue.Tree]; selected {
+			members[issue.Tree] = append(tree, issue)
+		}
+	}
+	for _, issue := range issues {
+		add(issue)
+	}
+	for key, issue := range f.Parents {
+		if _, recorded := own[key]; !recorded {
+			add(issue)
+		}
+	}
+	for key, root := range f.Roots {
+		if _, ancestor := f.Parents[key]; !ancestor {
+			add(root)
+		}
+	}
+	for key, row := range candidates {
+		if RecoveryHeld(own[key], members[row.Tree], stops).Held() {
+			delete(candidates, key)
+		}
+	}
+	f.RecoveryRestarts = candidates
 }
 
 // ReadParents is the record of each issue on a parent chain above issues that issues itself
@@ -1002,9 +1103,6 @@ func ReadParents(ctx context.Context, tx pgx.Tx, store Store, project string, is
 // in hand roots and reads them in one query whatever their number, as ReadParents collects the
 // parents its records leave out, and no read at all for a pass whose records hold every root
 // they name.
-//
-// It is read for classification alone. The waiting line places no issue by it, so a root this
-// read finds or misses moves nothing of the line.
 func ReadTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]Issue, error) {
 	held := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
@@ -1088,10 +1186,11 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 	return gates, nil
 }
 
-// ReadLineFacts reads the facts of one admission pass for issues: one tree-lifecycle read
-// (ReadLifecycles), one read of the records above the pass's own (ReadParents), one read of the
-// tree roots it leaves out (ReadTreeRoots), one gate read (gatesOf), one read of the starts the
-// project owes, the project's declared waits (readDeclaredWaits: one read of the declarations, a
+// ReadLineFacts reads the facts of one admission pass for issues: one read of
+// the starts the project owes, one tree-lifecycle read (including the trees
+// named by current recovery starts), one read of the records above the pass's
+// own (ReadParents), one read of the tree roots it leaves out (ReadTreeRoots),
+// one gate read (gatesOf), the project's declared waits (readDeclaredWaits: one read of the declarations, a
 // judgement of each one that has no recorded end, and one read of the runs of the issues a wait
 // released, where any is), the three judgements of a parent's open children — the started parents'
 // (LineFacts.StartedParentWaits), the children-first waits ChildWaitsOf hands on and those of the
@@ -1115,7 +1214,17 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return LineFacts{}, err
 	}
-	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
+	rows, err := store.OwedStarts(ctx, tx, project)
+	if err != nil {
+		return LineFacts{}, err
+	}
+	trees := treeRoots(issues)
+	for _, row := range rows {
+		if row.currentRecoveryRestart() && !slices.Contains(trees, row.Tree) {
+			trees = append(trees, row.Tree)
+		}
+	}
+	lifecycles, err := readLifecycles(ctx, tx, store, project, trees)
 	if err != nil {
 		return LineFacts{}, err
 	}
@@ -1131,19 +1240,27 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return LineFacts{}, err
 	}
-	rows, err := store.OwedStarts(ctx, tx, project)
-	if err != nil {
-		return LineFacts{}, err
-	}
 	owed := make(map[string]OwedStart, len(rows))
-	for _, row := range rows {
-		// The read is oldest first, and an issue that owes two starts — one the lane holds a
-		// lease on and one a later transition wrote — keeps the place the first one took.
+	owedRows := rows
+	for i, row := range rows {
+		// The store already filters ordinary rows; only readable recovery
+		// restarts may appear with a live lease or without a slot request.
+		if row.LeaseActive || (row.RecoveryRestart && !row.NeedsSlot) {
+			if len(owedRows) == len(rows) {
+				owedRows = slices.Clone(rows[:i])
+			}
+			continue
+		}
+		if len(owedRows) != len(rows) {
+			owedRows = append(owedRows, row)
+		}
+		// The read is oldest first: when multiple starts wait for a slot,
+		// the first one keeps the issue's place.
 		if _, seen := owed[row.Issue]; !seen {
 			owed[row.Issue] = row
 		}
 	}
-	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
+	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: owedRows, startRows: rows}
 	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
@@ -1747,6 +1864,17 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// at admitted as often as not, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
+		if owed, recovery := facts.RecoveryRestarts[issue.Key]; recovery {
+			if _, holds := slotted[issue.Key]; holds || owed.LeaseActive || facts.Waits[issue.Key].Waits() {
+				hold(issue)
+			} else {
+				returned = append(returned, timed{
+					entry: LineEntry{Issue: issue, Kind: LineReturning, RecoveryRestart: owed.ID},
+					at:    owed.CreatedAt, id: owed.ID,
+				})
+			}
+			continue
+		}
 		if issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row
@@ -1860,6 +1988,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
+		if _, recovery := facts.RecoveryRestarts[issue.Key]; recovery {
+			continue
+		}
 		// An issue the first loop has already put in the line, waiting on another issue, stands
 		// there once: its promotion grants it the row back and nothing else, and the pass that
 		// reads the line after it offers the first phase this branch would. It is passed over
@@ -1898,11 +2029,20 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 		starting = append(starting, entry)
 	}
-	// byRank compares returned work for LineReturnedByRank: by the board rank of the tree root
-	// first, then by the issue's own rank within its tree.
+	// byRank compares returned work by the rank of its tree root, then by the
+	// issue's own rank within the tree. A missing root has no rank.
+	rankedRoot := func(tree string) Issue {
+		if root, ok := byKey[tree]; ok {
+			return root
+		}
+		if root, ok := facts.Roots[tree]; ok {
+			return root
+		}
+		return Issue{Key: tree}
+	}
 	byRank := func(left, right Issue) bool {
 		if left.Tree != right.Tree {
-			return RankLess(byKey[left.Tree], byKey[right.Tree])
+			return RankLess(rankedRoot(left.Tree), rankedRoot(right.Tree))
 		}
 		return RankLess(left, right)
 	}
@@ -1989,7 +2129,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]
-	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
+	if _, live := line.Live[issue.Tree]; !recorded || !InWorkflow(root) || root.Lingers() || !live {
 		return false
 	}
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {

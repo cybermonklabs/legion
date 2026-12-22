@@ -446,6 +446,21 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
 	}
+	if row.recoveryClaim != "" {
+		// Lock the mark before touching any outbox row. Only the acting failed
+		// launch can bind this phase resend, once.
+		var existing int64
+		if err := tx.QueryRow(ctx, `select m.restart_row from recoveries m join claims c on c.token = m.claim
+			where m.claim = $1 and m.recovery = 'failed-worker' and m.step = 1 and m.op = 'fresh_session'
+			and m.outcome = 'acting' and m.failed_launch = c.generation and m.acting_launch = c.generation
+			and c.issue = $2 and c.tree = $3::jsonb->>'tree' and c.role = $3::jsonb->>'role'
+			for no key update of m`, string(row.recoveryClaim), row.Issue, string(row.Payload)).Scan(&existing); err != nil {
+			return fmt.Errorf("lock the failed launch for %s's recovery restart: %w", row.recoveryClaim, err)
+		}
+		if existing != 0 {
+			return fmt.Errorf("%s already has recovery restart row %d", row.recoveryClaim, existing)
+		}
+	}
 	// The row taken out is one that waits for what row waits for, read from the payload the
 	// caller hands over rather than asked of the caller again: a payload that names no mark
 	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
@@ -454,9 +469,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	if err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
-	if _, err := tx.Exec(ctx, `with owed as (
+	query := `with owed as (
 			delete from outbox where id = (select id from outbox
-				where `+string(owedStartTaken)+` and outbox.id = any($8) and `+string(outboxReadable)+`
+				where ` + string(owedStartTaken) + ` and outbox.id = any($8) and ` + string(outboxReadable) + `
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
 			returning attempts, next_at, last_error, created_at, payload)
@@ -477,21 +492,28 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null, $7
-		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles, string(LaneOf(OutboxKindSupervise)), locked.IDs); err != nil {
-		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
+		from (values (1)) as caller(one) left join owed on true`
+	args := []any{row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles, string(LaneOf(OutboxKindSupervise)), locked.IDs}
+	if row.recoveryClaim == "" {
+		if _, err := tx.Exec(ctx, query, args...); err != nil {
+			return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
+		}
+		return nil
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, query+" returning id", args...).Scan(&id); err != nil {
+		return fmt.Errorf("enqueue the recovery restart of %s: %w", row.Issue, err)
+	}
+	if _, err := tx.Exec(ctx, `update recoveries set restart_row = $2 where claim = $1 and recovery = 'failed-worker'`,
+		string(row.recoveryClaim), id); err != nil {
+		return fmt.Errorf("bind restart row %d to the recovery of %s: %w", id, row.recoveryClaim, err)
 	}
 	return nil
 }
 
-// OwedStarts is every pending worker start of project's issues that waits for its issue's
-// admission slot and that no live lease holds, oldest first by the pair the waiting line orders
-// them on (OwedStart), with the role, phase and generation each row serves and the lease token it
-// still carries. A row a lane holds now is left out: its slot came, so it is neither waiting in the
-// line nor safe for admission's repair to finish. A row whose lease has lapsed is not that — the
-// it is gone and only a finished delivery removes a row — so it is listed, exactly as the
-// outbox's own due predicate lists it again (outboxUnleasedDue); left out, its issue would
-// stand in no part of the line and nothing would ever deliver or repair it.
+// OwedStarts lists unleased starts that wait for a slot and readable typed
+// recovery restarts, in waiting-line order. Admission uses a leased recovery
+// only to retain an exact slot, not to promote or repair that row.
 //
 // The lapse is judged against the database's own clock, the one moment a read with no caller's
 // now can ask for. The lane that wrote the lease and the rows' other readers compare against the
@@ -512,12 +534,20 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		var entry string
+		var generation, entry, effect string
 		var restartPayload []byte
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect,
-			&start.Tree, &start.PlanTask, &entry, &restartPayload); err != nil {
+			&generation, &start.LeaseToken, &start.Claim, &start.Stands, &effect,
+			&start.Tree, &start.PlanTask, &entry, &start.NeedsSlot, &start.LeaseActive, &start.RecoveryCurrent, &restartPayload); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
+		}
+		// Read the durable values without casting opaque payloads in SQL: one
+		// unreadable start must not abort the admission pass for the whole project.
+		if n, err := strconv.ParseUint(generation, 10, 64); err == nil {
+			start.Generation = n
+		}
+		if n, err := strconv.ParseInt(effect, 10, 64); err == nil && n > 0 {
+			start.OwedEffect = n
 		}
 		if entry != "" {
 			if n, err := strconv.ParseInt(entry, 10, 64); err == nil {
@@ -532,12 +562,57 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 				start.RecoveryRestart = restart.RecoveryRestart
 			}
 		}
+		if !start.RecoveryRestart && (!start.NeedsSlot || start.LeaseActive) {
+			continue
+		}
+		start.RecoveryCurrent = start.RecoveryCurrent && start.RecoveryRestart
 		owed = append(owed, start)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 	}
 	return owed, nil
+}
+
+const treeRecoveryRestarts = `outbox.project = $1 and outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'
+	and outbox.payload->'recoveryRestart' = 'true'::jsonb and outbox.payload->>'tree' = $2
+	and exists (select 1 from issues i where i.key = outbox.issue and i.tree = $2)`
+
+// RecoveryRestartsOfTree reads the rows a real tree stop supersedes, including
+// leased rows. The caller acknowledges their owed effects before locking the
+// outbox rows for deletion.
+func (s *Postgres) RecoveryRestartsOfTree(ctx context.Context, tx pgx.Tx, project, tree string) ([]OwedStart, error) {
+	rows, err := tx.Query(ctx, `select id, issue, payload from outbox where `+treeRecoveryRestarts+` order by id`, project, tree)
+	if err != nil {
+		return nil, fmt.Errorf("read recovery restarts in tree %s: %w", tree, err)
+	}
+	defer rows.Close()
+	var starts []OwedStart
+	for rows.Next() {
+		row := OutboxRow{Kind: OutboxKindSupervise}
+		if err := rows.Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
+			return nil, fmt.Errorf("read a recovery restart in tree %s: %w", tree, err)
+		}
+		payload, unreadable := DecodeOutboxPayload(row)
+		if start, ok := payload.(SuperviseRequest); unreadable == nil && ok {
+			starts = append(starts, OwedStart{ID: row.ID, Issue: row.Issue, OwedEffect: start.OwedEffect})
+		}
+	}
+	return starts, rows.Err()
+}
+
+// DropTreeRecoveryRestarts deletes only the readable typed rows selected by
+// this tree's close, regardless of which lane holds them.
+func (s *Postgres) DropTreeRecoveryRestarts(ctx context.Context, tx pgx.Tx, project, tree string, ids []int64) error {
+	const candidates = treeRecoveryRestarts + ` and outbox.id = any($3)`
+	locked, err := outboxread.LockReadable(ctx, tx, candidates, project, tree, ids)
+	if err != nil {
+		return fmt.Errorf("lock recovery restarts for the stop of tree %s: %w", tree, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where `+candidates+` and `+string(outboxReadable), project, tree, locked.IDs); err != nil {
+		return fmt.Errorf("drop recovery restarts for the stop of tree %s: %w", tree, err)
+	}
+	return nil
 }
 
 // DropStatusWrites deletes the queued status writes of issue this build can read

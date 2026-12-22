@@ -4293,21 +4293,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "end_session" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
-		if payload.RecoveryRestart {
-			why, err := r.recoveryRestartBlocked(ctx, issue.Key)
+		if row.LeaseToken != "" {
+			why, err := r.startExecutionFence(ctx, row, payload)
 			if err != nil {
 				return err
 			}
 			if why != "" {
 				return r.owedRowDropped(ctx, issue.Key, payload)
-			}
-			// Linger can begin after validation. Settle it before recording or launching the start.
-			handled, err := r.refuseLingeringRecoveryRestart(ctx, row, payload)
-			if err != nil {
-				return err
-			}
-			if handled {
-				return errRecoverySettled
 			}
 		}
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {

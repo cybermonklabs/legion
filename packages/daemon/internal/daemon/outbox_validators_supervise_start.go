@@ -205,20 +205,12 @@ func (r *outbox) workflowStartStale(ctx context.Context, row record.OutboxRow, p
 		}
 	}
 	if payload.RecoveryRestart {
-		why, err := r.recoveryRestartBlocked(ctx, issue.Key)
+		why, err := r.startExecutionFence(ctx, row, payload)
 		if err != nil {
 			return "", err
 		}
 		if why != "" {
 			return r.owedDropped(ctx, issue.Key, payload, why)
-		}
-		// A lingering root alone calls for a recovery refusal, not a stale-start drop.
-		handled, err := r.refuseLingeringRecoveryRestart(ctx, row, payload)
-		if err != nil {
-			return "", err
-		}
-		if handled {
-			return "", errRecoverySettled
 		}
 		return "", nil
 	}

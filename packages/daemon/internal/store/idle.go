@@ -94,14 +94,8 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 	and not (` + slotWaitingStart + `)
 	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
 
-// slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
-// start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which
-// its payload writes as `"needsSlot": true`) while no slot of that issue stands. It is record's
-// outboxInOrder rule for such a row, which holds it back until the slot comes, written out here as
-// the store writes every statement of its own; TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot
-// holds the two together. The idle rule leaves such a start out (idleWaitingRow).
-const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
-	and not exists (select 1 from slots where slots.issue = outbox.issue)`
+// slotWaitingStart shares the lease gate for starts that cannot use an admission slot.
+var slotWaitingStart = pods.StartWaitsForSlotSQL("outbox")
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a kept role message with no claim on the issue that runs or is starting, of the one

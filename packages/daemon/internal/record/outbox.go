@@ -416,8 +416,8 @@ type PauseHeldRow struct {
 	WaitedSeconds int64
 }
 
-// OwedStart is one pending worker start that waits for its issue's admission slot
-// (SuperviseRequest.NeedsSlot) and that no live lease holds, as the waiting line orders it: the
+// OwedStart is one pending slot-marked worker start without a live lease, or a readable
+// daemon recovery restart. The waiting line orders starts by
 // row's own creation time and its id. That pair is the line's ordering key because it is durable
 // — the transition wrote the row in its own transaction, and a restart finds it exactly where it
 // was — and because it is already the order the issue's work came back in, which is the order the
@@ -427,13 +427,15 @@ type PauseHeldRow struct {
 // lease has lapsed is still owed, and that repair must name the token the dead lane left to
 // finish it (Store.FinishOutbox).
 type OwedStart struct {
-	Issue      string
-	CreatedAt  time.Time
-	ID         int64
-	Role       claim.Role
-	Phase      phase.Phase
-	Generation uint64
-	LeaseToken string
+	Issue       string
+	CreatedAt   time.Time
+	ID          int64
+	Role        claim.Role
+	Phase       phase.Phase
+	Generation  uint64
+	LeaseToken  string
+	NeedsSlot   bool
+	LeaseActive bool
 
 	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
 	// role's own token. Stands is the shared task/run fence read from that same payload and the
@@ -447,6 +449,7 @@ type OwedStart struct {
 	// RecoveryRestart is true only for a readable recovery resend. Tree, PlanTask
 	// and Entry are the queued payload's own bindings, not the current issue's.
 	RecoveryRestart bool
+	RecoveryCurrent bool // The row still owns the failed launch and exact open run.
 	Tree            string
 	PlanTask        string
 	Entry           int64
@@ -854,6 +857,8 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
+
+	recoveryClaim claim.Token // Set by NewOutboxRow for a phase start bound to a recovery mark.
 }
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
@@ -865,7 +870,19 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
 	}
-	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
+	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}
+	if start, ok := payload.(SuperviseRequest); ok && start.RecoveryRestart {
+		project, err := claim.ProjectToken(keyProject(issue))
+		if err != nil {
+			return OutboxRow{}, err
+		}
+		token, err := start.ClaimOf(project, issue)
+		if err != nil {
+			return OutboxRow{}, err
+		}
+		row.recoveryClaim = token
+	}
+	return row, nil
 }
 
 // DecodeOutboxPayload reads a row or reports why this build cannot read it.

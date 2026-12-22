@@ -770,9 +770,9 @@ type Store interface {
 	StartFallback(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, fromStep, toStep int, launch uint64) error
 	EndRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, queuedStep, endedStep int, op SuperviseOp, outcome RecoveryOutcome, refusal string, endedAt time.Time) error
 	SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, at time.Time) (bool, error)
-	// RefuseRecoveryRestart spends the acting or ran failed-worker step for failedLaunch.
+	// RefuseRecoveryRestart spends an acting or ran failed-worker step only for its exact row.
 	// It reports whether the mark matched and does not change the notice receipt.
-	RefuseRecoveryRestart(ctx context.Context, tx pgx.Tx, token claim.Token, failedLaunch uint64, refusal string, at time.Time) (bool, error)
+	RefuseRecoveryRestart(ctx context.Context, tx pgx.Tx, token claim.Token, failedLaunch uint64, row int64, refusal string, at time.Time) (bool, error)
 	// ProviderOutageTold reports whether another claim of the project has at least
 	// six consecutive provider errors and a provider-errors mark with ToldAt set.
 	ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error)
@@ -1624,12 +1624,13 @@ type Store interface {
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
 	// other.
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
-	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
-	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
-	// them, oldest first by creation time and then id — the waiting line's own ordering key for
-	// the issues whose work came back (Waiting). An issue holding two of them appears twice,
-	// oldest first.
+	// OwedStarts lists unleased slot-marked starts and readable typed recovery
+	// starts (including live leases), oldest first by creation time and then id.
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)
+	// A real tree close reads its typed recovery starts before it settles their
+	// owed effects and deletes those rows in the close's transaction.
+	RecoveryRestartsOfTree(ctx context.Context, tx pgx.Tx, project, tree string) ([]OwedStart, error)
+	DropTreeRecoveryRestarts(ctx context.Context, tx pgx.Tx, project, tree string, ids []int64) error
 	// DueRows is every row of project's lane a lane may run at now — due, under no live lease, in
 	// order behind none of its issue's older rows, and, for a lifecycle row, with no other
 	// lifecycle row of its issue under a live lease — oldest first, with no lease taken, less the

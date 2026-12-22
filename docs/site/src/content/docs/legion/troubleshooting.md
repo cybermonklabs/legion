@@ -929,6 +929,14 @@ A refused compaction does not reset it.
 The daemon still keeps and retries an owed task after a provider error that can clear.
 An error in a turn with no daemon prompt has no task to retry.
 
+For an open phase whose worker fails with a provider error or exhausted prompt retries,
+the daemon can try one fresh session for the failed launch. If the child's root is
+missing or outside the workflow, only that restart can use the child's admission slot.
+It waits in the normal order if the project has no free slot.
+A lingering root without a new close refuses the replacement and tells the owning
+architect once. A root leave stops the child's work and cancels its queued replacement
+without a recovery notice.
+
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the
 claim's row holds, the state the daemon tried to write, the SQLSTATE and the constraint. A refusal

@@ -41,18 +41,23 @@ func TestTheDaemonRecoveryMigrationAndItsWayBack(t *testing.T) {
 	checkPauseOps("before the migration", "start")
 
 	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1),
+			('LEGION-3', 'LEGION-1', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'B', 1)`,
+		`insert into slots (issue, index, admitted_at) values ('LEGION-1', 0, now())`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ('legion-LEGION-1-architect', 'LEGION', 'LEGION-1', 'LEGION-1', 'architect', 1, '', '', 'idle', 0, 0, 0, 0)`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('supervise', 'LEGION-1', '{"op":"start","tree":"LEGION-1","role":"architect"}', 1, now(), 'retry'),
 			('supervise', 'LEGION-2', '{"op":"end_session","tree":"LEGION-2","role":"tester"}', 0, now(), ''),
-			('notice', 'LEGION-2', '{"kind":"worker-died","role":"tester","reason":"process exited"}', 0, now(), '')`,
+			('notice', 'LEGION-2', '{"kind":"worker-died","role":"tester","reason":"process exited"}', 0, now(), ''),
+			('supervise', 'LEGION-3', '{"op":"start","tree":"LEGION-1","role":"implementer","freshSession":true,"owedEffect":88}', 0, now(), '')`,
 	)
 	const outboxRows = `select row_to_json(o)::text from outbox o order by id`
 	oldRows := rowsAsText(t, st, outboxRows)
-	if len(oldRows) != 3 {
-		t.Fatalf("legacy outbox fixture has %d rows, want the ordinary start, a session end and an unrelated notice", len(oldRows))
+	if len(oldRows) != 4 {
+		t.Fatalf("legacy outbox fixture has %d rows, want two starts, a session end and an unrelated notice", len(oldRows))
 	}
 	before := databaseState(t, st)
 	if applied := migrateThrough(t, st, version); applied != 1 {
@@ -69,6 +74,9 @@ func TestTheDaemonRecoveryMigrationAndItsWayBack(t *testing.T) {
 	if got := rowsAsText(t, st, `select (clean_turn_at is null and provider_error_at is null)::text from claims`); !slices.Equal(got, []string{"true"}) {
 		t.Fatalf("the existing claim's recovery times are both null = %v, want [true]", got)
 	}
+	if got := rowsAsText(t, st, `select recovery_restart::text from slots`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("ordinary slots after the upgrade = %v, want [0]", got)
+	}
 	if got := rowsAsText(t, st, `select tgname::text from pg_trigger where tgrelid = 'recoveries'::regclass and not tgisinternal`); !slices.Equal(got, []string{"recoveries_tree_fence"}) {
 		t.Fatalf("triggers on recoveries after the upgrade = %v, want [recoveries_tree_fence]", got)
 	}
@@ -84,6 +92,9 @@ func TestTheDaemonRecoveryMigrationAndItsWayBack(t *testing.T) {
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('supervise', 'LEGION-1', '{"op":"compact","tree":"LEGION-1","role":"architect","recovery":{"case":"took-nothing","step":1}}', 0, now(), ''),
 			('supervise', 'LEGION-1', '{"op":"fresh_session","tree":"LEGION-1","role":"architect","recovery":{"case":"took-nothing","step":2}}', 0, now(), '')`,
+		`update outbox set payload = payload || '{"recoveryRestart":true}'::jsonb where issue = 'LEGION-3'`,
+		`insert into slots (issue, index, admitted_at, recovery_restart)
+			select issue, 1, now(), id from outbox where issue = 'LEGION-3' and payload->'recoveryRestart' = 'true'::jsonb`,
 	)
 	if got, want := rowsAsText(t, st, `select concat_ws('/', recovery, coalesce(step::text, '-'), coalesce(op, '-'),
 		coalesce(outcome, '-'), (queued_at is not null)::text, (told_at is not null)::text) from recoveries order by recovery`), []string{
@@ -97,7 +108,10 @@ func TestTheDaemonRecoveryMigrationAndItsWayBack(t *testing.T) {
 		t.Fatalf("run the daemon recovery way back: %v", err)
 	}
 	if got := rowsAsText(t, st, outboxRows); !slices.Equal(got, oldRows) {
-		t.Fatalf("outbox after the way back = %v, want only the unchanged ordinary start, session end and notice %v", got, oldRows)
+		t.Fatalf("outbox after the way back = %v, want the original starts with their work, session end and notice %v", got, oldRows)
+	}
+	if got := rowsAsText(t, st, `select issue from slots order by index`); !slices.Equal(got, []string{"LEGION-1"}) {
+		t.Fatalf("slots after the way back = %v, want the ordinary slot but not the restricted slot", got)
 	}
 	// Check before replay: a control that omits the drop must fail here, not on CREATE TABLE.
 	if tableExists(t, st, "recoveries") {

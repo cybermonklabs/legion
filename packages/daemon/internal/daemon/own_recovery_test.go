@@ -502,11 +502,14 @@ func testOwnRecoveryWaitThenAnswer(t *testing.T, controller bool) {
 	r.applyFact("dispatch", "recovery-answer", intake.DispatchAskClosed{Key: root.Key, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: dispatch.Actor{Kind: "user", ID: "person"}, Mark: record.EventMark{Seq: 12, At: r.clock.Now()}})
 	r.pass("answer-person-wait")
-	start := r.count(`select coalesce(max(id), 0) from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->'awaiting'->>'Ask' = $2`, root.Key, ask)
-	if start == 0 {
-		t.Fatal("UNKNOWN: the person's answer did not queue its ordinary architect start")
-	}
+	// The answer joins the waiting line. The tick can finish before the
+	// delivery-rank read commits the start, so wait for the written row.
+	var start int
+	r.eventually(fmt.Sprintf("UNKNOWN: the person's answer did not queue its ordinary architect start for %s (ask %q) after the rank read", root.Key, ask), func() bool {
+		start = r.count(`select coalesce(max(id), 0) from outbox_written where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->'awaiting'->>'Ask' = $2`, root.Key, ask)
+		return start != 0
+	})
 	if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2
 		where id = $1 and attempts = 0 and coalesce(lease_token, '') = '' and next_at > $2`, start, r.dueNow()); err != nil {
 		t.Fatalf("make the answer's start %d due: %v", start, err)

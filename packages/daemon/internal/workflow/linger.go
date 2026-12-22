@@ -1139,6 +1139,9 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
+	if err := e.dropRecoveryRestartsOnTreeClose(ctx, tx, root); err != nil {
+		return err
+	}
 	for _, member := range members {
 		// A check that already outlives this close keeps its worker reachable too. Its idle
 		// release frees the otherwise-unused pod.
@@ -1186,6 +1189,21 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: tree lingers", "tree", root.Key, "generation", root.Generation, "until", until)
 	return nil
+}
+
+func (e *Engine) dropRecoveryRestartsOnTreeClose(ctx context.Context, tx pgx.Tx, root record.Issue) error {
+	starts, err := e.store.RecoveryRestartsOfTree(ctx, tx, root.Project, root.Tree)
+	if err != nil || len(starts) == 0 {
+		return err
+	}
+	ids := make([]int64, 0, len(starts))
+	for _, start := range starts {
+		if err := e.OwedStartFinished(ctx, tx, start); err != nil {
+			return err
+		}
+		ids = append(ids, start.ID)
+	}
+	return e.store.DropTreeRecoveryRestarts(ctx, tx, root.Project, root.Tree, ids)
 }
 
 // unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of

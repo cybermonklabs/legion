@@ -1095,6 +1095,71 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			check(true)
 		})
 	}
+	for _, tc := range []struct {
+		name           string
+		recovery       bool
+		namesThisStart bool
+		wantStart      bool
+	}{
+		{name: "the named recovery", recovery: true, namesThisStart: true, wantStart: true},
+		{name: "a different recovery", recovery: true},
+		{name: "an ordinary start even if the slot names its row", namesThisStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			// Install the restriction on this test's database even when running
+			// the probe against the old readers. Their failure must be admitting
+			// the wrong row, not being unable to prepare the test schema.
+			if _, err := st.Pool().Exec(ctx, `alter table slots add column if not exists recovery_restart bigint not null default 0`); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			row, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{
+				Op: "start", Tree: rootIssue, Role: claim.RoleImplementer, Generation: 1,
+				Phase: phase.Implementing, Task: "Continue.", FreshSession: tc.recovery, RecoveryRestart: tc.recovery,
+			}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			records := record.NewStore()
+			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = records.EnqueueID(ctx, tx, row)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			restrictedTo := id + 1
+			if tc.namesThisStart {
+				restrictedTo = id
+			}
+			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at, recovery_restart) values ($1, 0, now(), $2)`,
+				rootIssue, restrictedTo); err != nil {
+				t.Fatal(err)
+			}
+			view := idleViewOf(t, st, rootIssue)
+			var due, claimed bool
+			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				rows, err := records.DueRows(ctx, tx, "LEGION", rootIssue, record.LaneLifecycle, nil, now.Add(time.Minute))
+				if err != nil {
+					return err
+				}
+				due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
+				_, claimed, err = records.ClaimRow(ctx, tx, id, now.Add(time.Minute), time.Minute)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if due != tc.wantStart || claimed != tc.wantStart || view.Waiting != tc.wantStart {
+				t.Fatalf("restricted slot names %d, probing row %d: due=%t, claimed=%t, holds pod=%t; want all %t",
+					restrictedTo, id, due, claimed, view.Waiting, tc.wantStart)
+			}
+		})
+	}
 }
 
 // A queued start of an earlier custom step does not stand merely because its phase still reads

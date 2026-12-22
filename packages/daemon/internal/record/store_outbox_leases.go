@@ -120,6 +120,32 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+// StartLeaseGate rechecks a leased start after admission could have taken or
+// restricted the slot the lane saw. The typed restart also checks its source
+// mark, live work and project pause.
+type StartLeaseGate struct {
+	WaitsForSlot bool
+	Paused       bool
+	Current      bool
+}
+
+var startLeaseGateSQL = `select ` + startWaitsForSlot + `,
+	case when $3 then not (` + string(outboxPauseFree) + `) else false end,
+	case when $3 then ` + string(recoveryStartCurrentSQL) + ` else true end
+	from outbox where id = $1 and ` + heldUnder("$2")
+
+func ReadStartLeaseGate(ctx context.Context, tx pgx.Tx, row OutboxRow, recovery bool) (StartLeaseGate, error) {
+	var gate StartLeaseGate
+	err := tx.QueryRow(ctx, startLeaseGateSQL, row.ID, row.LeaseToken, recovery).Scan(&gate.WaitsForSlot, &gate.Paused, &gate.Current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StartLeaseGate{}, ErrOutboxLeaseLost
+	}
+	if err != nil {
+		return StartLeaseGate{}, fmt.Errorf("read the start gate for outbox row %d: %w", row.ID, err)
+	}
+	return gate, nil
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	locked, err := outboxread.LockReadable(ctx, tx, "id = $1 and next_at > $2", row.ID, now)
 	if err != nil {
