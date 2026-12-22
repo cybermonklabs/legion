@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -41,7 +44,11 @@ func newCommandDocument(t *testing.T) commandDocumentFixture {
 	t.Helper()
 	// Header sign-in uses the registered owner routes without depending on the
 	// separate signed-cookie transaction witnesses. Store and document service are real.
-	w := newHeaderCommandWitness(t)
+	return seedCommandDocument(t, newHeaderCommandWitness(t))
+}
+
+func seedCommandDocument(t *testing.T, w commandWitness) commandDocumentFixture {
+	t.Helper()
 	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "Harbour access plan", commandDocumentBefore)
 	f := commandDocumentFixture{commandWitness: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
 	f.requireDocument(t, "seed", commandDocumentState{commandDocumentBefore, 1, 1})
@@ -377,4 +384,103 @@ func TestCommandDocumentChangedAfterApprovalDoesNotPost(t *testing.T) {
 	if next.State != agentwire.StateWaiting || next.Version == plan.Version {
 		t.Fatalf("the changed document needs a fresh approval: %+v", next)
 	}
+}
+
+func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
+	t.Parallel()
+	f := seedCommandDocument(t, newCommandWitness(t))
+	ctx := testwait.Context(t)
+
+	// Pause only at dispatch to the private write mux: the worker has already
+	// observed the approved row, but the registered handler holds no owner lock
+	// yet. Bob uses the separate public mux, and neither route is replaced.
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	var first sync.Once
+	canonical := f.server.goingWrites
+	gate := http.NewServeMux()
+	gate.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		first.Do(func() {
+			close(entered)
+			<-release
+		})
+		canonical.ServeHTTP(w, r)
+	})
+	f.server.goingWrites = gate
+
+	path, client := f.propose(t, commandDocumentWords, f.suggestChange(t))
+	plan := f.readPlan(t, path)
+	tick := commandTick{Row: 0, Tick: true}
+	requireCommandStatus(t, "approve the original document plan", f.review(t, path, plan, tick), http.StatusOK)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	type callResult struct {
+		answer agentwire.CallAnswer
+		err    error
+	}
+	done := make(chan callResult, 1)
+	go func() {
+		answer, err := client.Call(ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		done <- callResult{answer, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("worker answered before reaching the canonical write: HTTP %d %s (%v)", got.answer.Status, got.answer.Body, got.err)
+	case <-ctx.Done():
+		t.Fatalf("worker did not reach the canonical write: %v", ctx.Err())
+	}
+
+	const bobText = "Harbour access notice."
+	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	edited := dispatchRequest(t, f.bob, http.MethodPost, editPath, map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": bobText}},
+	}, "")
+	requireCommandStatus(t, "Bob edits outside the quote while the worker is held", edited, http.StatusOK)
+	bobEdit := decodeBody[editArtifactResponse](t, edited)
+	if bobEdit.Version == nil || bobEdit.Version.Number != 2 || len(bobEdit.Version.Authors) != 1 ||
+		bobEdit.Version.Authors[0].ID != commandWitnessBob {
+		t.Fatalf("want version 2 authored by Bob: %s", edited.Body)
+	}
+	resume()
+
+	got := testwait.Receive(t, "the worker to answer after Bob's edit", done)
+	later := commandDocumentState{strings.Replace(commandDocumentBefore, "Harbour access.", bobText, 1), 2, 2}
+	f.requireDocument(t, "after the stale write attempt, only Bob's edit remains", later)
+	f.requireSuggestions(t, 0, 0)
+	landings, err := goingplan.Landings(t.Context(), f.db.Pool, plan.Run)
+	if err != nil {
+		t.Fatalf("read the stale row's landings: %v", err)
+	}
+	var refusal *agentwire.Error
+	if !errors.As(got.err, &refusal) || refusal.Code != agentwire.CodeRowWaits || len(landings) != 0 {
+		t.Fatalf("stale suggestion: want %s and no landing; got HTTP %d %s (%v), with %d landings",
+			agentwire.CodeRowWaits, got.answer.Status, got.answer.Body, got.err, len(landings))
+	}
+
+	fresh := f.readPlan(t, path)
+	if fresh.Run != plan.Run || fresh.Number != plan.Number || fresh.State != agentwire.StateWaiting ||
+		fresh.Version == plan.Version || len(fresh.Rows) != 1 || fresh.Rows[0].State != agentwire.StateWaiting {
+		t.Fatalf("want a refreshed waiting version of the same plan: %+v", fresh)
+	}
+	var base goingDocumentBase
+	if err := json.Unmarshal(fresh.Rows[0].Before, &base); err != nil ||
+		base.Version != 2 || base.Token == "" || base.Token != bobEdit.Token {
+		t.Fatalf("refreshed row did not show Bob's document version and token: %s (%v)", fresh.Rows[0].Before, err)
+	}
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "command-document-race"})
+	if err != nil || claim.Run != nil {
+		t.Fatalf("worker claimed the run before fresh approval: %+v (%v)", claim.Run, err)
+	}
+	requireCommandStatus(t, "reject approval of the old plan version", f.review(t, path, plan, tick), http.StatusConflict)
+	requireCommandStatus(t, "approve the refreshed plan", f.review(t, path, fresh, tick), http.StatusOK)
+	applyCommandRows(t, client, run.ID, []int{0})
+	f.requireDocument(t, "after fresh approval, before accepting the suggestion", later)
+	f.requireSuggestions(t, 1, 1)
+	f.accept(t, f.requireOpenRevision(t))
+	f.requireDocument(t, "accepting the still-usable suggestion preserves Bob's edit", commandDocumentState{
+		strings.Replace(commandDocumentAfter, "Harbour access.", bobText, 1), 3, 3,
+	})
 }
