@@ -277,6 +277,7 @@ interface CardSession {
   nextTurn(what: string, which?: (turn: Turn) => boolean): Promise<Turn>;
   /** Publishes a card and resolves once the session's subscription has taken its frame. */
   card(label: string): Promise<string>;
+  topicCard(topic: string, label: string): Promise<void>;
   /** Publishes a person's Send, `message` or one minted from `label`, in `mode` (a Send, `steer`,
    *  by default), stored by the listener at `storedAt` (now by default), and resolves with its body
    *  once the session asked Dispatch to accept it. The accept answers the body and the mode. */
@@ -388,6 +389,7 @@ async function startSession(
     readonly mainRecords?: boolean;
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
+    readonly answerNonToolCalls?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -424,6 +426,11 @@ async function startSession(
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
+      if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
+        return new Response(messageStream([text("Watcher")], "msg_auxiliary"), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
       endStartup(
         "a model turn reached the stand-in while it still held the startup's registration: a " +
           "turn started inside the host's startup, or the host ended its startup at its " +
@@ -649,7 +656,12 @@ async function startSession(
   // start (the helper's own default); `timeLeft()` reads a fraction of a millisecond, and the
   // helper's refusal names the bound it kept, so it is floored.
   let streamSeq = 0;
-  const relayFrame = async (what: string, envelope: string, storedAt?: string): Promise<void> => {
+  const relayFrame = async (
+    what: string,
+    envelope: string,
+    storedAt?: string,
+    subject = stored()
+  ): Promise<void> => {
     streamSeq += 1;
     const within = Math.floor(timeLeft());
     try {
@@ -657,7 +669,7 @@ async function startSession(
         connection,
         newHeaders: headers,
         sessionID: currentSid(),
-        subject: stored(),
+        subject,
         payload: codec.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
@@ -697,6 +709,23 @@ async function startSession(
         forwardedRoleEnvelope(summary, `${label}-${randomUUID()}`)
       );
       return summary;
+    },
+    async topicCard(topic, label) {
+      await relayFrame(
+        `the session to take topic card ${label}`,
+        JSON.stringify({
+          event_id: `evt-${label}`,
+          source: "github",
+          source_event_id: label,
+          topic,
+          dedupe_key: `github.${label}`,
+          issued_at: Date.now(),
+          payload_summary: label,
+          trace_id: `trace-${label}`,
+        }),
+        undefined,
+        topic
+      );
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
       const { mode = "steer", storedAt } = sendOptions;
@@ -891,6 +920,65 @@ async function probe(session: CardSession, expected: number): Promise<Request> {
   expect(session.turns.length).toBe(expected + 1);
   return turn.request;
 }
+
+test.skipIf(skip)(
+  "a task subagent reads a GitHub check from the parent's relay, not the parent",
+  async () => {
+    const session = await startSession({ answerNonToolCalls: true });
+    const topic = "notifications.github.acme.widgets.pr.42.checks";
+    const update = "Subscription fixture: checks passed.";
+    const assignment = "Subscribe to the GitHub check.";
+    const childTurn = (turn: Turn) =>
+      conversation(turn.request).includes(assignment) &&
+      !conversation(turn.request).includes("Start the check watcher.");
+    await session.command({ type: "prompt", message: "Start the check watcher." });
+    const first = await session.nextTurn("the parent's first model request");
+    first.reply([
+      call("task", {
+        i: "Starting check watcher",
+        context: "This task has its own conversation.",
+        tasks: [
+          { name: "Watcher", task: assignment, solutionSpace: "Call the subscription tool." },
+        ],
+      }),
+    ]);
+    const child = await session.nextTurn(
+      "the watcher starts with the write tool",
+      (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
+    );
+    child.reply([
+      call("write", { path: "xd://envoy_subscribe", content: JSON.stringify({ topics: [topic] }) }),
+    ]);
+    const followed = await session.nextTurn(
+      "the watcher receives the subscription result",
+      (turn) => childTurn(turn) && conversation(turn.request).includes('"tool_result"')
+    );
+    const result = conversation(followed.request);
+    if (!result.includes(`Subscribed: ${topic}`)) {
+      throw new Error(`watcher did not subscribe: ${result.slice(-1600)}`);
+    }
+    const registration = session.requests.find(
+      ({ path, body }) =>
+        path === "/v1/interests/subscribe" &&
+        Array.isArray(body.topics) &&
+        body.topics.includes(topic)
+    );
+    expect(registration?.body.session_id).toBe(session.sid);
+
+    await session.topicCard(topic, update);
+    followed.reply([text("I subscribed.")]);
+    const delivery = await session.nextTurn("the watcher reads the check card", childTurn);
+    expect(conversation(delivery.request)).toContain(update);
+    delivery.reply([text("I received the check.")]);
+    const parent = await session.nextTurn(
+      "the parent sees the task result",
+      (turn) => !childTurn(turn)
+    );
+    expect(conversation(parent.request)).not.toContain(update);
+    parent.reply([text("Done.")]);
+    expect(await session.cardEntries()).not.toContainEqual(expect.stringContaining(update));
+  }
+);
 
 // A card queued while a turn runs used to be a steer, and the host drains its steering queue one
 // message per step, first in first out: five cards ahead of a person's Send held the Send back

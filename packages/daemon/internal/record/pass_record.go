@@ -78,9 +78,18 @@ const (
 	// PassedHeldKey is the candidate a hold stopped the pass at: one the Dispatch consumer has
 	// still to catch up on, or one the boot's catch-up still holds.
 	PassedHeldKey SlotPassedReason = "held_key"
-	// PassedTreeCleanup is a queued root whose tree's cleanup, or another authority over its
-	// tree, has still to end before the tree can open.
+	// PassedTreeCleanup is a queued root whose tree's cleanup is reserved and has still to confirm
+	// before the tree can open its next epoch (treelifecycle.ErrCleanupReserved): a workflow tree's,
+	// or that of a tree the operator opened, once its close has reserved the cleanup; before that
+	// close the pass records PassedOperatorTree.
 	PassedTreeCleanup SlotPassedReason = "tree_cleanup"
+	// PassedOperatorTree is a queued root whose tree the operator holds: an operator spawn opened
+	// that tree under the root's key, and no close has reserved its cleanup yet
+	// (treelifecycle.ErrAuthorityHeld). The root waits for the operator's close of that tree and
+	// its confirmation, not for a slot or for a workflow tree's cleanup. Once the operator's close
+	// has reserved the cleanup, the pass meets treelifecycle.ErrCleanupReserved and records
+	// PassedTreeCleanup, though OperatorHoldsTree still answers true until the cleanup confirms.
+	PassedOperatorTree SlotPassedReason = "operator_tree"
 	// PassedNotResumable is an answered root that may not resume in its own session
 	// (workflow.Unresumable).
 	PassedNotResumable SlotPassedReason = "not_resumable"
