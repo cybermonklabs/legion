@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { expectedRoles, openPage, SCHEMES, type Scheme } from "./rows";
+import { expectedRoles, SCHEMES, type Scheme } from "./rows";
 
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
@@ -9,7 +9,11 @@ const WRITER = "Legion architect with a long display name";
 const part = (root: Locator, name: string) => root.locator(`[data-row-part="${name}"]`);
 
 async function openRows(page: Page, width: number, scheme: Scheme = "light") {
-  await openPage(page, { hash: "row", heading: "Rows and forms", width, scheme });
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.setViewportSize({ width, height: 900 });
+  // A fragment-only navigation reuses the document and the host's React state.
+  await page.goto(`/?row-proof=${scheme}-${width}#row`);
+  await expect(page.getByRole("heading", { name: "Rows and forms" })).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
@@ -28,6 +32,8 @@ test("the row keeps its words and first action still when its status changes", a
       const row = page.getByTestId("general-row");
       const words = part(row, "words");
       const action = row.getByRole("button", { name: "Edit requirement" });
+      const edits = page.getByTestId("general-action-result");
+      await expect(edits, `${scheme}/${width}: initial edit count`).toHaveText("Edits: 0");
       const titleAt = await box(words);
       const actionAt = await box(action);
       const attributionAt = await box(part(row, "attribution"));
@@ -52,7 +58,10 @@ test("the row keeps its words and first action still when its status changes", a
       for (const [control, label] of changes) {
         await page.getByRole("button", { name: `Show ${control}`, exact: true }).click();
         await expect(part(row, "status"), `${scheme}/${width}/${label}`).toHaveText(label);
-        for (const [element, before] of [[words, titleAt], [action, actionAt]] as const) {
+        for (const [element, before] of [
+          [words, titleAt],
+          [action, actionAt],
+        ] as const) {
           const after = await box(element);
           for (const axis of ["x", "y", "width", "height"] as const) {
             expect(
@@ -64,7 +73,7 @@ test("the row keeps its words and first action still when its status changes", a
       }
       await action.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByTestId("general-action-result")).toHaveText("Edits: 1");
+      await expect(edits, `${scheme}/${width}: one Enter`).toHaveText("Edits: 1");
     }
   }
 });
@@ -103,7 +112,7 @@ test("the copy action copies and says Copied in place", async ({ browserName, pa
     const write = clipboard.writeText.bind(clipboard);
     clipboard.writeText = async (text) => {
       await write(text);
-      document.documentElement.dataset["copiedText"] = text;
+      document.documentElement.setAttribute("data-copied-text", text);
     };
   });
   if (browserName === "chromium") {
@@ -135,7 +144,9 @@ async function readLine(row: Locator, line: string, order: readonly string[]) {
   }
 }
 
-test("compact Row keeps each named place on its approved line at the split", async ({ page }, info) => {
+test("compact Row keeps each named place on its approved line at the split", async ({
+  page,
+}, info) => {
   for (const scheme of SCHEMES) {
     for (const width of [1440, 1024, 1023, 390]) {
       await openRows(page, width, scheme);
@@ -189,10 +200,11 @@ test("compact Row keeps each named place on its approved line at the split", asy
       await expect(first.getByRole("img", { name: "Testing", exact: true })).toBeVisible();
       await expect(first.getByText("P1", { exact: true })).toBeVisible();
       await expect(first.getByText("Blocking", { exact: true })).toBeVisible();
-      await expect(first.getByText("Verification · Awaiting approval", { exact: true })).toBeVisible();
+      await expect(
+        first.getByText("Verification · Awaiting approval", { exact: true })
+      ).toBeVisible();
       await expect(first.getByRole("link", { name: "original note" })).toBeVisible();
-      await expect(part(first, "age").locator("time")).toHaveAttribute(
-        "aria-label",
+      await expect(part(first, "age").locator("time")).toHaveAccessibleDescription(
         "21 December 2026, 10:00 UTC"
       );
       await expect(part(second, "issue-status")).toHaveCount(0);
@@ -328,8 +340,10 @@ for (const coarse of [false, true]) {
       await openRows(page, 390);
       await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
       await expect(selection).toHaveCSS("opacity", "1");
-      if (coarse) await firstMark.tap();
-      else {
+      if (coarse) {
+        // The label owns the touch hit area; the checkbox still reports the resulting state.
+        await selection.locator("label").tap();
+      } else {
         await first.focus();
         await page.keyboard.press("Tab");
         await expect(firstMark).toBeFocused();

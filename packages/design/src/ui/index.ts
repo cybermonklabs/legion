@@ -2,9 +2,9 @@ export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
+export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
 export { CONTROL_ROW } from "./control-size";
-export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export {
   Description,
   ErrorText,

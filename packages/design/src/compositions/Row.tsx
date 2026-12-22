@@ -291,7 +291,11 @@ function CompactContent({
         {title === undefined ? (
           <span className="hidden flex-1 lg:block" />
         ) : (
-          <span className={`hidden font-medium lg:block ${CLIP}`} data-row-part="title" title={title}>
+          <span
+            className={`hidden font-medium lg:block ${CLIP}`}
+            data-row-part="title"
+            title={title}
+          >
             <span className={CLIP_WORDS} data-row-clip-words="">
               {titleHref === undefined ? (
                 title
@@ -303,10 +307,18 @@ function CompactContent({
             </span>
           </span>
         )}
-        <span className="flex w-9 shrink-0 items-center self-stretch text-xs" data-row-part="priority">
-          {priority !== undefined && priority.level !== null && <Priority compact value={priority} />}
+        <span
+          className="flex w-9 shrink-0 items-center self-stretch text-xs"
+          data-row-part="priority"
+        >
+          {priority !== undefined && priority.level !== null && (
+            <Priority compact value={priority} />
+          )}
         </span>
-        <span className="flex w-14 shrink-0 items-center self-stretch text-xs" data-row-part="urgency">
+        <span
+          className="flex w-14 shrink-0 items-center self-stretch text-xs"
+          data-row-part="urgency"
+        >
           {priority?.urgency !== undefined && (
             <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
           )}

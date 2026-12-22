@@ -36,7 +36,13 @@ export type PullRequestLinkProps = Omit<LinkProps, "children" | "title"> & {
   readonly title: string;
 };
 
-export function PullRequestLink({ repo, number, title, className, ...props }: PullRequestLinkProps) {
+export function PullRequestLink({
+  repo,
+  number,
+  title,
+  className,
+  ...props
+}: PullRequestLinkProps) {
   return (
     <Link {...props} className={`inline-flex items-center gap-1 ${className ?? ""}`}>
       <span className="font-medium tabular-nums">{`${repo}#${number}`}</span> <span>{title}</span>

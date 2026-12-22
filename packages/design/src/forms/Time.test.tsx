@@ -34,7 +34,6 @@ test("without tooltips the exact time remains available with compact fallback wo
   const time = container.querySelector("time");
   expect(time?.textContent).toBe("yesterday");
   expect(time?.hasAttribute("datetime")).toBe(false);
-  expect([time?.getAttribute("aria-description"), time?.getAttribute("aria-label")]).toContain(
-    "20 December 2026"
-  );
+  expect(time?.getAttribute("aria-description")).toBe("20 December 2026");
+  expect(time?.hasAttribute("aria-label")).toBe(false);
 });

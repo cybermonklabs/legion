@@ -51,7 +51,13 @@ const AGE = {
   dateTime: "2026-12-21T10:00:00Z",
 };
 
-function Section({ heading, children }: { readonly heading: string; readonly children: ReactNode }) {
+function Section({
+  heading,
+  children,
+}: {
+  readonly heading: string;
+  readonly children: ReactNode;
+}) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-4">
@@ -78,7 +84,11 @@ function GeneralExample() {
       </div>
       <Row
         actions={[
-          { kind: "button", label: "Edit requirement", onPress: () => setEdits((count) => count + 1) },
+          {
+            kind: "button",
+            label: "Edit requirement",
+            onPress: () => setEdits((count) => count + 1),
+          },
           { kind: "copy", label: "Copy reference", text: "dispatch://CORE-72" },
         ]}
         author={{ kind: "person", name: "Robin Diaz", href: "#row" }}
@@ -314,7 +324,11 @@ export function Page() {
         <div className="flex flex-wrap items-center gap-4">
           <Person value={{ kind: "person", name: "Ada Kim-Williams", href: "#row" }} />
           <Person
-            value={{ kind: "agent", name: "Planner", status: { domain: "agent", state: "running" } }}
+            value={{
+              kind: "agent",
+              name: "Planner",
+              status: { domain: "agent", state: "running" },
+            }}
           />
           <Link href="#row">Read the design</Link>
           <Time value={AGE} />

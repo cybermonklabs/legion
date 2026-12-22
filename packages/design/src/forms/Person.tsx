@@ -51,12 +51,12 @@ function LiveMark({
   if (description === undefined) return <Status value={status} />;
   return (
     <Tooltip label={description}>
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: The named live mark keeps its keyboard stop so readers can reach its status description. */}
       <span
         aria-label={description}
         className="inline-flex"
         data-design-focus=""
         role="img"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need this stop to open the live status tooltip.
         tabIndex={0}
       >
         <span aria-hidden="true">
@@ -77,7 +77,14 @@ export interface PersonProps {
 }
 
 /** The writer's avatar, live state, name and attribution. The name itself links to the profile. */
-export function Person({ value, className, prefix, suffix, avatar = true, truncate = false }: PersonProps) {
+export function Person({
+  value,
+  className,
+  prefix,
+  suffix,
+  avatar = true,
+  truncate = false,
+}: PersonProps) {
   const tooltips = useTooltipsOn();
   const name = value.kind === "unknown" ? undefined : value.name?.trim() || undefined;
   const word = name ?? "Author unknown";
@@ -98,7 +105,6 @@ export function Person({ value, className, prefix, suffix, avatar = true, trunca
         )}
         <Tooltip label={value.tooltip ?? word}>
           {href === undefined ? (
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: The full unlinked name is still reachable when the byline clips it.
             <span
               {...value.dataAttributes}
               className={nameClass}

@@ -16,7 +16,9 @@ test("CopyButton writes the exact text before confirming without moving focus", 
   const writeText = mock((_text: string) => promise);
   const restore = installClipboard(writeText);
   try {
-    const { container } = render(<CopyButton label="Copy note" text={"CORE-42 — café\n  Details"} />);
+    const { container } = render(
+      <CopyButton label="Copy note" text={"CORE-42 — café\n  Details"} />
+    );
     const button = screen.getByRole("button", { name: "Copy note" });
     expect(button.getAttribute("type")).toBe("button");
     expect(button.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");

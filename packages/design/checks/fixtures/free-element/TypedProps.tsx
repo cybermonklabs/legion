@@ -1,5 +1,5 @@
-import { type FC, type JSX, memo, type ReactElement as Element } from "react";
 import type * as React from "react";
+import { type ReactElement as Element, type FC, type JSX, memo } from "react";
 import type { Display, Draw } from "./prop-types";
 
 type MaybeElement = Element | null;

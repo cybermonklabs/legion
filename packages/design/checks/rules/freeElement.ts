@@ -33,7 +33,9 @@ function isNode(type: ts.Type, checker: ts.TypeChecker, seen: Set<ts.Type>): boo
   if (type.isUnionOrIntersection()) {
     return type.types.some((part) => isNode(part, checker, seen));
   }
-  if (type.isTypeParameter()) {
+  // TypeParameter has the same structure as Type, so the negative branch must not narrow it.
+  const isParameter: boolean = type.isTypeParameter();
+  if (isParameter) {
     const constraint = checker.getBaseConstraintOfType(type);
     return constraint !== undefined && isNode(constraint, checker, seen);
   }

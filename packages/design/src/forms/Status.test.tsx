@@ -23,18 +23,23 @@ function ringShapes(glyph: HTMLElement): (string | null)[] {
   });
 }
 
-test.each([...ISSUE_RINGS])("%s draws its named ring without visible words", (state, word, shapes) => {
-  render(<Status value={{ domain: "issue", state }} />);
-  const glyph = screen.getByRole("img", { name: word });
-  expect(glyph.localName).toBe("svg");
-  expect(glyph.getAttribute("viewBox")).toBe("0 0 16 16");
-  expect(glyph.classList.contains("size-4")).toBe(true);
-  expect(screen.queryByText(word, { ignore: "title, desc" })).toBeNull();
-  expect(ringShapes(glyph)).toEqual(shapes);
-});
+test.each([...ISSUE_RINGS])(
+  "%s draws its named ring without visible words",
+  (state, word, shapes) => {
+    render(<Status value={{ domain: "issue", state }} />);
+    const glyph = screen.getByRole("img", { name: word });
+    expect(glyph.localName).toBe("svg");
+    expect(glyph.getAttribute("viewBox")).toBe("0 0 16 16");
+    expect(glyph.classList.contains("size-4")).toBe(true);
+    expect(screen.queryByText(word, { ignore: "title, desc" })).toBeNull();
+    expect(ringShapes(glyph)).toEqual([...shapes]);
+  }
+);
 
 test("an unknown issue state keeps its supplied name and draws the plain ring", () => {
-  render(<Status value={{ domain: "issue", state: "partner_wait", word: "Waiting for partner" }} />);
+  render(
+    <Status value={{ domain: "issue", state: "partner_wait", word: "Waiting for partner" }} />
+  );
   expect(ringShapes(screen.getByRole("img", { name: "Waiting for partner" }))).toEqual([
     "circle:6.25",
   ]);

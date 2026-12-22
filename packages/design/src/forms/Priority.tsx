@@ -71,17 +71,29 @@ export function Priority({ value, compact = false, className }: PriorityProps) {
   const word = value.level === null ? "No priority" : `P${value.level}`;
   const from = value.inheritedFrom;
   const name = from === undefined ? undefined : `${word} · from ${from}`;
-  const face = (
-    // biome-ignore lint/a11y/noNoninteractiveTabindex: A fixed priority column can clip the source; the tooltip keeps it keyboard-reachable.
+  const faceClass = "inline-flex min-w-0 items-center gap-1 text-text-muted";
+  const bars = <PriorityBars level={value.level} />;
+  const level = <span className="shrink-0 whitespace-nowrap">{word}</span>;
+  const face = compact && name !== undefined ? (
     <span
-      aria-label={compact ? name : undefined}
-      className="inline-flex min-w-0 items-center gap-1 text-text-muted"
+      aria-label={name}
+      className={faceClass}
+      data-design-focus=""
+      role="img"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need this stop to read inherited priority.
+      tabIndex={0}
+    >
+      {bars}
+      {level}
+    </span>
+  ) : (
+    <span
+      className={faceClass}
       data-design-focus={from === undefined ? undefined : ""}
-      role={compact && from !== undefined ? "img" : undefined}
       tabIndex={from === undefined ? undefined : 0}
     >
-      <PriorityBars level={value.level} />
-      <span className="shrink-0 whitespace-nowrap">{word}</span>
+      {bars}
+      {level}
       {from === undefined || compact ? null : <span className="truncate">{`· from ${from}`}</span>}
     </span>
   );

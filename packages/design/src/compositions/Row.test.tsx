@@ -74,7 +74,7 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
     />
   );
   const row = screen.getByRole("treeitem");
-  expect(root.current).toBe(row);
+  expect<HTMLElement | null>(root.current).toBe(row);
   expect(row.getAttribute("aria-level")).toBe("3");
   expect(row.getAttribute("aria-expanded")).toBe("false");
   expect(row.getAttribute("aria-current")).toBe("true");
@@ -111,9 +111,9 @@ test("compact Row puts typed facts in both lines and children in the fixed previ
       Read the <a href="#note">original note</a>
     </Row>
   );
-  const row = screen.getByRole("checkbox", { name: "Mark CORE-72" }).closest<HTMLElement>(
-    '[data-row-layout="compact"]'
-  );
+  const row = screen
+    .getByRole("checkbox", { name: "Mark CORE-72" })
+    .closest<HTMLElement>('[data-row-layout="compact"]');
   if (row === null || row === undefined) throw new Error("Compact Row is missing");
   const first = part(row, "line-one");
   expect(within(first).getByRole("img", { name: "Unread" })).toBeDefined();
