@@ -1,13 +1,13 @@
--- 20261222005814_comment_anchor_artifacts_fill.up.sql
+-- 20261222005821_comment_anchor_artifacts_fill.up.sql
 --
--- The boot's fill of comment_anchor_artifacts (20261222005813) for the comments stored before its
+-- The boot's fill of comment_anchor_artifacts (20261222005820) for the comments stored before its
 -- triggers went live: its cursor row and the function one batch of it runs
 -- (store.FillCommentAnchorArtifacts). It touches no table but the one it creates.
 
 -- The fill's keyset cursor, as one row: the highest comment id the fill has passed, in
 -- comments_pkey's order, null before its first batch. The fill is owed while the row is there,
 -- and its last batch, the one that finds no anchored comment of an issue above the cursor, deletes
--- it, so a boot after the fill has finished reads one empty table and stops. As 20261218171501's
+-- it, so a boot after the fill has finished reads one empty table and stops. As 20261222005808's
 -- cursor is, it is inserted here whatever comments holds: a database created empty owes a fill of
 -- nothing, which its first boot's one batch finds and deletes.
 create table comment_anchor_artifacts_fill (
