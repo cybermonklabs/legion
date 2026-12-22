@@ -180,6 +180,115 @@ func TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict(t *tes
 	}
 }
 
+// A task held at its tester's step keeps its place and its open run, so a held tester whose report
+// waits on the check states must be reopened and its run raised as a running one is: under the
+// release before, a completed row with no verdict reads as a finished test that decided nothing. The
+// tester's first completion, on a test record of serial 3 while the daemon holds no state event, is
+// applied as the completion route applies it and waits on the states; then its claim fails and its
+// owner escalates the hold, each through the engine. The three ways back run newest first: the row
+// is reopened, the held task's open run raised, and the retest's key is spent nowhere the release
+// before's route and core read it, while the first completion's key, read where the claim serves
+// its entry, is spent in both. Rolled forward, the owner's retry releases the hold as the release
+// before releases it (workflow's retryHold and restart, which that release shares unchanged), and
+// its start hands the tester the raised entry. Once the claim serves that entry, the retest at the
+// same head and verdict is taken under the release before's key and moves the task to its review.
+// A way back that reopens only a running task's tester leaves the held row completed and its run's
+// entry where the first completion spent it, and the route answers the retest
+// HANDOFF_ALREADY_RECORDED.
+func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test the work", Given: "test the work"})
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c4"})
+	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
+	token := claim.Token(tester.Claim)
+	r.seedTesterClaim(token, 1)
+	rule := r.releaseBeforeKeyRule(token)
+
+	serving, taken := r.servingAt(token, rule.generation)
+	first := testerPass(token, serving, taken, "rec-test", 1)
+	first.StatesSerial = new(int64(3))
+	firstKey := rule.key(serving, taken, first.Commit, first.Verdict)
+	if result := r.complete(firstKey, first); result.Refusal != nil || result.Duplicate {
+		t.Fatalf("the first completion %s was answered %+v (refusal %+v), want it taken", firstKey, result, result.Refusal)
+	}
+	r.engineFact("claim-failed", intake.ClaimFailed{Issue: issueKey, Role: claim.RoleTester, Claim: token, Reason: "the tester's pane died",
+		Cause: supervise.CauseDied})
+	r.engineFact("escalate", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.EscalateDecision, Reason: "a person must look",
+		Generation: rule.generation})
+	if got := r.rows(`select row(t.state, t.hold_reason, t.step_wait, p.handoff_commit, p.states_serial, p.verdict)::text
+		from plan_tasks t join phases p on p.issue = t.issue and p.step_task = t.task and p.step_place = t.position and p.role = 'tester'
+		where t.issue = $1 and t.generation = $2`, issueKey, int64(rule.generation)); !reflect.DeepEqual(got, []string{`(held,escalated,"",c4,3,"")`}) {
+		t.Fatalf("the task and its tester's row after the escalation = %v, want the task held, escalated and waiting for nothing at the step of the row completed at c4 with serial 3 and no verdict: this case proves nothing", got)
+	}
+	if got := r.rows(`select row(entry, claim = $2)::text from step_starts where issue = $1 and role = 'tester' and run = 'open'`, issueKey, string(token)); !reflect.DeepEqual(got, []string{"(1,t)"}) {
+		t.Fatalf("the held task's open tester runs = %v, want its one run of entry 1 on the tester's claim: this case proves nothing", got)
+	}
+
+	r.wayBack()
+	if got := r.rows(`select row(handoff_commit, handoff_record, completed_at = '0001-01-01 00:00:00+00')::text from phases where issue = $1 and role = 'tester'`, issueKey); !reflect.DeepEqual(got, []string{`("","",t)`}) {
+		t.Errorf("the held tester's row after the ways back = %v, want it reopened", got)
+	}
+	open := r.rows(`select entry::text from step_starts where issue = $1 and role = 'tester' and run = 'open'`, issueKey)
+	if len(open) != 1 {
+		t.Fatalf("the held task's open tester runs after the ways back hold the entries %v, want one run", open)
+	}
+	resent, err := strconv.ParseInt(open[0], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryServing, retryEntry := r.servingAt(token, rule.generation)
+	if retryKey := rule.key(retryServing, retryEntry, first.Commit, first.Verdict); retryKey != firstKey ||
+		!reflect.DeepEqual(r.spentIn(retryKey), []string{"processed_events", "core_events"}) {
+		t.Fatalf("the first completion sent again while its claim serves entry %d takes the key %s, spent in %v; want %s, spent in processed_events and core_events: this case proves nothing",
+			retryEntry, retryKey, r.spentIn(retryKey), firstKey)
+	}
+	retestKey := rule.key(serving, resent, first.Commit, first.Verdict)
+	if spent := r.spentIn(retestKey); len(spent) > 0 {
+		t.Errorf("the release before answers the held tester's retest at the same head and verdict HANDOFF_ALREADY_RECORDED: the entry its release restarts is %d, so the retest's key is %s, spent in %v by the completion this release took",
+			resent, retestKey, spent)
+	}
+
+	r.rollForward()
+	r.engineFact("retry", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.RetryDecision, Reason: "the runner is back",
+		Generation: rule.generation})
+	if got := r.rows(`select row(state, hold_reason)::text from plan_tasks where issue = $1 and generation = $2`, issueKey, int64(rule.generation)); !reflect.DeepEqual(got, []string{`(running,"")`}) {
+		t.Fatalf("the task after the owner's retry = %v, want it running again, its hold released", got)
+	}
+	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Entry != resent {
+		t.Fatalf("the outbox holds the starts %+v after the owner's retry, want the tester's start of entry %d", starts, resent)
+	}
+	r.seedTesterClaim(token, resent)
+	if s, e := r.servingAt(token, rule.generation); s != serving || e != resent {
+		t.Fatalf("the claim given and serving the retry's task serves run %d entry %d, want run %d entry %d", s, e, serving, resent)
+	}
+	retest := testerPass(token, serving, resent, "rec-test-2", 2)
+	result := r.complete(retestKey, retest)
+	if result.Duplicate || result.Refusal != nil && result.Refusal.Code == workflowcore.AlreadyRecordedCode {
+		t.Fatalf("the held tester's retest at the same head and verdict under %s was answered HANDOFF_ALREADY_RECORDED (duplicate %t, refusal %+v): the released tester can never complete",
+			retestKey, result.Duplicate, result.Refusal)
+	}
+	if result.Refusal != nil {
+		t.Fatalf("the held tester's retest under %s was refused %+v, want it taken", retestKey, result.Refusal)
+	}
+	if got := r.rows(`select row(handoff_commit, handoff_record, verdict)::text from phases where issue = $1 and role = 'tester'`, issueKey); !reflect.DeepEqual(got, []string{`(c4,rec-test-2,pass)`}) {
+		t.Fatalf("the tester's row after the retest = %v, want its pass at c4 on rec-test-2", got)
+	}
+	if got := r.rows(`select phase from issues where key = $1`, issueKey); !reflect.DeepEqual(got, []string{string(phase.Reviewing)}) {
+		t.Fatalf("the issue after the retest stands in %v, want reviewing", got)
+	}
+}
+
+// engineFact applies fact under key through the workflow engine (engine), as the daemon applies a
+// fact the engine handles, and fails the test on an error or a refusal.
+func (r *rig) engineFact(key string, fact intake.Fact) {
+	r.t.Helper()
+	result, err := intake.ApplyFact(r.t.Context(), r.facts, "test", key, fact, r.engine())
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply %s: %+v, %v", key, result.Refusal, err)
+	}
+}
+
 // A tester whose report the check states decided on an attesting plan leaves its task waiting at the
 // tester's step for its attestation, its row completed with its serial and no verdict. The settle
 // opens that gate only for a completed row (the core's settlePass), and a waiting step is no running
