@@ -259,7 +259,11 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 	front := newFront(t, &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }}, "sim-executor", m.work)
 	sid := front.newSession(m.work)
 	// Cleanups run after the driver stops, so a late, unexpected turn end cannot escape.
-	t.Cleanup(func() { assertExtensionTurnEnd(t, db, sid, want[len(want)-1]) })
+	t.Cleanup(func() {
+		if !t.Failed() {
+			assertExtensionTurnEnd(t, db, sid, want[len(want)-1])
+		}
+	})
 	cfg := bundle.Config{MCPServers: map[string]any{"sim": spec}}
 	var hooksRun atomic.Int32
 	hookReached, allowHook := make(chan struct{}, 1), make(chan struct{})
@@ -371,7 +375,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			t.Fatal(err)
 		}
 		assertExtensionPrefix(t, db, sid, want, "tool_started")
-		assertNoEarlyMCP(t, record, "the executor issued %d requests before its fenced tool_started")
+		assertNoEarlyMCP(t, record, "the executor issued %d requests before its fenced write returned")
 		exGate.let("started/"+call, nil)
 	}
 	if !executorSide {
