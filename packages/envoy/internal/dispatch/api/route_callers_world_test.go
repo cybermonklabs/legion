@@ -77,13 +77,16 @@ const (
 const callerArchRepo = "callers/arch"
 
 // callerServer is a server setting the table has rows for: whether it mounts the test hooks
-// (Deps.TestHooksEnabled), and whether issue creation needs person or issue-create
-// (Deps.IssueCreateScope). Every row a deployment mounts and both sockets are sent to a server
-// with both off, each test hook to a server with the test hooks on, the only one that mounts it,
-// and the two issue-create mounts to a server with the scope on too.
-type callerServer struct{ hooks, issueCreateScope bool }
+// (Deps.TestHooksEnabled), whether issue creation needs person or issue-create
+// (Deps.IssueCreateScope), and whether its world leaves its projects public rather than making
+// each private and alice's (callerWorld.privatize). Every row a deployment mounts and both sockets
+// are sent to a server with all three off, and again to one whose projects are public, where a
+// caller that sees no private project reaches the rule and the handler behind the project check;
+// each test hook to a server with the test hooks on, the only one that mounts it; and the two
+// issue-create mounts to a server with the scope on too.
+type callerServer struct{ hooks, issueCreateScope, public bool }
 
-var callerServers = []callerServer{{}, {hooks: true}, {issueCreateScope: true}}
+var callerServers = []callerServer{{}, {hooks: true}, {issueCreateScope: true}, {public: true}}
 
 func callerSetting(on bool) string {
 	if on {
@@ -101,6 +104,15 @@ func (s callerServer) issueCreateScopeSetting() string {
 	return ""
 }
 
+// projectsSetting is the server's projects as a row of the table names them: "public", and ""
+// where its world makes them private, which the table leaves out of a row.
+func (s callerServer) projectsSetting() string {
+	if s.public {
+		return "public"
+	}
+	return ""
+}
+
 // sends is whether the server is sent mount: one it mounts, and with the scope on only a mount
 // whose answer the scope decides.
 func (s callerServer) sends(mount callerMount) bool {
@@ -108,10 +120,14 @@ func (s callerServer) sends(mount callerMount) bool {
 }
 
 func (s callerServer) String() string {
+	text := "test hooks " + callerSetting(s.hooks)
 	if s.issueCreateScope {
-		return "test hooks " + callerSetting(s.hooks) + ", issue-create scope on"
+		text += ", issue-create scope on"
 	}
-	return "test hooks " + callerSetting(s.hooks)
+	if s.public {
+		text += ", projects public"
+	}
+	return text
 }
 
 // callerIdentity is the sign-in of a world's server: a browser's session cookie
@@ -232,6 +248,9 @@ type callerWorld struct {
 	cut string
 	// session is the one session every request is made for, where its path names none.
 	session string
+	// claimed is each project a public world's builds have already answered as made
+	// (privatize).
+	claimed map[string]bool
 	// said is each broker token said to the broker, so a token is said once: the verifier keeps a
 	// broker's answer for a while (ciphertoken's answerCache), so a token whose answer changed
 	// would be answered as before.
@@ -543,9 +562,24 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 }
 
 // privatize makes every project of the world that is not private private and alice's, as the
-// sight fixture makes HIDDEN (sightFixtureOn), and answers the projects it made private.
+// sight fixture makes HIDDEN (sightFixtureOn), and answers the projects it made private. A world
+// whose projects are public leaves each as it is and answers the projects made since it last
+// answered.
 func (w *callerWorld) privatize(t *testing.T) []string {
 	t.Helper()
+	if w.server.public {
+		if w.claimed == nil {
+			w.claimed = map[string]bool{}
+		}
+		var made []string
+		for _, key := range w.strings(t, `select key from projects order by key`) {
+			if !w.claimed[key] {
+				w.claimed[key] = true
+				made = append(made, key)
+			}
+		}
+		return made
+	}
 	ctx := context.Background()
 	keys := w.strings(t, `select key from projects where visibility <> $1 order by key`, model.ProjectPrivate)
 	by := model.Actor{Kind: "user", ID: "alice"}

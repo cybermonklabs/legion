@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
@@ -30,19 +32,23 @@ const (
 )
 
 // callerReply is the parts of an answer the table holds: its status, the code of a refusal as the
-// mount's version names it, and its WWW-Authenticate and Connection headers, each empty where the
-// answer carries none.
+// mount's version names it, its WWW-Authenticate, Connection and Cache-Control headers, each empty
+// where the answer carries none, and whether it names the request's Idempotency-Key back, as the
+// keyed layer names it on every answer it gives (keyedWrites).
 type callerReply struct {
-	status                      int
-	code, challenge, connection string
+	status                                    int
+	code, challenge, connection, cacheControl string
+	namesKey                                  bool
 }
 
-// callerReplyOf is the parts the table holds of an answer of status with header and body. A
-// refusal's code is read off the head of its body, where every refusal writes it (errorBody), so
-// the refused upgrade of a socket, of whose body the dialer keeps the first kilobyte, names its
-// code too. An answer below 400 has none: a member named code there is the resource's own.
-func callerReplyOf(status int, header http.Header, body io.Reader) callerReply {
-	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection")}
+// callerReplyOf is the parts the table holds of an answer of status with header and body to a
+// request sent with the Idempotency-Key key, "" for none. A refusal's code is read off the head of
+// its body, where every refusal writes it (errorBody), so the refused upgrade of a socket, of whose
+// body the dialer keeps the first kilobyte, names its code too. An answer below 400 has none: a
+// member named code there is the resource's own.
+func callerReplyOf(status int, header http.Header, body io.Reader, key string) callerReply {
+	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
+		cacheControl: header.Get("Cache-Control"), namesKey: key != "" && header.Get(contracts.IdempotencyKeyHeader) == key}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -71,7 +77,8 @@ func callerReplyOf(status int, header http.Header, body io.Reader) callerReply {
 
 // String is the reply as the table writes it: its status, then its code where it carries one, then
 // each header the table holds that it carries, ", WWW-Authenticate: " and ", Connection: " before
-// each (parseCallerReply reads it back).
+// each, then callerNamesKey where it names the request's key back, then ", Cache-Control: " and
+// that header (parseCallerReply reads it back).
 func (reply callerReply) String() string {
 	text := strconv.Itoa(reply.status)
 	if reply.code != "" {
@@ -83,14 +90,28 @@ func (reply callerReply) String() string {
 	if reply.connection != "" {
 		text += ", Connection: " + reply.connection
 	}
+	if reply.namesKey {
+		text += callerNamesKey
+	}
+	if reply.cacheControl != "" {
+		text += ", Cache-Control: " + reply.cacheControl
+	}
 	return text
 }
 
-// parseCallerReply reads text, a reply as String writes it. A challenge holds commas of its own,
-// and no code holds a space, so the Connection header is cut off its end first and the challenge
-// after it.
+// callerNamesKey is what the table writes of an answer that names the request's Idempotency-Key
+// back.
+const callerNamesKey = ", Idempotency-Key: named back"
+
+// parseCallerReply reads text, a reply as String writes it. A challenge and a Cache-Control hold
+// commas of their own, and no code holds a space, so the Cache-Control header is cut off its end
+// first, then the Connection header and the challenge after it.
 func parseCallerReply(text string) (callerReply, error) {
 	var reply callerReply
+	if at := strings.LastIndex(text, ", Cache-Control: "); at >= 0 {
+		text, reply.cacheControl = text[:at], text[at+len(", Cache-Control: "):]
+	}
+	text, reply.namesKey = strings.CutSuffix(text, callerNamesKey)
 	if at := strings.LastIndex(text, ", Connection: "); at >= 0 {
 		text, reply.connection = text[:at], text[at+len(", Connection: "):]
 	}
@@ -122,24 +143,28 @@ func (reply callerReply) leavesItsTarget() bool {
 // server.
 type callerAnswer struct {
 	Method, Pattern string
-	// Hooks is the server's test hooks, on or off, and IssueCreateScope its Deps.IssueCreateScope,
-	// "on" or "" for off (callerServer.issueCreateScopeSetting).
-	Hooks, IssueCreateScope, Caller string
-	Status                          int
-	// Code, WWWAuthenticate and Connection are empty where the answer carries none.
-	Code, WWWAuthenticate, Connection string
+	// Hooks is the server's test hooks, on or off, IssueCreateScope its Deps.IssueCreateScope, "on"
+	// or "" for off (callerServer.issueCreateScopeSetting), and Projects its world's projects,
+	// "public" or "" for private (callerServer.projectsSetting).
+	Hooks, IssueCreateScope, Projects, Caller string
+	Status                                    int
+	// Code, WWWAuthenticate, Connection and CacheControl are empty where the answer carries none,
+	// and NamesKey is whether it names the request's Idempotency-Key back.
+	Code, WWWAuthenticate, Connection, CacheControl string
+	NamesKey                                        bool
 }
 
 // callerRow names a row: its mount, its server and its caller.
-type callerRow struct{ pattern, method, hooks, issueCreateScope, caller string }
+type callerRow struct{ pattern, method, hooks, issueCreateScope, projects, caller string }
 
 func (answer callerAnswer) row() callerRow {
-	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.IssueCreateScope, answer.Caller}
+	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
 }
 
 // reply is the parts of the row's answer the table holds.
 func (answer callerAnswer) reply() callerReply {
-	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection}
+	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
+		cacheControl: answer.CacheControl, namesKey: answer.NamesKey}
 }
 
 // where names the row's mount, caller and server in words.
@@ -147,6 +172,9 @@ func (answer callerAnswer) where() string {
 	where := fmt.Sprintf("%s %s as %s, on a server with test hooks %s", answer.Method, answer.Pattern, answer.Caller, answer.Hooks)
 	if answer.IssueCreateScope != "" {
 		where += " and the issue-create scope " + answer.IssueCreateScope
+	}
+	if answer.Projects != "" {
+		where += ", its projects " + answer.Projects
 	}
 	return where
 }
@@ -157,8 +185,8 @@ type callerAnswers struct {
 	Command    string `json:"command"`
 	// Callers is each kind of caller by its id, in the order a mount is sent them.
 	Callers []callerEntry `json:"callers"`
-	// Mounts is each mount of each server, sorted by pattern, method, hooks and then issue-create
-	// scope, one to a line, with the answer of each kind of caller there.
+	// Mounts is each mount of each server, sorted by pattern, method, hooks, issue-create scope and
+	// then projects, one to a line, with the answer of each kind of caller there.
 	Mounts []callerMountAnswers `json:"mounts"`
 }
 
@@ -169,23 +197,24 @@ type callerMountAnswers struct {
 	Pattern          string            `json:"pattern"`
 	Hooks            string            `json:"hooks"`
 	IssueCreateScope string            `json:"issue_create_scope,omitempty"`
+	Projects         string            `json:"projects,omitempty"`
 	Answers          map[string]string `json:"answers"`
 }
 
 // callerTableOf is the table of rows, one entry for each mount of each server.
 func callerTableOf(rows []callerAnswer) callerAnswers {
-	byMount := map[[4]string]map[string]string{}
+	byMount := map[[5]string]map[string]string{}
 	for _, row := range rows {
-		name := [4]string{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope}
+		name := [5]string{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects}
 		if byMount[name] == nil {
 			byMount[name] = map[string]string{}
 		}
 		byMount[name][row.Caller] = row.reply().String()
 	}
 	table := callerAnswers{BaseCommit: callerAnswersBaseCommit, Command: callerAnswersCommand, Callers: callerEntries()}
-	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [4]string) int { return slices.Compare(a[:], b[:]) }) {
+	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
 		table.Mounts = append(table.Mounts, callerMountAnswers{
-			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Answers: byMount[name],
+			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
 		})
 	}
 	return table
@@ -202,8 +231,9 @@ func (table callerAnswers) rows(t *testing.T) []callerAnswer {
 				t.Fatalf("%s holds %s %s's answer to %s as %v", callerAnswersPath, mount.Method, mount.Pattern, caller, err)
 			}
 			rows = append(rows, callerAnswer{
-				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Caller: caller,
-				Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
+				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
+				Caller: caller, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
+				CacheControl: reply.cacheControl, NamesKey: reply.namesKey,
 			})
 		}
 	}
