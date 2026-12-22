@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 func checkGithubStack(r *githubStackRecord, o options) result {
@@ -142,9 +144,9 @@ func checkStackRules(out *result, rules *[]branchRule) {
 			}
 			for _, check := range rule.Parameters.RequiredChecks {
 				switch {
-				case check.Context != "merge-bot" && check.IntegrationID != nil && *check.IntegrationID == legionAppID:
+				case check.Context != checknames.MergeBotCheck && check.IntegrationID != nil && *check.IntegrationID == legionAppID:
 					out.unread("main's rules require %s from App %d, which posts only merge-bot in the run, so nothing would post %s", check.Context, legionAppID, check.Context)
-				case check.Context != "merge-bot":
+				case check.Context != checknames.MergeBotCheck:
 				case check.IntegrationID == nil:
 					mergeBot = true
 					out.unread("main's rules require merge-bot from any App, not App %d", legionAppID)
@@ -272,7 +274,7 @@ func checkAuthor(out *result, what, author, bot string) {
 
 // botSuccess is whether run is App 5341240's merge-bot success at sha.
 func botSuccess(run checkRun, sha string) bool {
-	return run.Name == "merge-bot" && runPassed(run) && run.HeadSHA == sha && run.App.ID == legionAppID
+	return run.Name == checknames.MergeBotCheck && runPassed(run) && run.HeadSHA == sha && run.App.ID == legionAppID
 }
 
 // checkPost needs App 5341240's merge-bot success at head, posted before the merge call at before,
@@ -734,11 +736,11 @@ func checkNegative(out *result, n *negativeCase, bot string) {
 		switch {
 		// A text that names merge-bot or an approval is a refusal for that rule, whatever head it
 		// also names.
-		case n.Name == caseMovedHead && (!namesPin(text, call.SHA, n.MovedHead) || strings.Contains(text, "merge-bot") || strings.Contains(strings.ToLower(text), "approv")):
+		case n.Name == caseMovedHead && (!namesPin(text, call.SHA, n.MovedHead) || strings.Contains(text, checknames.MergeBotCheck) || strings.Contains(strings.ToLower(text), "approv")):
 			out.unread("%s: GitHub refused it for another reason than the pin: %s", n.Name, text)
 		case n.Name == caseMovedHead:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it for the pin: %s", n.Name, text))
-		case n.Name == caseLowerUnchecked && !strings.Contains(text, "merge-bot"):
+		case n.Name == caseLowerUnchecked && !strings.Contains(text, checknames.MergeBotCheck):
 			out.unread("%s: GitHub refused it for another reason than its missing merge-bot: %s", n.Name, text)
 		default:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it: %s", n.Name, text))
