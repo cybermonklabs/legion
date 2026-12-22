@@ -97,11 +97,21 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
   rw [h]
   rfl
 
+/-- Changing a passed head drops its ancestry read but keeps its evidence for the return rule. -/
+def passedAt (t : Task) (head : String) : Task :=
+  { t with
+    wasOnMain := t.wasOnMain || (t.passedHeadOnMain && head != t.passedHead)
+    passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead
+    passedHead := head }
+
+def neverReturns (t : Task) : Bool :=
+  onMain t || t.wasOnMain
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  inputPassed t && !onMain t
+  inputPassed t && !neverReturns t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -519,7 +529,7 @@ evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:
 `late` for both refusals, so the copy takes it too. The refusal of a late report of merged work is a separate,
 shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
-  !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
+  !failed.isEmpty && failed.all fun id => neverReturns (taskOf s.tasks id).1
 
 /-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
 reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
@@ -536,7 +546,7 @@ too: LEGION's narrowing of 2026-12-18 17:14Z is the refusal of a failure that na
 and a report that would send the task itself back is refused whenever it would move it, which is what keeps merged
 work off every way back (`MergedNeverBackReport`). -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
-  onMain t && returnsTask t row r
+  neverReturns t && returnsTask t row r
 
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
 it, can change no more and does not hold the commit `r` reports: it is closed without merging (`PullRequestClosed`),
@@ -1144,7 +1154,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
     -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then
-      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+      t := passedAt t head
     t := { t with joinedHead := head }
     changed := true
   if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then

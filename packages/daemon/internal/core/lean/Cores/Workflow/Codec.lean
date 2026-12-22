@@ -276,7 +276,7 @@ instance : Wire Task where
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
     Wire.put x.forward <| Wire.put x.attestationTargets <| Wire.put x.endedUnmerged <|
-    Wire.put x.departingPull <| Wire.put x.takenMerge <| Wire.put x.mergeNoticePhase rest
+    Wire.put x.departingPull <| Wire.put x.takenMerge <| Wire.put x.mergeNoticePhase <| Wire.put x.wasOnMain rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -310,10 +310,12 @@ instance : Wire Task where
     let (departingPull, bs) ← Wire.get (α := MergeEntryPull) bs
     let (takenMerge, bs) ← Wire.get (α := PullRequestKey) bs
     let (mergeNoticePhase, bs) ← Wire.get (α := Phase) bs
+    let (wasOnMain, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber, attestationTargets, forward, departingPull, takenMerge, mergeNoticePhase⟩, bs)
+      readComparedKnown, pullRepo, pullNumber, attestationTargets, forward, departingPull,
+      takenMerge, mergeNoticePhase, wasOnMain⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- Go's `putAuxiliaryRead` and `getAuxiliaryRead` (`workflow/leancopy/codec.go:1233–1257`). -/
@@ -1147,7 +1149,8 @@ instance : Mark Task where
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 29) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
     Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,
     x.attestationTargets.map (Mark.mark (p + 28)), Mark.mark (p + 27) x.forward,
-    Mark.mark (p + 30) x.departingPull, Mark.mark (p + 31) x.takenMerge, Mark.mark (p + 32) x.mergeNoticePhase⟩
+    Mark.mark (p + 30) x.departingPull, Mark.mark (p + 31) x.takenMerge, Mark.mark (p + 32) x.mergeNoticePhase,
+    Mark.mark (p + 33) x.wasOnMain⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/
 instance : Mark (Option AuxiliaryRead) where

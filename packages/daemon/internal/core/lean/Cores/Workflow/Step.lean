@@ -1043,8 +1043,7 @@ heads. A named merge is permanent evidence where changing that passed head clear
 def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
     (head : String) (merge : PullRequestKey := default) : Stepping :=
   let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
-  let t := st.s.tasks.getD ti default
-  let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+  let t := passedAt (st.s.tasks.getD ti default) head
   let t := if !takenOwnMerge t && merge.named then { t with takenMerge := merge } else t
   { st with s.tasks := putTask st.s.tasks ti t }
 
@@ -1716,7 +1715,7 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
       { status := 409, code := "BACKWARD_REFUSED",
         words := backwardNotTheRoleWords stands s.issue
           (if roles.length == 0 then "no role's" else theRoles roles ++ "'s") b.role b.to }
-  else if onMain t then
+  else if neverReturns t then
     .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardMergedWords b.role s.issue b.to }
   else if s.lingers then
     .refused { status := 409, code := "TREE_LINGERING", words := backwardLingeringWords s.tree b.role b.to s.issue }
@@ -2142,7 +2141,7 @@ stands and lacks an input (`readLacksInput`); or it implements and cannot be rea
 the current generation (`unreadable`); or it implements and its pass went stale (`passMoved`). If it has an
 implementation place, the pass holds it instead while a task in the pass's initial state verifies (`returnLacking`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !s.lingers && !neverReturns t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t || implements t && passMoved s t)
 

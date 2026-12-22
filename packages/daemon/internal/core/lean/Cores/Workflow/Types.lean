@@ -311,6 +311,8 @@ structure Task where
   departingPull : MergeEntryPull := default
   takenMerge : PullRequestKey := default
   mergeNoticePhase : Phase := ""
+  /-- Passed work whose ancestry was observed on main before the passed head changed. Only the return rule reads it. -/
+  wasOnMain : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
