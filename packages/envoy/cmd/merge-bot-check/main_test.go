@@ -79,13 +79,28 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit=%d, want 0: %s", code, text)
 			}
-			for _, want := range []string{"usage:", "staging", "github-stack", "required-set", "writer", "goal"} {
+			for _, want := range []string{"usage:", "staging", "github-stack", "required-set", "writer", "goal", "verdict-time"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("help omits %q: %s", want, text)
 				}
 			}
 			if strings.Contains(text, "unknown subcommand") {
 				t.Errorf("help is treated as an unknown command: %s", text)
+			}
+		})
+	}
+}
+
+func TestSubcommandHelpSucceeds(t *testing.T) {
+	t.Parallel()
+	for _, sub := range []string{"staging", "required-set", "writer", "goal", "github-stack", "verdict-time"} {
+		t.Run(sub, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{sub, "--help"}, &stdout, &stderr); code != 0 {
+				t.Fatalf("help exit = %d, want 0: %s%s", code, &stdout, &stderr)
+			}
+			if stdout.Len() == 0 && stderr.Len() == 0 {
+				t.Fatal("help printed nothing")
 			}
 		})
 	}
