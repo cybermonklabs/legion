@@ -74,6 +74,36 @@ test("named presses rank browser, server and Event Timing parts separately for b
   }
 });
 
+// A decision question's open names its block's readiness read, whose logged path holds the
+// document's id and the block's id as the dashboard escapes it.
+test("a decision open's readiness read joins its mark by its timing ID and gives its server part", () => {
+  const open = required(
+    pressExamples(1, ROUTES.readiness).find(({ step }) => step === "inbox-open")
+  );
+  const { jsonPayload } = open.request;
+  expect(projectRequest(open.request)).toMatchObject({
+    route: ROUTES.readiness,
+    requestId: jsonPayload.request_id,
+  });
+  const blockAt = (block: string) =>
+    projectRequest({
+      ...open.request,
+      jsonPayload: { ...jsonPayload, path: jsonPayload.path.replace("ship_it", block) },
+    });
+  expect(blockAt("d%C3%A9cision%20a%2Fb")).toMatchObject({ route: ROUTES.readiness });
+  for (const block of ["", "bell%07", "%E0%A4%A"]) expect(blockAt(block)).toBeUndefined();
+  const { coverage, rows } = makeReport(allSteps(ROUTES.readiness));
+  for (const [cohort, count, middle, rank, last] of pressRanks["inbox-open"]) {
+    expect(figures(rows, "inbox-open", cohort, `Server GET ${ROUTES.readiness}`)).toEqual({
+      count,
+      median: 10 + middle,
+      p90: 10 + rank,
+      max: 10 + last,
+    });
+  }
+  expect(coverage.namedPresses?.all.steps["inbox-open"]?.withoutServer).toBe(0);
+});
+
 test("each issue press below 20 samples shows its own count and no figures in either cohort", () => {
   const input = allSteps();
   const marks = input.marks.filter((mark) => {
