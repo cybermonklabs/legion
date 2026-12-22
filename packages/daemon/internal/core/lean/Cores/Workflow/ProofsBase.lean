@@ -34,9 +34,12 @@ namespace Case
 abbrev index (s : State) (r : Report) : Nat := (taskIndex s.tasks (scopeTask s r)).1
 abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
-abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
-/-- `entry`: the role's run at the task's place, or where the role runs no place of the task
-(`place` is 0), its run of the highest entry on the issue. -/
+/-- `place`: where the report is judged on its task (`reportPlace`): the step the route resolved for it where that is a
+step place of the task of the report's role (`routePlace`), else the place of its run at its entry where that run is of
+the task at another place of the report's role, else `rolePlace`. -/
+abbrev place (s : State) (r : Report) : Int64 := reportPlace s (task s r) r
+/-- `entry`: the role's run at `place`, or where the role runs no place of the task (`place` is 0), its run of the
+highest entry on the issue. -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
 
 abbrev entryOf (s : State) (r : Report) : Run × Bool :=
@@ -55,9 +58,9 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it: past rule 9a, a report of its task's phase is of the task's own
-current run. -/
-abbrev current (s : State) (r : Report) : Bool := reported s r == stands s r
+/-- `current` (doc.go rule 9), as the copy tests it: the report is of the step its task stands at (`place` is
+`rolePlace`) and, past rule 9a, a report of its task's phase is of the task's own current run. -/
+abbrev current (s : State) (r : Report) : Bool := place s r == rolePlace (task s r) r.role && reported s r == stands s r
 
 /-- `reportPlaced` (doc.go rule 9a), as the copy tests it. -/
 abbrev placed (s : State) (r : Report) : Bool := reportPlaced s (task s r) (place s r) r
