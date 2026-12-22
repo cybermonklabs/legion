@@ -56,6 +56,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/mergestate",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/mergegroupcancel",
     ],
 )
