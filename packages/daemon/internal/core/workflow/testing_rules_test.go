@@ -16,6 +16,7 @@ func TestTesting(t *testing.T) {
 			t.Parallel()
 			s := c.start
 			for i, st := range c.steps {
+				s = c.before(i, s)
 				given := clone(s)
 				got, effects := Step(s, st.event)
 				if !reflect.DeepEqual(s, given) {
@@ -423,16 +424,56 @@ func testingSequences() []sequence {
 	gateWait := TestingWait{Task: "m", Entry: 1, Completed: 200, Record: "rec-m", Serial: 2, Tested: "m1"}
 	moved := movedOn(waitingOn(statesTesting(allYes), r3, "h2", 0), 200, 1)
 
-	// holding is s with the record holding tested, as the state events that brought those states
-	// leave it before the event a case applies.
-	holding := func(s State, tested ...TestedStates) State { return with(s, func(s *State) { s.Tested = tested }) }
+	// bringing is the change of the record to holding tested before an event: the states a state
+	// event brings.
+	bringing := func(tested ...TestedStates) func(*State) { return func(s *State) { s.Tested = tested } }
 	lintFails := statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), yes("unit"))
 	lintFailed := FailingCheck{Check: "lint", State: "no", Reason: "failed"}
 	const lintFailedWords = "these checks do not pass at h2: lint: no (failed)"
-	readAfterTaken := atHead(movedTaken, "h3", 250)
+	// readAt is the change a read of task a's own pull request brings, answered at at, after the
+	// report, at h3, the head the record holds.
+	readAt := func(at core.Time) func(*State) { return func(s *State) { s.Tasks[0].PullReadAt = at } }
+	// pushedWith is the change before a head move: a push of task a's own pull request to h4, which
+	// clears the read of its head, with ci's state at h2 once its CI job ended there. The push alone
+	// decides nothing, since no read proves the pull request left h2: the head move decides on the
+	// states the record holds when it comes.
+	pushedWith := func(state, reason string) func(*State) {
+		return func(s *State) {
+			s.PullRequest.Head = "h4"
+			s.Tasks[0].PullHead, s.Tasks[0].PullReadAt = "h4", 0
+			s.Tested = []TestedStates{statesHeld("a", "h2", true, []string{"ci", "unit"},
+				CheckState{Check: "ci", State: state, Reason: reason, CICase: "unit", Ended: true}, yes("unit"))}
+		}
+	}
+	headMove := func(at core.Time) Event { return NewTesting(at, CauseHeadMove, TestingWait{}) }
+	headRead := func(at core.Time) Event { return NewTesting(at, CauseHeadRead, TestingWait{}) }
+	ciFailed := FailingCheck{Check: "ci", State: "no", Reason: "failed"}
+	const ciFailedWords = "these checks do not pass at h2: ci: no (failed)"
+	setReport := step{NewReport(200, r3), setWaits, []Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForSet, setWords)}}
+	lintReport := step{NewReport(200, r3), lintWaits, []Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks, lintWords, "lint")}}
+	headReport := step{NewReport(200, r3), movedTaken, []Effect{readTested(1, waitOf(3)), waitBound(2, waitOf(3)),
+		waitTold(3, "tests pass", "h2", WaitsForHead, headWords, "ci")}}
 	ciWaitsTaken := pending(waitingOn(statesTesting(ciWaits), r3, "h2", 2), waitOf(3))
 	const ciWords = "the move waits for the states of ci (CI job not ended) at h2"
 	passesAtH3 := atHead(statesTesting(unitFails, statesHeld("a", "h3", true, []string{"unit"}, yes("unit"))), "h3", 0)
+
+	const ownOnMainRefusal = "task a's own pull request is merged to main, so its work is already on main: the failure is main's, and no return " +
+		"can take that work back. Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the " +
+		"step), and tell the architect what fails on main. Nothing was recorded."
+	failOnMain := statesReport(3, func(r *Report) {
+		r.Key, r.Verdict, r.Summary, r.Body = "tester-states-fail", VerdictFail, "tests fail", failBody
+	})
+	// onMainNotice is the owner's one notice, from effect id, that unit's fail at h2 sends nothing
+	// back, since task a's work is on main.
+	onMainNotice := func(id core.EffectID) Effect {
+		return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "a", Place: 3, Role: Tester,
+			Phase: Testing, Summary: "tests pass", Why: onMainWords, Head: "h2", Failing: []FailingCheck{unitFailed}}}
+	}
+	onMainLintPasses := with(onMain, bringing(statesHeld("a", "h2", true, []string{"lint", "unit"}, yes("lint"), no("unit", "failed"))))
+	bothFail := statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), no("unit", "failed"))
+	lintPassesTold := with(waitingOn(onMainLintPasses, r3, "h2", 1), func(s *State) {
+		s.Told = []Told{{Kind: ToldTestingOnMain, Key: "LEG-7:3:a:200"}}
+	})
 
 	return []sequence{
 		{
@@ -836,17 +877,24 @@ func testingSequences() []sequence {
 		{
 			name:    "a state event that brings the set before the bound decides the wait for the set, and the bound then tells nothing",
 			control: "a state event decides no report that waits for the set, so the bound tells of the wait; or the bound tells after the task moved on",
-			start:   holding(setWaits, allYes),
+			start:   statesTesting(noSet),
 			steps: []step{
-				{stateEvent(300), movedOn(holding(setWaits, allYes), 300, 3), statesPassed(3, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(holding(setWaits, allYes), 300, 3)), nil},
+				setReport,
+				{stateEvent(300), movedOn(with(setWaits, bringing(allYes)), 300, 3), statesPassed(3, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(setWaits, bringing(allYes)), 300, 3)), nil},
 			},
+			changes: map[int]func(*State){1: bringing(allYes)},
 		},
 		{
 			name:    "a state event that brings the set after the bound told the wait for the set still decides",
 			control: "a report whose bound told is decided no more",
-			start:   holding(boundTold(setWaits, 3), allYes),
-			steps:   []step{{stateEvent(400), movedOn(holding(boundTold(setWaits, 3), allYes), 400, 4), statesPassed(4, passHandoff)}},
+			start:   statesTesting(noSet),
+			steps: []step{
+				setReport,
+				{boundEvent(310, waitOf(3)), boundTold(setWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForSet, boundWords+setWords)}},
+				{stateEvent(400), movedOn(with(boundTold(setWaits, 3), bringing(allYes)), 400, 4), statesPassed(4, passHandoff)},
+			},
+			changes: map[int]func(*State){2: bringing(allYes)},
 		},
 		{
 			name:    "a second bound of a wait for a check's state tells nothing",
@@ -861,18 +909,25 @@ func testingSequences() []sequence {
 		{
 			name:    "a state event that brings the check's state before the bound decides the wait for it, and the bound then tells nothing",
 			control: "a state event decides no report that waits for a check, so the bound tells of the wait; or the bound tells after the task moved on",
-			start:   holding(lintWaits, allYes),
+			start:   statesTesting(lintMissing),
 			steps: []step{
-				{stateEvent(300), movedOn(holding(lintWaits, allYes), 300, 3), statesPassed(3, passHandoff)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(holding(lintWaits, allYes), 300, 3)), nil},
+				lintReport,
+				{stateEvent(300), movedOn(with(lintWaits, bringing(allYes)), 300, 3), statesPassed(3, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(lintWaits, bringing(allYes)), 300, 3)), nil},
 			},
+			changes: map[int]func(*State){1: bringing(allYes)},
 		},
 		{
 			name:    "a state event that brings the check's state after the bound told the wait for it still decides",
 			control: "a report whose bound told is decided no more",
-			start:   holding(boundTold(lintWaits, 3), lintFails),
-			steps: []step{{stateEvent(400), returnedTo(holding(boundTold(lintWaits, 3), lintFails), 400, 2, 4),
-				statesReturned(4, 2, passHandoff, lintFailedWords, lintFailed)}},
+			start:   statesTesting(lintMissing),
+			steps: []step{
+				lintReport,
+				{boundEvent(310, waitOf(3)), boundTold(lintWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForChecks, boundWords+lintWords, "lint")}},
+				{stateEvent(400), returnedTo(with(boundTold(lintWaits, 3), bringing(lintFails)), 400, 2, 4),
+					statesReturned(4, 2, passHandoff, lintFailedWords, lintFailed)},
+			},
+			changes: map[int]func(*State){2: bringing(lintFails)},
 		},
 		{
 			name:    "a second bound of a wait for the read of the head tells nothing",
@@ -888,18 +943,51 @@ func testingSequences() []sequence {
 		{
 			name:    "a read answered before the bound decides the wait for the read of the head, and the bound then tells nothing",
 			control: "a read decides no report that waits for the head, so the bound tells of the wait; or the bound tells after the task moved back",
-			start:   readAfterTaken,
+			start:   movedAway,
 			steps: []step{
-				{NewTesting(300, CauseHeadRead, TestingWait{}), returnedTo(readAfterTaken, 300, 2, 4), statesReturned(4, 2, passHandoff, movedWords, ciMovedFailed)},
-				{boundEvent(310, waitOf(3)), fired(returnedTo(readAfterTaken, 300, 2, 4)), nil},
+				headReport,
+				{headRead(300), returnedTo(with(movedTaken, readAt(290)), 300, 2, 4), statesReturned(4, 2, passHandoff, movedWords, ciMovedFailed)},
+				{boundEvent(310, waitOf(3)), fired(returnedTo(with(movedTaken, readAt(290)), 300, 2, 4)), nil},
 			},
+			changes: map[int]func(*State){1: readAt(290)},
 		},
 		{
 			name:    "a read answered after the bound told the wait for the read of the head still decides",
 			control: "a report whose bound told is decided no more",
-			start:   atHead(boundTold(movedTaken, 4), "h3", 250),
-			steps: []step{{NewTesting(400, CauseHeadRead, TestingWait{}), returnedTo(atHead(boundTold(movedTaken, 4), "h3", 250), 400, 2, 5),
-				statesReturned(5, 2, passHandoff, movedWords, ciMovedFailed)}},
+			start:   movedAway,
+			steps: []step{
+				headReport,
+				{boundEvent(340, waitOf(3)), boundTold(movedTaken, 4), []Effect{waitTold(4, "tests pass", "h2", WaitsForHead, boundWords+headWords, "ci")}},
+				{headRead(400), returnedTo(with(boundTold(movedTaken, 4), readAt(390)), 400, 2, 5),
+					statesReturned(5, 2, passHandoff, movedWords, ciMovedFailed)},
+			},
+			changes: map[int]func(*State){2: readAt(390)},
+		},
+		{
+			name: "a head move that comes with ci's state at the tested head before the bound decides the wait for the read of the head, " +
+				"and the bound then tells nothing",
+			control: "a head move decides no report that waits for the head, so the bound tells of the wait; or the bound tells after the " +
+				"task moved on",
+			start: movedAway,
+			steps: []step{
+				headReport,
+				{headMove(300), movedOn(with(movedTaken, pushedWith(stateYes, "")), 300, 5),
+					append([]Effect{readTested(4, waitOf(3))}, statesPassed(5, passHandoff)...)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(movedTaken, pushedWith(stateYes, "")), 300, 5)), nil},
+			},
+			changes: map[int]func(*State){1: pushedWith(stateYes, "")},
+		},
+		{
+			name:    "a head move that comes with ci's state at the tested head after the bound told the wait for the read of the head still decides",
+			control: "a report whose bound told is decided no more; or a head move decides no report",
+			start:   movedAway,
+			steps: []step{
+				headReport,
+				{boundEvent(340, waitOf(3)), boundTold(movedTaken, 4), []Effect{waitTold(4, "tests pass", "h2", WaitsForHead, boundWords+headWords, "ci")}},
+				{headMove(400), returnedTo(with(boundTold(movedTaken, 4), pushedWith("no", "failed")), 400, 2, 6),
+					append([]Effect{readTested(5, waitOf(3))}, statesReturned(6, 2, passHandoff, ciFailedWords, ciFailed)...)},
+			},
+			changes: map[int]func(*State){2: pushedWith("no", "failed")},
 		},
 		{
 			name:    "the bound of a wait for a CI check whose job has not ended names the check and that its CI job has not ended",
@@ -922,6 +1010,28 @@ func testingSequences() []sequence {
 			control: "failedOnMain reads every task as on main, so no failing check sends work back",
 			start:   statesTesting(unitFails),
 			steps:   []step{{NewReport(200, r3), returned, statesReturned(1, 2, passHandoff, failedWords, unitFailed)}},
+		},
+		{
+			name: "a fail of a task whose work is on main is refused, and the same tester's pass is then taken: the failing check moves nothing " +
+				"and tells the owner once",
+			control: "the fail of work on main is taken, or recorded, not refused unspent; or the refusal reaches the pass too, so no " +
+				"completion of the tester is taken; or the taken pass sends work on main back, or tells the owner at every decision",
+			start: onMain,
+			steps: []step{
+				{NewReport(150, failOnMain), refused(onMain, 1), []Effect{refuse(1, 409, "FAILED_INPUTS_ON_MAIN", ownOnMainRefusal)}},
+				{NewReport(200, r3), lastAt(onMainTold, 2), []Effect{onMainNotice(2)}},
+				{stateEvent(300), lastAt(onMainTold, 2), nil},
+			},
+		},
+		{
+			name:    "a new failing state of another check of a task whose work is on main tells the owner nothing more and moves nothing",
+			control: "the owner is told again where a new check fails; or a second failing check sends work on main back",
+			start:   onMainLintPasses,
+			steps: []step{
+				{NewReport(200, r3), lintPassesTold, []Effect{onMainNotice(1)}},
+				{stateEvent(300), with(lintPassesTold, bringing(bothFail)), nil},
+			},
+			changes: map[int]func(*State){1: bringing(bothFail)},
 		},
 	}
 }

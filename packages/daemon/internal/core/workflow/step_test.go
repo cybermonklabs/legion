@@ -37,11 +37,23 @@ type step struct {
 }
 
 // sequence is one table case: control names the fault planted in Step that the case fails on.
+// changes maps the index of a step to a change of the state before that step's event: what the
+// adapter loads of the record before it raises the event (a state, a head, a read), which no effect
+// of the core wrote.
 type sequence struct {
 	name    string
 	control string
 	start   State
 	steps   []step
+	changes map[int]func(*State)
+}
+
+// before is s as step i of c meets it: with c's change before that step, where it has one.
+func (c sequence) before(i int, s State) State {
+	if change := c.changes[i]; change != nil {
+		return with(s, change)
+	}
+	return s
 }
 
 func TestStep(t *testing.T) {
@@ -89,7 +101,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 			}
 			s := c.start
 			for i, st := range c.steps {
-				next, effects := Step(s, st.event)
+				next, effects := Step(c.before(i, s), st.event)
 				for _, e := range effects {
 					switch e.Kind {
 					case EffectOpen:
@@ -134,7 +146,7 @@ func TestEveryMootIsWithdrawnByASharedWord(t *testing.T) {
 			t.Parallel()
 			s := c.start
 			for i, st := range c.steps {
-				next, effects := Step(s, st.event)
+				next, effects := Step(c.before(i, s), st.event)
 				for _, e := range effects {
 					if e.Kind == EffectMoot && !slices.Contains(shared, e.Moot.By) {
 						t.Errorf("event %d (%s) withdrew %s by %q, which is none of the shared leaf's withdrawals", i+1, st.event.Kind,
@@ -154,7 +166,7 @@ func TestEveryCloseHasAValidOutcomeForItsKind(t *testing.T) {
 			t.Parallel()
 			s := c.start
 			for i, st := range c.steps {
-				next, effects := Step(s, st.event)
+				next, effects := Step(c.before(i, s), st.event)
 				for _, e := range effects {
 					if e.Kind == EffectClose && !core.ValidOutcome(e.Close.Kind, e.Close.Outcome) {
 						t.Errorf("event %d (%s) closed %s with invalid outcome %q for kind %q", i+1,
@@ -177,7 +189,7 @@ func TestTheCoreOpensOnlyStepAndStartObligations(t *testing.T) {
 	for _, c := range allSequences() {
 		s := c.start
 		for i, st := range c.steps {
-			next, effects := Step(s, st.event)
+			next, effects := Step(c.before(i, s), st.event)
 			for _, e := range effects {
 				if e.Kind != EffectOpen {
 					continue
