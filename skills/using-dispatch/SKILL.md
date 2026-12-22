@@ -44,6 +44,7 @@ Ask again only when the facts that decided the answer change.
 | Result | The observed outcome of a check at the revision you examined. |
 
 Record accepted work in its plan before you start.
+If a new issue's creation reply suggests related issues, run `dispatch read --issue KEY` for each before creating the plan.
 Create a new plan with `dispatch artifact --issue KEY --name plan.md --path FILE`.
 To edit it, use `dispatch doc-edit` with `--artifact plan-md`.
 A phase handoff does not change the issue's plan.
