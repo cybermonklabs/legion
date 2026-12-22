@@ -363,7 +363,8 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
 (`ReturnedBy`), each it rejoins stands rejoined (`RejoinedBy`); every other task is as it was; and the rows of each task
 it neither returns nor rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`,
 LEGION 2026-12-19 11:30:16Z). While a task verifies the pass returns and rejoins nothing
-(`SettleAttest.returnLacking_verifying`, LEGION's rule). -/
+(`SettleAttest.returnLacking_verifying_full`, LEGION's rule). An empty line cannot rejoin; its forward read may add an effect
+but changes neither tasks nor rows. -/
 theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -382,10 +383,11 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
   dsimp only
   cases hv : aTaskVerifies st.s.tasks
   case true =>
-    obtain ⟨L, hL, hids, hall⟩ := SettleAttest.returnLacking_verifying st hc.1 hv
+    obtain ⟨L, hL, hrows, hids, hall, -⟩ := SettleAttest.returnLacking_verifying_full st hc.1 hv
     rw [hL]
     exact ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun _ h => absurd h (by decide),
-      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2 hr hu, fun _ _ => SettleAttest.RowsOf.of_eq rfl⟩⟩
+      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2.2 hr hu,
+      fun _ _ => SettleAttest.RowsOf.of_eq hrows⟩⟩
   have hnd := hc.1
   let X := fun j => st.s.tasks.getD j default
   have hne : ∀ j n, j < st.s.tasks.length → n < st.s.tasks.length → j ≠ n → (X n).id ≠ (X j).id := by
@@ -521,14 +523,38 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = false := by
         rw [hr', Bool.false_and]
       by_cases hu : rejoinsUnread st.s (X n) = true
-      · -- the pass rejoins the task at `n`
+      · -- An empty line cannot enter a rejoin; a forward read has the same task and row frame as that no-op.
         have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
         have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = true := hu
-        have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = rejoinAttester x n := by
-          unfold lackingStep
-          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
-          rw [hkk]
-        rw [hstepEq]
+        have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧
+            y.s.tasks = (rejoinAttester x n).s.tasks ∧ y.s.rows = (rejoinAttester x n).s.rows := by
+          by_cases hl : (X n).line = []
+          · have hnoop : rejoinAttester x n = x :=
+              SettleAttest.rejoin_noop x n (by rw [hxn]; exact stepAt_nil hl)
+            have hguardRe : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
+                !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = false := by
+              rw [hlt, hl]
+              simp
+            unfold lackingStep
+            simp only [hguard, hguardRe, Bool.false_eq_true, ↓reduceIte]
+            rw [hnoop]
+            split
+            · exact ⟨_, rfl, readForward_tasks _ _ _, readForward_rows _ _ _⟩
+            · exact ⟨x, rfl, rfl, rfl⟩
+          · have hl' : (X n).line.isEmpty = false := by
+              cases hline : (X n).line with
+              | nil => exact absurd hline hl
+              | cons a l => simp
+            have hguardRe : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
+                !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by
+              rw [hu', hlt, hl']
+              rfl
+            refine ⟨rejoinAttester x n, ?_, rfl, rfl⟩
+            unfold lackingStep
+            simp only [hguard, hguardRe, Bool.false_eq_true, ↓reduceIte]
+            rw [hkk]
+        obtain ⟨y, hy, hyt, hyr⟩ := hstepEq
+        rw [hy]
         have hvx : aTaskVerifies x.s.tasks = false := by
           have hv0 : aTaskVerifies st.s.tasks = false := hv
           refine Rows.aTaskVerifies_of_each hlenx hv0 fun j hj => ?_
@@ -550,10 +576,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           · left
             exact (hall j hj).2.2.1 hc
         obtain ⟨hlen', hothers, hrej⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi) hvx
+        rw [← hyt] at hlen' hothers hrej
         rw [hxn] at hrej
-        have hrr : ∀ {id : String}, (X n).id ≠ id → SettleAttest.RowsOf id x (rejoinAttester x n) := fun hne =>
-          SettleAttest.rowsOf_rejoin x n (by rw [hxn]; exact hne)
-        generalize hy : rejoinAttester x n = y at hlen' hothers hrej hrr ⊢
+        have hrr : ∀ {id : String}, (X n).id ≠ id → SettleAttest.RowsOf id x y := fun hne =>
+          (SettleAttest.rowsOf_rejoin x n (by rw [hxn]; exact hne)).trans (SettleAttest.RowsOf.of_eq hyr)
         have hcy := contract_congr hcx hlen' fun j hj => by
           by_cases hjn : j = n
           · subst hjn
@@ -585,36 +611,48 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
             exact (hall j hj).2.2.1 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
         · by_cases hjn' : j = n
           · subst hjn'
-            -- where the rejoin enters a step it clears that step's round, so `hnot` rules this case out; where it
-            -- enters none it writes nothing (`rejoin_noop`)
+            -- A rejoin that enters no step writes no rows, even if this pass asks a forward read.
             cases hok : (stepAt (X j) (firstAttesting (X j))).2
-            · have hy' : y = x := by rw [← hy]; exact SettleAttest.rejoin_noop x j (by rw [hxn]; exact hok)
-              subst hy'
-              exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+            · have hrows : y.s.rows = x.s.rows := by
+                rw [hyr, SettleAttest.rejoin_noop x j (by rw [hxn]; exact hok)]
+              exact ((hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩).trans
+                (SettleAttest.RowsOf.of_eq hrows)
             · exact absurd ⟨Nat.lt_succ_self _, Or.inr ⟨hu, hok⟩⟩ hnot
           · exact ((hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩).trans
               (hrr (hne j n hj hn hjn'))
-      · -- the pass leaves the task at `n`
+      · -- the pass leaves the task at `n`, asking at most the read of whether only merges of main lead from its head
+        -- to its pull request's head (`readForward`), which writes no task and no row
         have hu' : rejoinsUnread st.s (st.s.tasks.getD n default) = false := Bool.eq_false_iff.mpr hu
-        have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x = x := by
+        have hstepEq : ∃ y, lackingStep st.s (st.s.tasks.getD n default) x = y ∧ y.s.tasks = x.s.tasks ∧
+            y.s.rows = x.s.rows := by
           unfold lackingStep
-          simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
-        rw [hstepEq]
-        refine ⟨hcx, hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_, fun hnot => ?_⟩⟩
-        · by_cases hjn' : j = n
+          simp only [hguard, hu', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+          split
+          · exact ⟨_, rfl, readForward_tasks _ _ _, readForward_rows _ _ _⟩
+          · exact ⟨x, rfl, rfl, rfl⟩
+        obtain ⟨y, hy, hyt, hyr⟩ := hstepEq
+        rw [hy]
+        have hgy : ∀ j, y.s.tasks.getD j default = x.s.tasks.getD j default := fun j => by rw [hyt]
+        have hcy : Rows.Contract y.s := by unfold Rows.Contract; rw [hyt]; exact hcx
+        refine ⟨hcy, by rw [hyt]; exact hids,
+          fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_, fun hnot => ?_⟩⟩
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact absurd hrj hr
           · exact (hall j hj).1 (by omega) hrj
-        · by_cases hjn' : j = n
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact absurd huj hu
           · exact (hall j hj).2.1 (by omega) huj
-        · by_cases hjn' : j = n
+        · rw [hgy]
+          by_cases hjn' : j = n
           · subst hjn'; exact hxn
           · exact (hall j hj).2.2.1 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
-        · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
+        · exact ((hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩).trans (SettleAttest.RowsOf.of_eq hyr)
 
 /-- **The settle's last pass while a task verifies** (LEGION's rule and ruling (a)): each task as it was, or
 held for that verifying (`verifyingHeld`); each task it would return, and each it would rejoin into a step, held
-(`SettleAttest.returnLacking_verifying`, `SettleAttest.returnLacking_verifying_rejoin`). -/
+(`SettleAttest.returnLacking_verifying_full`). -/
 theorem returnLacking_tasks_verifying (st : Stepping) (hc : Rows.Contract st.s) (hv : aTaskVerifies st.s.tasks = true) :
     ∀ j < st.s.tasks.length,
       ((returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -626,8 +664,8 @@ theorem returnLacking_tasks_verifying (st : Stepping) (hc : Rows.Contract st.s) 
         (returnLacking st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default)) := by
   intro j hj
   have hXmem := Rows.getD_mem hj
-  obtain ⟨L, hL, -, hall⟩ := SettleAttest.returnLacking_verifying st hc.1 hv
-  obtain ⟨h1, h2, h3⟩ := hall j hj
+  obtain ⟨L, hL, -, -, hall, -⟩ := SettleAttest.returnLacking_verifying_full st hc.1 hv
+  obtain ⟨h1, hjoin, h2, h3⟩ := hall j hj
   have hret : returnsLacking st.s (st.s.tasks.getD j default) = true →
       (returnLacking st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default) := fun hr => by
     rw [hL]
@@ -643,7 +681,8 @@ theorem returnLacking_tasks_verifying (st : Stepping) (hc : Rows.Contract st.s) 
       cases h : returnsLacking st.s (st.s.tasks.getD j default)
       · rfl
       · rw [implements_of_returnsLacking h] at hi; exact absurd hi (by decide)
-    exact SettleAttest.returnLacking_verifying_rejoin st hc.1 hv hj hu (Or.inl hr) hi hok
+    rw [hL]
+    exact hjoin hu (Or.inl hr) hi hok
 
 /-! ## The settle of the attestations, read where one more pass changes nothing -/
 
@@ -886,7 +925,10 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
         exact ProgressEntry.grows_returnInput _ _ _ _ _
     · split
       · exact ProgressEntry.grows_rejoinAttester _ _ _
-      · exact ProgressEntry.Grows.refl _
+      · split
+        · exact readForward_of (P := ProgressEntry.Grows b) (ProgressEntry.Grows.refl _)
+            (fun f _ => ProgressEntry.grows_emit b f) _ _
+        · exact ProgressEntry.Grows.refl _
 
 theorem step_settle_effects (s : State) («at» : Core.Time) :
     (step s (NewSettle «at»)).2 = (returnLacking (settleInput s «at»)).effects := by

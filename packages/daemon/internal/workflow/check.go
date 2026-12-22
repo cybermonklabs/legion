@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
@@ -1143,6 +1144,29 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	e.logOnCommit(ctx, "workflow: the last open production check of a tree past its linger closed; the tree's close is re-armed", "tree", root.Key,
 		"generation", root.Generation)
 	return e.enqueue(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation})
+}
+
+// checkerRetirementStands reports whether the worker has a close after its last
+// start, or already retired. A newer queued start supersedes that retirement.
+func checkerRetirementStands(run record.RoleRun) bool {
+	var lastStart int64
+	var closed bool
+	if run.Claim != nil {
+		lastStart = run.Claim.LastStartRow
+		closed = run.Claim.State == supervise.StateRetired
+	}
+	for _, row := range run.Queued {
+		if row.ID <= lastStart {
+			continue
+		}
+		switch row.Request.Op {
+		case "start":
+			closed = false
+		case "issue_close":
+			closed = true
+		}
+	}
+	return closed
 }
 
 // markCheckClosed writes the check closed now with outcome, its look closed with it, ends the

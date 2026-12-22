@@ -554,7 +554,7 @@ func retroOwesMerger(start State) State {
 
 func retroOwesMergerEffects() []Effect {
 	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
-		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}},
 		openStep(2, "LEG-7/a/6/merger/1", 1),
 		finished(3, "a", 5, Implementer, Retro, "retro", ""),
 		{ID: 4, Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},

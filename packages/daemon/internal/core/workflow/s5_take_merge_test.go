@@ -423,9 +423,11 @@ func TestAnExistingTakenMergeDoesNotAuthorizeAnotherTake(t *testing.T) {
 			if a := next.Tasks[0]; a.State != TaskRunning || a.At != 6 || a.TakenMerge != s5Key7 || !onMain(a) {
 				t.Errorf("entry on open #8 left %+v; want merging at 6 with the unchanged prior witness #7", a)
 			}
+			// The merger starts on the selected open #8, which the task keeps as its selection: the
+			// merger's start reads its selection on the record, not on the owe.
 			start := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask && f.Owe.Role == Merger })
-			if start < 0 || effects[start].Owe.Task != "a" || effects[start].Merge != key8 {
-				t.Errorf("entry effects = %+v; want a merger start carrying the selected o/r#8", effects)
+			if start < 0 || effects[start].Owe.Task != "a" || selectedPull(next.Tasks[0]).Key != key8 {
+				t.Errorf("entry effects = %+v, selection %+v; want a merger start of a on the selected o/r#8", effects, selectedPull(next.Tasks[0]))
 			}
 
 			// A later recheck reads the merge run's open #8, not the old witness.

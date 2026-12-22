@@ -423,7 +423,7 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // has already ended (PhaseFinished: merging, its pull request merged) starts no worker: the
 // promotion that opens the root's tree passes it over (admit's startMidPhaseMembers) and the merge
 // ended the work, and the root moves into verifying, where it waits for its checks and the rest of
-// its tree (closeMerged, judgeClose). A merge into another issue's branch (StackedMerge) ended the
+// its tree (takeCarried, judgeClose). A merge into another issue's branch (StackedMerge) ended the
 // merger's work as well, but it moves nothing: it is no merge of the root, which stays in merging
 // (merged, transition), so the sentence says what the merge's notice says of a root
 // (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that

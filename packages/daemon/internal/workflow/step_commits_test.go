@@ -202,10 +202,10 @@ func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 	}
 }
 
-// A merge ends the merge step at the merged head: the merge's move names no commit (closeMerged),
+// A merge ends the merge step at the merged head: the merge's move names no commit (takeCarried),
 // so the end reads the task's head, the head of the pull request the issue's own merge merged (the
 // child's #43 at head-43), in a live tree, where the move is a transition, and in a lingering one,
-// where closeMerged names the end itself (nameMoveEnd). The controls, kept: the task has no head
+// where takeLingering names the end itself (nameMoveEnd). The controls, kept: the task has no head
 // once its pull request closed without a merge or merged into another issue's branch, neither of
 // which is the issue's merge (record.IssueMerged).
 func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {

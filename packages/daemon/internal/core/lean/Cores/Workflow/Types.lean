@@ -237,6 +237,16 @@ structure MergeEntryPull where
   mergedIntoIssueBase : Bool
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Forward` (`attest.go`): Dispatch's answer to the read of whether only merges of main lead from `from` to
+`to` on a task's own pull request (`record.ForwardRead`, Dispatch's `base_merges_only`): `carries` where every commit
+`from..to` that main lacks is a merge commit of exactly two parents, one of them a commit of main, whatever tree it
+records. `from` "" is no answer: no read, a read still pending, or one Dispatch could not read. -/
+structure Forward where
+  «from» : String
+  to : String
+  carries : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -294,6 +304,8 @@ structure Task where
   pullNumber : Int64 := 0
   /-- The other tasks the plan names for attestation, distinct from ordinary needs. -/
   attestationTargets : Option (List String) := none
+  /-- The loader's answer to whether only merges of main lead between the task's pull-request heads. -/
+  forward : Forward := default
   departingPull : MergeEntryPull := default
   takenMerge : PullRequestKey := default
   mergeNoticePhase : Phase := ""
@@ -391,6 +403,9 @@ structure FailedInput where
   /-- Where the settle returns a task no read can serve: its step has no run in this generation (main's start words,
   `workflow/attestation.go:806-808`). -/
   unread : Bool := false
+  /-- Where the settle returns a task whose pass at `head` went stale: the head its own pull request moved to by a
+  commit that is no merge of main (`movedFrom`). -/
+  moved : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Owe`. `accepted` is the place of the step the owner's sign-off accepted, on the start of the step the
@@ -863,6 +878,14 @@ structure Join where
   carried : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.ReadForward` (`attest.go`): the read a pass at `from` waits for, of `task`'s own pull request, which holds
+`to`: whether only merges of main lead from `from` to `to` (`EffectReadForward`). -/
+structure ReadForward where
+  task : String
+  «from» : String
+  to : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.Message` (`review.go`). -/
 structure Message where
   to : String
@@ -888,6 +911,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  forward : ReadForward := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

@@ -379,12 +379,10 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 // production check, which names its pull request's repository, its number and its merge commit,
 // and a later check replaces no earlier one. In one row the linked merge follows the task's own,
 // so GitHub made it last and it is the merge snapshot; in the other the task's own follows the
-// linked one and is the snapshot. Each merge here is made by GitHub at the moment the daemon hears
-// it. A merge that leaves the issue in merging opens no check, since no look runs while the issue
-// is in the workflow (record.WhyLookDoesNotHold), and the read of the checks after the close's
-// move into verifying opens both checks and queues the first look of each, one the outbox runs. A
-// person's done on such a root after both merges, before any read of its checks, is the root's
-// leave at done (leave), and that leave opens both checks as well.
+// linked one and is the snapshot. A linked merge observed while the issue is still in merging
+// opens no check yet. Taking the issue's own merge opens its check; the first close read opens
+// the linked merge's check. A person's done after both merges, before any read of its checks,
+// opens the linked check and keeps the check already opened at the take.
 //
 // The faults it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
 // under which the merge GitHub made first, the task's own in one row and the linked one in the
@@ -501,7 +499,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" with "+ownPR+" open")
 	})
 
-	t.Run("a person's done on the root after both merges opens the check of each", func(t *testing.T) {
+	t.Run("a person's done opens the linked merge's check and keeps the check from the take", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -518,8 +516,10 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		linked.MergedAt = clock.now
 		mustSpend(t, "merged-6990", apply("merged-6990", linked))
 		closedDone(t, pool, root.Key, "merged-6990, the second merge")
-		if check := productionCheck(t, pool, root.Key); check != nil {
-			t.Fatalf("premise: before the person's done the check of %s = %+v, want none: nothing read its checks", root.Key, check)
+		ownCheckMerge := record.Merge{Repo: own.Repo, Number: own.Number, SHA: own.MergeSHA}
+		first := checkOfEachMerge(t, pool, root.Key, "the take before the person's done", ownCheckMerge)[0]
+		if !first.Open() || !first.LookOpen || first.Looks != 1 {
+			t.Fatalf("the own merge's check at the take = %+v, want the first look open", first)
 		}
 
 		done := linksOf(root.Key, 3, record.DoneStatus, deployLink)
@@ -530,8 +530,11 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		}
 		after := "a person's done on " + root.Key + " after both merges"
 		checks := checkOfEachMerge(t, pool, root.Key, after,
-			record.Merge{Repo: own.Repo, Number: own.Number, SHA: own.MergeSHA},
+			ownCheckMerge,
 			record.Merge{Repo: linked.Repo, Number: linked.Number, SHA: linked.MergeSHA})
+		if !checks[0].OpenedAt.Equal(first.OpenedAt) || checks[0].CurrentLookID() != first.CurrentLookID() {
+			t.Fatalf("the person's done replaced the own merge's check: before %+v, after %+v", first, checks[0])
+		}
 		for _, check := range checks {
 			if !check.Open() {
 				t.Fatalf("after %s the check of %s#%d = %+v, want it open", after, check.Repo, check.Number, check)

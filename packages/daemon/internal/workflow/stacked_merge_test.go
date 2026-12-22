@@ -552,7 +552,7 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 
 // On the line of the retro beside the merge, a pull request merged into another Legion issue's
 // branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
-// closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
+// closes nothing at the merge itself, whichever move it is (startMove, handMergeEntry): the
 // release of a parent held for its child before its merge and its retro, once the child leaves
 // (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
 // (transition). The parent stays in merging, not done, and the task of the retro beside the merge

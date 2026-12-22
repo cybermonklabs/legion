@@ -66,7 +66,7 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 }
 
 // A merge event closes a held merging phase too, both in a live tree and after its root parks.
-// Calling closeMerged directly would miss the event handler's choice of which phases it closes.
+// Calling takeCarried directly would miss the event handler's choice of which phases it closes.
 func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	t.Parallel()
 	for _, lingering := range []bool{false, true} {

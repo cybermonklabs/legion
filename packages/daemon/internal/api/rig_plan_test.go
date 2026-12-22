@@ -15,13 +15,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -71,6 +68,17 @@ func TestRigPlanCheck(t *testing.T) {
 		// The rig probes this shape to distinguish releases that require an attester from those
 		// that accept an implementer alone.
 		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
+		// The same plan is accepted when the role file declares a review. If it declares
+		// implementation, the tester would run before the last implementation step. A reader
+		// that treats every file role as a review would accept both.
+		{"a file role of the type review after the tester is taken", []rigPlanBlock{task("rig-a", "implementer tester rig-critic")},
+			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
+		{"a file role of the type implementation after the tester is refused", []rigPlanBlock{task("rig-a", "implementer tester rig-critic")},
+			map[string]string{"rig-critic.md": "---\ntype: implementation\n---\n# Critic\n"}, http.StatusConflict, "names tester before step 3 (rig-critic), its last implementation step"},
+		// A step of a role neither Legion, the plan nor the repository's .legion/roles defines is
+		// refused at every label this entry builds at, where a plan of two tasks is not: a label that
+		// runs several tasks of one plan takes one. A role file of the repository that gives a type
+		// defines the role; a file with no type defines none, and the refusal names it.
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
 		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
 			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
@@ -171,20 +179,19 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 	}
 }
 
-// rigPlanCheck uses the real workflow after the route's checks, so a label's answer includes its
-// role-file and step-order refusals.
+// rigPlanCheck gives req's blocks to Dispatch as version req.Version of the document req.ArtifactID
+// of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
+// req.LatestVersion, and answers what register_plan answers the root's architect for that version.
+// The daemon's workflow judges the version after the route's checks. The route and the workflow
+// judge against Legion's roles, the plan's roles, and the roles its repository files define.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
-	steps := config.DesignGateRootIssues.Steps()
-	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: steps, Deployment: deployment})
+	var withRoles func(*Options)
 	if req.RolesDir != "" {
-		h.handler = NewServer("127.0.0.1", 8437, Options{Steps: steps, Supervisor: h.supervisor, BootTokens: h.tokens,
-			Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
-			Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{engine, facts},
-			Dispatch: h.handoffs, Deployment: deployment, RepositoryRoles: rolesDirReader(req.RolesDir)}).Handler
+		withRoles = func(o *Options) { o.RepositoryRoles = rolesDirReader(req.RolesDir) }
 	}
+	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, withRoles)
 	const root = "LEGION-208"
 	seedIssueAt(t, h, root, phase.Admitted)
 	h.handoffs.documents = map[string]string{req.ArtifactID: root}

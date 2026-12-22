@@ -76,7 +76,7 @@ func stillOpen(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, a
 
 // closedDone fails the test unless the merge of key's set moved key to its close after after: since
 // dispatch://INFRA-5580 a merge that nothing of the issue's set holds stands the issue in verifying,
-// with the status testing, where its close waits for the read of its checks (closeMerged), and
+// with the status testing, where its close waits for the read of its checks (takeCarried), and
 // writes no done; closedAtRead makes that read.
 func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()

@@ -9,6 +9,15 @@
 // DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's settle to
 // it; any other apply opens and settles a fact of its own.
 //
+// The engine's merge causes (S5) reach the core through Events.Merge, which answers what the core
+// decided (record.MergeDecision), read from the apply's effects and judged nowhere else: a take of
+// the task (take_merge) or a hold of its issue-final take (tell_close_holds), each with the pull
+// request it names (MergeDecision.Merge), which the engine reads under the configured renames as the
+// take does (Engine.TakeMerge); the early notice of an own merge (pr-merged); and, for a
+// merge_recheck that names no task, the issue-final decision of an issue none of whose tasks stands
+// at its merge: enter_verifying (Verified) or merge_waiting (Held). The engine asks that recheck
+// where no task awaits its merge: at a link's change, at the boot, and after a version of the plan.
+//
 // # What each State field is read from and written to
 //
 //   - Issue, Tree, Generation, MovedAt, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow: the issues
@@ -45,12 +54,13 @@
 //     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
 //     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
 //     the phase the issue stands in, which has no task row to write. Each task also reads what the
-//     core's take of its merge reads (S5): DepartingPull, the pull request the latest run of its
-//     present place at the generation selected (record.Store.Runs; its recorded absence where that run
-//     names none; not known where the place has no run; for a run with no plan rows, the issue's
-//     merge pull request at its merge); TakenMerge, its witness on the generation that its work is on
-//     main (the workflow-taken-merge mark, record.TakenMergeSource): the merge it took, or the earlier
-//     merge of its own pull request to main, which Save marks in the apply whose step keeps it; and
+//     core's take of its merge reads (S5): DepartingPull, the pull request the latest ordinary run of
+//     its present place at the generation selected (record.TaskRunPullRequestRows, the rule every
+//     reader of a task's run reads; its recorded absence where that run names none; not known where
+//     the place has no run; for a run with no plan rows, the issue's merge pull request at its
+//     merge); TakenMerge, its witness on the generation that its work is on main (the
+//     workflow-taken-merge mark, record.TakenMergeSource): the merge it took, or the earlier merge of
+//     its own pull request to main, which Save marks in the apply whose step keeps it; and
 //     MergeNoticePhase, its standing phase as the record holds it (record.StandingOfTask).
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
 //     for a report its claim's run as the engine's completion reads it, whatever its entry
@@ -84,6 +94,10 @@
 //     with the merge step written whole and no merger, or makes the release, or takes where the task
 //     stands; it writes the outcome the core chose and chooses none. A take that claims no movement
 //     fails the apply.
+//   - enter_verifying: Engine.EnterVerifyingAtNoTake over Step.Task, the task whose taken merge the
+//     issue's verifying stands over: the issue enters verifying with no take, no merge step, no
+//     merger and no production check; the door writes that move and chooses none. merge_waiting is
+//     neither carried nor kept: Events.Merge answers it as held, and it writes and tells nothing.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
 //     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:

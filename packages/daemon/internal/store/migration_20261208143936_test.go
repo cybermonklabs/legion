@@ -268,10 +268,12 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
-	// The task retros and the merger debts read the runs the step runs key, so their ways back run
-	// first, newest first, as the chain of ways back above a version runs.
-	laterWaysBack := []string{wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
-		wayBackOf(t, taskRetrosVersion, "the release before the task retros")}
+	// These migrations read the runs the step runs key, so their ways back run first, newest first.
+	laterWaysBack := []string{
+		wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
+		wayBackOf(t, taskRetrosVersion, "the release before the task retros"),
+		wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
+	}
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, laterWaysBack...)
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),

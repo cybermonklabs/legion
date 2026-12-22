@@ -14,13 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// S5 (INFRA-3570): each automatic take of a merge the engine still makes outside the transition
-// into verifying ends only its own task where that merge is before the last (several merges, PLANS
-// D2), and lets the issue enter verifying only at the last selected task's merge. The tests below
-// cover the engine's own callers of the take: the engine-written entry into merging
-// (startMove's mergeClosesAtMove and closeMerged), the take of a lingering tree's member
-// (takeMerge's lingering branch), the link recheck (closeAwaitingMerge) and the boot's sweep
-// (sweepMerged). GitHub's merge event itself is several merges' own test.
+// S5 (INFRA-3570): each automatic take of a merge, which the workflow core chooses and the engine
+// writes (Engine.TakeMerge, takeCarried), ends only its own task where that merge is before the
+// last (several merges, PLANS D2), and lets the issue enter verifying only at the last selected
+// task's merge. The tests below cover the engine's doors to the core's take: the entry into merging
+// (the core's entry take, and the engine-written entry it hands the core: startMove,
+// handMergeEntry), the take of a lingering tree's member (takeLingering), the link recheck
+// (judgeMergeWait's recheckMerges) and the boot's sweep (sweepMerged). GitHub's merge event itself
+// is several merges' own test.
 
 // s5Sibling is how a case places task b beside task a, whose own pull request merges to main: still
 // at work, so a's merge is before the last (early); done at its merge with its own pull request
@@ -163,8 +164,8 @@ func s5VerifiesOnce(t *testing.T, pool *pgxpool.Pool, issue record.Issue, mark i
 // that task alone: before the last task's merge, a ends done at its merge while b keeps working, and
 // the issue stands where b puts it, its status unchanged, with no merger started and no read of its
 // close's checks. The last task's merge, and the merge of a plan's one task, verify once. Doors: the
-// workflow core's entry (a's implementer reports) and the engine's own written entry (startMove's
-// mergeClosesAtMove and its closeMerged), each the move of a's step into its merge.
+// workflow core's entry (a's implementer reports) and the engine's own written entry, which hands
+// the core the merge (startMove, handMergeEntry), each the move of a's step into its merge.
 func TestAMergeEntryBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, door := range []struct {
@@ -201,7 +202,7 @@ func TestAMergeEntryBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 }
 
 // A merge that lands while the tree lingers, of the own pull request of a member's task at its merge
-// (takeMerge's lingering branch, which writes the move and the status itself), ends that task alone
+// (takeLingering, which writes the move and the status itself), ends that task alone
 // before the last: a done, b where it stood, the member standing where b puts it, its status
 // unwritten. The last task's merge, and that of a plan's one task, stand the member in verifying,
 // its status testing, once.
@@ -235,7 +236,7 @@ func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing
 
 // A merge of a task's own pull request recorded while a link held the issue's close is taken when the
 // link stops holding it, through the link's merge by GitHub's event or by a read of the link
-// (judgeMergeWait's closeAwaitingMerge): before the last task's merge it ends a alone, b keeps
+// (judgeMergeWait's recheckMerges): before the last task's merge it ends a alone, b keeps
 // working and the issue stands where b puts it, its status unchanged; at the last task's merge, and
 // at a plan's one task's, the issue verifies once.
 func TestALinkThatClearsTheHoldOfAMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {

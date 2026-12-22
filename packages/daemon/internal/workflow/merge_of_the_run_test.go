@@ -257,12 +257,12 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 //
 //   - the close at the branch read that follows the close without a merge of the last pull
 //     request that held it (lastClosed);
-//   - the entry into merging on the issue's own pull request, merged already (transition,
-//     closeMerged at no merge);
+//   - the entry into merging on the issue's own pull request, merged already (transition, the
+//     workflow core's take, takeCarried at no merge);
 //   - the boot's sweep (sweepMerged);
 //   - the merge of a linked pull request into another issue's branch that ends the hold: that merge
 //     opens no check of its own, though GitHub made it last;
-//   - the close at its own merge of a member of a lingering tree (closeMerged's lingering branch);
+//   - the close at its own merge of a member of a lingering tree (takeLingering);
 //   - a person's done, after the issue's own merge in reviewing, which opens no check.
 //
 // The faults it catches: a snapshot that ranks the merge the daemon applied last first, a link read

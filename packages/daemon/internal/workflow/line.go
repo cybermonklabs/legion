@@ -83,7 +83,7 @@ type Walk struct {
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
 	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase
 	// (taskStanding). A new reason of the hold and a stop keep it (holdTask, stopTask); the end of
-	// the hold ends it on the walk as on the row (releaseTask, moveTask, closeMerged), and so does a
+	// the hold ends it on the walk as on the row (releaseTask, moveTask, takeCarried), and so does a
 	// walk that stands the task at another place (retroWalk). False where the run has no plan rows.
 	HoldOriginUnknown bool
 	// VerifyingOver says that the issue's verifying stands over the task (record.PlanTask.VerifyingOver),
@@ -534,8 +534,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // (record.PhaseAt, which derives no verifying), the task done or left there, and the issue then
 // stands in verifying over that done, its own state verifying once every task is done
 // (ownStateAfter). Two moves reach verifying, each at the place a move to done of its kind names.
-// The merge's (closeMerged, enterVerifying) moves the task that merges, done at its merge, the
-// row's own place (Row.ToPlace): the task's work merged, and what the issue waits for is its
+// The merge's (takeCarried's writers, enterVerifying and takeLingering) moves the task that merges,
+// done at its merge (record.PlaceMerge): the task's work merged, and what the issue waits for is its
 // close. The end of a next change with no pull request (endChange) moves every task of the
 // change's run where it stands (Walk.Place), as a leave does, in the state leaveState gives: done,
 // except that a task already left stays left. The issue's write keeps verifying over the done its
@@ -610,9 +610,10 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 
 // verifyingOver is the task the issue's verifying stands over once the move of task to place
 // leaves its own state verifying (moveTask): the task the merge's move takes into verifying at its
-// merge (closeMerged, enterVerifying), whose work merged, and for the end of a next change with no
-// pull request, whose moves leave each task where it stands (endChange), the change's one task that
-// merges by itself (record.StoredPlan.MergingTasks), or task where the plan holds no one such task.
+// merge (takeCarried's writers, enterVerifying and takeLingering), whose work merged, and for the
+// end of a next change with no pull request, whose moves leave each task where it stands
+// (endChange), the change's one task that merges by itself (record.StoredPlan.MergingTasks), or
+// task where the plan holds no one such task.
 func verifyingOver(stored *record.StoredPlan, task string, place record.TaskPlace) string {
 	if place.Kind == record.PlaceMerge {
 		return task

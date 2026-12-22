@@ -256,7 +256,7 @@ type StepResult string
 
 const (
 	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or
-	// its merge landed in a lingering tree (closeMerged).
+	// its merge landed in a lingering tree (takeLingering).
 	ResultPassed StepResult = steprecord.ResultPassed
 	// ResultFailed is a run a role or a report sent back: the tester's fail, a review's request
 	// for changes, a role's or the architect's backward move.
@@ -918,7 +918,7 @@ func reviewedCommitOf(trigger TriggerKind, handoff record.PhaseRow) string {
 
 // headOf is where a task stands on pr, its own pull request: pr's head while it is open, and once
 // the issue's own merge merged it (record.IssueMerged), the head the merge step's run ends at,
-// since the merge's move names no commit (closeMerged). It is "" for no pull request, for one that
+// since the merge's move names no commit (takeCarried). It is "" for no pull request, for one that
 // closed without a merge, and for one merged into another issue's branch.
 func headOf(pr *record.PullRequest) string {
 	if pr == nil || (pr.State != record.PullRequestOpen && !record.IssueMerged(pr)) {

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -214,10 +213,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
-		// open run of that run's task at the issue's generation, as the record holds it now.
+		// open run of that run's task at the issue's generation, as the record holds it now. An ended
+		// acceptance leaves no run to read, so there the move's own task is read: an open run of another
+		// task is no run of the move. This fence is the only check of the run a move names: the
+		// engine's requestRefusal reads no run for a move back (intake.BackwardMove is no EnteredRequest).
 		if e.Backward.Role == workflow.Architect {
+			task := e.Backward.Run.Task
+			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {
+				task = e.Backward.Task
+			}
 			var open record.StepEntry
-			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
 				s.OpenStep = StepEntryOf(open)
 			}
 		}
@@ -362,6 +368,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -616,149 +623,6 @@ func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow
 			cmp.Compare(x.N, y.N))
 	})
 	return points, nil
-}
-
-// takenMergeKey is the mark of the merge task took on issue's generation under
-// record.TakenMergeSource: the issue and its
-// generation, the task, then the pull request as <repository>#<number>, split at the last colon so a
-// task id is read whole.
-func takenMergeKey(issue record.Issue, task string, merge workflow.PullRequestKey) string {
-	return fmt.Sprintf("%s:%d:%s:%s#%d", issue.Key, issue.Generation, task, merge.Repo, merge.Number)
-}
-
-// takenMerges is the witness each task of issue's generation keeps that its work is on main
-// (takenMergeKey: the merge it took, or the earlier merge of its own pull request to main), by task, read once
-// for the generation. Two marks of one task are a record no apply writes, and fail the load.
-func takenMerges(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[string]workflow.PullRequestKey, error) {
-	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
-	keys, err := record.ProcessedUnder(ctx, tx, record.TakenMergeSource, prefix)
-	if err != nil {
-		return nil, err
-	}
-	taken := make(map[string]workflow.PullRequestKey, len(keys))
-	for _, key := range keys {
-		rest := strings.TrimPrefix(key, prefix)
-		cut := strings.LastIndex(rest, ":")
-		hash := strings.LastIndex(rest, "#")
-		if cut < 0 || hash < cut {
-			return nil, fmt.Errorf("read the taken merge mark %q of %s: want task, repository and number", key, issue.Key)
-		}
-		number, err := strconv.ParseInt(rest[hash+1:], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("read the taken merge mark %q of %s: %w", key, issue.Key, err)
-		}
-		task, merge := rest[:cut], workflow.PullRequestKey{Repo: rest[cut+1 : hash], Number: number}
-		if held, ok := taken[task]; ok && held != merge {
-			return nil, fmt.Errorf("read the taken merge marks of task %s of %s: it took both %s#%d and %s#%d on generation %d",
-				task, issue.Key, held.Repo, held.Number, merge.Repo, merge.Number, issue.Generation)
-		}
-		taken[task] = merge
-	}
-	return taken, nil
-}
-
-// mergeInputs gives each task of tasks, one per line of lines, what the core's take of its merge
-// reads (S5, INFRA-3570): its witness on the issue's generation that its work is on main (TakenMerge, takenMerges); the
-// phase it stands at as the record holds it (MergeNoticePhase, record.StandingOfTask; the issue's
-// own phase for a run with no plan rows), which only the words of the early merge notice read; and
-// the pull request the run at its present place selected (DepartingPull): the latest run of its
-// place at the issue's generation, open or ended (record.Store.Runs), as the engine's
-// runPullRequestRow reads it — the row that run names, or its recorded absence where it names none
-// or names a row its issue left behind — and not Known where the place has no run of the generation,
-// so the core ranks the task's branch. A run with no plan rows reads the issue's merge pull request
-// where its task stands at its merge, as the engine's scope of it does.
-func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task) error {
-	taken, err := takenMerges(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	latest, err := c.store.Runs(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	var rows []record.PullRequest
-	rowsRead := false
-	for i := range tasks {
-		t, l := &tasks[i], lines[i]
-		t.TakenMerge = taken[t.ID]
-		if !l.planned {
-			t.MergeNoticePhase = workflow.Phase(issue.Phase)
-			if t.At < 1 || t.At > int64(len(l.phases)) || l.phases[t.At-1] != phase.Merging {
-				continue
-			}
-			pr, err := c.store.MergePullRequestRow(ctx, tx, issue.Key, "")
-			if err != nil {
-				return err
-			}
-			if pr != nil {
-				t.DepartingPull = selectionOf(pr)
-			}
-			continue
-		}
-		at, _ := record.StandingOfTask(issue, l.task, l.phases)
-		t.MergeNoticePhase = workflow.Phase(at)
-		run, ran := latestRunAt(latest, issue, l)
-		if !ran {
-			continue
-		}
-		t.DepartingPull = workflow.MergeEntryPull{Known: true}
-		if run.PullRequest == nil {
-			continue
-		}
-		if !rowsRead {
-			if rows, err = c.store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
-				return err
-			}
-			rowsRead = true
-		}
-		pr, err := c.selectedRow(ctx, tx, rows, *run.PullRequest)
-		if err != nil {
-			return err
-		}
-		if pr != nil && !c.flow.LeftBehind(&issue, pr) {
-			t.DepartingPull = selectionOf(pr)
-		}
-	}
-	return nil
-}
-
-// latestRunAt is the latest run of l's task at the place it stands at, of issue's generation, among
-// latest (record.Store.Runs: the latest run of each place, whatever its mark), the newest started
-// where two roles' runs share the place; false where the place has none.
-func latestRunAt(latest []record.Run, issue record.Issue, l line) (record.Run, bool) {
-	var found record.Run
-	ran := false
-	for _, run := range latest {
-		if run.Ref.Generation() != issue.Generation || run.Ref.Task().String() != l.task.Task ||
-			(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}) != l.task.Place {
-			continue
-		}
-		if !ran || run.StartedAt.After(found.StartedAt) {
-			found, ran = run, true
-		}
-	}
-	return found, ran
-}
-
-// selectedRow is the row of the pull request a run names (record.Run.PullRequest) among rows, the
-// rows of the issue's tasks, else the row the record holds under its repository or the configured
-// rename of it; nil where the record holds none.
-func (c Core) selectedRow(ctx context.Context, tx pgx.Tx, rows []record.PullRequest, named record.RunPullRequest) (*record.PullRequest, error) {
-	if i := slices.IndexFunc(rows, func(pr record.PullRequest) bool {
-		return pr.Number == named.Number && strings.EqualFold(pr.Repo, named.Repo)
-	}); i >= 0 {
-		return &rows[i], nil
-	}
-	return ghrepo.Under(c.flow.RepositoryRenames(), named.Repo, func(name string) (*record.PullRequest, error) {
-		return c.store.PullRequestRowByNumber(ctx, tx, name, named.Number)
-	})
-}
-
-// selectionOf is pr as a run's selection of its task's merge (workflow.MergeEntryPull): known, by its
-// repository and number, its state, and whether it merged into another issue's branch.
-func selectionOf(pr *record.PullRequest) workflow.MergeEntryPull {
-	return workflow.MergeEntryPull{Known: true, Key: workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}, State: string(pr.State),
-		MergedIntoIssueBase: pr.MergedIntoIssueBase}
 }
 
 // receipts is the newest receipt of the merger's completion r reports (record.ReadMergerCompletion),
@@ -1067,6 +931,24 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
+}
+
+// forwardOf is Dispatch's answer, of the pull request's newest forward-merge observation, to whether
+// only merges of main lead from its From to its Head, as the core reads it (workflow.Forward): the
+// pair and whether the read found it so, where the answer decides it
+// (dispatch.ForwardMergeAnswer.Carries). It is no answer, From "", where the pull request holds no
+// observation, its read is pending, Dispatch could not read it, or the answer decides nothing (a
+// response from a Dispatch built before base_merges_only, which holds no such field): the task then
+// waits, and is neither carried nor sent back.
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.

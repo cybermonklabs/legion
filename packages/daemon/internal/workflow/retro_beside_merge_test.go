@@ -689,13 +689,13 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 
 // A pull request GitHub merged while its issue stood in accepting leaves the merger nothing to
 // merge: the owner's sign-off moves the issue into merging, starts no merger (record.MergedInMerging)
-// and takes the merge at once (closeMerged), which stands the issue in verifying for its close, in
-// the same transition that gives the implementer the retro beside the merge. The retro's task
-// (retroMergedTask) says the issue waits in verifying until the terms of its close are met, its
-// checks among them, and must not tell its agent that the merger merges its pull request beside
-// the retro, since no merger runs, nor that the issue is closed, since it is not: its close waits
-// for those terms. Its control: the retro after the close's sentence back in the task of such a
-// retro.
+// and the workflow core takes the merge at once, which stands the issue in verifying for its close,
+// in the same transition that gives the implementer the retro beside the merge. The retro's task
+// (retroMergedTask) says the task's pull request merged before its merge started and no merger
+// runs, and must not tell its agent that the merger merges its pull request beside the retro, since
+// no merger runs, nor that the issue is closed, nor where the take puts the issue: the retro is
+// given before the take, which an early take would leave with its other tasks. Its control: the
+// retro after the close's sentence back in the task of such a retro.
 func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -718,7 +718,7 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	if len(retros) != 1 {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", retros)
 	}
-	const waits = "This issue is not closed: its pull request merged before the merge's start, so no merger runs, and the issue waits in verifying until the terms of its close are met, its checks among them."
+	const waits = "The pull request of this retro's task merged before its merge started, so no merger runs."
 	if !strings.Contains(retros[0].Task, waits) {
 		t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off, = %q; want it to say %q", key, retros[0].Task, waits)
 	}
@@ -813,9 +813,9 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 // held from retro on the line of a run whose row holds retro_beside_merge false, and from merging on
 // the line of the retro beside the merge. Once Dispatch shows the child done, the release of the
 // hold (StartHeldRetro) moves the parent into merging on the merge already made: it starts no
-// merger, gives the implementer the retro beside the merge, whose task says the parent waits in
-// verifying (retroMergedTask), and takes the merge, which stands the parent in verifying until the
-// terms of its close are met.
+// merger, gives the implementer the retro beside the merge, whose task says no merger runs
+// (retroMergedTask), and takes the merge, which stands the parent in verifying until the terms of
+// its close are met.
 func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -876,9 +876,9 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger at the release = %+v, want none: the pull request merged already", mergers)
 		}
-		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "the issue waits in verifying until the terms of its close are met, its checks among them") ||
+		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "merged before its merge started, so no merger runs") ||
 			strings.Contains(retros[0].Task, "This issue is closed") {
-			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says the issue waits in verifying and never that it is closed", retros)
+			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says no merger runs and never that the issue is closed", retros)
 		}
 	})
 }
@@ -1020,7 +1020,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 // It replaces no row and holds no close (D1, D4), so the merge of #42 stands on both lines.
 // On the old line, the parent is held from retro. On the beside-merge line, it is held from merging.
 // Once Dispatch shows the child done, the release leads the parent into merging, which takes #42
-// with no merger started (closeMerged). The parent stands in verifying for its close.
+// with no merger started (takeCarried). The parent stands in verifying for its close.
 // On the beside-merge line, the release itself takes the merge (StartHeldRetro).
 // On the old line, the completion of the retro the release starts takes it.
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {

@@ -105,10 +105,9 @@ type conflictMergerLive struct {
 // sign-off, retro and merge. The merger alone handles the conflict. A red check reaches it and
 // the architect. GitHub's merge moves the issue to verifying, and the read of its checks after the
 // merge closes it, without returning it to implementing.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newConflictMergerLive(t)
 	r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
 	r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
@@ -543,8 +542,8 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // retro as `to` while it stands held. No other write of an issue's phase logs the line: a failed
 // claim's hold (claimFailed) and its release (retryPhase); a stopped task's hold (stopTask), its
 // restart at its first step (startAtFirstStep) and its wait for that step again (waitForFirstStep); a
-// held parent's start of its retro (StartHeldRetro); a lingering tree's member closed at its merge
-// (closeMerged); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
+// held parent's start of its retro (StartHeldRetro); a lingering tree's member's take of its merge
+// (takeLingering); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
 // (moveIntoTree); a root's move into awaiting_person (enterAwaiting) and admission's move of it
 // back to admitted once its wait is answered; a parent's move into awaiting_children
 // (awaitChildren) and its return once no child is open (ReturnFromChildren); and the record of an

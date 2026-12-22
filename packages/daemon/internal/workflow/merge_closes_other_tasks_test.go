@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -12,6 +14,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+// pullRequestCloses is each row of the outbox that closes pull requests (record.TaskPullRequestsClose),
+// in the order it was queued.
+func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
+	var payloads [][]byte
+	if err == nil {
+		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	}
+	if err != nil {
+		t.Fatalf("read the rows that close pull requests: %v", err)
+	}
+	closes := make([]record.TaskPullRequestsClose, len(payloads))
+	for i, payload := range payloads {
+		if err := json.Unmarshal(payload, &closes[i]); err != nil {
+			t.Fatalf("decode a row that closes pull requests: %v", err)
+		}
+	}
+	return closes
+}
 
 // mergesAfterTwo is the root standing in merging on a plan of three tasks: a needs b and c, so a
 // is the task that merges, and stands at its merge, its pull request #42 on the issue's branch; b

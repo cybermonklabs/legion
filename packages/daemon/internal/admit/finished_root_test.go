@@ -979,7 +979,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 // resume in its new run where they stood (startMidPhaseMembers). The end of the closed generation's
 // linger hands none of them over: the reopen wins, and the two never both act on one child. The
 // close that lingers the tree over running children is a person's — a merged root's waits for the
-// rest of its tree (the workflow's closeMerged).
+// rest of its tree (the workflow's takeCarried and judgeClose).
 func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)

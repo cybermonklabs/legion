@@ -71,12 +71,14 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // Merge applies the core's pull_request event of a merge under key to issue, for task (S5,
 // INFRA-3570): cause is workflow.CauseMerge or CauseMergeBatch, the engine's observation of the
 // merge outside or inside a batch; CauseMergeBatchRound, that batch's flush; CauseMergeRecheck, the
-// recheck of task at its merge place; CauseMergeEntry, the engine's own entry of task into its
+// recheck of task at its merge place, or, where task is "", the issue-final decision of an issue
+// none of whose tasks stands at its merge; CauseMergeEntry, the engine's own entry of task into its
 // merge. pr is the row the record holds, read as PullRequest reads it; nil carries the zero pull
 // request, which a recheck reads as no observation and an entry as the known absence of a
 // selection. It answers what the core decided of task's merge, read from the event's effects and
-// never judged here: a take_merge of task, a tell_close_holds, a pr-merged notice of task. at is the
-// event's source time.
+// never judged here: a take_merge of task, a tell_close_holds, each with the pull request it names,
+// a pr-merged notice of task; and of the issue-final decision, an enter_verifying or a
+// merge_waiting. at is the event's source time.
 func (e Events) Merge(ctx context.Context, tx pgx.Tx, issue, key, task string, pr *record.PullRequest, cause string, at time.Time) (record.MergeDecision, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
@@ -106,9 +108,13 @@ func (e Events) Merge(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 		}
 		switch f := effect.Workflow; {
 		case f.Kind == workflow.EffectTakeMerge && f.Step.Task == task:
-			decided.Taken = true
+			decided.Taken, decided.Merge = true, record.RunPullRequest{Repo: f.Merge.Repo, Number: int(f.Merge.Number)}
 		case f.Kind == workflow.EffectTellCloseHolds:
+			decided.Held, decided.Merge = true, record.RunPullRequest{Repo: f.Merge.Repo, Number: int(f.Merge.Number)}
+		case f.Kind == workflow.EffectMergeWaiting:
 			decided.Held = true
+		case f.Kind == workflow.EffectEnterVerifying:
+			decided.Verified = true
 		case f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticePullRequestMerged && f.Notice.Task == task:
 			decided.Told = true
 		}
@@ -250,8 +256,9 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 // JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
 // names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
 // its kept effects among it (corerun.Runner.StateIn), and never written
-// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
-// task it accepts.
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, nil where
+// none refuses it, and the task it judged: the task it accepts, or the task whose wait for the join
+// of its needs refuses it.
 func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
 	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
@@ -260,12 +267,11 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 	if len(state.Issues) != 1 {
 		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
 	}
-	s := state.Issues[0]
-	refusal, accepted := workflow.SignOffJudgement(s, task)
+	refusal, judged := workflow.SignOffJudgement(state.Issues[0], task)
 	if refusal != nil {
-		return refusalOf(*refusal), "", nil
+		return refusalOf(*refusal), judged, nil
 	}
-	return nil, accepted, nil
+	return nil, judged, nil
 }
 
 func (e Events) MergeGateJudgement(ctx context.Context, tx pgx.Tx, issue, task string) (ready, read bool, err error) {

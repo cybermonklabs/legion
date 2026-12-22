@@ -8,10 +8,10 @@ import (
 
 // Beneath is the members of issue's tree that lie under it. For a tree root that is every other
 // member, whatever each one hangs under: a root's acceptance and its close decide the whole
-// tree's order, and its close lingers every member of it, as closeMerged's own wait already
-// reads the flat tree rather than the parent relation. For a child it is the members whose chain
-// of recorded parents reaches that child, which is what "beneath" means for an issue that is not
-// the tree's own root.
+// tree's order, and its close lingers every member of it, as the wait of a merged issue's close
+// (workflow's closeWaitFrom) already reads the flat tree rather than the parent relation. For a
+// child it is the members whose chain of recorded parents reaches that child, which is what
+// "beneath" means for an issue that is not the tree's own root.
 func Beneath(issue Issue, members []Issue) []Issue {
 	under := make([]Issue, 0, len(members))
 	walkBeneath(issue, members, func(member Issue) { under = append(under, member) })
@@ -67,7 +67,7 @@ func byKey(members []Issue) map[string]Issue {
 // (InWorkflow), and nothing at all when none is. The close of a tree that never started a phase
 // (workflow's closeRootRefusal) is refused while it is not empty, and the close of an issue whose
 // pull request merged waits in verifying until it empties (CloseFacts.Beneath, through workflow's
-// closeMerged and the close wait). An architect's sign-off, its acceptance of the step before it
+// takeCarried and the close wait). An architect's sign-off, its acceptance of the step before it
 // (workflow's signOff), reads WorkBeneath instead: this set less each issue in verifying, whose
 // work has already merged.
 func OpenBeneath(issue Issue, members []Issue) []string {

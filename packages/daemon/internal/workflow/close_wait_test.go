@@ -456,7 +456,7 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 // and queues nothing because a row already waits, the pull request merges before that row runs,
 // and the entry builds the wait afresh (waitOf). The entry keeps it, so the one version the row
 // writes names the withdrawn defect and its reason, and so does a lingering tree's merge, which
-// writes the wait on a path of its own (closeMerged).
+// writes the wait on a path of its own (takeLingering).
 func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -770,7 +770,14 @@ func TestAChildThatClosesOnItsChecksIsSuspendedOnce(t *testing.T) {
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
 				t.Fatalf("suspensions at the merge = %+v, want none", got)
 			}
+			tester := wakeTokenOf(t, waitChild, claim.RoleTester)
 			if tc.role != "" {
+				check := checkOfEachMerge(t, rig.pool, waitChild, "the child's merge take",
+					record.Merge{Repo: waitRepo, Number: waitChildNumber, SHA: waitChildMerge})[0]
+				if !check.LookOpen || check.Looks != 1 || check.Worker == "" {
+					t.Fatalf("production check at the child's take = %+v, want the first look on its recorded worker", check)
+				}
+				tester = check.Worker
 				rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
 				rig.report(waitChild, 1, "pass", "the check passed in production", nil)
 				if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
@@ -782,8 +789,16 @@ func TestAChildThatClosesOnItsChecksIsSuspendedOnce(t *testing.T) {
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 1 {
 				t.Fatalf("suspensions of the child = %+v, want one", got)
 			}
-			if closed := superviseRequests(t, rig.pool, "issue_close"); closed[waitChild+"/"+string(claim.RoleTester)] != 1 {
-				t.Fatalf("issue_close rows = %v, want the tester's claim closed once", closed)
+			closed := map[claim.Token]int{}
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "issue_close") {
+				token, err := row.ClaimOf("legion", waitChild)
+				if err != nil {
+					t.Fatal(err)
+				}
+				closed[token]++
+			}
+			if closed[tester] != 1 {
+				t.Fatalf("issue_close rows by claim = %v, want the tester claim %s closed once", closed, tester)
 			}
 		})
 	}
@@ -856,6 +871,7 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		first := rig.issue(waitRoot).Merge
+		opened := rig.rootCheckAtTake()
 		inFlight := answerOf(waitRoot, nil, noResult("c-after", waitChildMerge))
 		inFlight.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitChildMerge}}
 		readAt := rig.now.Add(time.Minute)
@@ -864,8 +880,11 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 		seedPR(t, rig.pool, mergedRowOf(waitRoot, latest))
 		rig.now = readAt.Add(time.Second)
 		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: readAt, Answer: &inFlight})
-		if wait := rig.stored(waitRoot); wait.Unread == nil || productionCheck(t, rig.pool, waitRoot) != nil {
+		if wait := rig.stored(waitRoot); wait.Unread == nil {
 			t.Fatalf("an in-flight proof for %s authorized the new recorded merge %s: %+v", waitRootMerge, waitLaterMerge, wait)
+		}
+		if got := rig.sameRootCheckAfterRead(opened); !got.Open() || !got.LookOpen {
+			t.Fatalf("the stale read changed the earlier merge's open check: %+v", got)
 		}
 		inFlight.MergeAncestry[0].RecordedMerge = waitLaterMerge
 		rig.read(waitRoot, inFlight)

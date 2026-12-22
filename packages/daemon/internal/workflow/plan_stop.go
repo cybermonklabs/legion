@@ -324,12 +324,15 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if refusal, err := e.stopWhileVerifyingRefusal(ctx, tx, *issue, fact.Task); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
+	var first *firstPlanChoice
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
+		var work issueWork
+		choice, err := e.selectFirstPlan(ctx, tx, issue, false, &work)
 		if err != nil {
 			return intake.Result{}, err
 		}
+		waiting := choice.plan
 		tasks := []string{defaultTask}
 		if waiting != nil {
 			tasks = tasks[:0]
@@ -340,6 +343,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		if !slices.Contains(tasks, fact.Task) {
 			return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, tasks)}, nil
 		}
+		first = &choice
 		target.walk.Task = fact.Task
 	case !target.walk.Stored:
 		return intake.Result{Refusal: intake.TaskNotFound(issue.Key, fact.Task, nil)}, nil
@@ -371,6 +375,17 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	why := fmt.Sprintf("task %s of %s was stopped by its owner", w.Task, issue.Key)
 	if disposes {
 		why += fmt.Sprintf(", which ends the wait of its start of %s on the open Dispatch children of %s and starts no other task in its place", from, issue.Key)
+	}
+	if first != nil {
+		if refusal := stopRefusal(target); refusal != nil {
+			return intake.Result{Refusal: refusal}, nil
+		}
+		if err := e.applyFirstPlan(ctx, tx, target.issue, *first); err != nil {
+			return intake.Result{}, err
+		}
+		if target, err = e.scopeOf(ctx, tx, target.issue, w.Task); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped, disposes)
 	if err != nil || refusal != nil {

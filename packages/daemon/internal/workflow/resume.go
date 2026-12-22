@@ -70,8 +70,9 @@ import (
 // where it can (stopLostRoles). The hold of each issue not at done whose plan of two or more
 // tasks records no needs follows (holdSinksAtBoot), so the resume starts no role of one either,
 // and its line counts it. If the deployment lists a previously unavailable model, the boot tries
-// the refused start on its original obligation (handBackRefusedStarts). A task already stopped
-// is not restarted. The owners' read
+// the refused start on its original obligation (handBackRefusedStarts), except on issues under the
+// plan sinks hold: those starts stay owed until a plan version ends the hold. A task already
+// stopped is not restarted. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -124,8 +125,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 }
 
 // handBackRefusedStarts reuses each refused start's open obligation when the boot lists its
-// model again. OpenUncountedRuns must not have opened a run for it, and a task already stopped
-// is not restarted.
+// model again, unless the issue is under the plan sinks hold: a held issue's start stays owed
+// until the plan version that ends the hold retries it (endSinksHold, afterVersion).
+// OpenUncountedRuns opens no run for a refused start, and a task already stopped is not restarted.
 //
 // Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
 // kept effect that does not decode or a start whose run holds another entry than the one the core
@@ -140,6 +142,11 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		// Read the recorded hold after holdSinksAtBoot has run in this transaction.
+		// Keep the owed start for the plan version that ends the hold.
+		if record.HeldFor(issue, record.HoldPlanSinks) {
 			continue
 		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
@@ -551,12 +558,21 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // task of its plan takes nothing for it. A release before left such a task in merging, waiting for
 // the issues beneath it, and so does a merge this process applied before its boot's fact
 // (AwaitBoot): the core takes each, the task done and, at the last take, the issue into verifying,
-// whose close waits for those issues as a term (takeCarried; D16, door 4). Each issue is re-read
-// before its recheck: a child's close may have moved the merged issues above it. An issue whose last
-// take moves it into verifying is told close-waits once, at that move. The core takes no merge
-// recorded as a merge into another issue's branch (record.PullRequest.MergedIntoIssueBase), and
-// holds the issue's last take while a pull request of its set still holds the close. Then it reads
-// again, completes the
+// whose close waits for those issues as a term (takeCarried; D16, door 4). Where no task stands at
+// its merge, the core's issue-final decision moves an issue whose selected tasks are all finished,
+// one of them having taken its merge, into verifying (recheckMerges): such an issue, its last
+// selected task cancelled after an early take while the boot held its close, has no own state and
+// its copy may stand at done, so the sweep passes over an issue by its own state (verifying, or done:
+// out of the workflow) and by a copy in verifying, never by a copy at done alone. Each issue is
+// re-read before its recheck: a child's close may have moved the merged issues above it. Each
+// issue's recheck runs under a savepoint of its own (pg.Savepoint), as handBackRefusedStarts does:
+// one whose core cannot load or whose take fails is rolled back whole and logged at ERROR once the
+// boot commits, and the sweep goes on to the next issue, since a boot fact that failed instead
+// would retry without end while AwaitBoot holds every merge, close and check of the project. An
+// issue whose last take moves it into verifying is told close-waits once, at that move. The core takes no
+// merge recorded as a merge into another issue's branch (record.PullRequest.MergedIntoIssueBase),
+// and holds the issue's last take while a pull request of its set still holds the close. Then it
+// reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
 // none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
@@ -570,19 +586,27 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if listed.Phase == phase.Verifying || listed.Phase == phase.Done {
+		if listed.Project != e.cfg.Project || !sweptForMerges(listed) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || issue.Phase == phase.Verifying || issue.Phase == phase.Done {
+		if err != nil || issue == nil || !sweptForMerges(*issue) {
 			if err != nil {
 				return err
 			}
 			continue
 		}
-		judged, err := e.recheckMerges(ctx, tx, *issue, nil, "the boot")
-		if err != nil {
+		var judged judgedMerge
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			judged, err = e.recheckMerges(ctx, tx, *issue, nil, "the boot")
 			return err
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot takes no merge of an issue, since its recheck failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
+			continue
 		}
 		if judged.moved {
 			e.logOnCommit(ctx, "workflow: the boot takes the merge of a task whose pull request merged before the upgrade", "issue", issue.Key,
@@ -610,4 +634,10 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return e.judgeEachOnChecks(ctx, tx, issues)
+}
+
+// sweptForMerges says whether the boot's sweep rechecks the merges of issue (sweepMerged): an issue
+// whose copy is not in verifying and whose own state is neither verifying nor done.
+func sweptForMerges(issue record.Issue) bool {
+	return issue.Phase != phase.Verifying && issue.OwnState != record.IssueVerifying && issue.OwnState != record.IssueDone
 }

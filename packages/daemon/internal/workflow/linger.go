@@ -267,17 +267,25 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	var checking []claim.Token
-	for _, check := range openChecks {
+	var finished []record.RoleRunKey
+	for _, check := range checks {
+		if !check.Open() && (status != "done" || ofRunBefore(check, issue.Generation)) {
+			continue
+		}
 		worker, err := checkWorker(ctx, e.store, tx, issue, check)
 		if err != nil {
 			return err
 		}
-		checking = spareClaim(checking, worker)
+		if check.Open() {
+			checking = spareClaim(checking, worker)
+		} else if worker != "" {
+			finished = append(finished, record.RunKey(worker, issue, check.Role))
+		}
 	}
 	if role := e.checkRole(); role != "" {
 		for i, path := range paths {
@@ -314,7 +322,21 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	for _, worker := range checking {
 		spared = spareClaim(spared, worker)
 	}
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	// A finished check may already have retired its worker. Do not queue the same
+	// close again, but do not count that worker as keeping the child's pod alive.
+	except := spared
+	if len(finished) != 0 {
+		runs, err := e.store.RoleRuns(ctx, tx, finished)
+		if err != nil {
+			return err
+		}
+		for token, run := range runs {
+			if checkerRetirementStands(run) {
+				except = spareClaim(except, token)
+			}
+		}
+	}
+	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), except...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), checking...); err != nil {
@@ -1028,22 +1050,27 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // the core reads that task's own selected pull request and the holds of the issue's close, takes the
 // merge or holds the issue's last take, and the engine judges neither. applied, the pull request
 // whose fact asks (nil for none), breaks the tie of the merge the close reads at a take
-// (appliedMergeOf). A merge the core held still completes an incomplete merge snapshot from that
-// task's merged row (completeSnapshotFromRow), as its take would, so every reading of the close at
-// that merge reads the merge the close will read. It answers moved where the core took a merge, the
-// links of the set that hold the close where it held one, and waits where only this process's boot
-// held it.
+// (appliedMergeOf). A merge the core held still completes an incomplete merge snapshot from the row
+// of the pull request the core held (mergeRow of record.MergeDecision.Merge, read as the take reads
+// it; completeSnapshotFromRow), as its take would, so every reading of the close at that merge reads
+// the merge the close will read. Where no task of an issue still in the workflow awaits its merge,
+// the core makes its issue-final decision instead, in one merge_recheck that names no task
+// (s5-plan.md:74): the issue enters verifying with no take where every selected task is finished
+// and no hold stands, or is held where a hold stands. It answers moved where the core took a merge
+// or moved the issue into verifying, the links of the set that hold the close where it held one,
+// and waits where only this process's boot held it.
 func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return judgedMerge{}, err
 	}
 	var judged judgedMerge
-	held := false
+	held, candidates := false, false
 	for _, s := range scopes {
 		if !s.awaitsMerge() {
 			continue
 		}
+		candidates = true
 		key := fmt.Sprintf("merge_recheck:%s:%d:%s", issue.Key, issue.Generation, s.walk.Task)
 		decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue.Key, applied), tx, issue.Key, key, s.taskID.String(), nil,
 			coreworkflow.CauseMergeRecheck, e.now())
@@ -1056,7 +1083,7 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		if decided.Held {
 			held = true
-			pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, s.taskID.String())
+			pr, err := e.mergeRow(ctx, tx, decided.Merge)
 			if err != nil {
 				return judgedMerge{}, err
 			}
@@ -1064,6 +1091,18 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 				return judgedMerge{}, err
 			}
 		}
+	}
+	if !candidates && issue.OwnState != record.IssueDone {
+		key := fmt.Sprintf("merge_recheck:%s:%d:", issue.Key, issue.Generation)
+		decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue.Key, applied), tx, issue.Key, key, "", nil, coreworkflow.CauseMergeRecheck, e.now())
+		if err = pastTheSinksHold(err); err != nil {
+			return judgedMerge{}, err
+		}
+		if decided.Verified {
+			judged.moved = true
+			e.logOnCommit(ctx, "workflow: the issue-final decision moved an issue with no task at its merge into verifying", "issue", issue.Key, "why", why)
+		}
+		held = decided.Held
 	}
 	if !held {
 		return judged, nil
