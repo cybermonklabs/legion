@@ -18,12 +18,14 @@ A dirty checkout or mismatched driver hash is refused unless `allow_dirty` is no
 It derives the driver's error prefix from `PATH` and passes it explicitly to `dispatch_driver_refuse PREFIX MESSAGE...`, which prints it and exits `2`.
 
 `dispatch_driver_isolate_work` sets `work` to `$out/work` and puts `HOME`, `TMPDIR`, the XDG directories, Go and Bun caches and `PLAYWRIGHT_BROWSERS_PATH` under it.
-Before it moves `HOME` it puts links to the real `bun`, `bunx` and `python3` first on `PATH` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), which it sources there, since every later step starts them by name under that `HOME`.
+Before it moves `HOME` it puts links to the real `bun`, `bunx` and `python3` first on `PATH` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), since every later step starts them by name under that `HOME`.
+It sources `host-tools.sh` from `root` only where `host_tools` is not yet defined, which is the one use it makes of `root`.
 It preserves supplied `GOMAXPROCS`, `GOGC` and `GOFLAGS`, defaulting to `6`, `60` and `-p=6`.
 It unsets inherited database URLs, deployed-server selection and alternate-process builds.
 It defaults an empty `pg_bin` to `pg_config --bindir` and exports it as `DISPATCH_E2E_PG_BIN`.
 The task-form driver saves its optional Go database URL before this call, and separately unsets `DISPATCH_E2E_WITNESS`.
-Each Job of `scripts/e2e/structural-witness-job.sh` runs this call first, before it clones, from the library's text the driver writes into the Job's script and holds to its blob; it unsets `CI` itself, which this call leaves.
+Each Job of `scripts/e2e/structural-witness-job.sh` runs this call first, before it clones, from the text of `lib/host-tools.sh` and this library that the driver writes into the Job's script, in that order, and holds to their blobs: the Job has no checkout and no `root`, and `host_tools` is already defined.
+The Job unsets `CI` itself, which this call leaves.
 
 `dispatch_driver_log_check NAME COMMAND...` writes the command's output to `$out/NAME.log`, appends `NAME=exit` to `statuses` and returns that exit status.
 Each driver's own check function applies its failure policy: the task-form driver records any step failure as final status `1`; the witness driver preserves the first failed step's status.

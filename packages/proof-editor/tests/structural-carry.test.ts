@@ -71,6 +71,7 @@ import {
   UNIT_TESTS_ITEM,
   writeAsBinding,
 } from "./carry-documents";
+import { typesAs, withRoom } from "./carry-test-room";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
 import { bytes, readCapture, replay, SYNC_STEP2_CAPTURE } from "./structural-carry-fixture";
@@ -1713,6 +1714,45 @@ describe("a copy deleted in the same frame", () => {
       page.receive(frames);
       expect(watch.plans).toEqual([]);
       expect(resultText(page, watch, b)).toBe("B");
+    });
+  }
+});
+
+describe("a collected copy token stands only for a page letter the frame that brought it deleted", () => {
+  // Alice types y at the end of her copy and deletes it, so the room collects it and Carol's page
+  // reads it as a letter whose content is gone.
+  for (const [delivery, kept] of [
+    ["offline, and gets Alice's writes in her reconnect's answer, as ygo cuts it", true],
+    [
+      "and the room gets it before Alice's writes, in one merged frame, through the room relay",
+      false,
+    ],
+  ] as const) {
+    test(`Carol types x at the end of B ${delivery}; Alice, who never had x, Tabs B, types y after it and deletes it: x is ${kept ? "carried, since no delete set of the answer names it" : "lost, as at main, since the room's frame names it among its deletes"}`, async () => {
+      await withRoom("- A\n- B\n", { carol: true, relay: "room" }, async (room) => {
+        const { alice, carol } = room;
+        if (carol === undefined) throw new Error("the room has no third page");
+        const unit = textblockId(alice.view.state.doc, "B");
+        if (kept) room.disconnect(carol);
+        typesAs(carol.view, unit, 1, "x", "human:carol");
+        caretAt(alice.view, positionIn(alice.view.state.doc, unit));
+        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+        typesAs(alice.view, unit, 1, "y", "human:alice");
+        const at = positionIn(alice.view.state.doc, unit, 1);
+        alice.view.dispatch(alice.view.state.tr.delete(at, at + 1));
+        if (kept) {
+          room.sync();
+          await room.settle();
+          room.reconnect(carol);
+        } else {
+          room.send(carol);
+          room.send(alice, true);
+        }
+        await room.settle();
+        for (const doc of [alice.doc, room.bob.doc, carol.doc, room.server]) {
+          expect(textOf(elementById(doc, unit))).toBe(kept ? "Bx" : "B");
+        }
+      });
     });
   }
 });

@@ -204,3 +204,10 @@ The provider emits `message`, which the connection's `onMessage` hook receives, 
 The event's `target` is the socket that brought the frame, the connection's `WebSocketPolyfill` whose open the series' `socketOpened` got, so the override's `takes` and the hook's `marked` name the window and the SyncStep1 of that socket.
 A bump of `@hocuspocus/provider` reads both `onMessage` methods, `HocuspocusProviderWebsocket`'s and `HocuspocusProvider`'s, in the new version's `dist/hocuspocus-provider.esm.js` before it lands.
 `tests/answer-start.test.ts`'s `holds a sync Update its socket brings from its open, before the page's SyncStep1, through the provider's own apply: after a marked answer it applies after the answer, not suppressed; with no marker it applies first at the SyncStep2, both read alone, suppressed; with the window lifted (a control), it applies as it comes, before the answer, and nothing is suppressed` runs the provider over a real socket and is the check: it fails where the override sees no frame, where the hook reads no marker, or where the event's `target` is not the socket that opened, since the window then holds nothing or no series begins.
+
+## The Yjs encoding the delete-set reader reads
+
+`src/update-deletes.ts` reads the delete set of a frame's update without building its structs, by walking Yjs's first update encoding as yjs 13.6.32's apply reads it (`readClientsStructRefs`, `readItemContent`, `readDeleteSet`; its header links each at that tag), since yjs exports no reader of the delete set alone.
+It leaves to `Y.decodeUpdate` any struct or content kind it does not know and any bytes it cannot read, but a new version can change what a known kind holds.
+A bump of `yjs`, whose range the root `package.json`'s `catalog` holds, runs `tests/update-deletes.test.ts` at the new version before it lands, and the bump waits until it passes.
+Its rows compare the reader's delete set with `Y.decodeUpdate`'s on seeded updates of every struct and content kind and on corrupted bytes, and with the delete set Yjs's apply applies at a struct where the apply and `Y.decodeUpdate` part, and fail where they read differently.

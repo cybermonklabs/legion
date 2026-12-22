@@ -12,9 +12,13 @@ import {
   CASE_NAMES,
   CASES,
   type CaseTiming,
+  COLLECTED_NAME,
+  CONTROL_RUNS,
+  type CollectedPass,
   caseRecord,
   E2_GATES,
   judge,
+  judgeCollected,
   PASSES,
   type Pass,
   PLAN_GATE_MS,
@@ -31,6 +35,7 @@ import {
   C2D_STANDARD_NODE,
   CUT_C2D_NODE,
   checkouts,
+  collectedAt,
   E2_MEDIUM_NODE,
   expectTimed,
   flat,
@@ -358,6 +363,148 @@ test("a pass of either page that misses a case or names one the tool lacks is re
     `c04d7c22's pass 1: no figure for ["${CASE_NAMES[0]}"]`
   );
   expect(() => judgeHead([atGate, atGate])).toThrow("not an odd count");
+});
+
+/** The case whose c04d7c22 medians scale the collected-answer case's gate in a paired run, written
+ *  out so that the rows hold the tool to it. */
+const COLLECTED_RATIO_CASE = "evidence 998 by 999";
+
+test("the collected-answer case, which only the head's page times, borrows the ratio of evidence 998 by 999, the one whole planCarry both pages time that aligns: on e2-standard its median is held to an alignment's 50 ms and its slowest run to 75 ms, in a paired run to those gates times c04d7c22's medians of evidence 998 by 999 alone, its control must be over the case's gate, and a head pass without the case is refused", () => {
+  const at = (ms: number, slowest: number, controlMs = 1_000): CollectedPass => ({
+    case: { sizes: {}, times: [...runs(ALIGNMENT_RUNS - 1, ms), slowest] },
+    control: { sizes: {}, times: runs(CONTROL_RUNS, controlMs) },
+  });
+  const e2 = (collected: CollectedPass) =>
+    judgeCollected({ baseline: undefined, head: [collected] });
+  const atGate = e2(at(50, 75));
+  expect({
+    c04d: atGate.c04d_median_ms,
+    gate: atGate.gate_ms,
+    name: atGate.name,
+    over: atGate.over,
+    ratio: atGate.ratio,
+    ratioOf: atGate.ratio_of,
+  }).toEqual({
+    c04d: null,
+    gate: ALIGNMENT_GATE_MS,
+    name: "collected answer of 60000 structs",
+    over: [],
+    ratio: 1,
+    ratioOf: COLLECTED_RATIO_CASE,
+  });
+  expect(e2(at(50.01, 75)).over).toEqual([{ bound_ms: 50, ms: 50.01, run: "median" }]);
+  expect(e2(at(50, 75.01)).over).toEqual([{ bound_ms: 75, ms: 75.01, run: "slowest" }]);
+  expect(e2(at(10, 10, 50)).control.over_gate).toBe(false);
+  expect(e2(at(10, 10, 50.01)).control).toEqual({
+    median_ms: 50.01,
+    name: "collected answer of 60000 structs, decoded at each token",
+    over_gate: true,
+    sizes: {},
+    times_ms: [runs(CONTROL_RUNS, 50.01)],
+  });
+  // Every other case at its e2 median, so only evidence 998 by 999's half can halve the gate.
+  const loads = [1.1, 0.9, 1, 1.2, 0.8];
+  const c04d = (name: string, load: number) =>
+    C04D_E2_MEDIANS[name] * (name === COLLECTED_RATIO_CASE ? 0.5 : 1) * load;
+  const baseline = loads.map((load) =>
+    Object.fromEntries(CASE_NAMES.map((name) => [name, c04d(name, load)]))
+  );
+  const slowestGates = loads.map(
+    (load) =>
+      ALIGNMENT_GATE_MS *
+      SLOWEST_PER_GATE *
+      Math.min(1, c04d(COLLECTED_RATIO_CASE, load) / C04D_E2_MEDIANS[COLLECTED_RATIO_CASE])
+  );
+  const paired = (extra: number) =>
+    judgeCollected({
+      baseline,
+      head: slowestGates.map((slowest) => at(25 + extra, slowest + extra)),
+    });
+  const scaled = paired(0);
+  expect({
+    c04d: scaled.c04d_median_ms,
+    gate: scaled.gate_ms,
+    over: scaled.over,
+    slowestGates: scaled.passes.map(({ slowest_gate_ms }) => slowest_gate_ms),
+  }).toEqual({ c04d: c04d(COLLECTED_RATIO_CASE, 1), gate: 25, over: [], slowestGates });
+  expect(paired(0.01).over.map(({ pass, run }) => ({ pass, run }))).toEqual([
+    { pass: undefined, run: "median" },
+    ...loads.map((_, p) => ({ pass: p + 1, run: "slowest" as const })),
+  ]);
+  expect(() =>
+    judgeCollected({ baseline: undefined, head: [at(10, 10), undefined, at(10, 10)] })
+  ).toThrow(`the head's pass 2: ${COLLECTED_NAME} not measured`);
+});
+
+test("the run judges the collected-answer case and its control on the head's page alone, where c04d7c22's page has no such case: its line records them, the case over its gate or its control not over it fails the run with exit 1 and a line on stderr, and a head pass that did not time the case is refused", async () => {
+  const confirmed = pod(STANDARD_NODE, { machineType: async () => "e2-standard-32" });
+  const unpaired = async (collected: CollectedPass | undefined) => {
+    const head = measurer(
+      () => flat((name) => E2_GATES[name]),
+      8,
+      () => collected
+    );
+    return run(confirmed, { baseline: undefined, head: head.measure });
+  };
+  const within = await unpaired(collectedAt(50, 50.01));
+  expect({ code: within.code, stderr: within.stderr }).toEqual({ code: 0, stderr: [] });
+  expect(lineOf(within.stdout).collected).toMatchObject({
+    control: { median_ms: 50.01, over_gate: true },
+    gate_ms: 50,
+    median_ms: 50,
+    name: COLLECTED_NAME,
+  });
+  expect(await unpaired(collectedAt(50.01, 500))).toMatchObject({
+    code: 1,
+    stderr: [
+      `CARRY-TIMING ${COLLECTED_NAME} is over its gate on node type e2-standard-32: median 50.01 ms, bound 50 ms`,
+    ],
+  });
+  expect(await unpaired(collectedAt(10, 50))).toMatchObject({
+    code: 1,
+    stderr: [
+      `CARRY-TIMING ${COLLECTED_NAME}, decoded at each token is not over its case's gate on node type e2-standard-32: median 50 ms, gate 50 ms`,
+    ],
+  });
+  await expect(unpaired(undefined)).rejects.toThrow(
+    `the head's pass 1: ${COLLECTED_NAME} not measured`
+  );
+  const c04d = (name: string) => C04D_E2_MEDIANS[name] * factor(name);
+  const gate =
+    ALIGNMENT_GATE_MS *
+    Math.min(1, c04d(COLLECTED_RATIO_CASE) / C04D_E2_MEDIANS[COLLECTED_RATIO_CASE]);
+  const { commit, env, page } = checkout();
+  for (const extra of [0, 0.01]) {
+    const baseline = measurer(
+      () => flat(c04d),
+      8,
+      () => undefined
+    );
+    const head = measurer(
+      () => flat((name) => medianGate(name, c04d(name))),
+      8,
+      () => collectedAt(gate + extra, 500)
+    );
+    const { code, stderr, stdout } = await run(pod(C2D_NODE), {
+      baseline: { commit, env, measure: () => baseline.measure, page },
+      head: head.measure,
+    });
+    expect({ code, stderr }).toEqual(
+      extra === 0
+        ? { code: 0, stderr: [] }
+        : {
+            code: 1,
+            stderr: [
+              `CARRY-TIMING ${COLLECTED_NAME} is over its gate on node type c2d-highcpu (unverified): median ${gate + extra} ms, bound ${gate} ms`,
+            ],
+          }
+    );
+    expect(lineOf(stdout).collected).toMatchObject({
+      c04d_median_ms: c04d(COLLECTED_RATIO_CASE),
+      gate_ms: gate,
+      ratio_of: COLLECTED_RATIO_CASE,
+    });
+  }
 });
 
 test("the run on an e2-standard the metadata server confirms times the head's page once and holds it to the unscaled gates, never timing c04d7c22's page: every case at its gate passes and a hundredth of a millisecond over fails each median", async () => {
@@ -840,6 +987,18 @@ test("the cases of the evidence path refuse an item whose embedding's table is a
   const cases = await carryTiming();
   expect(() => cases.embedding(1_000, 1)).toThrow("1000 by 1000 members is above the bound");
   expect(() => cases.evidence(1_000, 1)).toThrow("1000 by 1000 members is above the bound");
+});
+
+test("the collected-answer case times 15 runs after one it does not time and its control 3, each the whole planCarry of a reconnect's answer in one frame, which asks the frame's delete set and carries the page's KEPT alone, past the collected copy of the page's last letter", async () => {
+  const cases = await carryTiming();
+  const structs = 2_000;
+  const letters = 10;
+  const timed = cases.collected(structs, letters, ALIGNMENT_RUNS, false);
+  expect(timed.times).toHaveLength(15);
+  expect(timed.sizes.unit).toBe(letters + "KEPT".length);
+  expect(timed.sizes.answer_structs).toBeGreaterThan(structs);
+  expect(timed.sizes.asks).toBeGreaterThan(0);
+  expect(cases.collected(structs, letters, CONTROL_RUNS, true).times).toHaveLength(3);
 });
 
 test("a case whose median is at its bound and whose slowest run is at its bound passes, 50 and 75 ms for an alignment or embedding case and 1 and 1.5 s for a whole planCarry, and a hundredth of a millisecond over either fails that bound alone", () => {

@@ -1948,12 +1948,13 @@ async function cleanedAfterAPart(asks: boolean, first: "sync" | "series" = "sync
   };
   page.doc.on("update", take);
   page.series.opened({});
-  page.series.arriving(false);
   const removed = changeOf(browserDoc(101, server), (other) => paragraphText(other).delete(0, 1));
+  page.series.arriving(false, removed);
   Y.applyUpdate(page.doc, removed, SERVER);
   page.doc.off("update", take);
-  page.series.arriving(true);
-  Y.applyUpdate(page.doc, Y.encodeStateAsUpdate(new Y.Doc()), SERVER);
+  const last = Y.encodeStateAsUpdate(new Y.Doc());
+  page.series.arriving(true, last);
+  Y.applyUpdate(page.doc, last, SERVER);
   expect(formatCleanups).toHaveLength(1);
   expect([0, 2].map((clock) => itemAt(page.doc, client, clock)?.deleted)).toEqual([true, true]);
   await eventually("the page's three edits stored", async () =>
