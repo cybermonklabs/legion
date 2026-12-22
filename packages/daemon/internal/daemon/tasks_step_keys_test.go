@@ -156,7 +156,8 @@ func TestASecondOwnerStepWaitsForItsOwner(t *testing.T) {
 	requireOwnerHandoff(t)
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"x", "y", "e"}, needs: map[string][]string{"e": {"x", "y"}},
-		steps: map[string]string{"x": "implementer tester:owner", "y": "implementer tester:owner", "e": "tester acceptance:owner"}})
+		attests: map[string][]string{"e": {"x", "y"}},
+		steps:   map[string]string{"x": "implementer tester:owner", "y": "implementer tester:owner", "e": "tester acceptance:owner"}})
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("x", "y")
 	for _, task := range []string{"x", "y"} {
@@ -333,7 +334,8 @@ func TestAttesterGetsItsOwnSessionWhenItsKeyAuthoredTheInput(t *testing.T) {
 func TestAttestationExampleGivesCAnIndependentReviewer(t *testing.T) {
 	t.Parallel()
 	p := tasksPlan{order: []string{"a", "b", "t", "r", "c", "d"},
-		needs: map[string][]string{"t": {"a", "b"}, "r": {"a", "b"}, "c": {"t", "r"}, "d": {"a"}},
+		needs:   map[string][]string{"t": {"a", "b"}, "r": {"a", "b"}, "c": {"t", "r"}, "d": {"a"}},
+		attests: map[string][]string{"t": {"a", "b"}, "r": {"a", "b"}},
 		steps: map[string]string{"a": "implementer:k", "b": "implementer", "t": "tester", "r": "reviewer",
 			"c": "implementer reviewer:k acceptance:owner", "d": "implementer reviewer acceptance:owner"}}
 	r := newTasksRig(t, false)
