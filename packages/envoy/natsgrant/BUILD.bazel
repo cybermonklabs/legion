@@ -28,6 +28,7 @@ go_test(
     srcs = [
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
+        "dispatch_ci_grant_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
