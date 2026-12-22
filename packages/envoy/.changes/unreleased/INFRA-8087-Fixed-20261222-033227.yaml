@@ -1,24 +1,39 @@
 kind: Fixed
 body: |-
   A press of Rewrite just after the first run ended no longer sends the asking session a second
-  side question. The run wrote its outcome as soon as the model answered (the rewrite applied, or
-  the run failed because the model call failed or its rewrite broke what a rewrite keeps), while
-  its side question could still be on its way to the store: a press in that gap found the run's
-  row out of rewriting with no question named on it, so the run it started asked the session
-  again, and the first run's question still went out, its update of the row matching no row. A run
-  now writes its outcome, the rewrite or the failure, only once its side question has settled: the
-  message committed with the run's row naming it, or no question going out. It does not wait for
-  the message's first delivery attempt, and where it is known without a call that no question
-  goes, or the run joins one an earlier run left waiting, it does not wait at all. A run that must
-  wait logs `dispatch: a rewrite waits for its side question before it writes its outcome` at
-  INFO, with `ask` and `run`, right before it waits, and logs nothing when it does not wait. For a
-  run that applies its rewrite, an operator reads the wait as the time from that line to the
-  stored time of its `ask.edited`: that time is when the apply's transaction began, so the span is
-  the wait plus the moment until that transaction starts. The wait ends at the run's bound
-  (`askRewriteBound`, five minutes), past which a read already reports the run failed, "the
-  rewrite did not finish": the run then logs `dispatch: a rewrite's side question was not stored
-  within the run's bound, so the run writes no outcome` at WARN, and no run writes its rewrite or
-  its failure once its row is older than the bound, so the failure a read reported stands.
+  side question because the first run's row named no question. The run wrote its outcome as soon
+  as the model answered (the rewrite applied, or the run failed because the model call failed or
+  its rewrite broke what a rewrite keeps), while its side question could still be on its way to
+  the store: a press in that gap found the run's row out of rewriting with no question named on
+  it, so the run it started asked the session again, and the first run's question still went out,
+  its update of the row matching no row. A run now writes its outcome, the rewrite or the failure,
+  only once its side question has settled: the message committed with the run's row naming it, or
+  no question going out. It does not wait for the message's first delivery attempt, and where it
+  is known without a call that no question goes, or the run joins one an earlier run left waiting,
+  it does not wait at all. A side question whose run no longer holds its row rewriting when the
+  message would commit is rolled back, so no session is asked for it. This closes that race only:
+  a question whose store is held past the side question's 60-second wait is outside the window in
+  which a later press joins it, and that press still asks again. A run that must wait logs
+  `dispatch: a rewrite waits for its side question before it writes its outcome` at INFO, with
+  `ask` and `run`, right before it waits, and logs nothing when it does not wait. For a run that
+  applies its rewrite, an operator reads the wait as the time from that line to the stored time of
+  its `ask.edited`: that time is when the apply's transaction began, so the span is the wait plus
+  the moment until that transaction starts.
+
+  "The rewrite did not finish" is now a state Dispatch writes, not one a read infers from the
+  run's age. A run still rewriting once it is older than `askRewriteBound` (five minutes) by the
+  database's clock is ended as failed with that reason and a quiet `ask.rewrite_failed`, which
+  also ends an open card's "Rewriting": by the run's own timer, by a press that finds the run, or,
+  for a run whose process stopped, by the maintenance pass once a minute. Each logs `dispatch: a
+  rewrite run outlived its bound and is recorded failed` at WARN, with `ask`, `run` and `by`
+  (`timer`, `press` or `maintenance`). The end and the run's own outcome both decide on the run's
+  row under the ask's owner's lock, so whichever takes it first writes and the other writes
+  nothing, and every read reports only what was committed: a read no longer says a run failed
+  while its rewrite can still be applied. A run whose process stopped reads rewriting until the
+  next maintenance pass, about a minute past its bound at most. An apply also writes nothing once
+  the database's clock is past the bound as it tests the row under the lock; while an older build
+  still serves reads during a rollout, that build reports a run failed by its age, and an apply
+  can still commit in the time from that test to its commit.
 time: 2026-12-22T03:32:27Z
 custom:
     Issue: INFRA-8087

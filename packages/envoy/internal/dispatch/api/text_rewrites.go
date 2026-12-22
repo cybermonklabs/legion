@@ -22,27 +22,32 @@ import (
 //     the ask carries no rewrite. Its original is the wording the edit replaced, or, for a refine,
 //     the wording before the run's first rewrite, which the refine's record holds.
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
-//     ask_rewrites: rewriting while its run is younger than askRewriteBound, failed after.
+//     ask_rewrites as its row was committed. A run past askRewriteBound reads rewriting until it
+//     is ended (expireAskRewrite), which its own timer, a press or the maintenance pass does, at
+//     most about a minute past the bound for a run whose process stopped.
 
-// askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
-// stopped, and a new request replaces it: twice a model call's bound (reviewer.DefaultTimeout, its
-// wait for the pacer included) and a minute more. A run is rewriting only until its first
-// rewrite is written or fails; its wait for the side question's answer, and its refine, come
-// after. Its wait for the side question to be stored ends at the bound, and once its row is older
-// than the bound, by the database's clock as a read measures it, the run writes neither its
-// rewrite nor its failure (runAskRewrite), so what a read reported stands.
+// askRewriteBound is how long a person's Rewrite may run before it is ended as failed with
+// askRewriteStopped, by a write under the ask's owner's lock: the run's own timer (endAtBound),
+// a press that finds the run (expireHeldAskRewriteTx) or the maintenance pass for a run whose
+// process stopped (expireLeftAskRewrites). It is twice a model call's bound
+// (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. A run is
+// rewriting only until its first rewrite is written or fails; its wait for the side question's
+// answer, and its refine, come after. Whichever of that end and the run's own outcome takes the
+// lock first writes, and the other writes nothing; an apply also writes nothing once the
+// database's clock is past the bound as it tests the row, which leaves only the time from that
+// test to its commit.
 func askRewriteBound() time.Duration {
 	return 2*reviewer.DefaultTimeout + time.Minute
 }
 
-// askRewriteStopped is the reason a run a stopped process left reads with.
+// askRewriteStopped is the reason a run ended past askRewriteBound reads with.
 const askRewriteStopped = "the rewrite did not finish"
 
-// askRewritesStatement reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
-// and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// by ask id in a materialized step of their own, as the other present ask reads do: its type and
-// its payload->>'id' are the predicate and the key of the partial index events_ask_payload_id, so
-// the read seeks that index by ask id rather than scanning events in id order for each ask.
+// askRewritesStatement reads, $1 the ask ids, each ask's newest ask.edited and its ask_rewrites
+// row, for the asks that have a rewrite's edit or a row. The edits are read by ask id in a
+// materialized step of their own, as the other present ask reads do: its type and its
+// payload->>'id' are the predicate and the key of the partial index events_ask_payload_id, so the
+// read seeks that index by ask id rather than scanning events in id order for each ask.
 const askRewritesStatement = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
@@ -55,8 +60,7 @@ const askRewritesStatement = `
 		order by payload->>'id', id desc
 	)
 	select k.id::text, e.created_at, e.payload->'previous', e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
-		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
+		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, '')
 	from unnest($1::uuid[]) as k(id)
 	left join newest e on e.ask_id = k.id::text
 	left join ask_rewrites r on r.ask_id = k.id
@@ -67,17 +71,16 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 	if len(askIDs) == 0 {
 		return
 	}
-	bound := askRewriteBound()
-	b.Queue(askRewritesStatement, askIDs, intervalOf(bound)).Query(func(rows pgx.Rows) error {
-		return scanAskRewrites(rows, bound, into)
+	b.Queue(askRewritesStatement, askIDs).Query(func(rows pgx.Rows) error {
+		return scanAskRewrites(rows, into)
 	})
 }
 
-// askEditsAndRewriteStatement reads, $1 one ask's id and $2 askRewriteBound, every ask.edited of
-// that ask, oldest first, each beside the ask's ask_rewrites row: the edits of the single-ask read
-// and its rewrite in one statement (loadAskEditsAndRewrite). The edits are read by ask id in a
-// materialized step, through events_ask_payload_id, as askRewritesStatement's are. An ask never
-// edited answers one row, which holds no edit.
+// askEditsAndRewriteStatement reads, $1 one ask's id, every ask.edited of that ask, oldest first,
+// each beside the ask's ask_rewrites row: the edits of the single-ask read and its rewrite in one
+// statement (loadAskEditsAndRewrite). The edits are read by ask id in a materialized step, through
+// events_ask_payload_id, as askRewritesStatement's are. An ask never edited answers one row, which
+// holds no edit.
 const askEditsAndRewriteStatement = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
@@ -85,8 +88,7 @@ const askEditsAndRewriteStatement = `
 		where e.type = 'ask.edited' and e.payload->>'id' = $1::text
 	)
 	select e.payload->'previous', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
-		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
+		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, '')
 	from (select $1::text::uuid as id) k
 	left join edits e on true
 	left join ask_rewrites r on r.ask_id = k.id
@@ -102,8 +104,7 @@ func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *mod
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return s.loadAskEdits(ctx, q, ask.ID)
 	}
-	bound := askRewriteBound()
-	rows, err := q.Query(ctx, askEditsAndRewriteStatement, ask.ID, intervalOf(bound))
+	rows, err := q.Query(ctx, askEditsAndRewriteStatement, ask.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
@@ -114,7 +115,7 @@ func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *mod
 		row := askRewriteRow{id: ask.ID}
 		var editedBy []byte
 		if err := rows.Scan(&row.previous, &editedBy, &row.editedAt, &row.rewrite, &row.state, &row.startedAt,
-			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+			&row.finishedAt, &row.runOriginal, &row.reason); err != nil {
 			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
 		if row.editedAt != nil {
@@ -126,7 +127,7 @@ func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *mod
 		}
 		// The rows come oldest first, so the last row's is the rewrite: the newest edit's, or the
 		// run's.
-		if rewrite, err = row.textRewrite(bound); err != nil {
+		if rewrite, err = row.textRewrite(); err != nil {
 			return nil, err
 		}
 	}
@@ -144,13 +145,12 @@ func readAskRewrites(ctx context.Context, q queryer, ids []string) (map[string]m
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	bound := askRewriteBound()
-	rows, err := q.Query(ctx, askRewritesStatement, ids, intervalOf(bound))
+	rows, err := q.Query(ctx, askRewritesStatement, ids)
 	if err != nil {
 		return nil, err
 	}
 	rewrites := map[string]model.TextRewrite{}
-	if err := scanAskRewrites(rows, bound, rewrites); err != nil {
+	if err := scanAskRewrites(rows, rewrites); err != nil {
 		return nil, err
 	}
 	return rewrites, nil
@@ -165,16 +165,16 @@ func applyAskRewrites(asks []*model.Ask, rewrites map[string]model.TextRewrite) 
 	}
 }
 
-// scanAskRewrites reads askRewritesStatement's rows, whose bound was bound, into into by ask id.
-func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.TextRewrite) error {
+// scanAskRewrites reads askRewritesStatement's rows into into by ask id.
+func scanAskRewrites(rows pgx.Rows, into map[string]model.TextRewrite) error {
 	defer rows.Close()
 	for rows.Next() {
 		var row askRewriteRow
 		if err := rows.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
-			&row.finishedAt, &row.runOriginal, &row.reason, &row.fresh); err != nil {
+			&row.finishedAt, &row.runOriginal, &row.reason); err != nil {
 			return err
 		}
-		rewrite, err := row.textRewrite(bound)
+		rewrite, err := row.textRewrite()
 		if err != nil {
 			return err
 		}
@@ -194,13 +194,11 @@ type askRewriteRow struct {
 	startedAt, finishedAt *time.Time
 	runOriginal           []byte
 	reason                string
-	fresh                 bool
 }
 
 // textRewrite is the ask's rewrite as its two sources give it, nil for none: its newest
-// ask.edited, where that edit is a rewrite, and its ask_rewrites row, whose run is taken for one
-// that stopped once it is older than bound.
-func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, error) {
+// ask.edited, where that edit is a rewrite, and its ask_rewrites row as it was committed.
+func (row askRewriteRow) textRewrite() (*model.TextRewrite, error) {
 	var (
 		rewritten *model.TextRewrite
 		// wordingAt is when an edit last wrote the ask's wording, zero where none did.
@@ -236,11 +234,8 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 		return nil, fmt.Errorf("read the original of ask %s's rewrite: %w", row.id, err)
 	}
 	switch {
-	case *row.state == model.RewriteRewriting && row.fresh:
+	case *row.state == model.RewriteRewriting:
 		run.State, run.At = model.RewriteRewriting, row.startedAt.UTC()
-		return &run, nil
-	case *row.state == model.RewriteRewriting && row.startedAt.After(wordingAt):
-		run.State, run.At, run.Reason = model.RewriteFailed, row.startedAt.Add(bound).UTC(), askRewriteStopped
 		return &run, nil
 	case *row.state == model.RewriteFailed && row.finishedAt != nil && row.finishedAt.After(wordingAt):
 		run.State, run.At, run.Reason = model.RewriteFailed, row.finishedAt.UTC(), row.reason

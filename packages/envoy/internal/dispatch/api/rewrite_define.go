@@ -12,10 +12,11 @@ import (
 
 // rewrite_define.go is Rewrite and Define for a person:
 // the component's Rewrite and Define (internal/dispatch/reviewer) on the server, with the model
-// group DISPATCH_REWRITE_DEFINE_MODEL_* names. A person's Rewrite of an ask is ask_rewrite.go, a
-// person's Define of words definitions.go, and the `rewrite` every read of an ask carries
-// text_rewrites.go. Both are on whenever their model group is set, because a person chooses to
-// use them; with it unset their routes answer 503.
+// group DISPATCH_REWRITE_DEFINE_MODEL_* names. A person's Rewrite of an ask is ask_rewrite.go, with
+// its side question and the run's end at its bound in ask_rewrite_side_question.go, a person's
+// Define of words definitions.go, and the `rewrite` every read of an ask carries text_rewrites.go.
+// Both are on whenever their model group is set, because a person chooses to use them; with it
+// unset their routes answer 503.
 
 // sideQuestionWait is how long a rewrite takes the asking session's answer to its side question
 // for its refine, and how long a definition takes the session's answer. It is a variable so that

@@ -186,16 +186,19 @@ type owedDelivery struct {
 	definitionID string
 }
 
-// resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing can
-// send, every attempt a later attempt of its mention superseded and every owed side question
-// nothing sends any more (settleLapsedSideQuestions), then reads every other owed attempt and side
-// question and sends each, broadcastDeliveryWorkers at a time, returning once every one has
-// settled. The sends run on a context the pass's own cancellation does
-// not reach and are counted in the server's background wait, so a shutdown that cuts the pass short
-// lets the sends it started finish. Only a read of what is owed, or the update that settles side
+// resumeOwedDeliveries is one pass of the delivery sweep: it first ends each Rewrite run a stopped
+// process left past askRewriteBound (expireLeftAskRewrites), which the maintenance pass reaches
+// through this hook since that end appends and publishes an event. It then settles every owed
+// attempt nothing can send, every attempt a later attempt of its mention superseded and every owed
+// side question nothing sends any more (settleLapsedSideQuestions), then reads every other owed
+// attempt and side question and sends each, broadcastDeliveryWorkers at a time, returning once
+// every one has settled. The sends run on a context the pass's own cancellation does not reach
+// and are counted in the server's background wait, so a shutdown that cuts the pass short lets
+// the sends it started finish. Only a read of what is owed, or the update that settles side
 // questions, fails it; a send the listener refuses is recorded on its attempt, or clears its side
 // question, and an attempt it could not settle is logged and left to the next pass.
 func (s *server) resumeOwedDeliveries(ctx context.Context) error {
+	s.expireLeftAskRewrites(ctx)
 	if s.deps.Envoy == nil {
 		return nil
 	}
@@ -244,6 +247,42 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	close(pending)
 	wait.Wait()
 	return nil
+}
+
+// expireLeftAskRewrites is the maintenance pass's end of the runs a stopped process left
+// (resumeOwedDeliveries): each run that still holds its ask's row rewriting past askRewriteBound
+// by the database's clock, at most sweepBatchSize of them, oldest first, is ended as failed in a
+// transaction of its own under its ask's owner's lock (expireAskRewrite). A failure is logged, and
+// the next run is still ended.
+func (s *server) expireLeftAskRewrites(ctx context.Context) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select ask_id::text, run::text from ask_rewrites
+		where state = 'rewriting' and started_at <= clock_timestamp() - $1::interval
+		order by started_at limit $2`, intervalOf(askRewriteBound()), s.sweepBatchSize())
+	if err != nil {
+		slog.Error("dispatch: read the rewrite runs past their bound", "error", err)
+		return
+	}
+	var (
+		left       [][2]string
+		askID, run string
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&askID, &run}, func() error {
+		left = append(left, [2]string{askID, run})
+		return nil
+	}); err != nil {
+		slog.Error("dispatch: read the rewrite runs past their bound", "error", err)
+		return
+	}
+	for _, stale := range left {
+		wrote, _, err := s.expireAskRewrite(ctx, stale[0], stale[1])
+		switch {
+		case err != nil:
+			slog.Error("dispatch: end a rewrite run past its bound", "ask", stale[0], "run", stale[1], "error", err)
+		case wrote:
+			s.log().Warn(askRewriteExpiredLine, "ask", stale[0], "run", stale[1], "by", "maintenance")
+		}
+	}
 }
 
 // resumeOwedDelivery sends one owed attempt, as a repeat under its write's key sends it, bound to

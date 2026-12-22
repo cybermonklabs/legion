@@ -50,6 +50,8 @@ type createMessageInput struct {
 	// recordWith queues a caller's own record of the message in the transaction that stores it,
 	// after its first delivery attempt, so no reader can find the message sent and that record
 	// missing: a Rewrite's run names its side question on its row this way (sendRewriteSideQuestion).
+	// A statement it queues that refuses its own result rolls the message's transaction back, so a
+	// record that can no longer be made stores no message either.
 	recordWith func(b *store.WriteBatch, messageID string)
 	// committed, where set, runs once the transaction that stores the message has committed, and
 	// before its first delivery attempt goes out; on no other path. A Rewrite's run takes its side
