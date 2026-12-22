@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch ask` no longer refuses a question because it looks like a list of choices without
+  selectable options. The 1,000 UTF-16-unit question limit is unchanged.
+time: 2026-12-22T04:41:15Z
+custom:
+  Issue: INFRA-9221
