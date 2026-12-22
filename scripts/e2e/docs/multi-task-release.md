@@ -38,6 +38,23 @@ The run builds `legion`, the listener, Dispatch and `fixturebuckets` from that t
 This checkout's script and libraries drive it, so one harness judges every release by the same checks: main, the release before the one that carries a feature, and that release.
 Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it; a release that reads no such setting ignores it.
 
+## GitHub's deliveries: a stand-in
+
+The daemon learns that a pull request opened, moved its head, closed or merged from GitHub's webhook events, which GitHub delivers to Dispatch's GitHub App and the listener relays; no periodic pass of the daemon's makes up a missed merge event.
+The scratch rig has no public webhook endpoint, so GitHub delivers it nothing, and without a stand-in an issue whose pull request merged stays in `merging` for good.
+So the run's `github_relay` stands in for GitHub's delivery, and for nothing else:
+
+- it reads the smoke repository's pull requests from GitHub's API every 30 s, as the proof human, with the ETag of its last read, so an unchanged list costs no request of GitHub's rate limit;
+
+- it keeps only the run's own pull requests, those whose head branch starts `legion/<project>-`;
+
+- for each change GitHub shows, it reads that pull request whole and posts one `pull_request` delivery to the run's own listener's `/webhook/github`, signed with the run's own webhook secret: `opened`, `synchronize` (with `before`, the head it last saw), `closed` (merged or not) or `reopened`;
+
+- each delivery's `pull_request` and `repository` are the objects GitHub's API answered, and its sender is GitHub's `merged_by` of a merged pull request and the pull request's `user` otherwise: it adds no field GitHub did not return but the action and `before`.
+
+The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
+Each delivery is a line of `github-deliveries.log` in the evidence with the listener's answer, and each failed read of GitHub a line of `github-relay-errors.log`.
+
 ## The issues
 
 The run's project is `MT<n>`, its default repository `sjawhar/legion-smoke`, whose `main` requires the `gate` check.
@@ -108,6 +125,6 @@ A check that a release's earlier failure leaves unjudged has no control in that 
 
 ## Evidence and teardown
 
-The evidence directory holds `transcript.log`, the run's own output; `release.txt`; `issues.txt`, the run's four keys; `outcomes.txt`, each check and what it came to; `checks/<check>/`, every read a check judged, as it read it; `logs/`, the daemon's, Dispatch's, the listener's, Postgres's, NATS's and the builds'; `model-gateway/`, each model call's record; and `transcripts/`, every Oh My Pi session of the run's profile.
+The evidence directory holds `transcript.log`, the run's own output; `release.txt`; `issues.txt`, the run's four keys; `outcomes.txt`, each check and what it came to; `checks/<check>/`, every read a check judged, as it read it; `github-deliveries.log` and `github-relay-errors.log`, the stand-in's deliveries and failed reads; `logs/`, the daemon's, Dispatch's, the listener's, Postgres's, NATS's and the builds'; `model-gateway/`, each model call's record; and `transcripts/`, every Oh My Pi session of the run's profile.
 The `EXIT` trap stops every process and container, sweeps the run's marked processes, copies the transcripts, closes the run's open pull requests on the smoke repository and deletes every branch of the run's project there.
 A merged pull request stays merged: its files are under `multi-task/<key>/` on the smoke repository's `main`, which no later run reads.

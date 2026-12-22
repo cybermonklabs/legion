@@ -19,6 +19,9 @@
 # and both Oh My Pi plugins from that tree, and this checkout's script and libraries drive them. So
 # one harness judges each release by the same checks: the run at main, the release before the one
 # that carries the gates, and that release.
+# GitHub cannot deliver its webhook events to the scratch rig, which has no public endpoint, so the
+# run's github_relay stands in for that delivery alone: it posts the run's own pull requests, as
+# GitHub's API answers them, to the run's own listener ("GitHub's deliveries, through a stand-in").
 #
 # Each scenario check prints `ok <check>`, `FAIL <check>: <why>` or `UNKNOWN <check>: <why>`, where a
 # check that needs an earlier one that did not pass is not judged; a failed scenario check does not
@@ -93,6 +96,7 @@ dispatch_pid=
 listener_pid=
 daemon_keeper_pid=
 watcher_pid=
+relay_pid=
 port_daemon=
 port_listener=
 port_dispatch=
@@ -177,6 +181,7 @@ cleanup() {
   rm -f "$work/agent-model-key" "$work/agent-key-header"
   rm -rf "$work/model-gateway-key" "$work/app-key" || true
   stop_tree "$watcher_pid"
+  stop_tree "$relay_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
@@ -272,6 +277,78 @@ agent_descendant() {
     return 1
   }
   printf '%s\n' "$agent"
+}
+
+# ---- GitHub's deliveries, through a stand-in ------------------------------------------------------
+# The daemon learns that a pull request merged, closed or moved its head from GitHub's webhook
+# events, which GitHub delivers to Dispatch's GitHub App and the listener relays (a missed merge
+# event is made up by no periodic pass). The scratch rig has no public address, so GitHub delivers
+# it nothing. github_relay stands in for that delivery and for nothing else: every 30 s it reads
+# the smoke repository's pull requests from GitHub's API as the proof human, with the ETag of its
+# last read, so an unchanged list costs no request of the rate limit; it keeps those of the run's
+# own project (head branch legion/<project>-…); and for each change GitHub shows it reads that pull
+# request whole and posts a `pull_request` delivery to the run's own listener, signed with the
+# run's own webhook secret: `opened` for one it has not seen, `synchronize` for a new head, with
+# `before` the head it last saw, `closed` once GitHub shows it closed, merged or not, and
+# `reopened`. A delivery's `pull_request` and `repository` are GitHub's objects as its API answered
+# them, and its sender is GitHub's `merged_by` of a merged pull request and its `user` otherwise.
+# Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
+# fails is a line of $evidence/github-relay-errors.log, and the next poll reads again. It runs in
+# the background for the whole run, with errexit and the ERR trap off, so a command of it that fails
+# ends neither it nor the run and prints no check's FAIL line.
+relay_sign() {
+  python3 -c 'import hashlib, hmac, sys
+key = open(sys.argv[1], "rb").read().strip()
+print(hmac.new(key, open(sys.argv[2], "rb").read(), hashlib.sha256).hexdigest())' "$work/github-webhook-secret" "$1"
+}
+relay_post() {
+  local action=$1 pull=$2 before=${3:-} body delivery status
+  body=$(mktemp "$work/github-relay/delivery.XXXXXXXX")
+  jq -c --arg action "$action" --arg before "$before" --slurpfile repository "$work/github-relay/repository.json" \
+    '{action: $action, number: .number, pull_request: ., repository: $repository[0],
+      sender: (if .merged == true and .merged_by != null then .merged_by else .user end)}
+     + (if $action == "synchronize" then {before: $before, after: .head.sha} else {} end)' "$pull" >"$body"
+  delivery=$(</proc/sys/kernel/random/uuid)
+  status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$port_listener/webhook/github" \
+    -H 'Content-Type: application/json' -H 'X-GitHub-Event: pull_request' -H "X-GitHub-Delivery: $delivery" \
+    -H "X-Hub-Signature-256: sha256=$(relay_sign "$body")" --data-binary "@$body") || status=unsent
+  printf '%s %s pull_request %s #%s head %s merged %s: listener answered %s\n' "$(date -u +%FT%TZ)" "$delivery" "$action" \
+    "$(jq -r .number "$pull")" "$(jq -r .head.sha "$pull")" "$(jq -r '.merged // false' "$pull")" "$status" >>"$evidence/github-deliveries.log"
+  rm -f "$body"
+}
+github_relay() {
+  local dir=$work/github-relay etag='' answer number state head seen action
+  set +e
+  trap - ERR
+  mkdir -p "$dir"
+  : >"$dir/seen.tsv"
+  until timeout 60 gh api "repos/$repo" >"$dir/repository.json" 2>>"$evidence/github-relay-errors.log"; do sleep 30; done
+  while :; do
+    answer=$(timeout 60 gh api -i ${etag:+-H "If-None-Match: $etag"} "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" 2>>"$evidence/github-relay-errors.log") || answer=
+    if [[ $answer == HTTP/*" 200 "* ]]; then
+      etag=$(sed -n 's/^[Ee][Tt]ag: *//p' <<<"$answer" | tr -d '\r' | head -n 1)
+      sed '1,/^\r\{0,1\}$/d' <<<"$answer" |
+        jq -r --arg prefix "legion/$project-" '.[] | select(.head.ref | startswith($prefix)) | [.number, .state, .head.sha] | @tsv' >"$dir/now.tsv" || : >"$dir/now.tsv"
+      while IFS=$'\t' read -r number state head; do
+        seen=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/seen.tsv")
+        [ "$seen" != "$number"$'\t'"$state"$'\t'"$head" ] || continue
+        timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || continue
+        if [ -z "$seen" ]; then
+          action=opened
+          [ "$state" = open ] || action=closed
+        elif [ "$(cut -f2 <<<"$seen")" != "$state" ]; then
+          action=closed
+          [ "$state" = open ] && action=reopened
+        else
+          action=synchronize
+        fi
+        relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")"
+        awk -F '\t' -v n="$number" '$1 != n' "$dir/seen.tsv" >"$dir/seen.next" && mv "$dir/seen.next" "$dir/seen.tsv"
+        printf '%s\t%s\t%s\n' "$number" "$state" "$head" >>"$dir/seen.tsv"
+      done <"$dir/now.tsv"
+    fi
+    sleep 30
+  done
 }
 
 # ---- the scenario's issues -----------------------------------------------------------------------
@@ -959,7 +1036,11 @@ provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 [ "$release" = "$root" ] || (cd "$release" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start
-start_listener
+# The listener's GitHub route is on, with a secret of the run's own, for github_relay's deliveries;
+# its verdict App is the review role's (ENVOY_REVIEWER_APP_ID, the name every release reads).
+(umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/github-webhook-secret")
+ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
+  ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" start_listener
 # Dispatch's rule of the issue tree is on for the run's project, as a project's move to the release
 # that carries the parent-status rule turns it on.
 start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"
@@ -980,6 +1061,8 @@ note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .versio
 set -m
 pane_watcher </dev/null &
 watcher_pid=$!
+github_relay </dev/null &
+relay_pid=$!
 set +m
 pass
 
