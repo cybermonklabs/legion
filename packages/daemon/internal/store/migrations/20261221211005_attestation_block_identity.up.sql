@@ -8,7 +8,7 @@
 -- rollback fails every attestation write until the way back runs.
 -- On rollback, stop every daemon sharing this database. Keep only the evidence that still
 -- matches the current plan before restoring the slug-only key. Remove the new outbox fields
--- before an older decoder reads them. See docs/rollbacks/20261221105704_attestation_block_identity.md.
+-- before an older decoder reads them. See docs/rollbacks/20261221211005_attestation_block_identity.md.
 --
 -- begin;
 -- do $$ begin
@@ -28,7 +28,7 @@
 --   where kind = 'plan_record' and jsonb_path_exists(payload, '$.tasks[*].block_id');
 -- alter table step_starts drop column if exists block_id;
 -- alter table plan_tasks drop column if exists block_id;
--- delete from schema_version where version = 20261221105704;
+-- delete from schema_version where version = 20261221211005;
 -- commit;
 alter table plan_tasks add column block_id text not null default '';
 alter table step_starts add column block_id text not null default '';

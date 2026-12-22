@@ -5,12 +5,12 @@ Do not require the Dispatch verification check for a project until its daemon an
 An existing plan and its verdicts can still have no block identities.
 Registering a later identified plan makes unnamed verdicts ineligible rather than assigning them to a task by its slug.
 
-Use [the daemon ways-back procedure](../kubernetes/the-ways-back-a-rollback-runs.md) to print and run the way back of `20261221105704_attestation_block_identity`.
+Use [the daemon ways-back procedure](../kubernetes/the-ways-back-a-rollback-runs.md) to print and run the way back of `20261221211005_attestation_block_identity`.
 Stop every daemon sharing the database before it runs.
 Keep the check out of the required set while a daemon without block identities is serving.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `task_attestations` is one table for all of them.
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `task_attestations` is one table for all of them.
 The migration widens its primary key with both block identities, and the previous release's attestation write names the old key in its `on conflict`, so a daemon of the previous release on a migrated database fails every attestation write.
 An image-only rollback is therefore not enough: stop every daemon of the database, run the way back, and only then start the previous release.
 
