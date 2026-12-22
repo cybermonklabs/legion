@@ -58,13 +58,7 @@ func (s *session) rewind(e core.Rewind) error {
 	if err != nil {
 		return err
 	}
-	cp.Totals = f.totals
-	if cp.Totals.ChangedFiles == nil {
-		cp.Totals.ChangedFiles = []string{}
-	}
-	if f.turn.Turn > 0 {
-		cp.Turn = &f.turn
-	}
+	f.stamp(&cp)
 	checkpoint, err := event.New(event.KindCheckpoint, event.AuthorDriver, cp)
 	if err != nil {
 		return err

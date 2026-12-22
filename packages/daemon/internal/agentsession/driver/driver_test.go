@@ -2630,6 +2630,9 @@ func TestForkedChildFirstEvent(t *testing.T) {
 	planned := r.await(parent, "the task's plan", kind(event.KindToolPlanned))
 	started := r.await(parent, "the task's start", kind(event.KindToolStarted))
 	parentCP := decode[event.Checkpoint](t, r.await(parent, "the parent's opening", kind(event.KindCheckpoint)))
+	if child.Version() != 7 {
+		t.Fatalf("fork child %s is UUID version %d, want time-ordered version 7", child, child.Version())
+	}
 	events := r.events(child)
 	if len(events) < 2 || events[0].Kind != event.KindCheckpoint || events[1].Kind != event.KindInput {
 		t.Fatalf("fork starts with %v, want checkpoint then task input", kinds(events))
@@ -3146,6 +3149,57 @@ func decodeMethod(ev event.Event) event.Method {
 	return cp.Method
 }
 
+func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
+	r, sid, point, _ := rewindFixture(t)
+	request := requestRewind(t, r, sid, point)
+	atWrite := make(chan struct{})
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	var once sync.Once
+	r.start("close-races-rewind", func(c *Config) {
+		c.Log = rewindWriteGate{Log: r.log, before: func(ctx context.Context) error {
+			once.Do(func() { close(atWrite) })
+			select {
+			case <-proceed:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}}
+	})
+	t.Cleanup(release)
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "driver to reach the rewind write", func() bool {
+		select {
+		case <-atWrite:
+			return true
+		default:
+			return false
+		}
+	})
+	epoch := r.head(sid).Epoch
+	closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close before rewind checkpoint"})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, closeReq, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	ended := r.await(sid, "the parent to close after refusing the rewind", kind(event.KindSessionEnded))
+	body := decode[struct {
+		Code           event.TurnCode `json:"code"`
+		RefusedRewinds []int64        `json:"refused_rewinds"`
+	}](t, ended)
+	if body.Code != event.CodeClosed || !slices.Equal(body.RefusedRewinds, []int64{request}) {
+		t.Fatalf("close did not resolve pending rewind %d: %+v", request, body)
+	}
+	if ended.Epoch != epoch {
+		t.Fatalf("close racing the rewind ended in lease epoch %d, want %d", ended.Epoch, epoch)
+	}
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindCheckpoint && decodeMethod(ev) == event.MethodRewind {
+			t.Fatalf("rewind wrote a checkpoint at %d after the close won", ev.Seq)
+		}
+	}
+}
+
 func TestRewindOutboxResent(t *testing.T) {
 	r, sid, point, oldHead := rewindFixture(t)
 	child := rewindChild(t, r, sid, oldHead, false)
@@ -3271,11 +3325,10 @@ func TestRewindCompactionSkipDoesNotClearInFlight(t *testing.T) {
 
 const rewindProcessMarker = "LEGION_TEST_REWIND_PROCESS_MARKER"
 
-// -test.run selects this one test in the subprocess, even if the marker is absent.
 func TestCheckpointBoundaryProcess(t *testing.T) {
 	marker := os.Getenv(rewindProcessMarker)
 	if marker == "" {
-		return
+		t.Skip("runs only as killRewindDriver's subprocess")
 	}
 	ctx := testwait.Context(t)
 	l, err := sessionlog.Open(ctx, os.Getenv("LEGION_TEST_REWIND_PROCESS_DSN"), sessionlog.Config{Lease: 2 * time.Second})
@@ -3378,7 +3431,19 @@ func (g rewindTurnRace) Write(ctx context.Context, sid uuid.UUID, epoch int64, e
 }
 
 func TestRewindWinsBeforeTurnStart(t *testing.T) {
+	t.Run("rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, false) })
+	t.Run("cancel_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, true) })
+}
+
+func checkRewindWinsBeforeTurnStart(t *testing.T, cancelFirst bool) {
+	t.Helper()
 	r, sid, point, _ := rewindFixture(t)
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "wake before rewind" && len(req.results()) == 0 {
+			return calls(toolCall{"note", "notes", `{"text":"after rewind"}`}), nil
+		}
+		return say("done"), nil
+	}
 	input := pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "wake before rewind"})
 	got := make(chan error, 2)
 	attempt := make(chan struct{}, 1)
@@ -3399,6 +3464,12 @@ func TestRewindWinsBeforeTurnStart(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("driver did not reach turn_started")
 	}
+	if cancelFirst {
+		cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel before rewind"})
+		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	request := requestRewind(t, r, sid, point)
 	release()
 	if err := <-got; !errors.Is(err, sessionlog.ErrRewinding) {
@@ -3406,7 +3477,10 @@ func TestRewindWinsBeforeTurnStart(t *testing.T) {
 	}
 	cp := rewindAt(t, r, sid, request)
 	copies := checkReplacements(t, r, sid, cp, []event.Event{input})
-	if end := waitForInputTurn(t, r, sid, copies); end.Turn != 3 || !slices.Equal(end.InputSeqs, []int64{copies[0].Seq}) {
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the copied input's notes call to start", func() bool {
+		return slices.Contains(kinds(r.events(sid)), event.KindToolStarted)
+	})
+	if end := waitForInputTurn(t, r, sid, copies); end.Turn != 4 || !slices.Equal(end.InputSeqs, []int64{copies[0].Seq}) {
 		t.Fatalf("uncommitted turn consumed the original wake: %+v", end)
 	}
 }

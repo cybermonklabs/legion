@@ -28,6 +28,16 @@ func factsOf(cp event.Checkpoint, state core.State) facts {
 	return f
 }
 
+func (f *facts) stamp(cp *event.Checkpoint) {
+	cp.Totals = f.totals
+	if cp.Totals.ChangedFiles == nil {
+		cp.Totals.ChangedFiles = []string{}
+	}
+	if f.turn.Turn > 0 {
+		cp.Turn = &f.turn
+	}
+}
+
 // add folds one event in: each model reply, faulted ones too, each compaction's spend, which also
 // counts toward an open turn, and each file a successful write, edit or apply_patch changed.
 func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) facts {

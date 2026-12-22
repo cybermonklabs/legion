@@ -352,7 +352,7 @@ func (s *session) refreshAllowed() {
 	names := s.base
 	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil {
 		names = make([]string, 0, min(len(cp.WindowHead.Tools), len(s.base)))
-		marker, restricted := checkpointToolBound(cp)
+		marker, restricted := reqctx.NewestToolList(cp.AfterItems, cp.WindowItems)
 		for _, t := range cp.WindowHead.Tools {
 			if slices.Contains(s.base, t.Name) && (!restricted || slices.Contains(marker, t.Name)) {
 				names = append(names, t.Name)
@@ -360,17 +360,6 @@ func (s *session) refreshAllowed() {
 		}
 	}
 	s.allowed = s.placeable(names)
-}
-
-func checkpointToolBound(cp *event.Checkpoint) ([]string, bool) {
-	for _, items := range [...][]event.Item{cp.AfterItems, cp.WindowItems} {
-		for i := len(items) - 1; i >= 0; i-- {
-			if names, ok := items[i].AllowedTools(); ok {
-				return names, true
-			}
-		}
-	}
-	return nil, false
 }
 
 // placeable is the tools of names a call can run in now: every one in a workspace, the

@@ -86,7 +86,10 @@ func childCreationError(err error) error {
 }
 
 func (s *session) forkChild(ctx context.Context, actor event.Actor, spec sessionlog.SessionSpec, planned int64) (uuid.UUID, error) {
-	id := uuid.New()
+	id, err := uuid.NewV7()
+	if err != nil {
+		return uuid.Nil, err
+	}
 	at, err := reqctx.WindowAt(ctx, s.log(), s.id, planned, reqctx.AtOptions{Self: spec.Key, SelfSession: id})
 	if err != nil {
 		return uuid.Nil, err
