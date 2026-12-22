@@ -51,12 +51,12 @@ func SignInBoxesPath(statePath string) string {
 // keepSignIns keeps the launcher credential of the person signed in on this box live while an
 // enrollment may stand under it (signInNeeded), until ctx ends: each tick, every
 // cipherclient.SignInAskEvery, it asks SignIns, which trades again once the access token it holds
-// is due, five minutes before its end, or the credential, cipherclient.CredentialRenewBefore
-// before its end, whichever comes first (cipherclient.Client.Token). So the first ask that trades
-// for the credential finds more than two asks' worth of it left, and a trade that fails there is
-// tried twice more before it lapses. With the broker's default access token of 15 minutes, a token
-// is due 10 minutes after it was minted, a moment after the tick two asks after the one that
-// traded, so the asks trade every 15 minutes, or 10 to 15 minutes after a trade an enrolment made
+// is due, at half its life, or the credential, cipherclient.CredentialRenewBefore before its end,
+// whichever comes first (cipherclient.Client.Token). So the first ask that trades for the
+// credential finds more than two asks' worth of it left, and a trade that fails there is tried
+// twice more before it lapses. With the broker's default access token of 15 minutes, a token is due
+// 7.5 minutes after it was minted, between the tick after the one that traded and the tick after
+// that, so the asks trade every 10 minutes, or 7.5 to 12.5 minutes after a trade an enrolment made
 // between two asks.
 //
 // Nobody signed in is nil at once, and a sign-in refused for good — the person revoked it, or the
