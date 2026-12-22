@@ -41,7 +41,6 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]),
 )
 
 # The airlock model's 120 s fuzz of the model. go test names the fuzz cache itself; a test binary
@@ -60,7 +59,6 @@ go_test_part(
         "-test.fuzzcachedir",
         "/tmp/proxyrules-fuzzcache",
     ],
-    data = glob(["testdata/**"]),
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -82,7 +80,8 @@ go_srcs(
 # testdata and its mutant patches), never proxyrulestest's, which proxyrules_test does not import.
 # The models command validates the whole manifest, so the copy also holds every other model's code
 # paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
-# internal/dispatch/githubapp, cmd/listener and cmd/dispatch).
+# internal/dispatch/githubapp, cmd/listener and cmd/dispatch) and the delivery-promise models'
+# listenerwire/native with its replay package, modelreplay/deliverypromise.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -106,6 +105,8 @@ with_tools_test(
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",

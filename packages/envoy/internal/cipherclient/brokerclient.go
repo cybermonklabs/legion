@@ -110,8 +110,6 @@ const (
 	// unregisteredLogEvery is how often the renewal loop says again that the broker has no
 	// registration for this pod's session yet, after saying so at the first such refusal.
 	unregisteredLogEvery = 30 * time.Minute
-	// tradeTimeout bounds one trade, the token endpoint being one request.
-	tradeTimeout = 30 * time.Second
 	// maxRetryAfter caps the wait a 503's Retry-After asks for (UnavailableError.RetryAfter), as
 	// agent-secrets-helper caps a 429's (internal/cipher/helper, maxRetryAfter), so no answer's
 	// large value, the broker's or a proxy's before it, holds a trade back for longer than a
@@ -398,6 +396,8 @@ type Config struct {
 	// signed by a transport this client wraps around it, so a caller passing its own client
 	// keeps its timeout and its dialler.
 	HTTP *http.Client
+	// UserAgent identifies the caller's build in broker logs. Empty uses Go's default.
+	UserAgent string
 	// Log records each trade and each failed renewal: the identity, the session and the
 	// broker's refusal code, never a token. Nil logs nothing.
 	Log *slog.Logger
@@ -406,13 +406,14 @@ type Config struct {
 	After func(time.Duration) <-chan time.Time
 }
 
-// Client trades Config's identity for the broker's access tokens and keeps one live.
+// Client presents broker access tokens, either exchanged here or issued by the session runtime.
 type Client struct {
 	brokerURL cipheraddr.Address
 	key       *ecdsa.PrivateKey
 	subject   Source
 	actor     Source
 	session   string
+	file      *tokenFile
 	// projects is Config.Projects in its form spelling (oauthwire.JoinProjects), empty for none.
 	projects string
 	// noLauncherCredential is Config.NoLauncherCredential: this trade declines the credential.
@@ -422,6 +423,7 @@ type Client struct {
 	asOf           string
 	approveRequest bool
 	http           *http.Client
+	userAgent      string
 	log            *slog.Logger
 	now            func() time.Time
 	after          func(time.Duration) <-chan time.Time
@@ -480,6 +482,7 @@ func New(cfg Config) (*Client, error) {
 		asOf:                 cfg.AsOf,
 		approveRequest:       cfg.ApproveRequest,
 		http:                 cfg.HTTP,
+		userAgent:            cfg.UserAgent,
 		log:                  cfg.Log,
 		now:                  cfg.Now,
 		after:                cfg.After,
@@ -525,6 +528,12 @@ func (c *Client) Now() time.Time { return c.now() }
 // answered after one trade; a caller that waits for a registration to land runs Run, which
 // trades again.
 func (c *Client) Token(ctx context.Context) (*Token, error) {
+	if c.file != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return c.file.token(c.session, c.now)
+	}
 	return waitOut(ctx, c, func() (*Token, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -690,6 +699,9 @@ func (c *Client) Drop(token *Token) {
 // a wait the broker asked for has passed, whichever call's answer asked for it (waitOutage). Such a
 // wait holds no lock, and the loop keeps the token in hand through it, as through any outage.
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
+	if c.file != nil {
+		return errTokenFileTrade
+	}
 	wait := defaultRetryWait
 	// since is when the broker first refused this pod's session as unregistered, and logged when
 	// the loop last said so; both are zero until such a refusal, and again once a trade lands.
@@ -1043,6 +1055,9 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, c.brokerURL.Error(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
 	base := c.http.Transport
 	if base == nil {
 		base = http.DefaultTransport
@@ -1142,6 +1157,9 @@ type placeholderAnswer struct {
 // the wait has passed, then the trade again, for as long as ctx's deadline, or callBound where it
 // has none, leaves room, and then the outage, an UnavailableError naming how long it tried.
 func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
+	if c.file != nil {
+		return nil, errTokenFileTrade
+	}
 	return waitOut(ctx, c, func() (*AirlockGrant, error) { return c.placeholder(ctx) })
 }
 
@@ -1174,12 +1192,21 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
 	}
 	seconds, secondsErr := answer.ExpiresIn.Int64()
+	// Basic authentication encodes user:password. Clients that wrap Base64 at 76
+	// characters can send at most 57 bytes before encoding.
+	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
 		return nil, fmt.Errorf("the broker at %s answered issued_token_type %s, not the proxy placeholder", shown, c.brokerURL.Words(strconv.Quote(answer.IssuedTokenType)))
-	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil || answer.Proxy.ProxyPassword != answer.AccessToken ||
+	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+	// A legacy reply uses the application placeholder as its password. The command
+	// checks that placeholder's minted form before using or masking it.
+	case answer.Proxy.ProxyPassword != answer.AccessToken &&
+		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
+			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
+		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
 		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
 	}
