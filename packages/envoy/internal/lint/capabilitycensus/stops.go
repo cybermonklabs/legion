@@ -290,6 +290,11 @@ type Census struct {
 	// judge keeps so on purpose (a held at-call a closure returns later), by the call's site, the
 	// form the function the call names; each with its reason.
 	Translations map[SiteKey]string
+	// Later are the entries of Translations whose reason leaves a dropped error to a later call
+	// of the judge, by the entry's site, each with the function that call names: each judge's walk
+	// that reaches the entry's function carries a call of that function, or the census reports the
+	// entry (carry.go).
+	Later map[SiteKey]string
 	// Joins are the errors.Join calls a judge's walk carries an error through, by site (the form
 	// "errors.Join"), each with why a join of two refusals cannot answer the other's code there.
 	Joins map[SiteKey]string
@@ -507,6 +512,7 @@ var Stops = Census{
 	Mappings:       mappings,
 	CarryHelpers:   carryHelpers,
 	Translations:   carryTranslations,
+	Later:          carryLater,
 	Results:        carryResults,
 	Rewrites:       carryRewrites,
 	Contexts:       carryContexts,

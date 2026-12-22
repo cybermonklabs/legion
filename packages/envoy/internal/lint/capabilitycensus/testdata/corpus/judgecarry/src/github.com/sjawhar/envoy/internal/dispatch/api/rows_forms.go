@@ -17,6 +17,7 @@ var errRowGone = errors.New("the row is gone")
 func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 	_, blankErr := blankRefusal(r.Method)
 	_, countErr := nextStatementRefusal(r.Method)
+	_, planErr := planSharedMove(r.Method)
 	for _, err := range []error{
 		blankErr,
 		unboundRefusal(r.Method),
@@ -31,6 +32,8 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		countErr,
 		orCondRefusal(r.Method),
 		wrappedRefusal(r.Method),
+		planErr,
+		laterPlanMove(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -79,7 +82,115 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 	if err := wrappedJudged(input); err != nil {
 		return nil, err
 	}
+	if err := sharedMapperJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterJudged(input); err != nil {
+		return nil, err
+	}
 	return nil, nil
+}
+
+// errMoveBad is a bad move's refusal before the shared mapping gives it its code.
+var errMoveBad = errors.New("the move is bad")
+
+// errMoveContended is a contended move's refusal before the shared mapping gives it its code.
+var errMoveContended = errors.New("the move is contended")
+
+// mapSharedMove maps a move's refusal to its code, for every caller, as refuseBoardRank does.
+// corpus: judgecarry/shared-mapper-dropped
+func mapSharedMove(err error) error {
+	switch {
+	case errors.Is(err, errMoveBad):
+		return errorf(apicode.IssueClaimed, "the move is bad")
+	case errors.Is(err, errMoveContended):
+		return errorf(apicode.IssueClosed, "the move is contended")
+	}
+	return err
+}
+
+// probeSharedMove hands the shared mapping only a contended move, on a closing move alone, as
+// probeEqualMove hands refuseBoardRank only ProbeOlderRelease's answer.
+func probeSharedMove(state string) error {
+	if state == "closing" {
+		return mapSharedMove(errMoveContended)
+	}
+	return nil
+}
+
+// planSharedMove refuses a bad move through the shared mapping, as planBoardMove does; the
+// handler answers its refusal.
+// corpus+: judgecarry/shared-mapper-dropped
+func planSharedMove(state string) (string, error) {
+	if state == "bad" {
+		return "", mapSharedMove(errMoveBad)
+	}
+	return state, nil
+}
+
+// sharedMapperJudged carries the probe and drops the plan, so a bad move is allowed while the call
+// refuses it: the probe reaches the mapping, but never with the bad move's error.
+// corpus+: judgecarry/shared-mapper-dropped
+func sharedMapperJudged(state string) error {
+	if err := probeSharedMove(state); err != nil {
+		return err
+	}
+	_, _ = planSharedMove(state)
+	return nil
+}
+
+// errLaterBad and errLaterContended are a later move's refusals before laterMapper gives them
+// their codes.
+var (
+	errLaterBad       = errors.New("the later move is bad")
+	errLaterContended = errors.New("the later move is contended")
+)
+
+// laterMapper maps a later move's refusal to its code, as refuseBoardRank does.
+func laterMapper(err error) error {
+	switch {
+	case errors.Is(err, errLaterBad):
+		return errorf(apicode.IssueClaimed, "the later move is bad")
+	case errors.Is(err, errLaterContended):
+		return errorf(apicode.IssueClosed, "the later move is contended")
+	}
+	return err
+}
+
+// laterPlan reads a later move's plan, as boardrank.PlanMove does: a bad move is its error.
+func laterPlan(state string) (bool, error) {
+	if state == "bad" {
+		return false, errLaterBad
+	}
+	return state == "equal", nil
+}
+
+// laterProbe drops the plan's error, which the tree's census table leaves to laterPlanMove, the
+// call the judge runs next (Census.Later), as probeEqualMove leaves its plan's error to
+// planBoardMove.
+// corpus: judgecarry/later-call-missing
+func laterProbe(state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterPlanMove refuses a bad later move through laterMapper, as planBoardMove does; the handler
+// answers its refusal.
+func laterPlanMove(state string) error {
+	if _, err := laterPlan(state); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// laterJudged carries the probe and never calls laterPlanMove, the call the probe's dropped error
+// is left to: the probe reaches the plan and the mapping, so only that call is missing.
+// corpus+: judgecarry/later-call-missing
+func laterJudged(state string) error {
+	return laterProbe(state)
 }
 
 // blankJudged binds both of the rule's results to _.

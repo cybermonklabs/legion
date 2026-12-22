@@ -401,9 +401,12 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "judgestep-drops-judge", check: ckRule, tree: "judgestep"},
 	// judgecarry: a judge's carry of a predicate's refusal along its whole walk. Each route's judge
 	// carries a helper per row in an admitted form; a helper that drops its predicate's error leaves
-	// the predicate unreached, and a defer, a result's type or a carry helper's return reports at the
-	// function that holds it.
+	// the predicate unreached, also where another call of the judge reaches it, and a defer, a
+	// result's type, a carry helper's return or a translation whose later call the judge does not
+	// carry reports at the function that holds it.
 	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
+	{kind: "judgecarry", form: "shared-mapper-dropped", check: ckRule},
+	{kind: "judgecarry", form: "later-call-missing", check: ckCarry},
 	{kind: "judgecarry", form: "unbound", check: ckRule},
 	{kind: "judgecarry", form: "unnamed-helper", check: ckRule},
 	{kind: "judgecarry", form: "errorf-no-w", check: ckRule},
