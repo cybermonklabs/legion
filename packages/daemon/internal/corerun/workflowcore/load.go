@@ -239,6 +239,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
 				s.OpenStep = StepEntryOf(open)
 			}
+		} else if t, ok := workflow.BackwardMergerTask(s, e.Backward); ok {
+			var pr *record.PullRequest
+			if pr, err = c.pullRequestRow(ctx, tx, issue.Key, stored, t.ID); err == nil && pr != nil {
+				repo := pr.Repo
+				if c.flow.RepositoryRenames().Same(repo, t.PullRepo) {
+					repo = t.PullRepo
+				}
+				s.PullRequest = workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Repo: repo, Number: int64(pr.Number)}
+			}
 		}
 	}
 	if err != nil {

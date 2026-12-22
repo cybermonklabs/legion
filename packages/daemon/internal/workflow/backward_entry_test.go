@@ -166,6 +166,7 @@ func TestMergerBackwardMoveRequiresCurrentAttester(t *testing.T) {
 		{name: "closed pull request", change: "closed"},
 		{name: "no attesting step", noAttester: true},
 		{name: "merger is on a former pull request", change: "former"},
+		{name: "merger is on a former pull request at the same head", change: "former-at-same-head"},
 		{name: "merger entry has ended", change: "entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,11 +199,14 @@ func TestMergerBackwardMoveRequiresCurrentAttester(t *testing.T) {
 				if replacement.Mark != record.RunOpen || replacement.Ref == merger.Ref || replacement.Entry.Entry != 0 {
 					t.Fatalf("the fixture needs a replacement run without an entry, got %+v", replacement)
 				}
-			case "former":
+			case "former", "former-at-same-head":
 				// Changing the default branch changes which pull request belongs to the task.
 				// The open merger run still names the pull request that it started on.
 				current := record.PullRequest{Issue: key, Repo: pr.Repo, Number: pr.Number + 1,
 					Branch: pr.Branch, Base: "new-default", HeadSHA: "new-integration-head", State: record.PullRequestOpen}
+				if tc.change == "former-at-same-head" {
+					current.HeadSHA = pr.HeadSHA
+				}
 				seedPR(t, f.pool, current)
 				if _, err := f.pool.Exec(t.Context(), `update issues set default_branch = $2 where key = $1`, key, current.Base); err != nil {
 					t.Fatal(err)
@@ -213,9 +217,9 @@ func TestMergerBackwardMoveRequiresCurrentAttester(t *testing.T) {
 						return err
 					}
 					taskPull, err := f.engine.store.PullRequestRowOfTask(ctx, tx, s.taskID)
-					if err == nil && (runPull == nil || runPull.HeadSHA != pr.HeadSHA ||
-						taskPull == nil || taskPull.HeadSHA != current.HeadSHA) {
-						t.Fatalf("the merger must name the former head while the task names the current head: run %+v, task %+v", runPull, taskPull)
+					if err == nil && (runPull == nil || runPull.Number != pr.Number || runPull.HeadSHA != pr.HeadSHA ||
+						taskPull == nil || taskPull.Number != current.Number || taskPull.HeadSHA != current.HeadSHA) {
+						t.Fatalf("the merger must name the former pull request while the task names the current one: run %+v, task %+v", runPull, taskPull)
 					}
 					return err
 				})

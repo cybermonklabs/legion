@@ -253,6 +253,34 @@ func backwardWorker(s State, t Task, role string) string {
 	return claimOf(s, t, rolePlace(t, role))
 }
 
+func backwardToAttester(attests bool, t Task, b Backward) bool {
+	return attests && b.Role == Merger && b.To == Implementing && b.ReturnTo == 0 &&
+		actStanding(t) == Merging && !implements(t)
+}
+
+// BackwardMergerTask identifies the task whose merger's pull request the loader must read.
+// The current entry and pull request still have to pass backwardGuard.
+func BackwardMergerTask(s State, b Backward) (Task, bool) {
+	if b.Role != Merger {
+		return Task{}, false
+	}
+	ti, refusal := backwardScope(s, b)
+	t := taskAtIndex(s.Tasks, ti)
+	return t, refusal.Code == "" && backwardToAttester(s.Attests, t, b)
+}
+
+func backwardWaitsForFix(t Task, target int64) bool {
+	return t.ID != "" && t.CIFix != nil && isStepPlace(t, target)
+}
+
+func currentBackwardMerger(s State, t Task, b Backward, entry Run) bool {
+	return !s.OutOfWorkflow && entry.Entry > 0 && (b.Entry == 0 || b.Entry == entry.Entry) &&
+		slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool {
+			return r.Generation == s.Generation && r.Task == t.ID && r.Place == t.At &&
+				r.Role == Merger && r.Claim == entry.Claim && r.Entry == entry.Entry
+		})
+}
+
 // backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
 // places that run as step where to is step and is no one place, in the engine's order: a target
 // named; two earlier steps that run as step; an earlier place that serves the move; the requester
@@ -262,7 +290,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	t := taskAtIndex(s.Tasks, ti)
 	stands := actStanding(t)
 	roles := backwardRoles(t, stands)
-	entry, _ := backwardEntry(s, t, b.Role)
+	entry, ran := backwardEntry(s, t, b.Role)
 	switch {
 	case b.To == "":
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNoToWords(b.Role, s.Issue))
@@ -287,6 +315,20 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	}
 	if worker := backwardWorker(s, t, b.Role); b.Role != Architect && b.By != "" && t.ID != "" && worker != "" && b.By != worker {
 		return backwardFenced(409, "BACKWARD_REFUSED", backwardNotTheWorkerWords(b.By, b.Role, s.Issue, worker))
+	}
+	if backwardToAttester(s.Attests, t, b) {
+		pr := s.PullRequest
+		switch {
+		case pr.State != PullRequestOpen || pr.Head == "":
+			return backwardRefused(409, "BACKWARD_REFUSED", backwardNoOpenPullWords(t.ID, s.Issue))
+		case !currentBackwardMerger(s, t, b, entry):
+			return backwardRefused(409, "BACKWARD_REFUSED", backwardMergerEntryWords(t.ID, s.Issue))
+		case t.PullState != PullRequestOpen || pr.Number <= 0 || pr.Number != t.PullNumber ||
+			pr.Repo != t.PullRepo || pr.Head != t.PullHead:
+			return backwardRefused(409, "BACKWARD_REFUSED", backwardMergerPullWords(t.ID, s.Issue))
+		}
+	} else if backwardWaitsForFix(t, target) && (!ran || s.OutOfWorkflow) {
+		return backwardRefused(409, "BACKWARD_REFUSED", backwardFixEntryWords(t.ID, s.Issue))
 	}
 	return backwardJudged{ti: ti, target: target}
 }
@@ -321,6 +363,11 @@ func backwardJudge(s State, b Backward) backwardJudged {
 		}
 		return backwardGuard(s, b, ti, b.ReturnTo, nil)
 	}
+	if backwardToAttester(s.Attests, t, b) {
+		if place := ciAttestingPlace(t); place > 0 && place < t.At {
+			return backwardGuard(s, b, ti, place, nil)
+		}
+	}
 	target, two := backwardPlace(t, stands, b.To)
 	return backwardGuard(s, b, ti, target, two)
 }
@@ -335,9 +382,17 @@ func backwardJudge(s State, b Backward) backwardJudged {
 func (st *stepping) applyBackward(ti int, target int64, b Backward) {
 	s := st.s
 	t := taskAtIndex(s.Tasks, ti)
+	entry, _ := backwardEntry(s, t, b.Role)
+	if backwardToAttester(s.Attests, t, b) {
+		st.ciMergeReturn(TestingWait{Task: t.ID, Entry: entry.Entry, Tested: t.PullHead, Reason: b.Reason})
+		return
+	}
+	if backwardWaitsForFix(t, target) {
+		st.ciStepReturn(TestingWait{Task: t.ID, Entry: entry.Entry, Number: target, Reason: b.Reason})
+		return
+	}
 	stands := actStanding(t)
 	here, _ := stepAt(t, t.At)
-	entry, _ := backwardEntry(s, t, b.Role)
 	ended, worked := endingOf(s, t, stands, rowAt(s.Rows, t.ID, t.At, here.Role), entry)
 	to, _ := stepAt(t, target)
 	ended.Summary, ended.Verdict, ended.Why = "", "", backwardNoticeWords(to.Phase, here.Role, b.Reason)

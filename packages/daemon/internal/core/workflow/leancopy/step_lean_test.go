@@ -6870,6 +6870,48 @@ func TestStaleEntryOweAgreesWithLean(t *testing.T) {
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
+	t.Run("merger_returns_to_current_attester", func(t *testing.T) {
+		for _, pull := range []int64{42, 43} {
+			tester := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true}
+			merger := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
+			start := workflow.State{Issue: genIssue, Generation: 3, Attests: true, LeavesCI: true,
+				PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h", Repo: genRepo, Number: pull},
+				Tasks: []workflow.Task{{ID: "a", State: workflow.TaskRunning, At: 2, Line: []workflow.LineStep{tester, merger},
+					PullState: workflow.PullRequestOpen, PullHead: "h", PullRepo: genRepo, PullNumber: 42}},
+				Runs: []workflow.Run{{Task: "a", Place: 2, Role: workflow.Merger, Claim: "m", Entry: 1}},
+				OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "a", Place: 2, Role: workflow.Merger, Claim: "m", Entry: 1}}}
+			events := []workflow.Event{workflow.NewBackward(300, workflow.Backward{Task: "a", Role: workflow.Merger,
+				To: workflow.Implementing, By: "m", Entry: 1, Reason: "The integration failed."})}
+			states, effects := goAnswers(start, events)
+			if pull == 42 {
+				if got := states[0].Tasks[0].At; got != 1 {
+					t.Fatalf("the current merger returned to place %d; want the attester at 1", got)
+				}
+			} else {
+				wantKinds(t, "the former pull request at the same head", effects[0], workflow.EffectRefuse)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("pull=%d: disagreement=%v error=%v", pull, d, err)
+			}
+		}
+	})
+	t.Run("backward_request_defers_during_ci_repair", func(t *testing.T) {
+		start := s6Witness(4)
+		start.LeavesCI = true
+		start.Tasks[0].CIFix = &workflow.CIFix{Place: 2, Entry: 2, Claim: "i", Head: "h2"}
+		events := []workflow.Event{workflow.NewBackward(300, workflow.Backward{Task: "a", Role: workflow.Reviewer,
+			To: workflow.Planning, ReturnTo: 1, By: "v", Entry: 1, Reason: "The plan needs revision."})}
+		states, _ := goAnswers(start, events)
+		if got := states[0].Tasks[0]; got.At != 4 || got.Wait != workflow.WaitCI || got.CIFix == nil ||
+			!got.CIFix.Deferred || got.CIFix.ReturnTo != 1 {
+			t.Fatalf("the reviewer's return was not deferred to the planning step: %+v", got)
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+		if err != nil || d != nil {
+			t.Fatalf("disagreement=%v error=%v", d, err)
+		}
+	})
 	t.Run("ci_repair_keeps_primary_review", func(t *testing.T) {
 		for _, ended := range []bool{false, true} {
 			start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,

@@ -1809,6 +1809,18 @@ def backwardEntry (s : State) (t : Task) (role : String) : Run × Bool :=
 def backwardWorker (s : State) (t : Task) (role : String) : String :=
   if (backwardEntry s t role).2 then (backwardEntry s t role).1.claim else claimOf s t (rolePlace t role)
 
+def backwardToAttester (attests : Bool) (t : Task) (b : Backward) : Bool :=
+  attests && b.role == Merger && b.to == Implementing && b.returnTo == 0 &&
+    actStanding t == Merging && !implements t
+
+def backwardWaitsForFix (t : Task) (target : Int64) : Bool :=
+  t.id != "" && t.ciFix.isSome && isStepPlace t target
+
+def currentBackwardMerger (s : State) (t : Task) (b : Backward) (entry : Run) : Bool :=
+  !s.outOfWorkflow && entry.entry > 0 && (b.entry == 0 || b.entry == entry.entry) &&
+    s.openRuns.any (fun r => r.generation == s.generation && r.task == t.id && r.place == t.«at» &&
+      r.role == Merger && r.claim == entry.claim && r.entry == entry.entry)
+
 /-- Go's `backwardGuard`: the guard of a move back of the task at `ti` to `target`, `two` the two nearest earlier
 places that run as step where `to` is step and is no one place, in the engine's order (`backwardRefusal`, then
 `backward`'s own refusals): a target named; two earlier steps that run as step; an earlier place that serves the move;
@@ -1848,6 +1860,18 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
     .refused
       { status := 409, code := "BACKWARD_REFUSED",
         words := backwardNotTheWorkerWords b.by_ b.role s.issue (backwardWorker s t b.role), unspent := true }
+  else if backwardToAttester s.attests t b then
+    let pr := s.pullRequest
+    if pr.state != PullRequestOpen || pr.head == "" then
+      .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardNoOpenPullWords t.id s.issue }
+    else if !currentBackwardMerger s t b (backwardEntry s t b.role).1 then
+      .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardMergerEntryWords t.id s.issue }
+    else if t.pullState != PullRequestOpen || pr.number <= 0 || pr.number != t.pullNumber ||
+        pr.repo != t.pullRepo || pr.head != t.pullHead then
+      .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardMergerPullWords t.id s.issue }
+    else .applied ti target
+  else if backwardWaitsForFix t target && (!(backwardEntry s t b.role).2 || s.outOfWorkflow) then
+    .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardFixEntryWords t.id s.issue }
   else .applied ti target
 
 /-- Go's `backwardJudge`: what a move back (`request_backward_move`) decides. The architect's is fenced on the
@@ -1881,7 +1905,10 @@ def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
             words := backwardReturnPhaseWords b.returnTo b.returnTo (stepWord (stepAt t b.returnTo).1) t.id
               (stepAt t b.returnTo).1.phase b.to }
       else backwardGuard s b ti b.returnTo []
-    else backwardGuard s b ti (backwardPlace t stands b.to).1 (backwardPlace t stands b.to).2
+    else
+      let ciPlace := if backwardToAttester s.attests t b then ciAttestingPlace t else 0
+      if ciPlace > 0 && ciPlace < t.«at» then backwardGuard s b ti ciPlace []
+      else backwardGuard s b ti (backwardPlace t stands b.to).1 (backwardPlace t stands b.to).2
 
 /-- Go's `applyBackward`: a move back of the task at `ti` to `target` that nothing refuses. A move out of the retro or
 the merge first carries the open defects of the task's generation (`carry_defects`, before the start that names them);
@@ -1892,20 +1919,26 @@ the merge ends no retro beside it. -/
 def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : Stepping :=
   let s := st.s
   let t := s.tasks.getD ti default
-  let stands := actStanding t
-  let here := (stepAt t t.«at»).1
-  let ending := endingOf s t stands (rowAt s.rows t.id t.«at» here.role) (backwardEntry s t b.role).1
-  let toPhase := (stepAt t target).1.phase
-  let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase here.role b.reason }
-  let st := { st with s.movedAt := st.«at» }
-  let st := if stands == Retro || stands == Merging then
-      (emit st { (default : Effect) with
-        kind := EffectCarryDefects, step := { (default : StepRecord) with task := t.id, place := t.«at», role := here.role } }).2
-    else st
-  let st := moveBack st ti target b.reason ended ending.2
-  if (st.s.tasks.getD ti default).state == TaskAwaitingChildren then st
-  else (emit st { (default : Effect) with
-    kind := EffectPost, message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }).2
+  let entry := (backwardEntry s t b.role).1
+  if backwardToAttester s.attests t b then
+    ciMergeReturn st { (default : TestingWait) with task := t.id, entry := entry.entry, tested := t.pullHead, reason := b.reason }
+  else if backwardWaitsForFix t target then
+    ciStepReturn st { (default : TestingWait) with task := t.id, entry := entry.entry, number := target, reason := b.reason }
+  else
+    let stands := actStanding t
+    let here := (stepAt t t.«at»).1
+    let ending := endingOf s t stands (rowAt s.rows t.id t.«at» here.role) entry
+    let toPhase := (stepAt t target).1.phase
+    let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase here.role b.reason }
+    let st := { st with s.movedAt := st.«at» }
+    let st := if stands == Retro || stands == Merging then
+        (emit st { (default : Effect) with
+          kind := EffectCarryDefects, step := { (default : StepRecord) with task := t.id, place := t.«at», role := here.role } }).2
+      else st
+    let st := moveBack st ti target b.reason ended ending.2
+    if (st.s.tasks.getD ti default).state == TaskAwaitingChildren then st
+    else (emit st { (default : Effect) with
+      kind := EffectPost, message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }).2
 
 /-- Go's `backward`: a move back (`request_backward_move`): its refusal changes nothing, else it moves
 (`applyBackward`). -/

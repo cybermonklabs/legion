@@ -104,6 +104,22 @@ func backwardMergedWords(role, issue string, to Phase) string {
 	return fmt.Sprintf("the %s's move of %s to %s changed nothing: its pull request has merged; a merged change never moves back", role, issue, to)
 }
 
+func backwardNoOpenPullWords(task, issue string) string {
+	return fmt.Sprintf("task %s of %s has no open pull request with a head for its attester to check; the move changed nothing", task, issue)
+}
+
+func backwardMergerEntryWords(task, issue string) string {
+	return fmt.Sprintf("the request is not of a current merger entry of task %s of %s; the move changed nothing", task, issue)
+}
+
+func backwardMergerPullWords(task, issue string) string {
+	return fmt.Sprintf("the merger's pull request for task %s of %s is not the task's current open pull request at that head; the move changed nothing", task, issue)
+}
+
+func backwardFixEntryWords(task, issue string) string {
+	return fmt.Sprintf("the request is not of a current step of task %s of %s alongside its CI fix; the move changed nothing", task, issue)
+}
+
 func backwardLingeringWords(tree, role string, to Phase, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's backward move to %s of %s changed nothing", tree, role, to, issue)
 }

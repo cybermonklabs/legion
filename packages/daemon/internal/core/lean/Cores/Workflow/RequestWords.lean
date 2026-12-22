@@ -86,6 +86,18 @@ def backwardReturnPhaseWords (n p : Int64) (word task : String) (runs to : Phase
 def backwardMergedWords (role issue : String) (to : Phase) : String :=
   s!"the {role}'s move of {issue} to {to} changed nothing: its pull request has merged; a merged change never moves back"
 
+def backwardNoOpenPullWords (task issue : String) : String :=
+  s!"task {task} of {issue} has no open pull request with a head for its attester to check; the move changed nothing"
+
+def backwardMergerEntryWords (task issue : String) : String :=
+  s!"the request is not of a current merger entry of task {task} of {issue}; the move changed nothing"
+
+def backwardMergerPullWords (task issue : String) : String :=
+  s!"the merger's pull request for task {task} of {issue} is not the task's current open pull request at that head; the move changed nothing"
+
+def backwardFixEntryWords (task issue : String) : String :=
+  s!"the request is not of a current step of task {task} of {issue} alongside its CI fix; the move changed nothing"
+
 def backwardLingeringWords (tree role : String) (to : Phase) (issue : String) : String :=
   s!"the tree {tree} is lingering after it left the workflow, so the {role}'s backward move to {to} of {issue} changed nothing"
 

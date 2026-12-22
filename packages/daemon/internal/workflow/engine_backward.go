@@ -13,7 +13,9 @@ import (
 // backward event): refused, changing nothing, or the move's task returned to the
 // place it names, with the move's notice, the run it left ended failed and returned there, the
 // reason posted on the issue, and the open defects of the task carried out of its retro or its merge
-// first. The core refuses a move of a task whose work is on main, one no earlier place serves, one
+// first. The core defers an earlier-step start while a CI repair is active. A merger of a task
+// without implementation can request a return to its attester at its current open pull request.
+// The core refuses a move of a task whose work is on main, one no earlier place serves, one
 // by a role that does not run the task's step or by a claim that does not work it, one behind the
 // entry its phase stands on, one in a lingering tree, and the architect's of another generation or
 // run of accepting than its route read. The architect's ownership of the issue was judged before,

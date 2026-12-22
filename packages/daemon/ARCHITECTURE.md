@@ -131,13 +131,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A GitHub check-run settlement can wake a worker but cannot start a fix.
   Dispatch publishes the state of each check by repository and commit, and the workflow core decides whether a completed job at the task's head starts a fix.
   For a task without an open pull request, Dispatch and the daemon track GitHub's branch pushes, and recover a missing or stale head by confirming the current ref against GitHub's newest activity for that branch.
+  A completing implementer can still use a newly opened pull request while branch-head recovery backs off; the daemon checks for an open pull request before limiting branch reads to once per task every 30 seconds.
   The fix uses the task's existing working copy, and its brief names the failed check and the commit.
   If the issue released its admission slot after review, the fix takes a free slot or waits in the returning-work queue.
   The task waits for its continuous integration (CI) checks before it finishes, without requiring its tester to decide those checks.
+  A requested return to an earlier step waits for the active fix before starting that step.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
   A merger report is a request to read GitHub, not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
+  A merger of a task without implementation can return it to its attester only for the task's current open pull request and from the current merger entry.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 - Dispatch's `check.state_changed` events decide a tester's move out of testing where the tester's test record carries a check states serial; a record with no serial, as a Dispatch that stores no serial writes it, is decided by the tester's pass or fail.
