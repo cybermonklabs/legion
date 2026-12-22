@@ -660,8 +660,9 @@ func takenMerges(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[string
 // reads (S5, INFRA-3570): the merge it took on the issue's generation (TakenMerge, takenMerges); the
 // phase it stands at as the record holds it (MergeNoticePhase, record.StandingOfTask; the issue's
 // own phase for a run with no plan rows), which only the words of the early merge notice read; and
-// the pull request the run at its present place selected (DepartingPull): the latest run of its
-// place at the issue's generation, open or ended (record.Store.Runs), as the engine's
+// the pull request the run at its present place selected (DepartingPull), by the rule every reader
+// of a task's run reads it by (record.TaskRunPullRequestRows, one read for the issue): the latest
+// ordinary run of its place at the issue's generation, open or ended, as the engine's
 // runPullRequestRow reads it — the row that run names, or its recorded absence where it names none
 // or names a row its issue left behind — and not Known where the place has no run of the generation,
 // so the core ranks the task's branch. A run with no plan rows reads the issue's merge pull request
@@ -671,12 +672,12 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 	if err != nil {
 		return err
 	}
-	latest, err := c.store.Runs(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
+	var selections map[string]record.RunPullRequestRow
+	if slices.ContainsFunc(lines, func(l line) bool { return l.planned }) {
+		if selections, err = record.TaskRunPullRequestRows(ctx, tx, issue.Key); err != nil {
+			return err
+		}
 	}
-	var rows []record.PullRequest
-	rowsRead := false
 	for i := range tasks {
 		t, l := &tasks[i], lines[i]
 		t.TakenMerge = taken[t.ID]
@@ -696,21 +697,15 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		}
 		at, _ := record.StandingOfTask(issue, l.task, l.phases)
 		t.MergeNoticePhase = workflow.Phase(at)
-		run, ran := latestRunAt(latest, issue, l)
+		run, ran := selections[l.task.Task]
 		if !ran {
 			continue
 		}
 		t.DepartingPull = workflow.MergeEntryPull{Known: true}
-		if run.PullRequest == nil {
+		if run.Named == nil {
 			continue
 		}
-		if !rowsRead {
-			if rows, err = c.store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
-				return err
-			}
-			rowsRead = true
-		}
-		pr, err := c.selectedRow(ctx, tx, rows, *run.PullRequest)
+		pr, err := c.selectedRow(ctx, tx, run)
 		if err != nil {
 			return err
 		}
@@ -721,35 +716,15 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 	return nil
 }
 
-// latestRunAt is the latest run of l's task at the place it stands at, of issue's generation, among
-// latest (record.Store.Runs: the latest run of each place, whatever its mark), the newest started
-// where two roles' runs share the place; false where the place has none.
-func latestRunAt(latest []record.Run, issue record.Issue, l line) (record.Run, bool) {
-	var found record.Run
-	ran := false
-	for _, run := range latest {
-		if run.Ref.Generation() != issue.Generation || run.Ref.Task().String() != l.task.Task ||
-			(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}) != l.task.Place {
-			continue
-		}
-		if !ran || run.StartedAt.After(found.StartedAt) {
-			found, ran = run, true
-		}
+// selectedRow is the row of the pull request run names: its row among the issue's rows
+// (record.RunPullRequestRow.Row), else the row the record holds under the repository it names or
+// the configured rename of it; nil where the record holds none.
+func (c Core) selectedRow(ctx context.Context, tx pgx.Tx, run record.RunPullRequestRow) (*record.PullRequest, error) {
+	if run.Row != nil {
+		return run.Row, nil
 	}
-	return found, ran
-}
-
-// selectedRow is the row of the pull request a run names (record.Run.PullRequest) among rows, the
-// rows of the issue's tasks, else the row the record holds under its repository or the configured
-// rename of it; nil where the record holds none.
-func (c Core) selectedRow(ctx context.Context, tx pgx.Tx, rows []record.PullRequest, named record.RunPullRequest) (*record.PullRequest, error) {
-	if i := slices.IndexFunc(rows, func(pr record.PullRequest) bool {
-		return pr.Number == named.Number && strings.EqualFold(pr.Repo, named.Repo)
-	}); i >= 0 {
-		return &rows[i], nil
-	}
-	return ghrepo.Under(c.flow.RepositoryRenames(), named.Repo, func(name string) (*record.PullRequest, error) {
-		return c.store.PullRequestRowByNumber(ctx, tx, name, named.Number)
+	return ghrepo.Under(c.flow.RepositoryRenames(), run.Named.Repo, func(name string) (*record.PullRequest, error) {
+		return c.store.PullRequestRowByNumber(ctx, tx, name, run.Named.Number)
 	})
 }
 

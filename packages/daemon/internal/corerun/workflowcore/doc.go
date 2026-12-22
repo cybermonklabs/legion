@@ -45,10 +45,11 @@
 //     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
 //     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
 //     the phase the issue stands in, which has no task row to write. Each task also reads what the
-//     core's take of its merge reads (S5): DepartingPull, the pull request the latest run of its
-//     present place at the generation selected (record.Store.Runs; its recorded absence where that run
-//     names none; not known where the place has no run; for a run with no plan rows, the issue's
-//     merge pull request at its merge); TakenMerge, the merge it took on the generation (the
+//     core's take of its merge reads (S5): DepartingPull, the pull request the latest ordinary run of
+//     its present place at the generation selected (record.TaskRunPullRequestRows, the rule every
+//     reader of a task's run reads; its recorded absence where that run names none; not known where
+//     the place has no run; for a run with no plan rows, the issue's merge pull request at its
+//     merge); TakenMerge, the merge it took on the generation (the
 //     workflow-taken-merge mark, record.TakenMergeSource), which Save marks in the apply that takes
 //     it; and MergeNoticePhase, its standing phase as the record holds it (record.StandingOfTask).
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
