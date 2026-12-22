@@ -203,6 +203,54 @@ function lineAt(element: HTMLElement): HeldLine | typeof THE_TOP | null {
   return null;
 }
 
+/** What the reading line climbs to from the element under it, the nearest inside its turn: a
+ *  paragraph, a list item, a code block or a held reasoning part's block (`ReasoningBody`). */
+const READING_BLOCKS = "p, li, pre, [data-markdown-held]";
+
+/** The block at the reader's reading line, a third of the way down the viewport, with each of its
+ *  ancestors up to its turn as `lineThrough` holds them. A point between two turns walks down to
+ *  the turn below, and a point in a turn but in none of its blocks, as the gap between two
+ *  paragraphs, walks down to the next block of that turn; a turn with no block there is held
+ *  itself. */
+function readingLineAt(element: HTMLElement): HeldLine | null {
+  const rect = element.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  let landed: Element | null = null;
+  for (let step = 0; step <= PROBE_STEPS; step += 1) {
+    const at = document.elementFromPoint(x, rect.top + rect.height / 3 + step * PROBE_STEP_PX);
+    const turn = at?.closest(TURN_SELECTOR) ?? null;
+    if (at === null || turn === null || !element.contains(turn)) {
+      if (landed === null) continue;
+      break;
+    }
+    if (landed !== null && turn !== landed) break;
+    landed = turn;
+    const block = at.closest(READING_BLOCKS);
+    if (block !== null && turn.contains(block)) return lineThrough(element, block);
+  }
+  return landed === null ? null : lineThrough(element, landed);
+}
+
+/**
+ * Moves the box so that `kept`, the first of `line`'s elements still on the page, stands where the
+ * line holds it, and answers the line as it stands then. What grew inside an ancestor above the
+ * kept element stays where it now stands, should the kept element go and that ancestor be held in
+ * its place. A move the scroll range cut short leaves the kept element off its place: the line is
+ * still where the reader had it, and each element is held where the whole move would have put it.
+ */
+function holdLineIn(element: HTMLElement, line: HeldLine, kept: HeldLine[number]): HeldLine {
+  moveTheBox(
+    element,
+    kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top
+  );
+  const short =
+    kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top;
+  return measuredLine(
+    element,
+    line.map(({ element: on }) => on)
+  ).map(({ element: on, top }) => ({ element: on, top: top - short }));
+}
+
 function renderedIds(element: HTMLElement): readonly string[] {
   return [...element.querySelectorAll<HTMLElement>(TURN_SELECTOR)].map(
     (turn) => turn.getAttribute(TURN_ID_ATTRIBUTE) ?? ""
@@ -324,6 +372,14 @@ export function useLiveFollow({
   // out, and how many it has.
   const line = useRef<HeldLine | typeof THE_TOP | null>(null);
   const lineHolds = useRef(0);
+  // The block at the reading line of a reader away from the live end, and the viewport's width it
+  // was measured at. It is measured where their place is taken and after each correction of
+  // `holdPlace`'s, because a resize observer reports a new width only once the new layout is
+  // drawn, too late to measure the old one. A change of that width turns on `widthHeld`, which
+  // has `holdPlace` hold the block in place of their turn until their next scroll.
+  const reading = useRef<HeldLine | null>(null);
+  const readingWidth = useRef(0);
+  const widthHeld = useRef(false);
   const landing = useRef<Landing>(NO_LANDING);
   // Where the box was when an anchored landing last read it, so a move of the reader's own
   // settles the landing.
@@ -381,6 +437,11 @@ export function useLiveFollow({
     line.current = lineHolds.current === 0 ? null : lineAt(element);
   }, []);
 
+  const takeReading = useCallback((element: HTMLElement) => {
+    reading.current = readingLineAt(element);
+    readingWidth.current = element.clientWidth;
+  }, []);
+
   /** Take the turns the transcript holds now as seen: everything in it is something the reader
    *  has been shown, so none of it is news. Rebuilt only when the transcript is a new array:
    *  this is called from every scroll event at the live end and from the resize observer as a
@@ -410,6 +471,8 @@ export function useLiveFollow({
       }
       remember(null);
       heldAt.current = null;
+      reading.current = null;
+      widthHeld.current = false;
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
@@ -528,10 +591,12 @@ export function useLiveFollow({
         remember(rememberTurn(element));
         heldAt.current = element.scrollTop;
         takeLine(element);
+        takeReading(element);
+        widthHeld.current = false;
       }
       return false;
     },
-    [follow, moveToLiveEnd, remember, setScrollFloor, takeLine]
+    [follow, moveToLiveEnd, remember, setScrollFloor, takeLine, takeReading]
   );
 
   /**
@@ -562,6 +627,14 @@ export function useLiveFollow({
         moveToLiveEnd(element);
         return;
       }
+      // A block measured at another width is kept for the width hold to put back, as in a view
+      // that comes back in front in a box of another width.
+      const retake = () => {
+        takeLine(element);
+        if (reading.current === null || element.clientWidth === readingWidth.current) {
+          takeReading(element);
+        }
+      };
       // The turn survived: put it back where the reader had it, the compensation
       // `features/shell/ViewportAnchor.tsx` performs for the issue list.
       const viewportTop = element.getBoundingClientRect().top;
@@ -573,7 +646,7 @@ export function useLiveFollow({
         putTheBoxAt(element, target);
         landingTop.current = element.scrollTop;
         heldAt.current = element.scrollTop;
-        takeLine(element);
+        retake();
         const kind = atLiveEnd(element) ? "anchored" : "settled";
         if (kind !== current.kind || padded !== current.padded) {
           landing.current = replaceScrollLanding(landing.current, { kind, padded });
@@ -581,13 +654,13 @@ export function useLiveFollow({
       } else {
         moveTheBox(element, delta);
         heldAt.current = element.scrollTop;
-        takeLine(element);
+        retake();
         observe(element);
       }
       if (!following.current) countUnseen();
       setPlaced(true);
     },
-    [countUnseen, moveToLiveEnd, observe, takeAsSeen, takeLine]
+    [countUnseen, moveToLiveEnd, observe, takeAsSeen, takeLine, takeReading]
   );
 
   /**
@@ -600,54 +673,70 @@ export function useLiveFollow({
    * meanwhile is held when it ends, against the place held then, which each scroll of this box
    * takes afresh. A turn that is gone is left alone: only a rebuild may send the reader to the
    * live end. While `holdLine` has holds out, what is held is the reader's line instead.
+   *
+   * Once the viewport's width has changed since the reader's last scroll, what is held, until
+   * their next one, is the block at their reading line (`widthHeld`): the turn's own text rewraps
+   * above it, and holding the turn's top would carry that block off. A new width is held so even
+   * while `holdLine` has holds out, since the reader's line was taken at the old width, and the
+   * line is then held from where the new one leaves it. A box the browser clamped to the live end
+   * as the transcript narrowed is no scroll of the reader's, and the block is held from there.
    */
   const holdPlace = useCallback(
     (element: HTMLElement) => {
       const place = remembered.current;
+      if (place === null || !inFront.current || following.current || restoringDispatch.current) {
+        return;
+      }
+      // Noted even where nothing may be held yet, so a width that changes while the reader's
+      // scroll may still be moving the page is held at that scroll's end.
+      const newWidth = reading.current !== null && element.clientWidth !== readingWidth.current;
+      if (newWidth) widthHeld.current = true;
+      const clamped =
+        widthHeld.current &&
+        heldAt.current !== null &&
+        element.scrollTop < heldAt.current &&
+        atLiveEnd(element);
       if (
-        place === null ||
-        !inFront.current ||
-        following.current ||
-        restoringDispatch.current ||
         pendingRebuild.current !== null ||
         scrollLanding(landing.current).kind !== "settled" ||
-        element.scrollTop !== heldAt.current ||
+        (element.scrollTop !== heldAt.current && !clamped) ||
         theReaderIsScrolling()
       ) {
         return;
       }
       const held = line.current;
       if (held === THE_TOP) return;
-      const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
-      if (held != null && kept !== undefined) {
-        moveTheBox(
-          element,
-          kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top
-        );
+      const onPage = ({ element: on }: HeldLine[number]) => on.isConnected && element.contains(on);
+      const lineKept = held?.find(onPage);
+      const block = widthHeld.current ? reading.current?.find(onPage) : undefined;
+      if (held != null && lineKept !== undefined && !(newWidth && block !== undefined)) {
+        line.current = holdLineIn(element, held, lineKept);
+        takeReading(element);
+      } else if (reading.current !== null && block !== undefined) {
+        reading.current = holdLineIn(element, reading.current, block);
+        readingWidth.current = element.clientWidth;
+        if (held != null) {
+          line.current = measuredLine(
+            element,
+            held.map(({ element: on }) => on)
+          );
+        }
+      } else {
+        const turn = placedTurn(element, place);
+        if (turn === undefined) return;
+        const wanted = element.getBoundingClientRect().top + place.top;
+        moveTheBox(element, turn.getBoundingClientRect().top - wanted);
         heldAt.current = element.scrollTop;
-        // What grew inside an ancestor above the kept element stays where it now stands, should
-        // the kept element go and that ancestor be held in its place. A move the scroll range cut
-        // short leaves the kept element off its place: the line is still where the reader had
-        // it, and each ancestor is held where the whole move would have put it.
-        const short =
-          kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top;
-        line.current = measuredLine(
-          element,
-          held.map(({ element: on }) => on)
-        ).map(({ element: on, top }) => ({ element: on, top: top - short }));
-        // The reader's turn can move with the box, or with a row above the line: the place kept
-        // for a rebuild and for the view's next waking is where it stands now.
-        const now = rememberTurn(element);
-        if (now?.id !== place.id || now.top !== place.top) remember(now);
+        takeReading(element);
         return;
       }
-      const turn = placedTurn(element, place);
-      if (turn === undefined) return;
-      const wanted = element.getBoundingClientRect().top + place.top;
-      moveTheBox(element, turn.getBoundingClientRect().top - wanted);
       heldAt.current = element.scrollTop;
+      // The reader's turn can move with the box, or with a row above the line: the place kept
+      // for a rebuild and for the view's next waking is where it stands now.
+      const now = rememberTurn(element);
+      if (now?.id !== place.id || now.top !== place.top) remember(now);
     },
-    [remember]
+    [remember, takeReading]
   );
 
   /**
@@ -799,6 +888,12 @@ export function useLiveFollow({
       if (inFront.current && kind !== "settled") {
         if (kind === "anchored" && pendingRebuild.current === null) settleRebuild(element);
         return;
+      }
+      // A new width can leave a departed reader's box clamped at the live end of a transcript
+      // its text rewrapped shorter: their block is held first, so the clamp is not read below as
+      // the reader at the live end.
+      if (reading.current !== null && element.clientWidth !== readingWidth.current) {
+        holdPlace(element);
       }
       // The resize can arrive before a queued scroll. Read the position before writing it,
       // even when departed: the viewport alone can grow until the reader is at the end.

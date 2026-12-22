@@ -16,14 +16,16 @@ import {
 } from "./use-live-follow";
 
 // happy-dom has no layout engine, no ResizeObserver and no hit testing, so the harness is the
-// geometry: the viewport starts `VIEWPORT_HEIGHT` tall with its top edge at `VIEWPORT_TOP`,
-// every turn is `TURN_HEIGHT` tall, and `extraHeight` models growth or shrinkage of the content.
+// geometry: the viewport starts `VIEWPORT_HEIGHT` tall and `VIEWPORT_WIDTH` wide with its top
+// edge at `VIEWPORT_TOP`, every turn is `TURN_HEIGHT` tall, and `extraHeight` models growth or
+// shrinkage of the content.
 // The viewport's rounded scroll metrics include the CSS reservation; the wrapper's box does not.
 const TURN_HEIGHT = 100;
 const TURN_SELECTOR = "[data-message-id]";
 const VIEWPORT_HEIGHT = 300;
 const VIEWPORT_TESTID = "live-viewport";
 const VIEWPORT_TOP = 50;
+const VIEWPORT_WIDTH = 100;
 
 interface Geometry {
   /** Height above every turn that changes with no change to the DOM, as a picture loading in a
@@ -40,6 +42,9 @@ interface Geometry {
   /** What the element stores, before a read clamps it. */
   scrollTop: number;
   viewportHeight: number;
+  /** The viewport's width inside it (`clientWidth`). The harness lays out no text, so a row that
+   *  draws the thread at another width also sets the heights its parts rewrap to. */
+  viewportWidth: number;
 }
 
 interface Props {
@@ -130,6 +135,10 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
   Object.defineProperty(node, "clientHeight", {
     configurable: true,
     get: () => Math.round(geometry.viewportHeight),
+  });
+  Object.defineProperty(node, "clientWidth", {
+    configurable: true,
+    get: () => Math.round(geometry.viewportWidth),
   });
   Object.defineProperty(node, "scrollHeight", {
     configurable: true,
@@ -301,6 +310,7 @@ function startHarness(
     extraHeight: 0,
     scrollTop: 0,
     viewportHeight: VIEWPORT_HEIGHT,
+    viewportWidth: VIEWPORT_WIDTH,
   };
   const control: { current: LiveFollowControl | null } = { current: null };
   const places: (LivePlace | null)[] = [];
@@ -1030,6 +1040,283 @@ test("a press on no turn, or a key whose focus is off the screen, leaves the lin
     await formatIn(live, { b: 30, d: 30 }, "b");
     expect(live.position()).toBe(150);
     expect(offsetOf(live, "c")).toBe(80);
+  } finally {
+    live.stop();
+  }
+});
+
+/** Draws `heights` as blocks of turn `id`, each `data-height` tall: paragraphs, or held reasoning
+ *  parts' blocks where `tag` says so. The turn is then as tall as they are. */
+function blocksIn(
+  live: LiveFollowHarness,
+  id: string,
+  heights: readonly number[],
+  tag: "held" | "p" = "p"
+): HTMLElement[] {
+  const blocks = heights.map((height) => {
+    const block = document.createElement(tag === "p" ? "p" : "div");
+    if (tag === "held") block.setAttribute("data-markdown-held", "true");
+    block.setAttribute("data-height", String(height));
+    return block;
+  });
+  drawnTurn(live, id).append(...blocks);
+  return blocks;
+}
+
+/** Where `block` stands from the viewport's top edge. */
+function topOf(live: LiveFollowHarness, block: Element): number {
+  return block.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
+}
+
+/** The thread drawn at `width`, its blocks rewrapped to `heights`, as the browser reports it. */
+function widen(
+  live: LiveFollowHarness,
+  width: number,
+  heights: ReadonlyMap<HTMLElement, number>
+): void {
+  for (const [block, height] of heights) block.setAttribute("data-height", String(height));
+  live.layout({ viewportWidth: width });
+  live.resize();
+}
+
+// `c` draws three blocks 80 px tall. At `scrollTop` 230 its top is 30 px above the viewport's top
+// edge, and the reading line, a third of the way down the viewport (100 px), is in its second
+// block, whose top is 50 px under the top edge.
+
+test("a change of the thread's width, and a second one after it, holds the paragraph at the reading line where it stood as the paragraphs above it rewrap", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    // The first paragraph rewraps 30 px shorter in the wider thread. Holding `c`'s top would
+    // leave the paragraph the reader is reading 30 px higher.
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+    expect(live.reported().at(-1)).toEqual({ id: "c", top: 0 });
+
+    // The view takes its pane away a frame later: the thread changes width again.
+    widen(
+      live,
+      120,
+      new Map([
+        [first, 65],
+        [second, 90],
+      ])
+    );
+    expect(live.position()).toBe(215);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width while a part's hold on the reader's line is out holds the paragraph at the reading line, not the line under the middle", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // The middle of the viewport, 150 px under the top edge, is in `c`'s third paragraph, whose
+    // top is 130 px under it. A part coming near takes a hold on that line.
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+    live.holdLine();
+
+    // The first two paragraphs rewrap 30 px and 20 px shorter. Holding the third paragraph's top
+    // would leave the second, under the reading line, 20 px lower.
+    widen(
+      live,
+      150,
+      new Map([
+        [first, 50],
+        [second, 60],
+      ])
+    );
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reading line in the gap between two paragraphs of a turn holds the paragraph below it across a change of the thread's width", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // `c` draws a paragraph, a 30 px gap that is no paragraph, and two more paragraphs. At
+    // `scrollTop` 200 `c`'s top is at the top edge and the reading line, 100 px under it, is in
+    // the gap; the paragraph below it is 110 px under the top edge.
+    const [first] = blocksIn(live, "c", [80]);
+    const gap = document.createElement("div");
+    gap.setAttribute("data-height", "30");
+    drawnTurn(live, "c").append(gap);
+    const [below] = blocksIn(live, "c", [80, 50]);
+    await settle();
+    live.scroll({ scrollTop: 200 });
+
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(170);
+    expect(topOf(live, below)).toBe(110);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width holds a held reasoning part at the reading line where it stood", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80], "held");
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    widen(
+      live,
+      150,
+      new Map([
+        [first, 50],
+        [second, 60],
+      ])
+    );
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width holds the paragraph where the last hold left it, not where the reader's scroll did", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    // The first paragraph grows 20 px at the same width: `c`'s top is held, and the paragraph
+    // under the reading line moves down with the growth.
+    first.setAttribute("data-height", "100");
+    live.layout({});
+    live.resize();
+    expect(live.position()).toBe(230);
+    expect(topOf(live, second)).toBe(70);
+
+    widen(live, 150, new Map([[first, 60]]));
+    expect(live.position()).toBe(190);
+    expect(topOf(live, second)).toBe(70);
+  } finally {
+    live.stop();
+  }
+});
+
+test("the reader's next scroll ends a width hold: growth above their line after it moves the line with their turn's top kept", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(200);
+
+    // At `scrollTop` 210 `c`'s top is 10 px above the top edge and the second paragraph 40 px
+    // under it. The first paragraph then grows 20 px at the same width.
+    live.scroll({ scrollTop: 210 });
+    first.setAttribute("data-height", "70");
+    live.layout({});
+    live.resize();
+    expect(live.position()).toBe(210);
+    expect(offsetOf(live, "c")).toBe(-10);
+    expect(topOf(live, second)).toBe(60);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width while the reader's own scroll may still be moving is held at that scroll's end, where their last scroll left the paragraph", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+    // The reader turns the wheel, and their scroll leaves the second paragraph 40 px under the
+    // top edge; the thread widens meanwhile.
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 240 });
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(240);
+
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(live.position()).toBe(210);
+    expect(topOf(live, second)).toBe(40);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a view that comes back in front at a new width holds the paragraph at the reading line where the reader left it", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    live.update({ front: false });
+    widen(live, 150, new Map([[first, 50]]));
+    live.update({ front: true });
+    live.resize();
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width that clamps the box at the live end before it is reported holds the paragraph at the reading line where it stood", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // `e` draws three blocks 80 px tall, and the live end is at `scrollTop` 440. At 430 `e`'s top
+    // is 30 px above the top edge, and its second block, under the reading line, 50 px under it.
+    const [first, second] = blocksIn(live, "e", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 430 });
+
+    // Every turn above rewraps 50 px shorter and `e`'s first block 30 px: the live end is at 210,
+    // and the browser clamps the box there before it reports the new width, then queues the
+    // clamp's scroll event.
+    first.setAttribute("data-height", "50");
+    live.layout({ grown: { a: -50, b: -50, c: -50, d: -50 }, viewportWidth: 150 });
+    expect(live.position()).toBe(210);
+    live.resize();
+    live.scroll();
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader at the live end stays at the live end as the thread changes width", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    expect(live.position()).toBe(300);
+    live.layout({ grown: { a: -30, b: -30 }, viewportWidth: 150 });
+    live.resize();
+    expect(live.position()).toBe(240);
+    expect(live.atEnd()).toBe(true);
   } finally {
     live.stop();
   }

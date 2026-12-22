@@ -2,7 +2,7 @@
  *  every row opens on a view the relay builds from the session's replay */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { getAgentStates, publishAgentStreamFrame } from "./api";
-import { frontLiveView } from "./live-views";
+import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -377,6 +377,455 @@ test("at a phone width the facts wrap beside a ring that keeps the right edge @p
     expect(drawn.right).toBeLessThanOrEqual(rowBox.right);
     expect(drawn.left).toBeGreaterThanOrEqual(factsBox.right);
     await assertPageFits(page);
+  } finally {
+    await context.close();
+  }
+});
+
+/*
+ * Where a reader stays as the thread changes width: the activity pane closed and opened, and a
+ * window resize that takes the view across the width the pane needs (768 px). The block at the
+ * reading line, a third of the way down the thread's scroller - a paragraph, a list item, a code
+ * block or a held reasoning part, else the turn - keeps its top within one of its own lines of
+ * where it stood, and a reader at the live end stays there. Every top is read against the
+ * thread's own top, in painted frames, once it has stood still for three of them.
+ */
+
+const INSIDE_ID = "01a0e812-0a06-7000-8000-000000000006";
+const BETWEEN_ID = "01a0e812-0a06-7000-8000-000000000007";
+const LIVE_END_ID = "01a0e812-0a06-7000-8000-000000000008";
+const SWITCH_ID = "01a0e812-0a06-7000-8000-000000000009";
+const HELD_ID = "01a0e812-0a06-7000-8000-00000000000a";
+
+/** The paragraphs of a turn's reasoning, each long enough that the column the closed pane leaves
+ *  draws it on fewer lines, and each starting with words of its own that name it. */
+function reasoningOfTurn(turn: number): string[] {
+  return Array.from(
+    { length: 8 },
+    (_, step) =>
+      `Turn ${turn}, step ${step + 1}: the upload worker retried the batch after the gateway closed its socket, so I compare the backoff it waited with the timeout the client sets, and read the counters the run logged between the two attempts before I change either value.`
+  );
+}
+
+function answerOfTurn(turn: number): string[] {
+  return Array.from(
+    { length: 3 },
+    (_, part) =>
+      `Turn ${turn}, answer ${part + 1}: raise the client's timeout above the longest backoff the worker waits, and keep the retry counter, which shows the gateway closing the socket rather than the upload running slow.`
+  );
+}
+
+function questionOfTurn(turn: number): string {
+  return `Question ${turn}: why did run ${turn} take longer than the run before it, and which of the two timeouts should change first?`;
+}
+
+/** The ids of one exchange's two turns: the person's question and the session's answer to it. */
+interface Exchange {
+  readonly answer: string;
+  readonly question: string;
+}
+
+/** Publishes the session's replay of `count` exchanges, each a person's question and then the
+ *  session's turn of reasoning and answer, as the wire carries them. */
+async function seedExchanges(sessionID: string, title: string, count: number): Promise<Exchange[]> {
+  const at = Date.parse("2026-12-22T09:00:00Z");
+  const exchanges = Array.from({ length: count }, (_, turn) => ({
+    answer: `a${at + turn * 60_000 + 30_000}`,
+    question: `u${at + turn * 60_000}`,
+  }));
+  const frames = exchanges.flatMap(({ answer, question }, turn) => [
+    {
+      kind: "message",
+      message: {
+        at: at + turn * 60_000,
+        id: question,
+        parts: [{ text: questionOfTurn(turn), type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+      seq: 2 * turn + 1,
+      v: 1,
+    },
+    {
+      kind: "message",
+      message: {
+        at: at + turn * 60_000 + 30_000,
+        id: answer,
+        parts: [
+          { text: reasoningOfTurn(turn).join("\n\n"), type: "reasoning" },
+          { text: answerOfTurn(turn).join("\n\n"), type: "text" },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2 * turn + 2,
+      v: 1,
+    },
+  ]);
+  await setLiveSessions([session(sessionID, title)]);
+  await publishAgentStreamFrame(sessionID, { frames, session_id: sessionID, v: 1 }, "replay");
+  return exchanges;
+}
+
+/** Opens the live view at 1440 by 900 with the activity pane open beside the thread, once the
+ *  newest turn is drawn in the fonts it is read in, with every reasoning part open. */
+async function openBesidePane(page: Page, sessionID: string, newest: string): Promise<void> {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(livePath(sessionID));
+  const view = frontLiveView(page);
+  await expect(view.locator(`[data-message-id="${newest}"]`)).toBeVisible();
+  await expect(view.getByTestId("agent-activity-pane")).toBeVisible();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  for (const toggle of await view.getByTestId("agent-reasoning-toggle").all()) {
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+}
+
+async function closePane(page: Page): Promise<void> {
+  const view = frontLiveView(page);
+  await view.getByRole("button", { exact: true, name: "Close the activity pane" }).click();
+  await expect(view.getByTestId("agent-activity-pane")).toHaveCount(0);
+}
+
+async function openPane(page: Page): Promise<void> {
+  const view = frontLiveView(page);
+  await view.getByRole("button", { exact: true, name: "Open the activity pane" }).click();
+  await expect(view.getByTestId("agent-activity-pane")).toBeVisible();
+}
+
+/** A block of turn `turn`: the one whose text starts with `text`, or the turn itself where `text`
+ *  is null. Its words name it again in a thread the view has drawn anew. */
+interface BlockName {
+  readonly text: string | null;
+  readonly turn: string;
+}
+
+interface BlockReading extends BlockName {
+  /** Whether the block is a held reasoning part's. */
+  readonly held: boolean;
+  readonly height: number;
+  /** The block's own computed line height: how far it may move. */
+  readonly lineHeight: number;
+  /** The block's top below the thread's top. */
+  readonly top: number;
+  /** The thread's width inside its scroller. */
+  readonly width: number;
+}
+
+/** Reads the block at the thread's reading line, or the block `name` names wherever it stands, in
+ *  painted frames until it has stood still for three of them. Each frame reads the thread the
+ *  front view draws in it, so a scroller the view mounts again is read as well. */
+function readBlock(page: Page, name: BlockName | null): Promise<BlockReading> {
+  return page.evaluate(
+    ([front, named]) => {
+      const { promise, reject, resolve } = Promise.withResolvers<BlockReading>();
+      const blocks = "p, li, pre, [data-markdown-held]";
+      const read = (): BlockReading | null => {
+        const thread = document.querySelector<HTMLElement>(`${front} [data-testid="agent-thread"]`);
+        if (thread === null) return null;
+        const box = thread.getBoundingClientRect();
+        let turn: Element | null = null;
+        let block: Element | null = null;
+        if (named === null) {
+          const x = box.left + box.width / 2;
+          const line = box.top + thread.clientHeight / 3;
+          for (let y = line; block === null && y < line + thread.clientHeight / 6; y += 4) {
+            const at = document.elementFromPoint(x, y);
+            turn = at?.closest("[data-message-id]") ?? null;
+            if (at === null || turn === null || !thread.contains(turn)) continue;
+            const inner = at.closest(blocks);
+            block = inner !== null && turn.contains(inner) ? inner : turn;
+          }
+        } else {
+          turn =
+            [...thread.querySelectorAll("[data-message-id]")].find(
+              (each) => each.getAttribute("data-message-id") === named.turn
+            ) ?? null;
+          const words = named.text;
+          block =
+            turn === null || words === null
+              ? turn
+              : ([...turn.querySelectorAll(blocks)].find((each) =>
+                  (each.textContent ?? "").startsWith(words)
+                ) ?? null);
+        }
+        if (turn === null || block === null) return null;
+        const style = getComputedStyle(block);
+        const lineHeight = Number.parseFloat(style.lineHeight);
+        const rect = block.getBoundingClientRect();
+        return {
+          held: block.hasAttribute("data-markdown-held"),
+          height: rect.height,
+          lineHeight: Number.isNaN(lineHeight)
+            ? Number.parseFloat(style.fontSize) * 1.2
+            : lineHeight,
+          text: block === turn ? null : (block.textContent ?? "").slice(0, 40),
+          top: rect.top - box.top,
+          turn: turn.getAttribute("data-message-id") ?? "",
+          width: thread.clientWidth,
+        };
+      };
+      let last = "";
+      let still = 0;
+      let frames = 0;
+      const frame = () => {
+        const now = read();
+        const seen = now === null ? "" : `${now.turn}|${now.text}|${now.top.toFixed(1)}`;
+        still = seen !== "" && seen === last ? still + 1 : 0;
+        last = seen;
+        frames += 1;
+        if (now !== null && still >= 3) resolve(now);
+        else if (frames >= 300) reject(new Error(`the block did not stand still: ${seen}`));
+        else requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return promise;
+    },
+    [FRONT_LIVE_VIEW, name] as const
+  );
+}
+
+/** Scrolls the thread, as jumps of the reader's own, so that the block `name` names stands a few
+ *  pixels above the reading line, and reads the block at the reading line then. The band may hold
+ *  the turn's reasoning far from where the view opened: unless the row reads a held part, a first
+ *  jump brings the turn on screen and waits for its parts to format. */
+async function readAt(page: Page, name: BlockName, held = false): Promise<BlockReading> {
+  const thread = frontLiveView(page).getByTestId("agent-thread");
+  if (!held) {
+    const turn = thread.locator(`[data-message-id="${name.turn}"]`);
+    await turn.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await expect(turn.locator("[data-markdown-pending]")).toHaveCount(0);
+  }
+  const found = await readBlock(page, name);
+  await thread.evaluate((element, top) => {
+    element.scrollTop += top - (element.clientHeight / 3 - 6);
+  }, found.top);
+  const reading = await readBlock(page, null);
+  expect(reading.turn, "the turn the row scrolled to is at the reading line").toBe(name.turn);
+  return reading;
+}
+
+/** Holds a block the reader was reading to the top it stood at, within one of its own lines. */
+function expectKept(before: BlockReading, after: BlockReading, when: string): void {
+  expect
+    .soft(
+      Math.abs(after.top - before.top),
+      `${when}: the block at the reading line stood ${before.top.toFixed(1)} px under the thread's top in a thread ${before.width} px wide, and stands ${after.top.toFixed(1)} px under it in one ${after.width} px wide; its line is ${before.lineHeight} px`
+    )
+    .toBeLessThanOrEqual(before.lineHeight);
+}
+
+/** How far short of the live end the thread stands, read in painted frames until it has stood
+ *  still for three of them: its transcript's height less the scroller's, less its scroll. */
+function shortOfLiveEnd(page: Page): Promise<number> {
+  return page.evaluate((front) => {
+    const { promise, resolve } = Promise.withResolvers<number>();
+    let last = Number.NaN;
+    let still = 0;
+    const frame = () => {
+      const thread = document.querySelector<HTMLElement>(`${front} [data-testid="agent-thread"]`);
+      const content = thread?.firstElementChild;
+      const end =
+        thread == null || content == null
+          ? Number.NaN
+          : content.getBoundingClientRect().height - thread.getBoundingClientRect().height;
+      const short = thread == null ? Number.NaN : Math.max(0, end - thread.scrollTop);
+      still = Math.abs(short - last) < 0.5 ? still + 1 : 0;
+      last = short;
+      if (still >= 3) resolve(short);
+      else requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    return promise;
+  }, FRONT_LIVE_VIEW);
+}
+
+// A reader inside a long turn: the paragraph of its reasoning at the reading line has paragraphs
+// of the same turn above it, which the column the closed pane leaves (807 px where it was 471)
+// draws on fewer lines, and the turn's top is above the thread's top.
+// @webkit: the engine's layout of a width change and the frames its resize observations and
+// scroll events arrive in, which decide whether the view's hold runs before the reader's line
+// has moved.
+// SLOW(>=2s): a live view opened on a replay of nine long exchanges, then two presses, each read
+// until the thread stands still.
+test("closing and opening the activity pane keeps the reasoning paragraph at the reading line of a reader inside a turn where it stood @webkit", async ({
+  browser,
+}) => {
+  const exchanges = await seedExchanges(INSIDE_ID, "Reader inside a turn", 9);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await openBesidePane(page, INSIDE_ID, exchanges[8].answer);
+    const paragraph = reasoningOfTurn(4)[5];
+    const before = await readAt(page, { text: paragraph, turn: exchanges[4].answer });
+    expect(before.text, "the reasoning paragraph is at the reading line").toBe(
+      paragraph.slice(0, 40)
+    );
+    await closePane(page);
+    const closed = await readBlock(page, before);
+    expect(closed.width, "closing the pane widened the thread").toBeGreaterThan(before.width + 200);
+    expectKept(before, closed, "after the pane closed");
+    await openPane(page);
+    expectKept(before, await readBlock(page, before), "after the pane opened again");
+  } finally {
+    await context.close();
+  }
+});
+
+// A reader between two turns: the person's row at the reading line comes after a long turn of
+// the session's whose top is above the thread's top, and which the wider column draws hundreds of
+// pixels shorter.
+// @webkit: the engine's layout of a width change and the frames its resize observations and
+// scroll events arrive in, which decide whether the view's hold runs before the reader's line
+// has moved.
+// SLOW(>=2s): a live view opened on a replay of nine long exchanges, then two presses, each read
+// until the thread stands still.
+test("closing and opening the activity pane keeps the person's row at the reading line of a reader between turns where it stood @webkit", async ({
+  browser,
+}) => {
+  const exchanges = await seedExchanges(BETWEEN_ID, "Reader between turns", 9);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await openBesidePane(page, BETWEEN_ID, exchanges[8].answer);
+    const before = await readAt(page, { text: questionOfTurn(5), turn: exchanges[5].question });
+    await closePane(page);
+    const closed = await readBlock(page, before);
+    expect(closed.width, "closing the pane widened the thread").toBeGreaterThan(before.width + 200);
+    expectKept(before, closed, "after the pane closed");
+    await openPane(page);
+    expectKept(before, await readBlock(page, before), "after the pane opened again");
+  } finally {
+    await context.close();
+  }
+});
+
+// A reader at the live end stays there however the thread's width changes: the hold that keeps a
+// reader's line is for a reader away from the live end.
+// @webkit: the engine's layout of a width change and the frames its resize observations and
+// scroll events arrive in, which decide whether the view's hold runs before the reader's line
+// has moved.
+// SLOW(>=2s): a live view opened on a replay of nine long exchanges, then two presses, each read
+// until the thread stands still.
+test("closing and opening the activity pane keeps a reader at the live end there @webkit", async ({
+  browser,
+}) => {
+  const exchanges = await seedExchanges(LIVE_END_ID, "Reader at the live end", 9);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await openBesidePane(page, LIVE_END_ID, exchanges[8].answer);
+    const view = frontLiveView(page);
+    expect(await shortOfLiveEnd(page), "the view opened at the live end").toBeLessThanOrEqual(1);
+    await closePane(page);
+    expect
+      .soft(await shortOfLiveEnd(page), "px short of the live end after the pane closed")
+      .toBeLessThanOrEqual(1);
+    await expect.soft(view.getByTestId("jump-to-latest")).toHaveCount(0);
+    await openPane(page);
+    expect
+      .soft(await shortOfLiveEnd(page), "px short of the live end after the pane opened again")
+      .toBeLessThanOrEqual(1);
+    await expect.soft(view.getByTestId("jump-to-latest")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// The window narrows until the view is below the 768 px the pane needs, and widens again. The
+// thread changes width twice each way: with the window, and again a frame later, as the view
+// takes the pane away or draws it back. The block is named by its words, so a scroller the
+// switch mounts again is read as well.
+// @webkit: the engine's layout of a width change and the frames its resize observations and
+// scroll events arrive in, which decide whether the view's hold runs before the reader's line
+// has moved.
+// SLOW(>=2s): a live view opened on a replay of nine long exchanges, then two window resizes,
+// each read until the thread stands still.
+test("a window resize that takes the live view across 768 px keeps the reasoning paragraph at the reading line of a reader inside a turn where it stood @webkit", async ({
+  browser,
+}) => {
+  const exchanges = await seedExchanges(SWITCH_ID, "Reader across the switch", 9);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await openBesidePane(page, SWITCH_ID, exchanges[8].answer);
+    const view = frontLiveView(page);
+    const paragraph = reasoningOfTurn(4)[5];
+    const before = await readAt(page, { text: paragraph, turn: exchanges[4].answer });
+    expect(before.text, "the reasoning paragraph is at the reading line").toBe(
+      paragraph.slice(0, 40)
+    );
+    const viewWidth = await view
+      .getByTestId("agent-conversation")
+      .evaluate((element) => element.getBoundingClientRect().width);
+    expect(viewWidth, "at 1440 the view is wide enough for the pane").toBeGreaterThanOrEqual(768);
+    const narrow = 1440 - Math.ceil(viewWidth - 768) - 48;
+    await page.setViewportSize({ height: 900, width: narrow });
+    await expect(view.getByTestId("agent-activity-pane")).toHaveCount(0);
+    expectKept(before, await readBlock(page, before), `with the window ${narrow} px wide`);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await expect(view.getByTestId("agent-activity-pane")).toBeVisible();
+    expectKept(before, await readBlock(page, before), "with the window 1440 px wide again");
+  } finally {
+    await context.close();
+  }
+});
+
+// The band holds a reasoning part far from the reader as a block of fixed height
+// (`data-markdown-held`). A jump puts one at the reading line, and the band's reports are held
+// from before the jump, as in the frames before it reports, so the part is still held as the
+// pane closes and opens: the long turn above it draws shorter in the wider column, its own
+// held block takes the height of the wider column's estimate, and it stays held, at its place,
+// and back at its first height once the pane is open again.
+// @webkit: the engine's layout of a width change and the frames its resize observations and
+// scroll events arrive in, which decide whether the view's hold runs before the reader's line
+// has moved.
+// SLOW(>=2s): a live view opened on a replay of thirty long exchanges, then two presses, each
+// read until the thread stands still.
+test("closing and opening the activity pane keeps a held reasoning part at the reading line held, and where it stood @webkit", async ({
+  browser,
+}) => {
+  const exchanges = await seedExchanges(HELD_ID, "Reader at a held part", 30);
+  const context = await asUser(browser, "alice");
+  await context.addInitScript(() => {
+    const shown = window as Window & { __bandHeld?: boolean };
+    const Observer = window.IntersectionObserver;
+    window.IntersectionObserver = class extends Observer {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super((entries, observer) => {
+          if (shown.__bandHeld !== true) callback(entries, observer);
+        }, options);
+      }
+    };
+  });
+  const page = await context.newPage();
+  try {
+    await openBesidePane(page, HELD_ID, exchanges[29].answer);
+    const name = { text: reasoningOfTurn(5)[0], turn: exchanges[5].answer };
+    await expect(
+      frontLiveView(page).locator(`[data-message-id="${name.turn}"] [data-markdown-held]`),
+      "the band holds the part far above the live end"
+    ).toHaveCount(1);
+    await page.evaluate(() => {
+      (window as Window & { __bandHeld?: boolean }).__bandHeld = true;
+    });
+    const before = await readAt(page, name, true);
+    expect(before.held, "the block at the reading line is the held part").toBe(true);
+    await closePane(page);
+    const closed = await readBlock(page, before);
+    expect(closed.width, "closing the pane widened the thread").toBeGreaterThan(before.width + 200);
+    expect.soft(closed.held, "the part is still held with the pane closed").toBe(true);
+    expectKept(before, closed, "after the pane closed");
+    await openPane(page);
+    const opened = await readBlock(page, before);
+    expect.soft(opened.held, "the part is still held with the pane open again").toBe(true);
+    expect
+      .soft(opened.height, "the held part is back at its height in the first column")
+      .toBeCloseTo(before.height, 0);
+    expectKept(before, opened, "after the pane opened again");
   } finally {
     await context.close();
   }
