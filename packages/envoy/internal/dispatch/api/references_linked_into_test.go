@@ -96,9 +96,9 @@ const referencesGrowthBound = 7
 //   - an anti-join keyed by the kind alone, `x.kind = f.node_kind and x.id >= f.node_id and x.id
 //     <= f.node_id`, which tests each link against every own node of its kind: 10.34 times the
 //     rows, and the plan test passes, since its anti-join's condition names x.kind and x.id.
+//
+//nolint:paralleltest // it holds the route's reads to their 2 s budget (referencesClosureBound), wall clock that the load of the tests beside it can push past.
 func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
-	// Not parallel: it holds the route's reads to their 2 s budget (referencesClosureBound), wall
-	// clock that the load of the tests beside it can push past.
 	small := seedLinkedIntoIssue(t, 8, 100)
 	large := seedLinkedIntoIssue(t, 40, 500)
 	const reads = 3

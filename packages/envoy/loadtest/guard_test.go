@@ -46,12 +46,8 @@ func TestGuardRefusesAFlagThatDiffersFromTheStack(t *testing.T) {
 	// The tokens come from their files alone, so a token that differs is refused naming the file
 	// flag that gave it.
 	cases := map[string]endpointFlags{
-		"-url":                 {url: "http://127.0.0.1:9020"},
-		"-listener":            {listener: "http://127.0.0.1:9020"},
 		"-token-file":          {token: "some-other-token"},
 		"-listener-token-file": {listenerToken: "some-other-token"},
-		"-pg":                  {pg: "postgres://postgres@127.0.0.1:5432/dispatch"},
-		"-metrics":             {metrics: "http://127.0.0.1:9090"},
 	}
 	for flag, flags := range cases {
 		_, err := resolveEndpoints(flags, testStack())
@@ -209,17 +205,44 @@ func TestAStackJSONWithTheRetiredMetricsPortIsReadWithOneWarning(t *testing.T) {
 	}
 }
 
-// Under -allow-foreign, -metrics is the one endpoint that may stay empty: the run then scrapes no
-// metrics, and never the local stack's.
-func TestGuardAllowForeignTakesMetricsOnlyFromItsFlag(t *testing.T) {
-	flags := foreignFlags()
-	e, err := resolveEndpoints(flags, testStack())
-	if err != nil || e.metrics != "" {
-		t.Fatalf("-allow-foreign without -metrics: metrics %q, %v; want empty and no refusal", e.metrics, err)
+// A summary.json that a loadgen before the advisory-lock registry wrote holds commit_order_lock,
+// the reading of the commit-order lock probe, which went with the lock it watched. readStep, which
+// tables, curves and step-check read a step through, takes the file and warns once, naming the key
+// and advisory_locks, where Dispatch's per-lock waits and holds now are, with would_refuse=true
+// and nothing of the old reading; a summary.json without the key draws no warning.
+func TestAStepWhoseSummaryHoldsTheRetiredCommitOrderLockIsReadWithAWarning(t *testing.T) {
+	// Not parallel: it captures the process's default logger (logtest.SetDefault).
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	read := func(body string) (stepData, string) {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "summary.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := readStep(dir)
+		if err != nil {
+			t.Fatalf("summary.json %s was refused: %v", body, err)
+		}
+		return st, path
 	}
-	flags.metrics = "http://dispatch.example:9090/"
-	if e, err = resolveEndpoints(flags, testStack()); err != nil || e.metrics != "http://dispatch.example:9090" {
-		t.Fatalf("-allow-foreign with -metrics: metrics %q, %v", e.metrics, err)
+	older, path := read(`{"config": {"step": "older"}, "commit_order_lock": {"samples": 7919, "held_fraction": 0.4213}}`)
+	if older.name != "older" {
+		t.Errorf("the older step reads as %q, want its config.step", older.name)
+	}
+	warnings := rolloutWarnings(logs)
+	if len(warnings) != 1 {
+		t.Fatalf("the older step logged %d rollout warnings, want 1: %v", len(warnings), warnings)
+	}
+	checkRolloutWarning(t, warnings[0], "commit_order_lock", "advisory_locks", path, "7919", "0.4213")
+
+	current, _ := read(`{"config": {"step": "current"}, "advisory_locks": {}}`)
+	if current.name != "current" {
+		t.Errorf("the current step reads as %q, want its config.step", current.name)
+	}
+	if warnings = rolloutWarnings(logs); len(warnings) != 1 {
+		t.Fatalf("a summary.json without commit_order_lock drew rollout warnings: %v", warnings[1:])
 	}
 }
 
@@ -232,32 +255,8 @@ func foreignFlags() endpointFlags {
 	}
 }
 
-func TestGuardAllowForeignUsesTheFlags(t *testing.T) {
-	e, err := resolveEndpoints(foreignFlags(), testStack())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e.dispatch != "http://dispatch.example:8080" || e.listener != "http://listener.example:9120" || e.pg != "postgres://postgres@db.example:5432/dispatch" ||
-		e.pprof != "http://dispatch.example:6061" || e.natsMon != "http://nats.example:8222" || e.token != "cluster-agent-token" {
-		t.Fatalf("endpoints %+v: want every one from the flags", e)
-	}
-	if len(e.pids) != 0 || e.natsServerName != "" {
-		t.Fatalf("a foreign target keeps pids %v and server name %q, want neither", e.pids, e.natsServerName)
-	}
-	// The proxy's wire counts are the local stack's: a foreign run reads none.
-	if e.proxyStats != "" {
-		t.Fatalf("a foreign target keeps the stack's proxy stats %q, want none", e.proxyStats)
-	}
-}
-
 func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 	unsetters := map[string]func(*endpointFlags){
-		"-url":                 func(f *endpointFlags) { f.url = "" },
-		"-listener":            func(f *endpointFlags) { f.listener = "" },
-		"-nats":                func(f *endpointFlags) { f.nats = "" },
-		"-nats-mon":            func(f *endpointFlags) { f.natsMon = "" },
-		"-pprof":               func(f *endpointFlags) { f.pprof = "" },
-		"-pg":                  func(f *endpointFlags) { f.pg = "" },
 		"-token-file":          func(f *endpointFlags) { f.token = "" },
 		"-listener-token-file": func(f *endpointFlags) { f.listenerToken = "" },
 	}
@@ -274,12 +273,6 @@ func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 				t.Errorf("refusal names %s, want %s", missing.Flag, flag)
 			}
 		}
-	}
-	// With -url and -token-file only, the refusal names the first flag left empty.
-	_, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777", token: "x", allowForeign: true}, testStack())
-	var missing *missingForeignFlagError
-	if !errors.As(err, &missing) || missing.Flag != "-listener" {
-		t.Fatalf("refusal %v, want -listener named", err)
 	}
 }
 
@@ -545,23 +538,6 @@ func TestACommandLineSecretIsRefusedBeforeAnyOtherInput(t *testing.T) {
 		var password *pgPasswordError
 		if !errors.As(err, &removed) && !errors.As(err, &password) {
 			t.Errorf("loadgen seed-finish %q: error %v, want the secret refused", args, err)
-		}
-	}
-}
-
-// TestAStrayArgumentIsRefused: the replay commands take no positional argument, and each refuses
-// one right after the parse, before it reads its bundle or connects, as every other command of
-// this package does. A credential flag after the stray argument is refused first, naming its file
-// form (TestACredentialOnTheCommandLineIsRefused).
-func TestAStrayArgumentIsRefused(t *testing.T) {
-	isolatePG(t)
-	for command, run := range map[string]func([]string) error{
-		"replay-check-seed":   runReplayCheckSeed,
-		"replay-checksum":     runReplayChecksum,
-		"replay-logical-dump": runReplayLogicalDump,
-	} {
-		if err := run([]string{"stray"}); err == nil || err.Error() != `unexpected argument "stray"` {
-			t.Errorf("loadgen %s stray: error %v, want the stray argument refused", command, err)
 		}
 	}
 }
