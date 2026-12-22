@@ -1,0 +1,796 @@
+{
+  "comment": "Debian 12 amd64 WebKit libraries and fonts. Resolve Playwright's debian12-x64 webkit packages against an empty dpkg status, without recommends, with zlib1g and the DejaVu and Liberation fonts. Leave out GStreamer's plugin packages (gstreamer1.0-libav, gstreamer1.0-plugins-base, -good and -bad): WebKit loads no plugin for a page, and with them the plugin scanner loads the machine's libssl, libcurl and Kerberos libraries. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
+  "packages": {
+    "fonts-dejavu-core": {
+      "sha256": "8892669e51aab4dc56682c8e39d8ddb7d70fad83c369344e1e240bf3ca22bb76",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-6_all.deb",
+        "https://snapshot.debian.org/file/b2204a626ea3aa2d4fa0f52a09b6e4c38a3ba180"
+      ]
+    },
+    "fonts-liberation2": {
+      "sha256": "35ffaa54f117e633e89a5da89af235a073b34dbe582726fbf6989568f7fd9bda",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/f/fonts-liberation2/fonts-liberation2_2.1.5-1_all.deb",
+        "https://snapshot.debian.org/file/e7d17bd5f0b1aa3a918ac96680459e9e05505099"
+      ]
+    },
+    "libabsl20220623": {
+      "sha256": "3fb1a98ff3a1b7b27cd3b2544e033af3bc3419d82f33bbe3f3d5faa07b400eb5",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/a/abseil/libabsl20220623_20220623.1-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/4365a18c84fc0a5d35df3d0d383b8c2e704a110b"
+      ]
+    },
+    "libaom3": {
+      "sha256": "0d306f250a365d5309f0f616c5327ebe7cb80cc48332dd3a7fe18c036056f874",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/a/aom/libaom3_3.6.0-1%2bdeb12u3_amd64.deb",
+        "https://snapshot.debian.org/file/33a739666581f021745ada18b64173d24d929c43"
+      ]
+    },
+    "libasound2": {
+      "sha256": "44c77b076a7b11ae99712439022d822245b1994c435da564ebd320bb676faf4c",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/a/alsa-lib/libasound2_1.2.8-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/35710896559733c596ac4351e1fcbac6da5b3bd3"
+      ]
+    },
+    "libatk-bridge2.0-0": {
+      "sha256": "fbb07714fdd3fdee7b63fd8595053f4fa8021d8e350a5de6281c6ce7cd4f158f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/a/at-spi2-core/libatk-bridge2.0-0_2.46.0-5_amd64.deb",
+        "https://snapshot.debian.org/file/27a74054def8f821a21d44b1221783effb6dcbf4"
+      ]
+    },
+    "libatk1.0-0": {
+      "sha256": "909dd661e03760a9ba1529bfc772f259cec8431999ee38b7c5521186237cdd98",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/a/at-spi2-core/libatk1.0-0_2.46.0-5_amd64.deb",
+        "https://snapshot.debian.org/file/bbe87f3309c4cd59f9b58e75e312dcde8f5dbae9"
+      ]
+    },
+    "libatomic1": {
+      "sha256": "fbd4e154a6b444229ea002cc209df099209c0adc09102e5fd21239a3d2b55e2d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/51df84ebc749ee14542a77b065bede43edbc3cd0"
+      ]
+    },
+    "libatspi2.0-0": {
+      "sha256": "1c0332f3b712a8e5ee56800bbcab83a8f92098874094f2b0bdfd6b7fd45e8b83",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/a/at-spi2-core/libatspi2.0-0_2.46.0-5_amd64.deb",
+        "https://snapshot.debian.org/file/3518dcd3c9df668e9e67df840fa7f855ad56cbd3"
+      ]
+    },
+    "libavif15": {
+      "sha256": "c79d57f0f62d67d2353765592fb4f519119392befa53d27a34c9d0348cd580a3",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/liba/libavif/libavif15_0.11.1-1%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/e11e291822e9e7ba326c7ba45e68676dfacaffd4"
+      ]
+    },
+    "libblkid1": {
+      "sha256": "20d0e4391f05a7223e446cc119ef32d5c94c8de0428ce670f46596bf21f7cc32",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/u/util-linux/libblkid1_2.38.1-5%2bdeb12u4_amd64.deb",
+        "https://snapshot.debian.org/file/bb944d5c26ec166d88ab8f98c3dc2ca1bc2c786c"
+      ]
+    },
+    "libbsd0": {
+      "sha256": "bb31cc8b40f962a85b2cec970f7f79cc704a1ae4bad24257a822055404b2c60b",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libb/libbsd/libbsd0_0.11.7-2_amd64.deb",
+        "https://snapshot.debian.org/file/2ca1a6d76af4e7577fe50aed21e97ce95c61cefd"
+      ]
+    },
+    "libbz2-1.0": {
+      "sha256": "54149da3f44b22d523b26b692033b84503d822cc5122fed606ea69cc83ca5aeb",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-5+b1_amd64.deb",
+        "https://snapshot.debian.org/file/de2145b625279bd6111961f9e9dfb09abf194154"
+      ]
+    },
+    "libcap2": {
+      "sha256": "8d684c673e7483802a5c447834b0df6fce006eb3a7109e1be412f5ad425bb24f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.66-4%2bdeb12u3%2bb1_amd64.deb",
+        "https://snapshot.debian.org/file/922c4a3d0f28f58b2d8787bb5491440193552231"
+      ]
+    },
+    "libdav1d6": {
+      "sha256": "197f08108242177aeae4c04aac11825c39b7d18598191ab769f910687ccb387f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/d/dav1d/libdav1d6_1.0.0-2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/8dfb24f9abf4939e3d3fb0ea2fe5bf9983483525"
+      ]
+    },
+    "libdbus-1-3": {
+      "sha256": "fd8cd60e45f18165be06ca87f76a43b4ac54bb24689ef987029698604f1aada3",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/d/dbus/libdbus-1-3_1.14.10-1%7edeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/59de6ae77bb731d2768428debaaaf596845493b1"
+      ]
+    },
+    "libdrm-amdgpu1": {
+      "sha256": "b75a71e96f1faac0f131ac657e09efcbe8968eef62cc34b8abfcff2ff9f0cccd",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-amdgpu1_2.4.114-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/69468bfdb472e06d138d4c5f646064d604831d4e"
+      ]
+    },
+    "libdrm-intel1": {
+      "sha256": "b0e39318d14c07f4d85668b6da7f66a1341addf87a47d785c34d5a8b393f544c",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-intel1_2.4.114-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/731542dcda6991ab4cf61971f84c9a202f81de7f"
+      ]
+    },
+    "libdrm-nouveau2": {
+      "sha256": "ba59bb9ec6e1baf59fc4d4eb095a524e40d045af2413dad9d28df517005388b6",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-nouveau2_2.4.114-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/0a4d07f3b51dd726ac34b6e907c88753913e1012"
+      ]
+    },
+    "libdrm-radeon1": {
+      "sha256": "2da3a9233187f995ad5a3e6db3d37252ea7209f0ca9605484d03478ebcc15feb",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-radeon1_2.4.114-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/564de20a2f9599276d00c58bb9d5f524e5d39e2b"
+      ]
+    },
+    "libdrm2": {
+      "sha256": "be18fb670797ba32da9628cf3e8acd83160d8db8c8dd842501dd8e401c3b5371",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm2_2.4.114-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/eb5c740710d744613e42be039098295637dc759b"
+      ]
+    },
+    "libdw1": {
+      "sha256": "ffd7b1bad982ad1afd9c2b75ab2edd18e229508df731a8f4d8443f093a91442f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/e/elfutils/libdw1_0.188-2.1_amd64.deb",
+        "https://snapshot.debian.org/file/adc1028c03a6bc83b3cabf877a7eb9ae56c0c701"
+      ]
+    },
+    "libedit2": {
+      "sha256": "1cf14abf2716d3279db12d0657a5737cf70074a1e71d3bdf73206625e3c89ce6",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libe/libedit/libedit2_3.1-20221030-2_amd64.deb",
+        "https://snapshot.debian.org/file/7a810b1f6c6606e8454e96f650062ed29d1bf254"
+      ]
+    },
+    "libegl-mesa0": {
+      "sha256": "731a406af777d0606dc932da21c2214f189069caa437b8bb4063c328bab840ca",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/mesa/libegl-mesa0_22.3.6-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/e18d3ca4fc1d54baf38de08eed1d404476ebdb37"
+      ]
+    },
+    "libegl1": {
+      "sha256": "fe4d8b39f6e6fe1a32ab1efd85893553eaa9cf3866aa668ccf355f585b37d523",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libglvnd/libegl1_1.6.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/596feb2296bc876db0fdd8f831c3dffe7f1f032b"
+      ]
+    },
+    "libelf1": {
+      "sha256": "619add379c606b3ac6c1a175853b918e6939598a83d8ebadf3bdfd50d10b3c8c",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/e/elfutils/libelf1_0.188-2.1_amd64.deb",
+        "https://snapshot.debian.org/file/2b472dcc19523688c765d771b40d24c67586e362"
+      ]
+    },
+    "libenchant-2-2": {
+      "sha256": "714f0f8fecae1faace4f23b7eb60524360b46e7a9842d2b365fa355dc2199c05",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/e/enchant-2/libenchant-2-2_2.3.3-2_amd64.deb",
+        "https://snapshot.debian.org/file/df01902aef019d80bc9ae1af9ed052b9dd682f96"
+      ]
+    },
+    "libepoxy0": {
+      "sha256": "050cbedc9c2a5cce976151c720a3817f2103a01e6ac255bdd6f2c6a7509b04c3",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libe/libepoxy/libepoxy0_1.5.10-1_amd64.deb",
+        "https://snapshot.debian.org/file/c0e076c9b15a29d7a0a2a6faca84d3ed0c6b7044"
+      ]
+    },
+    "libevdev2": {
+      "sha256": "418b3a0eccd3efbab2be4f3e8e97e3a2523af420241ac5ce0ba8519c8c2424c2",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libe/libevdev/libevdev2_1.13.0+dfsg-1_amd64.deb",
+        "https://snapshot.debian.org/file/12bb73a8c470a97a483cdbf1cb5ca4552bfd7d3f"
+      ]
+    },
+    "libevent-2.1-7": {
+      "sha256": "95a025ae2548aed9dbb0f0a0215b0483b7fa43db1d4f1f318f013f2ea84987c3",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/libe/libevent/libevent-2.1-7_2.1.12-stable-8%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/b51fdcce2c4b2655309fe090d28918316a550e44"
+      ]
+    },
+    "libexpat1": {
+      "sha256": "ab185e13e7c2d81f727424f3d9df1437ddf514ecff897783f02d736d98979ee6",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/e/expat/libexpat1_2.5.0-1%2bdeb12u6_amd64.deb",
+        "https://snapshot.debian.org/file/81355d7e2a2e0264f7400ff3dfdf0a4260f7ac57"
+      ]
+    },
+    "libffi8": {
+      "sha256": "6d9f6c25c30efccce6d4bceaa48ea86c329a3432abb360a141f76ac223a4c34a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.4-1_amd64.deb",
+        "https://snapshot.debian.org/file/5c772838b9fabdbf5f503bd83ce9bb7fe1b4f2da"
+      ]
+    },
+    "libflite1": {
+      "sha256": "bfa8c591f1b47730b30b372ec38e02918a1c9795eada67684e1746390ad2f061",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/f/flite/libflite1_2.2-5_amd64.deb",
+        "https://snapshot.debian.org/file/10d24102b5c0ee10c5b0d14b2fd2e0f96d6ff675"
+      ]
+    },
+    "libfontconfig1": {
+      "sha256": "16ee38d374e064f534116dc442b086ef26f9831f1c0af7e5fb4fe4512e700649",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/f/fontconfig/libfontconfig1_2.14.1-4_amd64.deb",
+        "https://snapshot.debian.org/file/c5a8afa622f1885bd515879720392f746f16d77c"
+      ]
+    },
+    "libfreetype6": {
+      "sha256": "8043e479f73f29992d652e3f9dfe8b17f9780c7ea6330afe379ec5f9f188ac44",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/f/freetype/libfreetype6_2.12.1%2bdfsg-5%2bdeb12u4_amd64.deb",
+        "https://snapshot.debian.org/file/e2db3a59fc4b8b04458f11a772f2600d6d5d73ad"
+      ]
+    },
+    "libgav1-1": {
+      "sha256": "4cf64c4e1168f3c7e858bb4a71f2c5bea9a36dd448cdcc2154a551ac146e293b",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libgav1/libgav1-1_0.18.0-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/bfa08dba3591e4be931b35e88d2385de1193e2ae"
+      ]
+    },
+    "libgbm1": {
+      "sha256": "4323840f2b7b3e108990848529125d99c0956ae5a854c1e0568ed08c8faeaa2e",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/mesa/libgbm1_22.3.6-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/93dbe7c146936f25d197782bbc40ad3f0993e03e"
+      ]
+    },
+    "libgcc-s1": {
+      "sha256": "3016e62cb4b7cd8038822870601f5ed131befe942774d0f745622cc77d8a88f7",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libgcc-s1_12.2.0-14%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/c72798568b9086ecacf3d46e420c6d90b78ce50d"
+      ]
+    },
+    "libgcrypt20": {
+      "sha256": "e7a56552139c693904a6f9712234c05fe918353273a7cbdb5e62f423ad71bb97",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libgcrypt20/libgcrypt20_1.10.1-3%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/2eaee87c1186c742fa5f7f054dec42eafe30b6d9"
+      ]
+    },
+    "libgl1": {
+      "sha256": "6f89b1702c48e9a2437bb3c1ffac8e1ab2d828fc28b3d14b2eecd4cc19b2c790",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libglvnd/libgl1_1.6.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/03a44879afd59fec861bd7f75fa092ee1caef9f4"
+      ]
+    },
+    "libgl1-mesa-dri": {
+      "sha256": "350e4263aaacd521f6f757951262b57c003930edaf0419508f2c5675317577fe",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/mesa/libgl1-mesa-dri_22.3.6-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/cbd550a9fd468cb2d9c82fab4cd0a6b8eaddc09c"
+      ]
+    },
+    "libglapi-mesa": {
+      "sha256": "2db5b13a6b7f4042f9a417ad7fa4338b6c47528dc64d7f89cfd5e53d07d76bc4",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/mesa/libglapi-mesa_22.3.6-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/b954907c6a4f05304c190fc8f5353b0a3f6070c8"
+      ]
+    },
+    "libgles2": {
+      "sha256": "07b2f51b8aa3c8d6d928133cd46087bd8793d0d67c203f09fc289d45a2cf5f47",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libglvnd/libgles2_1.6.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/ef22a0bd1b1be5df280f583765a17f2f43e63565"
+      ]
+    },
+    "libglib2.0-0": {
+      "sha256": "7ff85197685d89e150e342b29a59aab1beee400050ba7da73de81cd999ffee5a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0_2.74.6-2%2bdeb12u9_amd64.deb",
+        "https://snapshot.debian.org/file/3daa8c17daf200e67653bea9fb4261256b642f4e"
+      ]
+    },
+    "libglvnd0": {
+      "sha256": "b6da5b153dd62d8b5e5fbe25242db1fc05c068707c365db49abda8c2427c75f8",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libglvnd/libglvnd0_1.6.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/c25c2e5f95005d5450a320f5944ed774278d18c8"
+      ]
+    },
+    "libglx0": {
+      "sha256": "95f568df73dedf43ae66834a75502112e0d4f3ad7124f3dbfa790b739383b896",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libglvnd/libglx0_1.6.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/e917c2564058628140ade15b712ec5c9df747b7a"
+      ]
+    },
+    "libgpg-error0": {
+      "sha256": "89944ee11d7370ce6ef46fc52f094c4a6512eff8943ec4c6ebefeae6360ceada",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libgpg-error/libgpg-error0_1.46-1_amd64.deb",
+        "https://snapshot.debian.org/file/9535c8304d6b2cec042d8fdfdc27a28e8568702c"
+      ]
+    },
+    "libgraphite2-3": {
+      "sha256": "c19a7f6ba9298db7eef041ae27b08985f2c02009e418063f8bccdb5bc5e858dc",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/graphite2/libgraphite2-3_1.3.14-1%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/fd4f5d8a5a69a215b25c86c6415798106c96903e"
+      ]
+    },
+    "libgstreamer-gl1.0-0": {
+      "sha256": "175a27960f9fec84626051a23b3e0a06adffb5ddaf1ec25fb35708b44a5560be",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-gl1.0-0_1.22.0-3%2bdeb12u7_amd64.deb",
+        "https://snapshot.debian.org/file/06a491b834136c9f065cdc8b579e41ca8ebc03c4"
+      ]
+    },
+    "libgstreamer-plugins-bad1.0-0": {
+      "sha256": "3340c7a6524cbc24fcbbde708347ab370acf5968f570be80a896af0d89c9f27c",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/g/gst-plugins-bad1.0/libgstreamer-plugins-bad1.0-0_1.22.0-4%2bdeb12u8_amd64.deb",
+        "https://snapshot.debian.org/file/dc0cfdb7a6675f052999c157038c825b792a09e9"
+      ]
+    },
+    "libgstreamer-plugins-base1.0-0": {
+      "sha256": "e602ec57f366fbb5dc82c06cf0acd44f99dd60abdbb715da15331859a15e5e8b",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/libgstreamer-plugins-base1.0-0_1.22.0-3%2bdeb12u7_amd64.deb",
+        "https://snapshot.debian.org/file/9ba8745e556172468de3a7ff8b68fc9ea85b1338"
+      ]
+    },
+    "libgstreamer1.0-0": {
+      "sha256": "97fa34146e892871db0b60b70494b238519c5ae906ddbdd31c39a5a77b5e5499",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.22.0-2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/ba2e41ebe8ec47481ce47d11fe7bd22b41aac5a9"
+      ]
+    },
+    "libgudev-1.0-0": {
+      "sha256": "9fc37e3420d2704119bd1989d2f93d84321f1f678a3634e86bc857becd55983a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libg/libgudev/libgudev-1.0-0_237-2_amd64.deb",
+        "https://snapshot.debian.org/file/44ba60406142c7f2344991d3e371604b2721d8f1"
+      ]
+    },
+    "libharfbuzz-icu0": {
+      "sha256": "1cd081384bdb0f83a7069d321ccd4d809be6efd16fbf8d980cf72e999e292ac7",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/h/harfbuzz/libharfbuzz-icu0_6.0.0+dfsg-3_amd64.deb",
+        "https://snapshot.debian.org/file/2e9e77b0c9bbe17600c61427e56a0ba9c6c8c880"
+      ]
+    },
+    "libharfbuzz0b": {
+      "sha256": "bfce132b7ee67b9c2d2166075b1936a25c8cc6866b6a049f99b8e94baa916e71",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/h/harfbuzz/libharfbuzz0b_6.0.0+dfsg-3_amd64.deb",
+        "https://snapshot.debian.org/file/9fe4bd9ecdc7b7c173d5943817138a42fce27ecb"
+      ]
+    },
+    "libhyphen0": {
+      "sha256": "d6a25b5879acc5b72d6e131e21127f67bb877ada5ca036598f6c9d7c6534dc66",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/h/hyphen/libhyphen0_2.8.8-7_amd64.deb",
+        "https://snapshot.debian.org/file/c5a5b738da3b58aa209aef88e0e506e3554228cf"
+      ]
+    },
+    "libicu72": {
+      "sha256": "f7f6f99c6d7b025914df2447fc93e11d22c44c0c8bdd8b6f36691c9e7ddcef88",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/i/icu/libicu72_72.1-3%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/33fdfc4e0715648c57182b80bcaf0254a0372776"
+      ]
+    },
+    "libidn2-0": {
+      "sha256": "d50716d5824083d667427817d506b45d3f59dc77e1ca52de000f3f62d4918afa",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/ddabb4ff5aaf45a96aaf4c1de44ba60891e0caf0"
+      ]
+    },
+    "libjpeg62-turbo": {
+      "sha256": "95ec30140789a342add8f8371ed018924de51b539056522b66f207b25cba9cad",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libj/libjpeg-turbo/libjpeg62-turbo_2.1.5-2_amd64.deb",
+        "https://snapshot.debian.org/file/c3ae9bbc1795b588c8a05738e35b1b56f67ab7f4"
+      ]
+    },
+    "liblcms2-2": {
+      "sha256": "333efe13d165b8a98194d95e72fd10b502ebbee4dc2eb43fc2ab83e2b53e5f17",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/l/lcms2/liblcms2-2_2.14-2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/c1c2d04c1028bf76f0ce5dc316d6afdea7ba3faf"
+      ]
+    },
+    "libllvm15": {
+      "sha256": "9f0751109ba89e65b1313a4f3e34a29977a0db6fa30ed475e2c6bd555fa9e866",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/l/llvm-toolchain-15/libllvm15_15.0.6-4+b1_amd64.deb",
+        "https://snapshot.debian.org/file/606e51de1b29008f6ecb7907df6a54bf3773a3b0"
+      ]
+    },
+    "liblz4-1": {
+      "sha256": "64cde86cef1deaf828bd60297839b59710b5cd8dc50efd4f12643caaee9389d3",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/l/lz4/liblz4-1_1.9.4-1_amd64.deb",
+        "https://snapshot.debian.org/file/e4516219fe705e1e31e39903e9d3b64c418576a4"
+      ]
+    },
+    "liblzma5": {
+      "sha256": "3d8c29c8c21ec6007635e1b2591edf98b771c9572a085968f47452b33040f384",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/x/xz-utils/liblzma5_5.4.1-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/4ca1ab3d93562d042e76186b20476ceded4446a7"
+      ]
+    },
+    "libmanette-0.2-0": {
+      "sha256": "71e375c509f82d71e099eb5e740512f0bb7c8b57f929c4c063bd982d79a62a1f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libm/libmanette/libmanette-0.2-0_0.2.6-3+b1_amd64.deb",
+        "https://snapshot.debian.org/file/657c81d69fb17a643627d08e2b175bd0566fc848"
+      ]
+    },
+    "libmd0": {
+      "sha256": "03539fd30c509e27101d13a56e52eda9062bdf1aefe337c07ab56def25a13eab",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libm/libmd/libmd0_1.0.4-2_amd64.deb",
+        "https://snapshot.debian.org/file/d801416d4156f8515f18a204e837f62e14cf8aea"
+      ]
+    },
+    "libmount1": {
+      "sha256": "95d66e64efcc91e3fb727d566e6e2c5d4eff03384bf9d18ccd64b21488e4d0cb",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/u/util-linux/libmount1_2.38.1-5%2bdeb12u4_amd64.deb",
+        "https://snapshot.debian.org/file/a373afc3a2dcd68c6d78cbf8ebcc2de87ee2518c"
+      ]
+    },
+    "libnghttp2-14": {
+      "sha256": "5a5736cee57e51c1baed869979e6ecdbc6495e939e33203d6cfe3b6e5a149e3f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1%2bdeb12u3_amd64.deb",
+        "https://snapshot.debian.org/file/e35bcaf0ddc405d51b4ce9db24957bfa3084dc96"
+      ]
+    },
+    "libopus0": {
+      "sha256": "c172e212f9039e741916aa8e12f3670d1e049dc0c16685325641288c2d83faa7",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/o/opus/libopus0_1.3.1-3_amd64.deb",
+        "https://snapshot.debian.org/file/49e539f1dea083f88b53053c0443ecde28149228"
+      ]
+    },
+    "liborc-0.4-0": {
+      "sha256": "f2b775c4281fc4d02432833cef274cfaa927a446bdf619f02292bd83b201fe3a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/o/orc/liborc-0.4-0_0.4.33-2_amd64.deb",
+        "https://snapshot.debian.org/file/6b974d368bac66d4b13186b75dac2e65a6cbc0e8"
+      ]
+    },
+    "libpciaccess0": {
+      "sha256": "4025f3608cf431c163efb94fdc553e7b93e16b8f0d741ea87762e19025ffc80e",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libp/libpciaccess/libpciaccess0_0.17-2_amd64.deb",
+        "https://snapshot.debian.org/file/a81fea19c37510996ff6e8c1f5832163fbfc37f7"
+      ]
+    },
+    "libpcre2-8-0": {
+      "sha256": "d2f7edfcc7689b9e0761c2742cc824ac86a20768bc5e8057818dc6875291fe76",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/p/pcre2/libpcre2-8-0_10.42-1%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/af87568214042f8871982dcab9a3c5c32f789e60"
+      ]
+    },
+    "libpng16-16": {
+      "sha256": "940b91d40d51c825de7f7aa133aecff1ffa25a91f12cb6aa6926c9ad55cd640c",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/libp/libpng1.6/libpng16-16_1.6.39-2%2bdeb12u6_amd64.deb",
+        "https://snapshot.debian.org/file/7e50503e6d372276727be2915fd404c91b478b17"
+      ]
+    },
+    "libpsl5": {
+      "sha256": "4f0d35610204e4e754b057748719744114621f2f6f4202d846c314860a981afb",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5_0.21.2-1_amd64.deb",
+        "https://snapshot.debian.org/file/5f166223c231b245d50f3021fbb22d43f683aa04"
+      ]
+    },
+    "librav1e0": {
+      "sha256": "c266adb3545b0b8ff6450dbd09f85f19361bf5bc9290ddf2e869f040cb9725b7",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/r/rust-rav1e/librav1e0_0.5.1-6_amd64.deb",
+        "https://snapshot.debian.org/file/46168a4bea1fc49c4b2f4214c6e9b6154b2a4e92"
+      ]
+    },
+    "libselinux1": {
+      "sha256": "2b07f5287b9105f40158b56e4d70cc1652dac56a408f3507b4ab3d061eed425f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1_3.4-1+b6_amd64.deb",
+        "https://snapshot.debian.org/file/3622f92473ca1113ee5c68ce8f1b47f6cdafe4df"
+      ]
+    },
+    "libsensors5": {
+      "sha256": "b7eb91dce728fbb9203aec8b22637303b29821c3384e5f78a8ff348b4e44efe3",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/l/lm-sensors/libsensors5_3.6.0-7.1_amd64.deb",
+        "https://snapshot.debian.org/file/054b7946abf7f77f275e6c0f590605a89c76f913"
+      ]
+    },
+    "libsqlite3-0": {
+      "sha256": "a8d78b40e9b4e422224aeebfe0e4dfc243f6acf3532490b0c05480d4283d41e2",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/s/sqlite3/libsqlite3-0_3.40.1-2%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/4c1146cfae4d63da8529165bf740246dce78afc8"
+      ]
+    },
+    "libstdc++6": {
+      "sha256": "5cd3171216d4ab0fc911cfe9c35509bf2dd8f47761c43b7f6a4296701551a24d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libstdc%2b%2b6_12.2.0-14%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/b1d2dc0cd7bcd57fa4b1ea6dd27a40384d45b937"
+      ]
+    },
+    "libsvtav1enc1": {
+      "sha256": "e0f6e357f327e80f26438dcda9c9304c43e2f3343359c6a5075d0b10ddfdb05d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/s/svt-av1/libsvtav1enc1_1.4.1+dfsg-1_amd64.deb",
+        "https://snapshot.debian.org/file/499e249d67a1f8bdaf540dbcabe495a17288208e"
+      ]
+    },
+    "libsystemd0": {
+      "sha256": "013c07514a9e4933b2d5c098018695a6aa42d085dbc483ce2c094a954c8a1b0a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/s/systemd/libsystemd0_252.39-1~deb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/d000f7527877581148af003cd1501fe26fbb0f2f"
+      ]
+    },
+    "libtasn1-6": {
+      "sha256": "2c27c613b69be248d09432839ea3d3382f6ee27fabaa65987aa2d884cd00afda",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/768a3e999faf3da11c3fea6b689f3bfb53e26a64"
+      ]
+    },
+    "libtinfo6": {
+      "sha256": "072d908f38f51090ca28ca5afa3b46b2957dc61fe35094c0b851426859a49a51",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/n/ncurses/libtinfo6_6.4-4_amd64.deb",
+        "https://snapshot.debian.org/file/781ec9adada247b594f581c6e6d542082ecddf1f"
+      ]
+    },
+    "libudev1": {
+      "sha256": "6f7e08f11c4809d2e5998c775f7b423ab5ec2ce0309494b4a2615037052245e2",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/s/systemd/libudev1_252.39-1~deb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/a44729ea1eb4514b71c91a2e4b072aa637447009"
+      ]
+    },
+    "libunistring2": {
+      "sha256": "d466bbfe011d764d793c1d9d777cad9c7cf65b938e11598f27408171ad95a951",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring2_1.0-2_amd64.deb",
+        "https://snapshot.debian.org/file/3501cf357f2645dcc62a6d6a2378026dbcf0496e"
+      ]
+    },
+    "libunwind8": {
+      "sha256": "7b297868682836e4c87be349f17e4a56bc287586e3576503e84a5cb5485ce925",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libu/libunwind/libunwind8_1.6.2-3_amd64.deb",
+        "https://snapshot.debian.org/file/ccba062835352335a66dd7436654582467971a5a"
+      ]
+    },
+    "libwayland-client0": {
+      "sha256": "1f002d028b8b79eec9847c636d8886d10dfe8c884cc2bebe18086b1391c5a28d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-client0_1.21.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/c802807bfa947425fe9ea0bf607f89740fe32873"
+      ]
+    },
+    "libwayland-cursor0": {
+      "sha256": "0b684467ec795024fcaae99ea4384959cc4052b2da5adec38c9b76dfed9bcf41",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-cursor0_1.21.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/3c377e7291dc2d924570d5f2b071bddd12562dec"
+      ]
+    },
+    "libwayland-egl1": {
+      "sha256": "cb4225f0e15e00a3570d4cbc288c87ff477d73e741c3f1c5a6d47cf350d45378",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-egl1_1.21.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/3778a148b2e67e38bc09f71705cb8c873682f6d9"
+      ]
+    },
+    "libwayland-server0": {
+      "sha256": "df0396221d7b794496a687ec61fae82b6465648bc0ab6501ba0a5ed7f56eb8d6",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/w/wayland/libwayland-server0_1.21.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/29f69d792d7bb0de9e3834334e00d0513a223e52"
+      ]
+    },
+    "libwebp7": {
+      "sha256": "7259b7ce46444694ce536360ad53acb68eb3b47a7ff81d7b1b8a3939b2ac9918",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebp7_1.2.4-0.2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/e77b76c0aa646ea7f1b9c702929a72376ea54379"
+      ]
+    },
+    "libwebpdemux2": {
+      "sha256": "7d622d3cd1413fe55a2d3baaa32e0dfeba88bc511b1058dbe64562e2a9d7c176",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebpdemux2_1.2.4-0.2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/ec807f286171d48df61233f8f44bc04ec108d3ce"
+      ]
+    },
+    "libwebpmux3": {
+      "sha256": "cc7d04d56ff8112ef5ed94050b0a440a9b4cea9d1d6f97e2a4016c8cc042c2f1",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebpmux3_1.2.4-0.2%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/e9d5f32c69839494332df25be583a1039f6413af"
+      ]
+    },
+    "libx11-6": {
+      "sha256": "d88c973e79fd9b65838d77624142952757e47a6eb1a58602acf0911cf35989f4",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-6_1.8.4-2%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/05e5afb3b9a31e783e919853793c71e0bcc4cd7c"
+      ]
+    },
+    "libx11-xcb1": {
+      "sha256": "f5da45e1d881a793250a96613f28c471a248877f1a0f18a5c90e2a620a76c898",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-xcb1_1.8.4-2%2bdeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/a3f42fda6b3a1da77a57d6f1f9ea4467abea0410"
+      ]
+    },
+    "libxau6": {
+      "sha256": "679db1c4579ec7c61079adeaae8528adeb2e4bf5465baa6c56233b995d714750",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxau/libxau6_1.0.9-1_amd64.deb",
+        "https://snapshot.debian.org/file/51a5b4ec514a31b3192c9e6614988828277b5f52"
+      ]
+    },
+    "libxcb-dri2-0": {
+      "sha256": "ef4959aa9e09a0d38d1de432e747585129d5d2dc1d84c8b6b3d2ffc3708b5805",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-dri2-0_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/a03f4a20e5411459e3835ba9d40edf4aec852687"
+      ]
+    },
+    "libxcb-dri3-0": {
+      "sha256": "02699b144b9467de8636d27a76984b8f4e7b66e2d25d96df2b9677be86ee9a29",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-dri3-0_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/93137301ae34b62a6e549ff85da783fbf8e7e2f1"
+      ]
+    },
+    "libxcb-present0": {
+      "sha256": "89383e627a4d17b9390d609b2459481bfd2029566367b43068586769e418b6e5",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-present0_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/ee6f0e8f0131746b9cf84c605369784a3d0f3911"
+      ]
+    },
+    "libxcb-randr0": {
+      "sha256": "f86e3d8ff8622871008833e9d064919b7a6237399c903c59fc330ff00f199ff5",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-randr0_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/51dc1a6567cdf7af30f328cd12be946743cb8aa7"
+      ]
+    },
+    "libxcb-sync1": {
+      "sha256": "3366ce715220d38dd0148b78a8e738137bade25ef7eec0698850c6f66800844f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-sync1_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/e8e53da0048350e152b6c7bc8b1bd128c7af3fb3"
+      ]
+    },
+    "libxcb-xfixes0": {
+      "sha256": "d744a7ebad2cbcf301c96cd6a1ab3ee856e436fc7be5cff5b7c28ac2ac181a64",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-xfixes0_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/7db06ea8fe6805e3b908f542c8e3087332097ab1"
+      ]
+    },
+    "libxcb1": {
+      "sha256": "fdc61332a3892168f3cc9cfa1fe9cf11a91dc3e0acacbc47cbc50ebaa234cc71",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb1_1.15-1_amd64.deb",
+        "https://snapshot.debian.org/file/8c57257750c7706504cd33672748414c768faa1d"
+      ]
+    },
+    "libxdmcp6": {
+      "sha256": "ecb8536f5fb34543b55bb9dc5f5b14c9dbb4150a7bddb3f2287b7cab6e9d25ef",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxdmcp/libxdmcp6_1.1.2-3_amd64.deb",
+        "https://snapshot.debian.org/file/46efd52e51c3e4ed033317620273ece367d4e700"
+      ]
+    },
+    "libxext6": {
+      "sha256": "504b7be9d7df4f6f4519e8dd4d6f9d03a9fb911a78530fa23a692fba3058cba6",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxext/libxext6_1.3.4-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/6c34d749ab693732515ac9ebb1334c8884ef0219"
+      ]
+    },
+    "libxi6": {
+      "sha256": "6c2fb5f241b311788990122c6e693915867cd8ed9d6da2e3524aec7ed3cdb4c0",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxi/libxi6_1.8-1+b1_amd64.deb",
+        "https://snapshot.debian.org/file/2a7677ee2f8031bc63886b51ec11982121d01ba9"
+      ]
+    },
+    "libxkbcommon0": {
+      "sha256": "e3fe045b9a33a101de1c5a912a4a10928db055c3f68930f47eccbb44d7c7d54e",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon0_1.5.0-1_amd64.deb",
+        "https://snapshot.debian.org/file/63bebc8638b5df81679cf69f1ea00707fc84c9fc"
+      ]
+    },
+    "libxml2": {
+      "sha256": "4460e39dda10a815881374217cde08474747cfa018358cd8612c14b390eff53b",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3~deb12u6_amd64.deb",
+        "https://snapshot.debian.org/file/6a16bb0c777264fdbaef83273f581dc658af18ba"
+      ]
+    },
+    "libxshmfence1": {
+      "sha256": "1a38142e40e3d32dc4f9a326bf5617363b7d9b4bb762fdcdd262f2192092024d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxshmfence/libxshmfence1_1.3-1_amd64.deb",
+        "https://snapshot.debian.org/file/4ac86d6912a1f89a4b8eda919865eeb762a89ca3"
+      ]
+    },
+    "libxslt1.1": {
+      "sha256": "5bf795dc6374f744906d39a786024d98b2cb6b885c7776f5dc64eb4092b550a6",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxslt/libxslt1.1_1.1.35-1%2bdeb12u4_amd64.deb",
+        "https://snapshot.debian.org/file/d914d7c935e5a467c167dc769ae6f4f24d99ae99"
+      ]
+    },
+    "libyuv0": {
+      "sha256": "48225793c486310600459d08a417dca0c28cbaf184047c09c82aff19107aa6f2",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/liby/libyuv/libyuv0_0.0~git20230123.b2528b0-1_amd64.deb",
+        "https://snapshot.debian.org/file/dc2a73281a33a0abbd332dbbe876c9558cc4361d"
+      ]
+    },
+    "libz3-4": {
+      "sha256": "6221ca25ad5abcfbe1965801029d85a88b4775320384b4b716de8fab7a4d2f7a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/z/z3/libz3-4_4.8.12-3.1_amd64.deb",
+        "https://snapshot.debian.org/file/fbb90b35ee76ff59e2ba231e731e99a99cdbe8a0"
+      ]
+    },
+    "libzstd1": {
+      "sha256": "67dc1ee693e5c22b1a2be2bb70d8244b040836ce3f5dd79e006f7806bc3d9f1c",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/libz/libzstd/libzstd1_1.5.4%2bdfsg2-5%2bdeb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/a38a399a2ce846166b1a709c1ed24295a3a42aad"
+      ]
+    },
+    "zlib1g": {
+      "sha256": "ad9f1ea0537a32c9eaecc619563a9db596a5dee33afce8393b1083f22d301e1d",
+      "urls": [
+        "https://deb.debian.org/debian-security/pool/updates/main/z/zlib/zlib1g_1.2.13.dfsg-1+deb12u1_amd64.deb",
+        "https://snapshot.debian.org/file/85ccc24d8a6c93f039e3a91ac658f3154143c7b2"
+      ]
+    }
+  }
+}

@@ -9,9 +9,12 @@
 # paths from the repository's root; the download runs there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
-# All modes download the workspace's modules and each module's own: a build of the tree runs in
-# the workspace the tree carries, whose version choice can be higher than any one module's
+# All modes download the workspace's modules at the root: a build of the tree runs in the
+# workspace the tree carries, whose version choice can be higher than any one module's
 # requirements, so a module-by-module download alone leaves a build short of the zip it resolves.
+# Then each module's own, with GOWORK=off: workspace and graph modes take every go.mod the
+# caller supplied. Released mode takes only the modules go.work uses: the release tree can
+# contain an unused module whose go line needs a newer SDK than go.work selected.
 #
 # <mode> is workspace, the default, for a tree whose module files the caller can fix
 # (go_module_proxy, over this repository's own files): a download that changes a go.mod, go.work,
@@ -64,7 +67,6 @@ if [ "$mode" = graph ]; then
     chmod -R u+w "$work/pristine"
     cp -R "$tree/." "$work/pristine/"
     chmod -R u+w "$work/pristine"
-    (cd "$tree" && find . -name go.mod | LC_ALL=C sort) > "$work/mods"
   fi
   if [ -n "$worker_drops" ]; then
     cp -R "$tree" "$work/worker"
@@ -90,9 +92,14 @@ cd "$tree"
 if [ -f go.work ]; then
   "$go" mod download "${download_args[@]}"
 fi
+if [ "$mode" = released ]; then
+  "$go" list -m -f '{{.Dir}}' > "$work/modules"
+else
+  find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+fi
 while IFS= read -r mod; do
-  (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download "${download_args[@]}")
-done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
+  (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
+done < "$work/modules"
 if [ -n "$worker_drops" ]; then
   (
     cd "$work/worker"
@@ -106,8 +113,7 @@ download=$GOMODCACHE/cache/download
 if [ "$mode" = graph ]; then
   if [ -n "$skeleton" ]; then
     cd "$work/pristine"
-    while IFS= read -r mod; do
-      dir=${mod%/go.mod}
+    while IFS= read -r dir; do
       [ -f "$dir/go.sum" ] || continue
       code=0
       (cd "$dir" && GOWORK=off GOCACHE="$work/gocache" "$go" mod tidy -diff) > "$work/tidy.diff" || code=$?
@@ -116,7 +122,7 @@ if [ "$mode" = graph ]; then
         echo "$who: go mod tidy -diff in $dir failed with no diff" >&2
         exit 1
       fi
-    done < "$work/mods"
+    done < "$work/modules"
     if [ -f go.work ]; then
       GOCACHE="$work/gocache" "$go" work sync
     fi
