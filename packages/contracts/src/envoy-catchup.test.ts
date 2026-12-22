@@ -457,12 +457,13 @@ test("each container carries the native pieces' own bytes", () => {
         name,
         text: contain(canonical ?? encoded),
       });
+      expect(decodeCatchup(type, textBytes(text)), `${type} ${name} as bytes`).toEqual(
+        decodeCatchup(type, text)
+      );
     }
     for (const { name, encoded, splice } of refused) {
-      expect(
-        () => decodeCatchup(type, wireText(vectorBody(contain(encoded), splice), type)),
-        `${type} ${name}`
-      ).toThrow();
+      const body = vectorBody(contain(encoded), splice);
+      expect(() => decodeCatchup(type, body), `${type} ${name}`).toThrow();
     }
   }
 });

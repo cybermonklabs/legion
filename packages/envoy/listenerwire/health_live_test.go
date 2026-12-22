@@ -168,7 +168,12 @@ func TestAPreviousReleaseHealthBodyDecodesWithAndWithoutService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the released body: %v", err)
 	}
-	released = bytes.TrimSpace(released)
+	// The vector is kept in Biome's format; the release wrote it compact, as json.Marshal does.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, bytes.TrimSpace(released)); err != nil {
+		t.Fatalf("compact the released body: %v", err)
+	}
+	released = compact.Bytes()
 	var current listenerwire.Health
 	if err := json.Unmarshal(released, &current); err != nil {
 		t.Fatalf("decode the released body %s: %v", released, err)

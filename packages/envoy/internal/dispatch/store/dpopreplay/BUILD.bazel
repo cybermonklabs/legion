@@ -16,7 +16,6 @@ go_test(
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",
-        "parallel_rule_test.go",
     ],
     embed = [":dpopreplay"],
     race = "on",  # keep
@@ -26,6 +25,14 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's proof-spend wait to
+# proofSpendTimeout in this source.
+# keep
+exports_files(
+    ["dpop_proofs.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )

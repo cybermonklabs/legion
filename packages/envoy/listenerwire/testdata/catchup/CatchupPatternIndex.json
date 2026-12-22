@@ -85,7 +85,10 @@
     },
     {
       "fn": "CatchupPatternIndexKey",
-      "args": ["80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e", "notifications.a"],
+      "args": [
+        "80d6b9fcdc0936326b088444876a399dc53d569aed1571832936a9ca9bf4261e",
+        "notifications.a"
+      ],
       "want": null
     },
     {

@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  Every JSON read of stored text now carries the text's display tree beside it for a caller that
+  sends `Dispatch-Trees: 1`, and still carries no tree for a caller that does not. These reads
+  gained trees:
+
+  - Asks: `GET /api/v1/asks/open`; the original question and options of a rewritten ask, on every
+    ask read and in the answer of `POST /api/v1/asks/{id}/rewrites` (and under
+    `payload.rewrite.original` in the `trees` map of `ask.rewriting` and `ask.rewrite_failed`);
+    the resolution reason of a search hit's ask; the session answers of `/api/v1` and `/api/v2`.
+  - Documents: the asks of the text reads and of `/api/v2`'s document reads with `include=text`;
+    the backlinks' excerpts of `GET /api/v1/artifacts/{id}/references` and
+    `GET /api/v2/artifacts/{id}/references`.
+  - Comments and messages: the item blocks reads and `include=blocks` of `/api/v2`'s reads of one
+    post; a post's history (`/api/v1`) and corrections (`/api/v2`).
+  - Issues: the components reason on every row of `GET /api/v1/issues`, `GET /api/v2/issues`,
+    `GET /api/v2/projects/{key}/issues` and a priority's page; the review reason of each approval
+    gate on the issue, Inbox and replies reads; the decisions reads' options and resolutions.
+  - Lists and search: a priority's history and acts; the caller's replies (`first_line`) and
+    reviews (`reason`); the related reads' snippets.
+time: 2026-12-18T23:15:47Z
+custom:
+    Issue: INFRA-7366

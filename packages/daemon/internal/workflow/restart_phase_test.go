@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The operator's retry starts the worker of the phase the issue stands in, or the phase it is
@@ -93,7 +94,7 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			}
 			seedAt(t, pool, child, child.Phase)
 
-			result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "operator-restart",
+			result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "operator-restart",
 				intake.RestartPhase{Issue: child.Key, Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil {
 				t.Fatalf("ApplyFact the operator's restart: %v", err)
@@ -161,7 +162,7 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 			child.Tree, child.Parent, child.Project, child.Title, child.Generation, child.Rank, child.Status = root, &root, "LEGION", "child", 1, "V", "in_progress"
 			seedAt(t, pool, child, child.Phase)
 
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "operator-restart",
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "operator-restart",
 				intake.RestartPhase{Issue: child.Key, Role: claim.RoleImplementer},
 				testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))), admissionStub{})
 			if err != nil || result.Refusal != nil {

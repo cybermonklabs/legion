@@ -58,8 +58,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   with or without `Dispatch verification`, or zero approving reviews with
   `Dispatch verification`. With zero approving reviews, both the ruleset and the
   rules GitHub applies to `main` must require the check from App 5341305.
-  A ruleset with no `pull_request` rule fails. A record that lacks the policy,
-  the merge methods or the review count gives UNKNOWN. The
+  The `pull_request` rule must set `require_code_owner_review` to true even
+  when it requires zero approving reviews. A missing `pull_request` rule or
+  an explicit false fails. A record that lacks the policy, the merge methods,
+  the review count or the code-owner review setting gives UNKNOWN. The
   ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,

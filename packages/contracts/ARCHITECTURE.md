@@ -40,7 +40,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
 
-- Import a catch-up or native delivery module (`envoy-catchup`, `envoy-catchup-codec`, `envoy-catchup-shapes` and each `envoy-native-*` module `package.json` exports) from its own subpath, `@legion/contracts/<module>`: the barrel re-exports none of them, so a bundle that imports the barrel, such as Dispatch's web app, does not carry them.
+- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery only through the subject constants and `legionTokenProject` that `src/subject-project.ts` reads.
+
+- Import a catch-up module (`envoy-catchup`, `envoy-catchup-codec`, `envoy-catchup-shapes`) from its own subpath, `@legion/contracts/<module>`: the barrel re-exports none of them, so a bundle that imports the barrel, such as Dispatch's web app, does not carry them.
 
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.
