@@ -1192,12 +1192,10 @@ another person:
   next use, whatever the items below say; while Dispatch cannot say what kind of member that
   person is, each secret request, release and new airlock call of the pod is refused
   `503 MEMBER_KIND_UNCHECKABLE`;
-- the pod's requests are its own enrollment's alone. The pod no longer reads or cancels a request
-  of the person's box or of another session of the person, and those sessions no longer read or
-  cancel the pod's requests: each is refused `403 NOT_YOURS`, or `404 NOT_FOUND` for a request of
-  a private project the reading session's credential does not name, and the request stays pending. The
-  pod still reads and cancels its own requests. Putting the entry back gives the pod the person's
-  requests again;
+- the pod and the person's other sessions can no longer read or cancel each other's requests.
+  The broker answers `403 NOT_YOURS`, or `404 NOT_FOUND` if the caller cannot see the request's
+  private project. The pod can still read and cancel its own requests. Restoring the entry
+  restores their shared ownership of requests;
 - a request for a shared secret keeps the Inbox it was listed in when it was made, since the broker
   records the person responsible for a request once, as it makes the request. So a request the pod
   made before the change still waits in the first person's Inbox alone, also after a move, until
@@ -2105,16 +2103,19 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes seven subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes eight subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
-([Ordering a profiles change](#ordering-a-profiles-change)), and `policy-head`, which prints the
-committed policy head's identity ([The committed policy head](#the-committed-policy-head)); the
-removed `airlock-check` is refused naming `profiles check`, anything else is refused with a usage
-line, and `envoy-broker` with no argument serves. The first three and `policy-head` read the
-broker's database, sign in to it as the server does, and bind no listener. `end-sessions` and
+([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
+committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
+`policy gate github-apps` ([The policy gates](#the-policy-gates)).
+The removed `airlock-check` is refused naming `profiles check`, anything else is refused with a
+usage line, and `envoy-broker` with no argument serves.
+The first three, `policy-head`, and the gate read the broker's database, sign in to it as the
+server does, and bind no listener.
+`end-sessions` and
 `versions` read the broker's settings, so either runs in any one-off process of the image that has
 what the serving broker has, all three items below. `revoke-dispatch-signins` and `policy-head`
 read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so either needs the
@@ -2127,7 +2128,7 @@ first item alone, signing in by RDS IAM token or by password as that item says:
   password from `PGPASSWORD` or a passfile;
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
-  process of the image that reads the broker's settings requires;
+  process of the image that loads the broker's full settings requires;
 - `BROKER_SIGNIN=off`, in place of the serving broker's sign-in: no subcommand signs anyone
   in. `BROKER_SIGNIN=off` refuses to start beside any sign-in or judge setting, so leave unset the
   four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
@@ -2140,7 +2141,8 @@ run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
 writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions` and
-`policy-head` write nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that
+`policy-head` and the policy gate write nothing to the broker database or store.
+Run `end-sessions` and `revoke-dispatch-signins` with the image that
 serves now, `versions` with the image you mean to roll out, and `policy-head` with a released
 image, never a build of a branch.
 
@@ -3104,6 +3106,36 @@ identity); exits 2 and 3 print an error and no such line. A consumer decides by 
 or by `result` and `differs`, and defines no digest or canonicalizer of its own. Run it, as
 `policy-config`, from the released image the broker ships, never from a build of a branch.
 
+### The policy gates
+
+Before converting GitHub App credentials to Cedar, run the gate from the released broker image with the settings and read access of the broker that serves those credentials.
+It does not change the database or the secret store, apply migrations, or start a listener.
+For a profile with no repository list, it samples repositories with a metadata-only GitHub installation token and revokes the token after the read.
+Its report compares which Apps would serve requests, which Apps each principal can reach, and how policy decides requests for named profiles.
+
+```sh
+BROKER_POLICY_GATE_PERSONS=group:people@example.com envoy-broker policy gate github-apps --controls --report gate.json
+```
+
+`BROKER_POLICY_GATE_PERSONS` is required.
+Use `group:<email>` to read the members of a group that covers the people in the deployment.
+The gate uses the broker's existing group member reader and does not list directory users.
+Use `records` only without a directory account; the gate then compares the people named by settings, policy and records, plus outsiders.
+`--controls` injects faults into copies of the conversion and checks that each fault changes a compared answer.
+
+An evaluation prints one canonical JSON summary line and copies it to `/dev/termination-log` when the process can open that file for writing.
+The full report goes to `--report`, or to standard output when no file is named.
+It lists cases where more than one App can serve a request; an unchanged ambiguous answer is not a grant change.
+
+Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input is unknown or an App has no valid owner.
+An unread or empty group is reported as unknown.
+Missing sources do not block a gate on a database with no stored decisions or live grants.
+Every GitHub App credential in the conversion must name a person or group as its owner.
+If any App names `shared`, names a service, or has no owner tag, the gate lists each affected credential as unknown, exits 3 even on an empty database, and converts nothing.
+Set valid owner tags and verify that the re-tag changes no grant before running the conversion.
+A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
+At a higher generation it reports the changed configuration members and uses its own configuration.
+
 ### The revision fence
 
 Each pod serves the policy of the revision it last adopted, and every person, judge and automatic
@@ -3163,6 +3195,20 @@ file unchanged at generation 0, on every pod; only once no older image runs, a p
 generation 1. A new pod checks its generation and its first complete load against the head before
 it serves, and an equal generation with other bytes fails its start; recover by deploying the
 corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
+
+When a broker answers `503 POLICY_STALE` to a grant request or release, `agent-secrets` and
+Dispatch retry that operation. Dispatch's Go GitHub client also retries a replayable HTTPS
+request if the airlock proxy says it did not forward the request. The clients log each retry
+and increase the delay between attempts with random variation. They wait at least as long as
+`Retry-After` asks.
+
+The retry budget is `5m` per operation. Set `CIPHER_POLICY_STALE_RETRY_BUDGET` in the client
+process's environment to a Go duration from `3m` to `1h`. An unset or invalid value uses `5m`.
+A shorter caller deadline still applies. This budget is separate from `agent-secrets --wait`,
+which is the wait for approval. A tool that `agent-secrets` launches owns its own HTTP requests,
+and so does the `git` that Dispatch's merge bot runs to fetch and push through the airlock proxy.
+Neither is retried: each can still receive `503 POLICY_STALE` when the airlock proxy has not
+cached the grant's value.
 
 ## Changing the proxy's hosts
 
@@ -3661,6 +3707,11 @@ shows both). A `429` that the Azure token endpoint answers and the proxy forward
 it keeps its call line at INFO, which names its answer id and its status, and writes no refusal
 line.
 
+A GitHub request bound to an App installation slot also logs `account`, the account of that slot,
+and `account_source`, where the account came from: `header`, `path`, `graphql`, `search`,
+`node-id`, `resource_url`, `subscription` or `only-installation`. When the release identifies
+the token's installation, the line also has `installation`.
+
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
 carrying the call while its answer streamed. Its `status` is the status the command was sent and
@@ -4028,7 +4079,7 @@ own listing.
 | --- | --- | --- | --- |
 | `broker_answers_total` | counter | `outcome`, `code`, `caller_class`, and `port` on the edge's | Each answer the broker's code writes on the API port, on the edge and on the airlock's proxy port. The edge's samples carry `port="edge"`, and the API port's and the proxy port's carry no `port`, so `broker_answers_total{port!="edge"}` reads the private ports alone and an alert on refusals there is not fired by traffic from the internet. The answers Go's HTTP server writes itself before that code runs are not counted ([Refusals and the answer id](#refusals-and-the-answer-id)). `outcome` is `served` (below 400), `refused` (a refusal the `broker: answer refused` line records, and at the edge also the `404` and `405` its router answers, which write no refusal line), `rate_limited` (a `429`, and the device grant's `slow_down`), `pending` (the device grant's `authorization_pending`, a machine's poll while its person has not decided), `cancelled` (an answer to a request whose caller went away before the broker finished it, which writes no line: a held read of a request, `GET /v1/requests/{id}?wait=`, whose caller went away before its wait ran out or in the half second after it, and a session's reread, a release of a grant's values, a read of the pending list, an OAuth request (a token revocation, `POST /v1/oauth/revoke`, among them) and a grant's revoke whose caller went away; one that reached the broker's bound first, 45 seconds or its route's shorter bound ([Request bounds](#request-bounds)), is `failed`, with its line; a read of a request with no wait is never counted here, and one whose caller left while the broker looked its enrollment up or recorded its proof's jti is `failed`, under `caller_class` `unauthenticated`, with the `verify proof failed` line) or `failed` (500 and above, but a `cancelled` one). The airlock's proxy port counts a caller-ended answer as `cancelled` too: an answer of 500 and above that the proxy wrote itself, not one it carried, to a command that had closed its connection or ended its request first, such as the `503 GRANT_UNREADABLE` or `503 HOLD_UNCHECKABLE` of a read whose command went away, which writes the proxy's caller-ended line at INFO in place of its ERROR line ([Health and logs](#health-and-logs)); one whose read the proxy's 25-second bound ended is `failed`. `code` is a refusal's code, as its line names it, or the code the airlock's proxy port names for a failure of its own, such as `UPSTREAM_UNREACHABLE`. Every other answer's `code` is `HTTP_<status>`. `caller_class` is as the refusal line names it. A call the proxy carried to a service counts as `served`, with the service's own status as its `HTTP_<status>`. |
 | `broker_mint_attempts_total` | counter | `type`, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub, Google or the cluster's Kubernetes API ([the mint retry](#the-mint-retry)). `type` is the secret's type. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited`, `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. |
-| `broker_scope_token_releases_total` | counter | `profile`, `outcome` | Each release of an airlock name of a `"value": "token"` profile of a `github-app` secret, which the scope's one token serves ([The broker's concepts](/legion/broker/concepts/)). `profile` is the name released, and `outcome` is `hit` (served the token this pod held, or was minting, for the release's scope: no call to GitHub of its own) or `miss` (minted the scope's token). A hit makes no attempt in `broker_mint_attempts_total`. |
+| `broker_scope_token_releases_total` | counter | `profile`, `outcome` | Each Airlock release of a GitHub `"value": "token"` profile. `outcome` is `hit` for a shared token or `miss` for a mint. A hit makes no attempt in `broker_mint_attempts_total`. |
 | `broker_scope_token_checks_total` | counter | `result` | Each check of a scope's token after GitHub answered 401 to a call the proxy carried with it, one `GET /installation/repositories?per_page=1` to GitHub each, which no proxy call line records. `result` is `live` (GitHub honours the token), `ended` (GitHub refused it too, and the broker dropped it) or `error` (any other answer, or none). |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |

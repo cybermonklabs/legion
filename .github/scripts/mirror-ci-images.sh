@@ -11,14 +11,17 @@
 # Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
 # already points at the row's digest is held, and nothing is copied, so the common run copies
 # nothing and takes seconds. Any other answer is copied with
-# `crane copy <the row's upstream>@<the row's digest> <registry>:<tag>`, and the same read runs
-# again. crane parses that source with go-containerregistry's `name.NewDigest`, which drops a
-# tag written before the `@`, so the source names the row's repository at the row's digest
-# whatever tag the row's upstream carries. The copy never names the row's upstream tag alone:
-# an upstream tag floats, and two runs that read it on different days copy different bytes
-# under one mirror tag. A copy that lands at another digest fails, naming the row: a consumer
-# moved onto the row pins the digest the row says, and the package now holds other bytes under
-# that tag.
+# `crane copy <the row's upstream>@<the row's digest> <registry>:<tag>`. crane parses that source
+# with go-containerregistry's `name.NewDigest`, which drops a tag written before the `@`, so the
+# source names the row's repository at the row's digest whatever tag the row's upstream carries.
+# The copy never names the row's upstream tag alone: an upstream tag floats, and two runs that
+# read it on different days copy different bytes under one mirror tag. After the copy the same
+# read runs again, up to six times with waits of 1, 2, 4, 8 and 16 seconds between them, until the
+# tag names the row's digest: a registry can answer "not found", or the digest the tag named
+# before, for a moment after it wrote the tag. A copy whose tag still names another digest after
+# those reads fails, naming the row: a consumer moved onto the row pins the digest the row says,
+# and the package now holds other bytes under that tag. So does one whose tag none of those reads
+# could resolve.
 #
 # NO READ OF AN UPSTREAM TAG CAN STAND HERE. An upstream tag floats: the bytes
 # docker.io/library/nats:2.15.1-alpine names this month are not the bytes it named last month.
@@ -54,7 +57,8 @@
 # `bun --version` that is not that file's content.
 #
 # It prints one line for each row the package already holds, two for each row it copies (the
-# copy it starts, then the digest that copy landed at), one for each row this repository builds
+# copy it starts, then the digest that copy landed at) and one between them for each read of the
+# copied tag that has to wait, one for each row this repository builds
 # rather than copies, one more before either copy line for each library/golang row (the
 # reference it read and the Go those bytes carry), and one summary line at the end, which
 # accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
@@ -471,9 +475,20 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   fi
   echo "copy   $source -> $registry:$tag"
   crane copy "$source" "$registry:$tag"
-  have=$(crane digest "$registry:$tag")
+  for wait in 1 2 4 8 16 0; do
+    have=$(crane digest "$registry:$tag") || have=''
+    if [ "$have" = "$digest" ] || [ "$wait" = 0 ]; then
+      break
+    fi
+    echo "wait   $registry:$tag names ${have:-nothing crane could read} yet; reading it again in ${wait}s"
+    sleep "$wait"
+  done
+  if [ -z "$have" ]; then
+    echo "::error file=.github/ci-images.yaml::$registry:$tag could not be read in six reads after the copy wrote it, with waits of 1, 2, 4, 8 and 16 seconds between them (crane's words are above), and the row says $digest. Read the package for this tag, then re-run the ci-images job." >&2
+    exit 1
+  fi
   if [ "$have" != "$digest" ]; then
-    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
+    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy, or the registry still answers with what the tag named before it. Read the package for what this tag names now, then re-run the ci-images job." >&2
     exit 1
   fi
   echo "copied $registry:$tag $digest"

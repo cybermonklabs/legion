@@ -209,7 +209,7 @@ type grantRelease struct {
 // current policy still allows the session, with the names its operator withheld from it, every
 // granted name under the login that decided it, or, for a grant the model judge decided, under the
 // judge the name's tags still give it (stillAllowed), and that no granted name's max-grant is now
-// shorter than the lifetime the grant's request signed (overMaxGrant). On every release, whatever
+// shorter than the lifetime the grant's request signed (OverMaxGrant). On every release, whatever
 // the version says, no granted name's profile may differ from the one its request recorded as
 // decided under, which ends the grant for good.
 //
@@ -310,7 +310,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			// A max-grant added or lowered since the request was decided ends this grant for
 			// good, as a raise later must not bring it back: the version covers the tag, so
 			// this runs whenever it moved.
-			if limit, over := overMaxGrant(set, g.name, read.lifetime); over {
+			if limit, over := OverMaxGrant(set, g.name, read.lifetime); over {
 				return grantRelease{}, m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit))
 			}
 		}
@@ -1499,19 +1499,22 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 // which it reads by request_id through grants_request. A request has at most one grant (insertGrant
 // writes one, once, for the request it decides), so `limit 1` picks among at most that one.
 const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
-		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false),
+		coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), coalesce(r.reason, ''), r.created_at
+		from requests r left join credential_requests cr on cr.id = r.record_id
+		left join enrollments e on e.id = r.enrollment_id where r.id=$1`
 
 // Get reads one request by id. Its Approver is the approver column of its credential-request
 // record, the column PendingForApprover lists the record by, so the request names exactly the
 // person whose list shows it; a request with no record has none. JudgeDeciding is whether the
 // judge holds it now: pending, with its judge_until ahead. Its GrantID is the request's unrevoked
-// grant (getRequestQuery).
+// grant, and its SessionID, Reason and CreatedAt say who made it, why and when.
 func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var enrollmentID string
 	err := m.Store.Pool.QueryRow(ctx, getRequestQuery, id).
-		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding)
+		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID,
+			&r.Approver, &r.GrantID, &r.JudgeDeciding, &r.SessionID, &r.Reason, &r.CreatedAt)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1532,9 +1535,8 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 
 // OwnerAndState reads whose request requestID is, its state, and whether the model judge holds it
 // (pending with judge_until ahead), in one statement. The owner is the owner of the enrollment
-// the request hangs off now (Machine.owner). A caller may read and cancel the request when its own
-// enrollment has the same owner (EnrollmentOwner). So a request is any enrollment's of the
-// person, the Legion claim or the machine that made it, and an enrollment with no owner's alone.
+// the request hangs off now (Machine.owner). An enrollment of the same owner (EnrollmentOwner)
+// may read and cancel the request. An enrollment with no owner does not share its requests.
 // A person's pod shares its person's owner only while it acts for that person (unmappedPersonPod):
 // while BROKER_POD_OPERATORS maps its account to them, or its role namespace's roster group admits
 // them. It reads the request's enrollment as it stands, which an adoption rewrites, so a
@@ -1711,6 +1713,9 @@ type pendingRequestRow struct {
 	// which pgx scans into no string and no time.Time.
 	RecordBody      *string
 	RecordCreatedAt *time.Time
+	// SessionID is the session id the request's create's body sent, "" for none, and Reason the
+	// reason its request object gave: whose request Create's ErrRequestPending names.
+	SessionID, Reason string
 }
 
 // pendingRequests returns every pending request of the enrollment for any name sorted names
@@ -1741,7 +1746,7 @@ type pendingRequestRow struct {
 // open.
 func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted []string) ([]pendingRequestRow, error) {
 	rows, err := q.Query(ctx, `select req.id, req.lifetime_seconds, array_agg(s.name order by s.name),
-			cr.body, cr.created_at
+			cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(req.reason, '')
 		from requests req join request_secrets s on s.request_id=req.id
 		left join credential_requests cr on cr.id = req.record_id
 		where req.enrollment_id=$1 and req.state='pending' and `+requestBeforeDeadline+` and exists (
@@ -1752,7 +1757,7 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingRequestRow, error) {
 		var p pendingRequestRow
-		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.RecordBody, &p.RecordCreatedAt)
+		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.RecordBody, &p.RecordCreatedAt, &p.SessionID, &p.Reason)
 		// array_agg orders the names in the database's collation, and Create compares them with
 		// names sorted in Go's.
 		slices.Sort(p.Names)
@@ -1958,7 +1963,7 @@ func liveGrantsLookup(more string) string {
 // for good, as the paragraph above says (errRequesterNotListed). A person's pod of a role
 // namespace makes no Create meanwhile, since enroll.Service.Lookup refuses its signed calls.
 // A grant whose own lifetime is over a max-grant added or lowered since its request was decided
-// is ended for good here too, as its release ends it (checkRelease, overMaxGrant): an ask that
+// is ended for good here too, as its release ends it (checkRelease, OverMaxGrant): an ask that
 // names no lifetime can take a default shorter than the grant holds, and so pass Create's
 // max-grant check, which reads the asked lifetime alone.
 // A grant of which a granted name's profile is not the one its request recorded is ended for
@@ -2135,7 +2140,7 @@ candidates:
 				// here, as that release would, and answer no reusable grant. An ask that names no
 				// lifetime takes a default the grant may only cover, shorter than the grant holds,
 				// which passed Create's own max-grant check, which reads the asked lifetime alone.
-				if limit, over := overMaxGrant(set, g.name, grantLifetime); over {
+				if limit, over := OverMaxGrant(set, g.name, grantLifetime); over {
 					if ended := m.endGrant(ctx, tx, match.grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit)); !errors.Is(ended, ErrGrantNotLive) {
 						return "", ended
 					}

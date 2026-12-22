@@ -1,0 +1,242 @@
+package policygate
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+type gateGroupReader interface {
+	Want([]string)
+	ReadAll(context.Context)
+	WaitReads(context.Context)
+	Members(string) ([]string, bool)
+}
+
+func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *Report) []string {
+	names := in.Set.GroupNames()
+	for _, name := range policyGroups {
+		if address, ok := record.GroupOf(name); ok {
+			names = append(names, address)
+		}
+	}
+	if in.PersonGroup != "" {
+		names = append(names, in.PersonGroup)
+	}
+	names = append(names, in.RosterGroups...)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	reader, ok := in.Groups.(gateGroupReader)
+	if !ok {
+		// With no directory configured, both evaluators treat groups as having no members.
+		report.Sources["groups"] = 0
+		return nil
+	}
+	reader.Want(names)
+	reader.ReadAll(ctx)
+	reader.WaitReads(ctx)
+	var people []string
+	for _, name := range names {
+		if members, fresh := reader.Members(name); fresh {
+			report.Sources["groups"]++
+			people = append(people, members...)
+		} else {
+			report.Unknown = append(report.Unknown, "group:"+name)
+		}
+	}
+	return people
+}
+
+// These are entity literals the converter can write to principal positions, including inside a set.
+// Reading JSON strings here keeps the census independent of whether Cedar admits that principal.
+var principalLiteral = regexp.MustCompile(`\b(Person|Service|Workload)::("(?:[^"\\]|\\.)*")`)
+
+func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report *Report) []policy.Requester {
+	people, services, workloads := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	add := func(kind, value string) {
+		if value == "" {
+			return
+		}
+		switch kind {
+		case "Person":
+			people[record.CanonicalLogin(value)] = true
+		case "Service":
+			services[value] = true
+		case "Workload":
+			workloads[value] = true
+		}
+	}
+	addLegacy := func(name string) {
+		if _, group := record.GroupOf(name); group || name == policy.OwnerShared {
+			return
+		}
+		if policy.ValidPersonOwner(name) {
+			add("Person", name)
+		} else {
+			add("Service", name)
+		}
+	}
+	for _, s := range in.Set.Secrets {
+		if s.Profile == nil || !policy.ActsAsGitHubApp(s.Type()) {
+			continue
+		}
+		addLegacy(s.Owner)
+		requesterPeople, requesterServices, _ := policy.SplitRequesters(s.Requesters)
+		for _, name := range requesterPeople {
+			add("Person", name)
+		}
+		for _, name := range requesterServices {
+			add("Service", name)
+		}
+	}
+	for _, name := range in.Legacy.FieldRequesters {
+		addLegacy(name)
+	}
+	for _, p := range in.Persons {
+		add("Person", p)
+	}
+	for _, p := range in.Principals {
+		add("Person", p.Operator)
+		add("Service", p.Service)
+		if p.Operator == "" && p.Service == "" {
+			add("Workload", p.Holder)
+		}
+	}
+	for _, accounts := range in.APIAccounts {
+		for _, name := range accounts {
+			add("Workload", name)
+		}
+	}
+	for _, row := range rows.Policies {
+		for _, matches := range principalLiteral.FindAllStringSubmatch(row.Text, -1) {
+			if uid, err := strconv.Unquote(matches[2]); err == nil {
+				add(matches[1], uid)
+			}
+		}
+	}
+	keys := make(map[string]bool)
+	for _, row := range rows.Credentials {
+		if project := row.Attributes.Project; project != "" {
+			keys[project] = true
+		}
+	}
+	for _, s := range in.Set.Secrets {
+		if s.Profile != nil && policy.ActsAsGitHubApp(s.Type()) && s.Project != "" {
+			keys[s.Project] = true
+		}
+	}
+	projects := slices.Sorted(maps.Keys(keys))
+	var principals []policy.Requester
+	seen := map[string]bool{}
+	resolve := func(r policy.Requester) (policy.Requester, bool) {
+		if in.Projects == nil {
+			return r, true
+		}
+		p, err := in.Projects(ctx, r, projects)
+		if err != nil {
+			report.Unknown = append(report.Unknown, fmt.Sprintf("project facts for %s: %v", r.Holder, err))
+			return p, false
+		}
+		return p, true
+	}
+	appendKnown := func(p policy.Requester) {
+		b, err := json.Marshal(p)
+		if err != nil {
+			panic(err) // All requester fields are strings, booleans, or collections of those.
+		}
+		k := string(b)
+		if !seen[k] {
+			seen[k] = true
+			principals = append(principals, p)
+		}
+	}
+	appendResolved := func(r policy.Requester) {
+		if p, ok := resolve(r); ok {
+			appendKnown(p)
+		}
+	}
+	for _, p := range in.Principals {
+		appendResolved(p)
+	}
+	for _, email := range slices.Sorted(maps.Keys(people)) {
+		appendResolved(policy.Requester{Holder: "person:" + email, Operator: email, Person: true})
+		// This session differs from the person's own login only in its Cedar entity kind.
+		appendResolved(policy.Requester{Holder: "policy-gate:session:" + email, Operator: email})
+	}
+	for _, name := range slices.Sorted(maps.Keys(services)) {
+		appendResolved(policy.Requester{Holder: "policy-gate:service:" + name, Service: name})
+	}
+	for _, name := range slices.Sorted(maps.Keys(workloads)) {
+		appendResolved(policy.Requester{Holder: name})
+	}
+	report.Sources["named_people"] = Count(len(people))
+	report.Sources["named_services"] = Count(len(services))
+	report.Sources["named_workloads"] = Count(len(workloads))
+
+	person := unusedPrincipal("policy-gate-outsider@example.invalid", people)
+	workload := unusedPrincipal("policy-gate:outsider", workloads)
+	service := unusedPrincipal("policy-gate-outsider", services)
+	outsiders := []policy.Requester{
+		{Holder: "person:" + person, Operator: person, Person: true},
+		{Holder: workload},
+		{Holder: "policy-gate:unlisted-service", Service: service},
+		{Holder: "policy-gate:restricted", Operator: person, Restricted: true},
+	}
+	outsiderStart := len(principals)
+	facts, ok := resolve(policy.Requester{Holder: workload})
+	for _, p := range outsiders {
+		if !ok {
+			break
+		}
+		p.ProjectStates = facts.ProjectStates
+		appendKnown(p)
+		if p.Restricted || p.Service != "" || len(projects) == 0 {
+			continue
+		}
+		// A session can name some other private project without naming the App's project.
+		marker := unusedPrincipal("policy-gate-private-context", keys)
+		private := make(map[string]policy.ProjectState, len(p.ProjectStates)+1)
+		maps.Copy(private, p.ProjectStates)
+		private[marker] = policy.ProjectPrivate
+		for _, key := range projects {
+			for _, variant := range []struct{ hasProject, listsPrivate bool }{{false, true}, {true, false}, {true, true}} {
+				q := p
+				if variant.hasProject {
+					q.Projects = []string{key}
+				}
+				if variant.listsPrivate {
+					q.Named, q.ProjectStates = []string{marker}, private
+				}
+				appendKnown(q)
+			}
+		}
+	}
+	report.Sources["outsiders"] = Count(len(principals) - outsiderStart)
+	report.Sources["principals"] = Count(len(principals))
+	return principals
+}
+
+func unusedPrincipal(base string, known map[string]bool) string {
+	if !known[base] {
+		return base
+	}
+	name, domain, email := strings.Cut(base, "@")
+	for n := 1; ; n++ {
+		candidate := name + "-" + strconv.Itoa(n)
+		if email {
+			candidate += "@" + domain
+		}
+		if !known[candidate] {
+			return candidate
+		}
+	}
+}

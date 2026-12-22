@@ -20,6 +20,11 @@ const profileKeyPrefix = "profile:"
 // carries: "profile:" and the profile's name.
 func profileKey(name string) string { return profileKeyPrefix + name }
 
+// ApplyProfiles derives the served profiles without replacing the raw sources the conversion needs.
+func (l Loader) ApplyProfiles(set *Set) *Set {
+	return l.Profiles.apply(set, l.Configuration.Prefix, l.Configuration.UppercaseNamesOff)
+}
+
 // apply is set, the stored secrets a load or a reread read with the values Current refuses taken
 // out (withhold), with the profiles applied, which is the set Current makes live:
 //
@@ -625,14 +630,18 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	return faults
 }
 
-// RowWords is an allow row as a refusal names it: its method and path prefix, and " on " and its
-// host where it names one. It is the one wording of a row, the load's refusals' and `envoy-broker
-// profiles check`'s alike.
+// RowWords is an allow row as a refusal names it: its method and path prefix, " on " and its host
+// where it names one, and " of a GraphQL " and its operation where it names one. It is the one
+// wording of a row, the load's refusals' and `envoy-broker profiles check`'s alike.
 func RowWords(row proxyrules.Allow) string {
-	if row.Host == "" {
-		return row.Method + " " + row.PathPrefix
+	words := row.Method + " " + row.PathPrefix
+	if row.Host != "" {
+		words += " on " + row.Host
 	}
-	return row.Method + " " + row.PathPrefix + " on " + row.Host
+	if row.Operation != "" {
+		words += " of a GraphQL " + row.Operation
+	}
+	return words
 }
 
 // sourceMissing is the refusal of profile, whose source set does not serve, with the source's own

@@ -1,0 +1,174 @@
+package policygate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
+	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/ghselect"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+type Inputs struct {
+	cedarconvert.Inputs
+	Revision          int64
+	Served            func(credential string) bool
+	Persons           []string
+	PersonGroup       string // Bare address, if the persons source is a group.
+	RosterGroups      []string
+	Principals        []policy.Requester
+	SourcesCount      map[string]Count
+	Unknown           []string
+	AllowUnknown      bool
+	Groups            record.Groups
+	GitHubAppFieldOff bool
+	Projects          func(context.Context, policy.Requester, []string) (policy.Requester, error)
+	Repositories      func(ctx context.Context, credential, owner string) ([]string, error)
+	Convert           func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
+}
+
+type Count int
+
+type Case struct {
+	Principal  string           `json:"principal"`
+	Credential string           `json:"credential,omitempty"`
+	Profile    string           `json:"profile,omitempty"`
+	Operation  string           `json:"operation,omitempty"`
+	Repository string           `json:"repository,omitempty"`
+	Request    ghselect.Request `json:"request,omitempty,omitzero"`
+	Apps       []string         `json:"apps,omitempty"`
+	Before     string           `json:"before,omitempty"`
+	After      string           `json:"after,omitempty"`
+	Variant    string           `json:"variant,omitempty"`
+}
+
+type Difference struct {
+	Gate   string `json:"gate"`
+	Case   Case   `json:"case"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+type ControlResult struct {
+	Name        string       `json:"name"`
+	Caught      bool         `json:"caught"`
+	Fixture     bool         `json:"fixture,omitempty"`
+	Differences []Difference `json:"differences"`
+}
+
+type Report struct {
+	Revision                 string           `json:"revision,omitempty"`
+	Sources                  map[string]Count `json:"sources"`
+	Differences              []Difference     `json:"differences"`
+	Multiple                 []Case           `json:"multiple"`
+	Controls                 []ControlResult  `json:"controls"`
+	Unknown                  []string         `json:"unknown"`
+	ConfigurationDifferences []string         `json:"configuration_differences,omitempty"`
+	Duration                 time.Duration    `json:"duration_ns"`
+	AllowUnknown             bool             `json:"allow_unknown,omitempty"`
+}
+
+func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
+	r.AllowUnknown = false
+	for _, p := range problems {
+		r.Unknown = append(r.Unknown, p.Name+": "+p.Reason)
+	}
+}
+
+func (r Report) ExitCode() int {
+	if len(r.Differences) != 0 || slices.ContainsFunc(r.Controls, func(c ControlResult) bool { return !c.Caught }) {
+		return 1
+	}
+	if len(r.Unknown) != 0 && !r.AllowUnknown {
+		return 3
+	}
+	return 0
+}
+
+func (r Report) Summary() ([]byte, error) {
+	caught := 0
+	for _, control := range r.Controls {
+		if control.Caught {
+			caught++
+		}
+	}
+	return policy.CanonicalJSON(map[string]any{
+		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
+		"multiple": len(r.Multiple), "controls": len(r.Controls),
+		"controls_caught": caught,
+		"unknown":         r.Unknown, "configuration_differences": r.ConfigurationDifferences,
+		"duration_ms": r.Duration.Milliseconds(), "exit_code": r.ExitCode(),
+	})
+}
+
+func Run(ctx context.Context, in Inputs, controls bool) (report Report, err error) {
+	started := time.Now()
+	report = Report{
+		Revision: strconv.FormatInt(in.Revision, 10), Sources: make(map[string]Count),
+		Differences: []Difference{}, Multiple: []Case{}, Controls: []ControlResult{},
+		Unknown: append([]string{}, in.Unknown...), AllowUnknown: in.AllowUnknown,
+	}
+	defer func() {
+		report.Duration = time.Since(started)
+		slices.Sort(report.Unknown)
+		report.Unknown = slices.Compact(report.Unknown)
+	}()
+	maps.Copy(report.Sources, in.SourcesCount)
+	if in.Convert == nil {
+		in.Convert = cedarconvert.Convert
+	}
+	change, err := in.Convert(in.Inputs)
+	if err != nil {
+		var owners *cedarconvert.InvalidOwnersError
+		if errors.As(err, &owners) {
+			report.RejectOwners(owners.Problems)
+			return report, nil
+		}
+		return report, fmt.Errorf("convert GitHub Apps: %w", err)
+	}
+	report.Sources["credentials"] = Count(len(change.Put.Credentials))
+	report.Sources["profiles"] = Count(len(change.Put.Profiles))
+	report.Sources["policies"] = Count(len(change.Put.Policies))
+	if in.Served == nil {
+		served := make(map[string]bool, len(change.Put.Credentials))
+		for _, secret := range in.Set.Secrets {
+			if secret.Profile != nil && policy.ActsAsGitHubApp(secret.Type()) {
+				served[secret.Profile.Source] = true
+			}
+		}
+		in.Served = func(credential string) bool { return served[credential] }
+	}
+	if in.Groups == nil {
+		in.Groups = in.Set.Groups()
+	}
+	snapshot, err := cedarpolicy.NewSnapshot(in.Revision, change.Put)
+	if err != nil {
+		return report, fmt.Errorf("compile converted GitHub Apps: %w", err)
+	}
+	in.Persons = append(slices.Clone(in.Persons), readGroups(ctx, in, snapshot.Groups(), &report)...)
+	principals := gatePrincipals(ctx, in, change.Put, &report)
+	for _, gate := range []comparison{compareSelection, compareReach, compareDecisions} {
+		if err := gate(ctx, in, snapshot, principals, &report); err != nil {
+			return report, err
+		}
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+	}
+	if controls {
+		if err := runControls(ctx, in, change.Put, principals, &report); err != nil {
+			return report, err
+		}
+	}
+	return report, nil
+}
+
+type comparison func(context.Context, Inputs, *cedarpolicy.Snapshot, []policy.Requester, *Report) error

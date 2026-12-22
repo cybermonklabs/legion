@@ -23,6 +23,49 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestGitHubAppOwnerProblemsReadTheSameListing(t *testing.T) {
+	app := func(name, owner, kind string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierAgent, kind, "fixture")
+	}
+	without := app("MISSING_APP", "", policy.TypeGitHubApp)
+	delete(without.Tags, policy.TagOwner)
+	store := memory.New(
+		without,
+		app("EMPTY_APP", "", policy.TypeGitHubAppKMS),
+		app("SHARED_APP", "shared", policy.TypeGitHubApp),
+		app("SERVICE_APP", "legion-daemon", policy.TypeGitHubApp),
+		app("UNREGISTERED_APP", "unregistered", policy.TypeGitHubApp),
+		app("SERVICE_ACCOUNT_APP", "worker@fixture-project.iam.gserviceaccount.com", policy.TypeGitHubApp),
+		app("GROUP_APP", "group:people@example.com", policy.TypeGitHubApp),
+		app("PERSON_APP", "ada@example.com", policy.TypeGitHubApp),
+		app("INSTALLATION_TOKENS", "shared", policy.TypeGitHubInstallations),
+	)
+	set, err := policytest.Loader(store, "legion-daemon").Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Put(app("LATER_APP", "shared", policy.TypeGitHubApp))
+	want := []policy.OwnerProblem{
+		{Name: "EMPTY_APP", Reason: "owner tag is empty or missing"},
+		{Name: "MISSING_APP", Reason: "owner tag is empty or missing"},
+		{Name: "SERVICE_ACCOUNT_APP", Reason: "owner must name a person or group"},
+		{Name: "SERVICE_APP", Reason: "owner must name a person or group"},
+		{Name: "SHARED_APP", Reason: "shared is not an owner"},
+		{Name: "UNREGISTERED_APP", Reason: "owner must name a person or group"},
+	}
+	got := set.GitHubAppOwnerProblems(policytest.Prefix)
+	if !slices.Equal(got, want) {
+		t.Fatalf("owner problems = %v, want %v", got, want)
+	}
+	got[0] = policy.OwnerProblem{}
+	if again := set.GitHubAppOwnerProblems(policytest.Prefix); !slices.Equal(again, want) {
+		t.Fatalf("changing the returned slice changed the listing: %v", again)
+	}
+	if _, served := set.Secrets["SHARED_APP"]; !served {
+		t.Fatal("detecting unsupported conversion owners changed the legacy served set")
+	}
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never

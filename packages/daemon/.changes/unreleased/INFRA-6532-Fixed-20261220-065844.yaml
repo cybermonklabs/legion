@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A task that only reviews or tests the work of others is no longer stuck when a maintainer's request for
+  changes sent its input back before the task's first join. The request leaves the task waiting for
+  attestation with no joined head. Its own reviewer or tester never ran, so no report could make its work
+  stand, and the settle skipped it for good. Now, once every input it joins has passed again, the settle
+  joins it again at its first attesting step and counts a pass, and its step starts on the new join with the
+  start its first join kept: the same reason, carried defects and re-admission.
+time: 2026-12-20T06:58:44Z
+custom:
+    Issue: INFRA-6532
