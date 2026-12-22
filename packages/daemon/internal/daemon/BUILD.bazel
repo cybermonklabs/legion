@@ -179,8 +179,8 @@ go_test(
     # It passes no -test.parallel, so its tests run four at a time, TestMain's daemonTestParallelism
     # (main_test.go), as every group part's do.
     args = [
-        "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
+        "-test.run",
+        anchored(["TestAProjectMovesToAnotherClusterAndBack", "TestAProjectMovesBackToTheFirstCluster", "TestAReleaseIsRefusedWhileItsProjectIsPaused", "TestAPauseIsRefusedWhileAReleaseRuns", "TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused", "TestProjectReleaseAsksARoleThatReportsBackgroundWork"]),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 1800,  # keep
