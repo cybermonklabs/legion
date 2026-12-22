@@ -427,7 +427,14 @@ var corpusTables = map[string]corpusTable{
 			{site: corpusSite{"api.sendTokenWrite", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 		},
 		builtReads: map[corpusSite]BuiltRead{
-			{"api.readStepsHeld", "Exec", 1}: {Code: "5038fc2ac5d9beff", Reason: "heldStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsHeld", "Exec", 1}:       {Code: "5038fc2ac5d9beff", Reason: "heldStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsSeeded", "Exec", 1}:     {Code: "58f70c409a8160d6", Reason: "seededStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsLocked", "Exec", 1}:     {Code: "a972c7c008068fc5", Reason: "lockedStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsSeenBefore", "Exec", 1}: {Code: "8f20e06d0188d0db", Reason: "seenStepsStatement reads the keys of the table its caller names, a constant"},
+			{"api.readStepsGuardedPlain", "Exec", 1}: {Code: "efef9c3c3f6f42a3",
+				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant, and seeds nothing where its caller passes false"},
+			{"api.readStepsGuardedSeeded", "Exec", 1}: {Code: "50a042866eda7427",
+				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant"},
 		},
 	},
 	"writesformat": {

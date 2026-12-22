@@ -213,7 +213,17 @@ func (tree *corpusTree) read(t *testing.T, name string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, line := range linttest.Reported(t, dir, newAnalyzer(table.census(string(pins))), linttest.Unmatched, apiTree) {
+		census := table.census(string(pins))
+		// A tree's migrations give its views and the functions it proves, as the store's give the
+		// census's (viewCalls, readOnlyFunctions).
+		if _, err := os.Stat(filepath.Join(dir, "migrations")); err == nil {
+			read := readMigrations(t, filepath.Join(dir, "migrations"))
+			census.Views, census.ReadFunctions = read.views, read.functions
+			for _, fault := range read.faults {
+				t.Errorf("the %s tree's migrations: %s", name, fault)
+			}
+		}
+		for _, line := range linttest.Reported(t, dir, newAnalyzer(census), linttest.Unmatched, apiTree) {
 			match := corpusLine.FindStringSubmatch(line)
 			if match == nil {
 				t.Errorf("a report of the census over the %s tree reads %q, which names no file and line", name, line)
@@ -554,6 +564,20 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "unlisted-builtin-off-transaction", check: ckWrites},
 	{kind: "writes", form: "setseed-off-transaction", check: ckWrites},
 	{kind: "writes", form: "built-statement-lock-piece", check: ckWrites},
+	{kind: "writes", form: "built-read-piece-setseed", check: ckWrites},
+	{kind: "writes", form: "built-read-split-for-update", check: ckWrites},
+	{kind: "writes", form: "admitted-built-read-texts", check: ckAdmitted},
+	{kind: "writes", form: "admitted-built-read-refuted-branch", check: ckAdmitted},
+	{kind: "writes", form: "built-read-guarded-branch-taken", check: ckWrites},
+	{kind: "writes", form: "quoted-uppercase-now", check: ckWrites},
+	{kind: "writes", form: "admitted-quoted-lowercase-now", check: ckAdmitted},
+	{kind: "writes", form: "view-calls-setseed", check: ckWrites},
+	{kind: "writes", form: "admitted-view-listed-calls", check: ckAdmitted},
+	{kind: "writes", form: "admitted-migration-function-read", check: ckAdmitted},
+	{kind: "writes", form: "migration-function-calls-setseed", check: ckWrites},
+	{kind: "writes", form: "migration-function-writes", check: ckWrites},
+	{kind: "writes", form: "admitted-cte-column-list-after-comma", check: ckAdmitted},
+	{kind: "writes", form: "from-list-call-with-column-definitions", check: ckWrites},
 	{kind: "writes", form: "beneath-step-body-read", check: ckWrites},
 	{kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
 	{kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},

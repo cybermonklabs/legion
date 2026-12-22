@@ -87,10 +87,12 @@ go_analysis_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:go.mod",
-        # writes_sql_test.go reads the infra module's pins of the Postgres the Dispatch server's
-        # database runs.
+        # writes_sql_test.go reads the Postgres the infra module runs the Dispatch server's database
+        # on, the store's migrations, and the test Postgres's pins of the extensions they create.
+        "//bazel/postgres:extensions.bzl",
         "//packages/envoy/infra/aws:aurora.go",
         "//packages/envoy/infra/gcp:dispatch.go",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     embed = [":capabilitycensus"],
     deps = [

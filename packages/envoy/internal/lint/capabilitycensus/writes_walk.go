@@ -343,7 +343,7 @@ func constantText(code *builtCode, text program.Text, seen map[string]bool) bool
 	switch text.Kind {
 	case program.TextConst:
 		return true
-	case program.TextAll:
+	case program.TextAll, program.TextJoin:
 		for _, each := range text.Of {
 			if !constantText(code, each, seen) {
 				return false

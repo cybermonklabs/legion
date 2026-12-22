@@ -20,7 +20,7 @@ func Local(ctx context.Context, p *pool.Pool, held bool) {
 	if held {
 		query = "update steps set held = true"
 	}
-	p.Exec(ctx, query) // want `sql texts "select 1 from steps" "update steps set held = true"` `sent all\(all\(const decl\) const\)`
+	p.Exec(ctx, query) // want `sql texts "select 1 from steps" "update steps set held = true"` `sent all\(join\(const decl\) const\)`
 }
 
 func Returned(ctx context.Context, p *pool.Pool, held bool) {

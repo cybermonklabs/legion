@@ -24,12 +24,13 @@ type FieldLiteral struct {
 
 // TextMap is a package-level map variable of the package whose elements are strings: Name,
 // "<path>.<name>"; Code, the hash of its declaration; Constant, whether its declared value is a
-// composite literal whose every key and element is a constant; and each string literal of that
-// value (Pieces).
+// composite literal whose every key and element is a constant; each string literal of that value
+// (Pieces); and, where Constant, each element's value, once, sorted (Values).
 type TextMap struct {
 	Name, Code string
 	Constant   bool
 	Pieces     []string
+	Values     []string
 }
 
 // fieldKey is the string field x selects, "<path>.<type>.<field>", where a struct type of the
@@ -263,6 +264,9 @@ func (b *builder) recordTextMaps(declared *ast.GenDecl) {
 			if len(value.Values) == len(value.Names) {
 				held.Constant = constantMapLiteral(info, value.Values[index])
 				held.Pieces = Pieces(value.Values[index])
+				if held.Constant {
+					held.Values = mapValues(info, value.Values[index])
+				}
 			}
 			b.pkg.Maps = append(b.pkg.Maps, held)
 		}
@@ -283,6 +287,19 @@ func constantMapLiteral(info *types.Info, value ast.Expr) bool {
 		}
 	}
 	return true
+}
+
+// mapValues is the value of each element of value, a composite literal whose every element is a
+// constant (constantMapLiteral), once, sorted.
+func mapValues(info *types.Info, value ast.Expr) []string {
+	var values []string
+	for _, element := range ast.Unparen(value).(*ast.CompositeLit).Elts {
+		if text := info.Types[element.(*ast.KeyValueExpr).Value].Value; text.Kind() == constant.String {
+			values = append(values, constant.StringVal(text))
+		}
+	}
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 // recordCalledExported writes Package.CalledExported: each exported function and method of the
