@@ -441,11 +441,12 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	if !failedRow {
 		t.Fatal("the report did not fail although a tool ran past its deadline")
 	}
-	// The tool still running names its side ("head: ..."); the tool the deadline kept from starting
-	// has no side.
-	for _, tool := range []string{census.ShellCheck, census.Ryl} {
-		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
-			t.Errorf("%s row %+v, want FAILED: the report's 5s deadline passed", tool, row)
+	// The tool still running names its side; the tool the deadline kept from starting has none. A
+	// deadline that reached ShellCheck in its Plan would read "plan: ..." and fail this.
+	passed := "the report's 5s deadline passed"
+	for tool, want := range map[string]string{census.ShellCheck: "head: " + passed, census.Ryl: passed} {
+		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || row.Reason != want {
+			t.Errorf("%s row %+v, want FAILED: %s", tool, row, want)
 		}
 	}
 }
