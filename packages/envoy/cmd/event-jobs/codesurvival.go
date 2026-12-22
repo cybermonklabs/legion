@@ -76,6 +76,8 @@ type codeStore interface {
 	// commitPulls answers, per commit, the newest of GitHub's answers the store holds for the
 	// repository, whether the run that asked committed or not: an answer stays true.
 	commitPulls(ctx context.Context, repository string) ([]commitPullRow, error)
+	// insert sends one insert. An error is an insert the store did not confirm: its answer was
+	// lost, so it may still commit, or the store refused it.
 	insert(ctx context.Context, table string, body []byte) error
 }
 
@@ -220,6 +222,10 @@ func gitEnvironment(home, token string) []string {
 	return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+credential)
 }
 
+// run measures each listed repository in turn. A repository that fails on its own, at its clone,
+// its git log or a read from GitHub or the store, leaves the next one to run, and run then fails
+// naming it. An insert the store did not confirm stops run at once: it may still commit, and the
+// run sends no insert after it, of any table or repository; the next run settles the store first.
 func (j *codeSurvivalJob) run(ctx context.Context) error {
 	if err := j.checkStore(ctx); err != nil {
 		return err
@@ -234,13 +240,44 @@ func (j *codeSurvivalJob) run(ctx context.Context) error {
 	now := j.now().UTC()
 	var failed []string
 	for _, repo := range codeRepositories(listed) {
-		if err := j.measureRepository(ctx, repo, now); err != nil {
-			slog.Error("code survival: a repository failed", "repository", repo.name, "error", err)
-			failed = append(failed, repo.name)
+		err := j.measureRepository(ctx, repo, now)
+		if err == nil {
+			continue
 		}
+		var unconfirmed *unconfirmedInsert
+		if errors.As(err, &unconfirmed) {
+			return errors.Join(fmt.Errorf("code survival stopped at %s, before the repositories after it: %w", repo.name, err), failedRepositories(failed))
+		}
+		slog.Error("code survival: a repository failed", "repository", repo.name, "error", err)
+		failed = append(failed, repo.name)
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("code survival failed for %s", strings.Join(failed, ", "))
+	return failedRepositories(failed)
+}
+
+func failedRepositories(failed []string) error {
+	if len(failed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("code survival failed for %s", strings.Join(failed, ", "))
+}
+
+// unconfirmedInsert is the error of an insert the store did not confirm.
+type unconfirmedInsert struct {
+	table string
+	err   error
+}
+
+func (e *unconfirmedInsert) Error() string {
+	return fmt.Sprintf("an insert into events.%s the store did not confirm: %v", e.table, e.err)
+}
+
+func (e *unconfirmedInsert) Unwrap() error { return e.err }
+
+// insert sends one insert of the run, and answers an *unconfirmedInsert where the store did not
+// confirm it.
+func (j *codeSurvivalJob) insert(ctx context.Context, table string, body []byte) error {
+	if err := j.store.insert(ctx, table, body); err != nil {
+		return &unconfirmedInsert{table: table, err: err}
 	}
 	return nil
 }
@@ -372,15 +409,16 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 		return err
 	}
 	// Removals, then lines, then the tip, each on every replica before the next is sent; an insert
-	// whose outcome is unknown ends the run. The tip row is the run's commit marker, so a run that
-	// wrote a row writes one even under the same tip: without it no reader counts the run's rows.
+	// the store did not confirm ends the job's run, here and for every later repository. The tip
+	// row is the run's commit marker, so a run that wrote a row writes one even under the same
+	// tip: without it no reader counts the run's rows.
 	if len(removals) > 0 {
-		if err := j.store.insert(ctx, "code_removals", removals); err != nil {
+		if err := j.insert(ctx, "code_removals", removals); err != nil {
 			return err
 		}
 	}
 	if len(lines) > 0 {
-		if err := j.store.insert(ctx, "code_line_versions", lines); err != nil {
+		if err := j.insert(ctx, "code_line_versions", lines); err != nil {
 			return err
 		}
 	}
@@ -389,7 +427,7 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 		if err != nil {
 			return err
 		}
-		if err := j.store.insert(ctx, "code_tips", append(body, '\n')); err != nil {
+		if err := j.insert(ctx, "code_tips", append(body, '\n')); err != nil {
 			return err
 		}
 	}
@@ -694,7 +732,7 @@ func (j *codeSurvivalJob) askGitHub(ctx context.Context, repo codeRepository, co
 		}
 	}
 	if body.Len() > 0 {
-		if err := j.store.insert(ctx, "code_commit_pulls", body.Bytes()); err != nil {
+		if err := j.insert(ctx, "code_commit_pulls", body.Bytes()); err != nil {
 			return 0, errors.Join(failed, err)
 		}
 	}

@@ -626,7 +626,9 @@ type fakeCodeStore struct {
 	// "table.column".
 	lacks []string
 
-	settled  bool
+	settled bool
+	// sent is the table of each insert the run sent, in order, one the store refused included.
+	sent     []string
 	inserts  []fakeInsert
 	lines    []linesRecord
 	removals []removalRecord
@@ -779,6 +781,7 @@ func (f *fakeCodeStore) insert(_ context.Context, table string, body []byte) err
 	if slices.Contains(runTables, table) && !f.settled {
 		f.t.Fatalf("insert into events.%s before the run settled the store", table)
 	}
+	f.sent = append(f.sent, table)
 	if table == f.refuse {
 		return fmt.Errorf("clickhouse insert %s: Code: 999. DB::Exception: refused", table)
 	}

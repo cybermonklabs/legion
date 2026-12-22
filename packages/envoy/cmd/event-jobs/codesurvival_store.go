@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -21,7 +22,8 @@ import (
 type clickhouseCodeStore struct {
 	client *telemetry.Client
 	// replicas is a client of each address the host resolves to, the pinned one first: the store's
-	// headless Service resolves to every replica, so settle reaches each of them.
+	// headless Service resolves to every replica, so settle reaches each of them, and refuses the
+	// run where they are not every replica Keeper registers.
 	replicas []replicaClient
 	// quorum is the insert_quorum of each insert of a run's result: every replica of
 	// events.code_tips, as settle reads it. 0 until settle has.
@@ -86,14 +88,20 @@ func replicaAddresses(ctx context.Context, host string) ([]string, error) {
 	return slices.Compact(addresses), nil
 }
 
-// settle readies the store for a run to stamp. First it ends every statement of the job's login
-// still running on any replica, killing it and reading again: an insert of an earlier run whose
-// client went away keeps running and can still commit after a sync. A statement that survives the
-// kill refuses the run. Then it syncs the pinned replica's copy of each table a run writes, so the
-// stamps read next hold every part any replica logged, a stopped run's part still waiting for its
-// quorum included; a sync that fails or times out refuses the run. Last it reads how many replicas
-// hold events.code_tips: each insert of the run's result must reach them all.
+// settle readies the store for a run to stamp. First it reads which replica answers at each address
+// the host resolves to, and refuses the run unless they are every replica Keeper registers for
+// events.code_tips, each at one address: a replica the run does not reach escapes the kill below,
+// and an insert of the run's result must reach them all. Then it ends every statement of the job's
+// login still running on each replica, killing it and reading again: an insert of an earlier run
+// whose client went away keeps running and can still commit after a sync. A statement that
+// survives the kill refuses the run. Last it syncs the pinned replica's copy of each table a run
+// writes, so the stamps read next hold every part any replica logged, a stopped run's part still
+// waiting for its quorum included; a sync that fails or times out refuses the run.
 func (s *clickhouseCodeStore) settle(ctx context.Context) error {
+	quorum, err := s.coverReplicas(ctx)
+	if err != nil {
+		return err
+	}
 	for _, replica := range s.replicas {
 		if err := endEarlierStatements(ctx, replica); err != nil {
 			return err
@@ -104,17 +112,53 @@ func (s *clickhouseCodeStore) settle(ctx context.Context) error {
 			return fmt.Errorf("sync the replica's events.%s: %w", table, err)
 		}
 	}
-	rows, err := queryRows[struct {
-		Replicas int `json:"total_replicas"`
-	}](ctx, s, `SELECT total_replicas FROM system.replicas WHERE database = 'events' AND table = 'code_tips'`+jsonRows)
-	if err != nil {
-		return fmt.Errorf("read the replicas of events.code_tips: %w", err)
-	}
-	if len(rows) != 1 || rows[0].Replicas < 1 {
-		return fmt.Errorf("system.replicas answers %d rows of events.code_tips, want one with its replicas", len(rows))
-	}
-	s.quorum = rows[0].Replicas
+	s.quorum = quorum
 	return nil
+}
+
+// replicaNames reads, on one server, the name of its replica of events.code_tips and every replica
+// of the table Keeper registers, live or not: replica_is_active's keys.
+const replicaNames = `SELECT replica_name, mapKeys(replica_is_active) AS registered FROM system.replicas
+WHERE database = 'events' AND table = 'code_tips'` + jsonRows
+
+// coverReplicas reads replicaNames at each address, and answers how many replicas Keeper registers
+// where the addresses reach each of them once and no other; else an error naming the mismatch.
+func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
+	var registered []string
+	at := map[string]string{}
+	for i, replica := range s.replicas {
+		rows, err := rowsOf[struct {
+			Name       string   `json:"replica_name"`
+			Registered []string `json:"registered"`
+		}](ctx, replica.client, replicaNames)
+		if err != nil {
+			return 0, fmt.Errorf("read which replica of events.code_tips answers at %s: %w", replica.address, err)
+		}
+		if len(rows) != 1 || rows[0].Name == "" {
+			return 0, fmt.Errorf("system.replicas at %s answers %d rows of events.code_tips, want its own replica's", replica.address, len(rows))
+		}
+		name := rows[0].Name
+		if other, seen := at[name]; seen {
+			return 0, fmt.Errorf("replica %s of events.code_tips answers at both %s and %s", name, other, replica.address)
+		}
+		at[name] = replica.address
+		if i == 0 {
+			registered = slices.Sorted(slices.Values(rows[0].Registered))
+		}
+	}
+	reached := slices.Sorted(maps.Keys(at))
+	if !slices.Equal(reached, registered) {
+		var gaps []string
+		if unreached := slices.DeleteFunc(slices.Clone(registered), func(name string) bool { return at[name] != "" }); len(unreached) > 0 {
+			gaps = append(gaps, fmt.Sprintf("no address reaches %v", unreached))
+		}
+		if unregistered := slices.DeleteFunc(slices.Clone(reached), func(name string) bool { return slices.Contains(registered, name) }); len(unregistered) > 0 {
+			gaps = append(gaps, fmt.Sprintf("Keeper registers no %v", unregistered))
+		}
+		return 0, fmt.Errorf("the store's host resolves to the replicas %v of events.code_tips, and Keeper registers %v: %s",
+			reached, registered, strings.Join(gaps, "; "))
+	}
+	return len(registered), nil
 }
 
 // runningStatements reads the statements of the job's login that run on a replica, but itself.

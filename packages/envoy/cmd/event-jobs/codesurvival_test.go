@@ -67,18 +67,22 @@ func TestCodeSurvivalStoreSendsJSONRowsWithTheJobLogin(t *testing.T) {
 	}
 }
 
-// fakeReplica answers the statements settle sends one replica: the job's running statements,
-// each read once per answer in running until it is empty, the kill, the syncs and the replicas.
+// fakeReplica answers the statements settle sends one replica: which replica it is and which Keeper
+// registers, the job's running statements, each read once per answer in running until it is empty,
+// the kill, and the syncs. A read of system.replicas answers the replica's name, the registered
+// replicas and, for a read of their count, how many they are.
 type fakeReplica struct {
-	t       *testing.T
-	running [][]string
-	syncErr bool
-	sent    []string
-	server  *httptest.Server
+	t          *testing.T
+	name       string
+	registered []string
+	running    [][]string
+	syncErr    bool
+	sent       []string
+	server     *httptest.Server
 }
 
-func newFakeReplica(t *testing.T, running ...[]string) *fakeReplica {
-	r := &fakeReplica{t: t, running: running}
+func newFakeReplica(t *testing.T, name string, running ...[]string) *fakeReplica {
+	r := &fakeReplica{t: t, name: name, running: running}
 	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		statement := string(body)
@@ -97,8 +101,9 @@ func newFakeReplica(t *testing.T, running ...[]string) *fakeReplica {
 				w.Header().Set("X-ClickHouse-Exception-Code", "159")
 				http.Error(w, "Code: 159. DB::Exception: SYNC REPLICA: command timed out", http.StatusInternalServerError)
 			}
-		case strings.HasPrefix(statement, "SELECT total_replicas FROM system.replicas "):
-			fmt.Fprintln(w, `{"total_replicas":2}`)
+		case strings.HasPrefix(statement, "SELECT ") && strings.Contains(statement, " FROM system.replicas"):
+			row, _ := json.Marshal(map[string]any{"replica_name": r.name, "registered": r.registered, "total_replicas": len(r.registered)})
+			fmt.Fprintf(w, "%s\n", row)
 		default:
 			t.Errorf("a replica got %q", statement)
 		}
@@ -111,36 +116,46 @@ func (r *fakeReplica) client() replicaClient {
 	return replicaClient{address: r.server.URL, client: telemetry.NewClient(r.server.URL, telemetry.Login{User: "job"})}
 }
 
+// settleStore is a store whose host resolves to replicas, the first pinned. Each replica with no
+// registered replicas of its own has Keeper register those replicas' names.
 func settleStore(replicas ...*fakeReplica) *clickhouseCodeStore {
 	store := &clickhouseCodeStore{}
+	var names []string
 	for _, replica := range replicas {
 		store.replicas = append(store.replicas, replica.client())
+		names = append(names, replica.name)
+	}
+	for _, replica := range replicas {
+		if replica.registered == nil {
+			replica.registered = names
+		}
 	}
 	store.client = store.replicas[0].client
 	return store
 }
 
-// settle reads the job's running statements on every replica, kills those it finds and reads
-// again, then syncs the pinned replica's copy of each table a run writes and reads the quorum.
-// Each refusal ends it before the next step: a statement that survives its kill, before any sync;
-// a sync that fails, before the quorum, so the run can insert nothing.
+// settle reads which replica answers at each address, then the job's running statements on every
+// replica, kills those it finds and reads again, then syncs the pinned replica's copy of each table
+// a run writes; the quorum is every replica. Each refusal ends it before the next step: a statement
+// that survives its kill, before any sync; a sync that fails, before the quorum is set, so the run
+// can insert nothing.
 func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 	ctx := context.Background()
-	pinned, other := newFakeReplica(t), newFakeReplica(t, []string{"left-insert"})
+	pinned, other := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-1", []string{"left-insert"})
 	store := settleStore(pinned, other)
 	if err := store.settle(ctx); err != nil || store.quorum != 2 {
 		t.Fatalf("settle = %v with quorum %d, want success and quorum 2", err, store.quorum)
 	}
-	if want := []string{runningStatements, "KILL QUERY WHERE user = currentUser() AND query_id IN ('left-insert') SYNC", runningStatements}; !slices.Equal(other.sent, want) {
+	if want := []string{replicaNames, runningStatements, "KILL QUERY WHERE user = currentUser() AND query_id IN ('left-insert') SYNC", runningStatements}; !slices.Equal(other.sent, want) {
 		t.Errorf("the other replica got %q, want %q", other.sent, want)
 	}
-	if want := []string{runningStatements, "SYSTEM SYNC REPLICA events.code_removals", "SYSTEM SYNC REPLICA events.code_line_versions",
-		"SYSTEM SYNC REPLICA events.code_tips", "SELECT total_replicas FROM system.replicas WHERE database = 'events' AND table = 'code_tips' FORMAT JSONEachRow"}; !slices.Equal(pinned.sent, want) {
+	if want := []string{replicaNames, runningStatements, "SYSTEM SYNC REPLICA events.code_removals", "SYSTEM SYNC REPLICA events.code_line_versions",
+		"SYSTEM SYNC REPLICA events.code_tips"}; !slices.Equal(pinned.sent, want) {
 		t.Errorf("the pinned replica got %q, want %q", pinned.sent, want)
 	}
 
 	t.Run("a statement that survives its kill", func(t *testing.T) {
-		pinned, other := newFakeReplica(t), newFakeReplica(t, []string{"left-insert"}, []string{"left-insert"})
+		pinned, other := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-1", []string{"left-insert"}, []string{"left-insert"})
 		store := settleStore(pinned, other)
 		if err := store.settle(ctx); err == nil || !strings.Contains(err.Error(), "left-insert") || store.quorum != 0 {
 			t.Fatalf("settle = %v with quorum %d, want a refusal naming left-insert", err, store.quorum)
@@ -150,7 +165,7 @@ func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 		}
 	})
 	t.Run("a sync that fails", func(t *testing.T) {
-		pinned := newFakeReplica(t)
+		pinned := newFakeReplica(t, "replica-0")
 		pinned.syncErr = true
 		store := settleStore(pinned)
 		if err := store.settle(ctx); err == nil || store.quorum != 0 {
@@ -160,6 +175,56 @@ func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 			t.Fatal("an insert after a failed settle succeeded")
 		}
 	})
+}
+
+// settle refuses the run, before it kills, syncs or sets a quorum, unless the addresses the store's
+// host resolves to reach every replica Keeper registers for events.code_tips, each at one address,
+// naming what does not match. A settle that compares nothing passes the missing address, the two
+// addresses of one replica and the unregistered one, and refuses the address that does not answer
+// only after it read the pinned replica's statements. The control is
+// TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps: an address of each registered replica settles
+// with a quorum of two.
+func TestCodeSurvivalRefusesToStampUnlessItReachesEveryReplica(t *testing.T) {
+	ctx := context.Background()
+	both := []string{"replica-0", "replica-1"}
+	for _, row := range []struct {
+		name  string
+		build func(t *testing.T) ([]*fakeReplica, string)
+	}{
+		{"an address missing", func(t *testing.T) ([]*fakeReplica, string) {
+			pinned := newFakeReplica(t, "replica-0")
+			pinned.registered = both
+			return []*fakeReplica{pinned}, "no address reaches [replica-1]"
+		}},
+		{"an address that does not answer", func(t *testing.T) ([]*fakeReplica, string) {
+			pinned, gone := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-1")
+			gone.server.Close()
+			return []*fakeReplica{pinned, gone}, gone.server.URL
+		}},
+		{"two addresses of one replica", func(t *testing.T) ([]*fakeReplica, string) {
+			pinned, again := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-0")
+			pinned.registered, again.registered = both, both
+			return []*fakeReplica{pinned, again}, "replica replica-0 of events.code_tips answers at both"
+		}},
+		{"an address of a replica Keeper does not register", func(t *testing.T) ([]*fakeReplica, string) {
+			pinned, stray := newFakeReplica(t, "replica-0"), newFakeReplica(t, "replica-9")
+			pinned.registered, stray.registered = both, both
+			return []*fakeReplica{pinned, stray}, "no address reaches [replica-1]; Keeper registers no [replica-9]"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			replicas, want := row.build(t)
+			store := settleStore(replicas...)
+			if err := store.settle(ctx); err == nil || !strings.Contains(err.Error(), want) || store.quorum != 0 {
+				t.Fatalf("settle = %v with quorum %d, want a refusal naming %q", err, store.quorum, want)
+			}
+			for _, replica := range replicas {
+				if sent := slices.DeleteFunc(slices.Clone(replica.sent), func(s string) bool { return s == replicaNames }); len(sent) > 0 {
+					t.Errorf("settle sent %q to %s after it found the replicas do not match", sent, replica.name)
+				}
+			}
+		})
+	}
 }
 
 // A sync that fails or times out stops the run before it stamps or inserts anything, and before it
@@ -819,6 +884,63 @@ func TestCodeSurvivalRunsEveryListedRepository(t *testing.T) {
 	}
 }
 
+// TestCodeSurvivalStopsTheRunAtAnInsertTheStoreDidNotConfirm lists two repositories: the history's,
+// and after it one whose only commit is before its start, so a run writes it a code_tips row and
+// nothing else. An insert of the first's that the store does not confirm, its answer lost or the
+// insert refused, into any table the run writes, is the last insert the run sends: none follows of
+// the first repository or of the second, and the run fails naming the first. The control: a clone of
+// the first that fails is the first's own failure, and the second still runs and writes its tip.
+func TestCodeSurvivalStopsTheRunAtAnInsertTheStoreDidNotConfirm(t *testing.T) {
+	const later = "example-org/later-repo"
+	setup := func(t *testing.T) (*survivalHistory, *fakeCodeStore, *fakeGitHub) {
+		h := buildSurvivalHistory(t)
+		bare := filepath.Join(strings.TrimPrefix(h.remote.base, "file://"), later+".git")
+		if err := os.MkdirAll(bare, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h.remote.git(bare, nil, "init", "-q", "--bare", "--initial-branch=main", bare)
+		h.remote.git(h.remote.work, nil, "push", "-q", bare, h.c0+":refs/heads/main")
+		store := historyStore(t, h)
+		store.listed = append(store.listed, listedRepository{Project: "EXAMPLE", Repository: later, StartMillis: survivalT0.UnixMilli()})
+		return h, store, historyGitHub(t, h, "")
+	}
+	for _, table := range []string{"code_commit_pulls", "code_removals", "code_line_versions", "code_tips"} {
+		for _, outcome := range []string{"lost", "refused"} {
+			t.Run(table+" "+outcome, func(t *testing.T) {
+				h, store, github := setup(t)
+				if outcome == "lost" {
+					store.lose = table
+				} else {
+					store.refuse = table
+				}
+				err := survivalJobAt(t, store, h.remote, github, at(80)).run(context.Background())
+				if n := len(store.sent); n == 0 || store.sent[n-1] != table || slices.Index(store.sent, table) != n-1 {
+					t.Fatalf("the run sent the inserts %v, want the %s insert into events.%s last and alone", store.sent, outcome, table)
+				}
+				if tips := store.tipsOf(later); len(tips) > 0 {
+					t.Fatalf("the run wrote %s's tips %v after an insert the store did not confirm", later, tips)
+				}
+				if err == nil || !strings.Contains(err.Error(), "stopped at "+survivalRepo) || !strings.Contains(err.Error(), "did not confirm") {
+					t.Fatalf("run = %v, want a failure that stops at %s's unconfirmed insert", err, survivalRepo)
+				}
+			})
+		}
+	}
+	t.Run("control: a failed clone", func(t *testing.T) {
+		h, store, github := setup(t)
+		if err := os.RemoveAll(h.remote.bare); err != nil {
+			t.Fatal(err)
+		}
+		err := survivalJobAt(t, store, h.remote, github, at(80)).run(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "failed for "+survivalRepo) {
+			t.Fatalf("run = %v, want a failure naming %s", err, survivalRepo)
+		}
+		if tips := store.tipsOf(later); !slices.Equal(tips, []string{h.c0}) || !slices.Equal(store.sent, []string{"code_tips"}) {
+			t.Fatalf("after the first repository's clone failed the run sent %v and wrote %s's tips %v, want its tip %s alone", store.sent, later, tips, h.c0)
+		}
+	})
+}
+
 // TestCodeSurvivalGivesGitOnlyItsOwnEnvironment runs the job, with the store's password and the
 // GitHub token in the process's environment, through a wrapper that logs each git's arguments and
 // the environment it was started with: each must hold the names the job gives git alone, the
@@ -1186,8 +1308,8 @@ func TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 		mu.Lock()
 		sent = append(sent, string(body))
 		mu.Unlock()
-		if strings.HasPrefix(string(body), "SELECT total_replicas ") {
-			fmt.Fprintln(w, `{"total_replicas":2}`)
+		if string(body) == replicaNames {
+			fmt.Fprintln(w, `{"replica_name":"replica-0","registered":["replica-0"]}`)
 		}
 	}))
 	t.Cleanup(server.Close)
