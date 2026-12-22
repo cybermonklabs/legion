@@ -411,7 +411,6 @@ test("a conditional role claim whose trade outlasts a round's share sends nothin
 });
 
 test("a conditional role claim against a broker that never answers holds its rounds while more than 12 s is left, then claims without the credential", async () => {
-  // Move the transport's timers and clock together. `turnsUntil` keeps the test guard in real time.
   jest.useFakeTimers();
   try {
     let trading = false;
@@ -443,24 +442,29 @@ test("a conditional role claim against a broker that never answers holds its rou
       retryUnansweredConditionally: true,
     });
     let over = false;
-    void claim.then(
-      () => {
-        over = true;
-      },
-      () => {
-        over = true;
+    const markOver = () => {
+      over = true;
+    };
+    void claim.then(markOver, markOver);
+    const waitWhilePending = async (what: string, ready: () => boolean, each?: () => void) => {
+      await turnsUntil(what, () => over || ready(), { each });
+      if (over) {
+        await claim;
+        throw new Error(`the claim resolved early while waiting for ${what}`);
       }
-    );
-    await turnsUntil("the broker taking the trade", () => trading);
+    };
+    await waitWhilePending("the broker to take the trade", () => trading);
     const shareMs = shareOf(LISTENER_CALL_TIMEOUT_MS);
     while ((leftAtStart.at(-1) ?? 0) > 12_000) {
       const round = leftAtStart.length;
       jest.advanceTimersByTime(shareMs);
       await turn();
       expect(claimed, "a round with more than 12 s left sent a claim").toEqual([]);
-      await turnsUntil("the next round to start", () => leftAtStart.length > round, {
-        each: () => jest.advanceTimersToNextTimer(),
-      });
+      await waitWhilePending(
+        "the next round to start",
+        () => leftAtStart.length > round,
+        () => jest.advanceTimersToNextTimer()
+      );
     }
     expect(leftAtStart.length - 1, "the claim's rounds were not held back").toBeGreaterThan(1);
     expect(
@@ -475,6 +479,7 @@ test("a conditional role claim against a broker that never answers holds its rou
     expect(claimed).toEqual([null]);
     await turnsUntil("the claim on its last-word round", () => over);
     expect((await claim).claimed).toBe(true);
+    expect(claimed).toEqual([null]);
   } finally {
     jest.useRealTimers();
   }
