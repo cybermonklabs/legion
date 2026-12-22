@@ -126,27 +126,31 @@ const activationMargin = 5 * time.Minute
 
 // laneState is the lane as a read of one head needs it: the latest control's op ("" before any),
 // the latest activation's generation and time (0 and nil before one), whether a complete backfill
-// read made after that activation covered the head, and whether the intake wrote a hold of the
-// head for that activation (ci_lane_head_holds).
+// read made after that activation covered the head, whether the intake wrote a hold of the head for
+// that activation (ci_lane_head_holds), and whether that hold's cause is of a kind other than a
+// commit status, which the check selection reads (Gap.FromStatus).
 type laneState struct {
 	op          string
 	activation  int64
 	activatedAt *time.Time
 	covered     bool
 	heldRow     bool
+	heldByCheck bool
 }
 
-// readLaneState reads the lane's state for head $2 of repository $1.
+// readLaneState reads the lane's state for head $2 of repository $1; $3 is a commit status's kind.
 const readLaneState = `with latest as (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
 		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
-		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2)`
+		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
+		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
+			and h.cause_kind <> $3)`
 
 func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
 	var l laneState
-	err := q.QueryRow(ctx, readLaneState, repo, sha).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow)
+	err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck)
 	return l, err
 }
 

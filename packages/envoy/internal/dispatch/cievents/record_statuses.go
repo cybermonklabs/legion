@@ -27,7 +27,7 @@ const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
 // of the recorded lane gaps (GapStatusBeforeLaneGap); and, where ruled, a context whose newest
 // stored status GitHub created at no time after cutoff, or that holds no creation time
 // (GapBeforeActivation). A staging commit of the merge bot is no merge-group head. Each gap names
-// its context.
+// its context, and is a status's (Gap.FromStatus).
 func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha string, newest *position, cutoff time.Time, lane bool) error {
 	rows, err := collect(ctx, q, headStatuses, func(r *statusRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil || len(rows) == 0 {
@@ -48,15 +48,15 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		// to compare with, and is served again only once a delivery or a resolving answer clears
 		// the marker.
 		if r.BodyOmitted {
-			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapBodyOmitted})
+			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapBodyOmitted, FromStatus: true})
 		} else if r.State != nil {
 			h.Statuses = append(h.Statuses, r.status(r.Context))
 		}
 		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
-			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap})
+			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap, FromStatus: true})
 		}
 		if lane && !madeAfter(r.CreatedAt, cutoff) {
-			h.laneHolds = append(h.laneHolds, Gap{Name: r.Context, Reason: GapBeforeActivation})
+			h.laneHolds = append(h.laneHolds, Gap{Name: r.Context, Reason: GapBeforeActivation, FromStatus: true})
 		}
 	}
 	return nil

@@ -348,16 +348,20 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 			return Head{}, fmt.Errorf("cievents: read the source times of %s@%s: %w", repo, sha, err)
 		}
 	}
+	checksKnown := head.Known
 	if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
 	}
+	head.StatusOnly = head.Known && !checksKnown
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
 	}
 	// The lane's holds follow the record's own gaps, so a name's own gap is the one Touched answers,
-	// and the lane's own gap comes last.
+	// and the lane's own gap comes last. The head's hold is a status's (Gap.FromStatus) where only
+	// statuses hold it: no hold the intake wrote for another kind, no check fact made before.
 	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
-		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation})
+		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })
+		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: !byCheck})
 	}
 	head.Missing = append(head.Missing, head.laneHolds...)
 	head.laneHolds, head.anyBefore = nil, false
@@ -389,7 +393,7 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 		if err := rows.Scan(&kind, &id, &name, &suite); err != nil {
 			return err
 		}
-		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp}
+		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: kind == contracts.GithubStatusKind}
 		if kind == contracts.GithubCheckRun {
 			if i := slices.IndexFunc(held, func(r runRow) bool { return r.ID == id && !r.Stub && r.Name != "" }); i >= 0 {
 				gap.SuiteID, gap.Name = held[i].CheckSuiteID, held[i].Name

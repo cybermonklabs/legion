@@ -26,25 +26,59 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
+// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
+// (INFRA-7179 spec v28), so the view holds no commit status, no gap a commit status alone holds
+// (Gap.FromStatus) and, where the record holds only statuses of the head (StatusOnly), no row of it.
+// It is the one view of the record the results routes, the merge gate's choice of a check's CI and
+// the check states settler read; the merge window and the backfill read h whole, statuses and their
+// gaps included.
+func (h Head) Checks() Head {
+	view := h
+	view.Statuses = nil
+	view.Missing = slices.DeleteFunc(slices.Clone(h.Missing), func(gap Gap) bool { return gap.FromStatus })
+	if h.StatusOnly {
+		view.Known, view.StatusOnly = false, false
+	}
+	return view
+}
+
+// statusContexts is each context the record holds a commit status delivery of at h: each context
+// of a stored status, and each context a status's own gap names (a marker, whose status the record
+// does not serve, among them).
+func (h Head) statusContexts() map[string]bool {
+	contexts := make(map[string]bool, len(h.Statuses))
+	for _, status := range h.Statuses {
+		contexts[status.Context] = true
+	}
+	for _, gap := range h.Missing {
+		if gap.FromStatus && gap.SuiteID == 0 && gap.Name != "" {
+			contexts[gap.Name] = true
+		}
+	}
+	return contexts
+}
+
 // SelectionInput is what the selection (cichecks.Select) reads of h, built here for every caller of
 // the selection (the results routes and the check states settler, and the merge bot gate through
-// the results read), so nothing builds a second input: each run the record holds, with its App,
-// suite, start, end, status, conclusion and URL, but each run Dispatch writes itself
-// (dispatch.Written), which is no CI evidence; each GitHub Actions suite's workflow file, event,
-// workflow run and attempts; and Unread, which answers, for a check-run name and the App its runs
-// must carry, the first gap that touches the name (Head.Touching), worded, skipping a gap of a suite
-// the record names of another App, since no run of that suite proves the name (an App of 0 skips
-// no gap). A head the record holds no row of touches every name, so missing evidence reads unread,
-// never absent. A name whose only runs are Dispatch's own reads as a name with no run in that gap
-// check too, so a gap that touches every name with no run touches it. writtenOnly is each name,
-// sorted, whose only runs at h are ones Dispatch writes: the selection reads it absent where no gap
-// touches it, and its answer says a run Dispatch writes proves no check. The caller sets the CI
-// checks map, whether the head is an open pull request's current head, and the words that name the
-// head.
+// the results read), so nothing builds a second input. It reads h's check-only view (Head.Checks):
+// each run the record holds, with its App, suite, start, end, status, conclusion and URL, but each
+// run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
+// suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
+// check-run name and the App its runs must carry, why the record cannot decide the name, if it
+// cannot. A name the record holds a commit status of and no check run of reads not known, since a
+// commit status proves no check. Else, a head the record holds no row of, or only commit statuses
+// of, touches every name, so missing evidence reads unread, never absent; and otherwise the first
+// gap that touches the name (Head.Touching) decides, worded, skipping a gap of a suite the record
+// names of another App, since no run of that suite proves the name (an App of 0 skips no gap). A
+// name whose only runs are Dispatch's own reads as a name with no run in that gap check too, so a
+// gap that touches every name with no run touches it. writtenOnly is each name, sorted, whose only
+// runs at h are ones Dispatch writes: the selection reads it absent where nothing touches it, and
+// its answer says a run Dispatch writes proves no check. The caller sets the CI checks map, whether
+// the head is an open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
 	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	written, kept := map[string]bool{}, map[string]bool{}
-	read := h
+	read := h.Checks()
 	read.Runs = make([]cievidence.CheckRun, 0, len(h.Runs))
 	for _, run := range h.Runs {
 		if dispatch.Written(run) {
@@ -76,9 +110,25 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		}
 		input.Suites[suite.ID] = facts
 	}
-	if !h.Known {
+	statuses := h.statusContexts()
+	provesNoCheck := func(name string) (string, bool) {
+		if kept[name] || !statuses[name] {
+			return "", false
+		}
+		return fmt.Sprintf("a commit status proves no check: the record holds a commit status of %q at the head and no check run of that name", name), true
+	}
+	switch {
+	case !h.Known:
 		input.Unread = func(string, int64) (string, bool) {
 			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
+		}
+		return input, writtenOnly
+	case h.StatusOnly:
+		input.Unread = func(name string, _ int64) (string, bool) {
+			if reason, ok := provesNoCheck(name); ok {
+				return reason, true
+			}
+			return "the record holds no check run, check suite or workflow run of the head, only commit statuses, which prove no check", true
 		}
 		return input, writtenOnly
 	}
@@ -97,6 +147,9 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		}
 	}
 	input.Unread = func(name string, app int64) (string, bool) {
+		if reason, ok := provesNoCheck(name); ok {
+			return reason, true
+		}
 		for _, gap := range read.Touching(name) {
 			if suiteApp, known := apps[gap.SuiteID]; known && app > 0 && suiteApp != app {
 				continue
