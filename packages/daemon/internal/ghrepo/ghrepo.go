@@ -27,6 +27,11 @@ var (
 	repositoryName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
+// IsLegion reports whether owner and name identify the Legion repository or its former name.
+func IsLegion(owner, name string) bool {
+	return strings.EqualFold(name, "legion") && (strings.EqualFold(owner, "cybermonklabs") || strings.EqualFold(owner, "sjawhar"))
+}
+
 // Repository is a GitHub repository as Parse read it. Its names are unexported, so outside this
 // package a Repository is one Parse returned or the zero value, no repository: no caller can build
 // one Parse would refuse, whose names, joined under a state directory, would name another

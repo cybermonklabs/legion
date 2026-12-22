@@ -366,27 +366,31 @@ func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleS
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn. The cookie identity reads browser principals from
 // people where it keeps them (auth.PrincipalStore: peoplestore.PgPeopleStore does), so a verified
-// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal).
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal). Each
+// identity, and the cookie identity's membership, keeps and drops its entries in cache, the
+// process's one identity cache, which main gives the router too, so the API's personal tokens,
+// its sign-out and its sign-in callback share it.
+func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, cache *identity.Cache) identity.Identity {
 	if boot.IdentityHeader != "" {
-		return identity.HeaderIdentity{People: people}
+		return identity.HeaderIdentity{People: people, Cache: cache}
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
 			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL)),
 			Rule:     signInRule(boot),
 			People:   people,
+			Cache:    cache,
 		}
 	}
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
 		return identity.NoBrowserIdentity{}
 	}
-	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
+	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions, Cache: cache}
 	if principals, ok := people.(auth.PrincipalStore); ok {
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
 	}
 	return cookieIdentity
 }

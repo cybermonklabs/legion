@@ -79,22 +79,6 @@ check "names GitHub's cap and what it does to the run" \
   "$(contains "$out" 'is 500,001 bytes, above GitHub.s own cap of 500,000 bytes (500 KB): GitHub starts no run at all')"
 check "reports it once, not twice" "$(is "$(errors "$out")" 1)"
 
-echo "case: the size limit's boundary: a file of exactly 64,000 bytes passes, one of 64,001 is refused"
-root=$(fixture size-at-limit)
-workflow "$root/.github/workflows/ci.yaml"
-pad_to "$root/.github/workflows/ci.yaml" 64000
-run_check "$root"
-check "the file is 64,000 bytes" "$(is "$(wc -c < "$root/.github/workflows/ci.yaml")" 64000)"
-check "64,000 bytes: exits 0" "$(is "$status" 0)"
-root=$(fixture size-over-limit)
-workflow "$root/.github/workflows/ci.yaml"
-pad_to "$root/.github/workflows/ci.yaml" 64001
-run_check "$root"
-check "64,001 bytes: exits 1" "$(is "$status" 1)"
-check "names the limit and GitHub's cap" \
-  "$(contains "$out" 'is 64,001 bytes, above this check.s limit of 64,000 bytes. GitHub starts no run at all for a workflow file above its own cap of 500,000 bytes')"
-check "reports it once" "$(is "$(errors "$out")" 1)"
-
 # calls_fixture <name> <count>: a workflow, calls.yaml, with one job for each of <count> reusable
 # workflows of this repository, r1.yaml to r<count>.yaml, which it calls. Echoes the fixture root.
 calls_fixture() {

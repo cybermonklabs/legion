@@ -9,7 +9,7 @@
 # step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
 # refused, never read;
-# release_publish stays in its concurrency group; a job condition downstream of a skippable job
+# One queue covers production triggers and both pinned reusable publishers. A job condition downstream of a skippable job
 # calls `always()` and tests the result of every job whose outputs it reads; and a job of the
 # workflow_run promoter checks out nothing and admits only another branch's run of this repository
 # from a dispatch. The check is a tripwire over named patterns (the commands,
@@ -17,7 +17,7 @@
 # those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
+# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the
 # workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
@@ -88,8 +88,9 @@ LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
+TREE=.github/workflows/release-tree-tested.yaml
 
-# write_green <workflows dir>: the five workflows in a shape every rule passes, not a copy of the
+# write_green <workflows dir>: workflows in a shape every rule passes, not a copy of the
 # real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
 # install-changie, `release-push.sh fold-notes`, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
@@ -99,8 +100,8 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # shape, a chain of skippable jobs, which the if-two-needs-one-result and if-steps-less-job cases
 # below mutate; the real release.yaml publishes every package from one job. The listener: a docker
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
-# on main (`packages: write`, download, login, skopeo) and release_publish in its concurrency
-# group, with `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
+# on main (`packages: write`, download, login, skopeo) and release_publish with
+# `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
 # package get-schema`, tripwire) and a publish job. The notes names job reads the term list from
 # the `release` Environment and scans the notes without running dependency code. The backfill: a
 # render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
@@ -116,7 +117,25 @@ name: Release Packages
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
+  workflow_dispatch:
 permissions: {}
+concurrency:
+  group: >-
+    ${{ github.ref == 'refs/heads/main' &&
+        (github.event_name != 'workflow_run' ||
+         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.conclusion == 'success' &&
+          ((github.event.workflow_run.event == 'push' &&
+            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+           (github.event.workflow_run.event == 'merge_group' &&
+            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
+        'release-production' || format('release-ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
 jobs:
   pi_envoy_build:
     runs-on: ubuntu-24.04
@@ -274,12 +293,74 @@ jobs:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
+  tree_tested:
+    uses: ./.github/workflows/release-tree-tested.yaml
+    with:
+      relevant: >-
+        ${{ github.event_name != 'workflow_run' ||
+            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+             github.event.workflow_run.head_repository.full_name == github.repository &&
+             github.event.workflow_run.conclusion == 'success' &&
+             ((github.event.workflow_run.event == 'push' &&
+               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+              (github.event.workflow_run.event == 'merge_group' &&
+               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+  listener:
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
+    uses: ./.github/workflows/release-envoy-listener.yaml
+    permissions:
+      actions: write
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    with:
+      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+  infra:
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
+    uses: ./.github/workflows/release-envoy-infra.yaml
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    with:
+      release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+YAML
+  cat > "$dir/release-tree-tested.yaml" <<'YAML'
+name: Release tree check
+on: workflow_call
+permissions: {}
+jobs:
+  check:
+    if: inputs.relevant
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    cache-mode: none
+    steps:
+      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: check
+        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
 on:
-  push:
-    branches: [main]
+  workflow_call:
+  workflow_dispatch:
 permissions: {}
 jobs:
   ref:
@@ -331,10 +412,6 @@ jobs:
         run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
   release_publish:
     needs: docker_push
-    concurrency:
-      group: release-envoy-listener
-      cancel-in-progress: false
-      queue: max
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -368,8 +445,7 @@ YAML
   cat > "$dir/release-envoy-infra.yaml" <<'YAML'
 name: Release envoy-infra
 on:
-  push:
-    branches: [main]
+  workflow_call:
 permissions: {}
 jobs:
   build:
@@ -529,12 +605,12 @@ add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
 
-echo "case: the five workflows in a shape every rule passes"
+echo "case: production, candidate and backfill workflows hold their credential boundaries"
 root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 5 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)
@@ -938,43 +1014,54 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "wants the tripwire last" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), so its last step must be the tripwire")"
 
-echo "case: release_publish with cancel-in-progress: true"
+echo "case: cancel a running production release"
 root=$(fixture cancel-true)
-mutate "$root/$LISTENER" $'      cancel-in-progress: false\n' $'      cancel-in-progress: true\n'
+mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the concurrency at its line" \
-  "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^    concurrency:$'): job 'release_publish' must run in concurrency group 'release-envoy-listener' with 'cancel-in-progress: false', the boolean, and 'queue: max' (found concurrency: {\"group\": \"release-envoy-listener\", \"cancel-in-progress\": true, \"queue\": \"max\"})")"
+check "refuses cancellation of production" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default pending slot')"
 
-echo "case: release_publish without queue: max"
-root=$(fixture no-queue)
-mutate "$root/$LISTENER" $'      queue: max\n' ''
+echo "case: change production to a multi-entry queue"
+root=$(fixture queue-max)
+mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: false\n  queue: max\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the concurrency at its line" \
-  "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^    concurrency:$'): job 'release_publish' must run in concurrency group 'release-envoy-listener' with 'cancel-in-progress: false', the boolean, and 'queue: max' (found concurrency: {\"group\": \"release-envoy-listener\", \"cancel-in-progress\": false})")"
+check "holds the default pending slot" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default pending slot')"
 
-echo "case: release_publish with queue: single"
-root=$(fixture queue-single)
-mutate "$root/$LISTENER" $'      queue: max\n' $'      queue: single\n'
+echo "case: start the infrastructure publisher on its own"
+root=$(fixture infra-push)
+mutate "$root/$INFRA" $'  workflow_call:\n' $'  workflow_call:\n  push:\n    branches: [main]\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names what it found" "$(contains "$out" "job 'release_publish' must run in concurrency group .*(found concurrency: {\"group\": \"release-envoy-listener\", \"cancel-in-progress\": false, \"queue\": \"single\"})")"
+check "refuses a producer that bypasses the group" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
 
-echo "case: release_publish without concurrency"
-root=$(fixture no-concurrency)
-mutate "$root/$LISTENER" $'    concurrency:\n      group: release-envoy-listener\n      cancel-in-progress: false\n      queue: max\n' ''
+echo "case: pass an unchecked source to the listener publisher"
+root=$(fixture listener-unchecked)
+mutate "$root/$RELEASE" 'release_sha: ${{ needs.tree_tested.outputs.release_sha }}' 'release_sha: ${{ github.sha }}' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the job at its line" \
-  "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^  release_publish:$'): job 'release_publish' must run in concurrency group .*(found concurrency: null)")"
+check "requires the intake pin" "$(contains "$out" "job 'listener' must pass the verified release_sha")"
 
-echo "case: release_publish in another group"
-root=$(fixture other-group)
-mutate "$root/$LISTENER" $'      group: release-envoy-listener\n' $'      group: release-${{ github.ref }}\n'
+echo "case: give the production intake an Environment"
+root=$(fixture intake-environment)
+mutate "$root/$TREE" $'    if: inputs.relevant\n' $'    if: inputs.relevant\n    environment: release\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the group" "$(contains "$out" "job 'release_publish' must run in concurrency group 'release-envoy-listener'.*(found concurrency: {\"group\": \"release-\${{ github.ref }}\"")"
+check "refuses the Environment on intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
+
+echo "case: enable cache reads in the production intake"
+root=$(fixture intake-cache-read)
+mutate "$root/$TREE" $'    cache-mode: none\n' $'    cache-mode: read\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses cache access in the intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
+
+echo "case: run the CI completion head's code in the intake"
+root=$(fixture intake-head)
+mutate "$root/$TREE" 'ref: ${{ github.sha }}' 'ref: ${{ github.event.workflow_run.head_sha }}'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses a triggering-head checkout" "$(contains "$out" 'production intake checkout must pin the receiving run source')"
 
 echo "case: no release_publish"
 root=$(fixture no-release-publish)
