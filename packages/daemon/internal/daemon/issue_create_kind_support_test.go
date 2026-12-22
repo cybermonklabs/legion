@@ -368,7 +368,7 @@ func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string
 // next arm starts on a node that holds none of them, and says what it could not remove.
 func sweepIssueCreateArm(t *testing.T, in issueCreateInputs, namespace, evidence string) {
 	kubectl := func(args ...string) ([]byte, error) {
-		return exec.Command("kubectl", append([]string{"--kubeconfig", in.kubeconfig, "--context", in.kubecontext, "-n", namespace}, args...)...).CombinedOutput()
+		return exec.CommandContext(testwait.Context(t), "kubectl", append([]string{"--kubeconfig", in.kubeconfig, "--context", in.kubecontext, "-n", namespace}, args...)...).CombinedOutput()
 	}
 	reads := [][]string{{"get", "sandboxes.agents.x-k8s.io,pods,pvc", "-o", "wide"}, {"get", "events", "--sort-by=.lastTimestamp"}}
 	if t.Failed() {

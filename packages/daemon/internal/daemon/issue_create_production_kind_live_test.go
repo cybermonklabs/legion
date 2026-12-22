@@ -305,7 +305,7 @@ func closeIssueCreateProbe(t *testing.T, r *rig, key string) string {
 		cli = "/opt/legion/pi-envoy/bin/dispatch"
 	}
 	home := t.TempDir()
-	cmd := exec.Command(cli, "issue-update", "--issue", key, "--status", "done", "--reason", issueCreateCloseReason)
+	cmd := exec.CommandContext(testwait.Context(t), cli, "issue-update", "--issue", key, "--status", "done", "--reason", issueCreateCloseReason)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=issue-create-production-tester", "DISPATCH_STATE_DIR=" + filepath.Join(home, "state"),
 		"DISPATCH_URL=" + r.scratch.base, "DISPATCH_TOKEN=" + r.scratch.token}
