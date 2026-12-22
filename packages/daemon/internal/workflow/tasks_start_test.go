@@ -138,9 +138,7 @@ func block(id, text string, needs ...string) plan.Task {
 // ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
 // version that changes b and d starts b again at its first step, under its agent's claim, its pass
 // raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
-// reason gone. The issue stands in implementing throughout: a runs. b and d each have their own
-// tester, which attests them, so the version's change of their text alone is no change of a task
-// no step attests (plan.UnattestedSince).
+// reason gone. The issue stands in implementing throughout: a runs.
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
 // startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).

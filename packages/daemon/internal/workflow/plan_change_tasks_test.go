@@ -19,8 +19,7 @@ import (
 
 // The owner's stop of one task of a plan of several stops that task alone, and the other task
 // goes on: tasks a, `implementer:a tester:a`, and b, `implementer reviewer`, need nothing, and c,
-// which needs both, waits, so c is the task that merges. a's own tester attests it, so the version
-// below, which changes only a's text, is no change of a task no step attests (plan.UnattestedSince).
+// which needs both, waits, so c is the task that merges.
 // The first step starts a and b, each under its own agent, so the implementer's phases row runs
 // b's step, whose entry came after a's, and names the claim of neither agent, since no completion
 // wrote one. The owner stops a: a stands stopped at its step with its owner's reason, the record
@@ -246,8 +245,7 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // needing a) and z (`implementer tester`, needing g and k, the task that merges), each step its
 // own agent's, version 2 adds f (`implementer tester`, needing nothing, which z now needs in place
 // of k), changes g's steps to `implementer reviewer` and removes k, neither of which has started:
-// z's own tester attests it, so the change of z's needs is no change of a task no step attests
-// (plan.UnattestedSince), and Legion takes it, f runs in the same transaction, g waits
+// Legion takes it, f runs in the same transaction, g waits
 // with its two steps, and k is gone, never started. Version 3 changes the steps of the running a
 // and is refused with the one reason that names a, and a keeps the steps it started with: its
 // implementation passes, on stepRoot's #42 on the issue's branch, which a holds, and its review

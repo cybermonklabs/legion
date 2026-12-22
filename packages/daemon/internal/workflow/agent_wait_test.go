@@ -66,8 +66,8 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 }
 
 // assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
-// Legion takes as an issue's first plan (plan.Refusals and plan.Unattested, over the deployment of
-// Legion's own roles). seedKeyed writes a plan through the store, past the checks register_plan
+// Legion takes as an issue's first plan over the deployment of Legion's own roles. seedKeyed
+// writes a plan through the store, past the checks register_plan
 // makes, so a fixture that must state a plan Legion carries out checks it here.
 func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
