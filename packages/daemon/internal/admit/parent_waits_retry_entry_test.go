@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,12 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore: the task of a retry is
+// TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore: the task of a restart is
 // kept on the run of the entry it was given for (record.RunEntry.Given, record.Run.GivenFor) and no
-// longer. The implementer is retried on entry 3, completes implementing, and the tester's failure
-// raises its entry 4 with the work of that failure. When a child then opens with the implementer in
-// the middle of entry 4, the admission pass holds entry 4's work, not the task of the retry of
-// entry 3, and the return starts implementing on it (dispatch://INFRA-3320 R9 and R12).
+// longer. The implementer's claim fails on entry 3, and the workflow core owes that entry again
+// (worker_lost). The implementer completes the work, then a failing test report raises entry 4
+// with the work needed to address the failure. When a child opens during entry 4, the admission
+// pass holds entry 4's work, not the task from the restart of entry 3. When the child finishes,
+// implementation resumes with entry 4's work.
 func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -29,11 +29,9 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token}, 3, pwTask(spParent, phase.Implementing), fixedNow.Add(-time.Hour))
 	pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: claim.RoleImplementer,
 		Reason: "the launch budget ran out"})
-	pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
-		Reason: "the runner is back"})
 	retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if retry.Entry != 3 || !strings.Contains(retry.Task, "Reason: the runner is back.") {
-		t.Fatalf("the retry's start = %+v; want the retry's own task on entry 3", retry)
+	if retry.Entry != 3 || !retry.ResendEntry {
+		t.Fatalf("the start after the implementer's failed claim = %+v; want entry 3 owed again", retry)
 	}
 	putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 	pwDeliver(t, pool, spParent, token, retry)
@@ -54,8 +52,8 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 		t.Fatalf("the parent after the tester's failure = phase %s, want implementing", got.Phase)
 	}
 	fixed := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-	if fixed.Entry != 4 || strings.Contains(fixed.Task, "the runner is back") {
-		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure", fixed)
+	if fixed.Entry != 4 || fixed.Task == retry.Task {
+		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure, not the restart's task %q", fixed, retry.Task)
 	}
 	// The turn that took the retry ended with the implementer's completion, which retires the
 	// claim's pending delivery (store's RetireDelivery), and the lane then delivers entry 4.
