@@ -139,12 +139,10 @@ type PullRequest struct {
 	// replayed at each step and each push (classify.ApplyPush). Nil when no head waits for a push,
 	// and once a run is cut to its bound with none left waiting.
 	Run *HeadRun
-	// ReviewSeen is the newest deciding review (changes requested or approved, from the review App
-	// or an account with write access to the repository) GitHub reported for the pull request: a
-	// deciding review not after it was submitted before one already processed, and records nothing.
-	// A comment, or anyone else's review, decides nothing and leaves it as it is. It lasts as long
-	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
-	// request is open; a new generation deletes one that is not.
+	// ReviewSeen fences deciding reviews against the newest submission or dismissal consumed.
+	// A dismissal can take back the decision of that same review without moving this mark.
+	// Comments do not advance it. It lasts as long as the pull request's record: across rounds,
+	// a reopen, and a new generation while the pull request is open.
 	ReviewSeen ReviewOrder
 	// ReviewDecision is the newest deciding review of the review round for this pull request, at
 	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:

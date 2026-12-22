@@ -1083,9 +1083,6 @@ func (e *Engine) reviewersAnswer(fact intake.PullRequestReview, reviewer record.
 }
 
 func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
-	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
-		return intake.Result{}, err
-	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
 		return intake.Result{}, err
@@ -1106,6 +1103,12 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	if strings.EqualFold(fact.State, "dismissed") {
+		return intake.Result{}, e.dismissReview(ctx, tx, s, pr, reviewer, pulls, fact)
+	}
+	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
 		return intake.Result{}, err
 	}
 	own := pulls.own == pr
@@ -1213,7 +1216,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
 		return intake.Result{}, nil
 	}
-	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
+	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp, ReviewID: fact.ID}
 	ownDecided, err := e.decideEach(ctx, tx, &pulls, *pr, decision)
 	if err != nil {
 		return intake.Result{}, err
@@ -1268,6 +1271,62 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 		pulls.others[at] = *whole
 	}
 	return ownDecided, nil
+}
+
+func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview) error {
+	if fact.ID == 0 {
+		return nil
+	}
+	wasSeen := fact.ID == pr.ReviewSeen.ID
+	if !e.cfg.CommentReviews || !e.byReviewApp(fact.Author) {
+		if err := e.seeReview(ctx, tx, pr, fact); err != nil {
+			return err
+		}
+	}
+	if worksLinks(s) && !s.reviewRoundStands() {
+		linked, err := e.issuePullRequests(ctx, tx, s.issue, pulls.own)
+		if err != nil {
+			return err
+		}
+		pulls.others = linked.scoped
+	}
+	before := e.reviewRound(s.roundAt(), reviewer, pulls)
+	matches := func(d *record.ReviewDecision, onSource bool) bool {
+		// Earlier records have only the source pull request's review mark, not a review ID on each copy.
+		return d != nil && d.State != "" && (d.ReviewID == fact.ID || d.ReviewID == 0 && onSource && wasSeen)
+	}
+	changed := false
+	if matches(reviewer.Decision, pulls.own == pr) {
+		reviewer.Decision = nil
+		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if matches(pr.ReviewDecision, true) {
+		pr.ReviewDecision = nil
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+		changed = true
+	}
+	for i := range pulls.others {
+		other := &pulls.others[i]
+		if e.samePullRequest(*other, *pr) {
+			*other = *pr
+		} else if matches(other.ReviewDecision, false) {
+			other.ReviewDecision = nil
+			if err := e.PutLinkedDecision(ctx, tx, other.Repo, other.Number, nil); err != nil {
+				return err
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, "GitHub's review dismissal")
+	return err
 }
 
 // takeBackPushedDecision clears the decision of a review round pr holds of its own
@@ -1338,12 +1397,12 @@ func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool,
 	return "", false
 }
 
-// reviewFresh compares this review with the newest deciding review already consumed.
+// reviewFresh compares this review with the newest submission or dismissal already consumed.
 func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
-	return review.ID == 0 || review.Order().After(pr.ReviewSeen)
+	return review.ID == 0 || (review.ID != pr.ReviewSeen.ID && review.Order().After(pr.ReviewSeen))
 }
 
-// seeReview records a consumed deciding review without changing the round.
+// seeReview advances the review mark without changing the round's decision.
 func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) error {
 	if review.ID == 0 || !reviewFresh(*pr, review) {
 		return nil

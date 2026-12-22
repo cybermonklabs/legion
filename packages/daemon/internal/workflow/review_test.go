@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1136,6 +1137,101 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("the issue is in %s, want accepting: the redelivered request for changes is older than the approval", got)
 	}
+}
+
+func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
+	apply, decision, approval := dismissalRound(t)
+	dismissal := approval
+	dismissal.State = "dismissed"
+	apply(dismissal)
+	apply(approval)
+	if got := decision(); got != "" {
+		t.Fatalf("review decision = %q after dismissal then approval; want no decision", got)
+	}
+}
+
+func TestADismissalDeliveredAfterItsReviewDismissesIt(t *testing.T) {
+	apply, decision, approval := dismissalRound(t)
+	dismissal := approval
+	dismissal.State = "dismissed"
+	apply(approval)
+	if got := decision(); got != "approved" {
+		t.Fatalf("review decision = %q before dismissal; want approved", got)
+	}
+	apply(dismissal)
+	if got := decision(); got != "" {
+		t.Fatalf("review decision = %q after approval then dismissal; want no decision", got)
+	}
+}
+
+func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		id    int64
+		delay time.Duration
+	}{
+		{name: "later submission with a smaller id", id: -1, delay: time.Minute},
+		{name: "same submission time with a larger id", id: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apply, decision, approval := dismissalRound(t)
+			dismissal := approval
+			dismissal.State = "dismissed"
+			apply(approval)
+			apply(dismissal)
+			if got := decision(); got != "" {
+				t.Fatalf("review decision before re-approval = %q; want no decision", got)
+			}
+			again := approval
+			again.ID += tc.id
+			again.SubmittedAt = again.SubmittedAt.Add(tc.delay)
+			apply(again)
+			apply(dismissal)
+			if got := decision(); got != "approved" {
+				t.Fatalf("review decision after re-approval and a redelivered dismissal = %q; want approved", got)
+			}
+		})
+	}
+}
+
+func dismissalRound(t *testing.T) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
+	t.Helper()
+	pool := migratedPool(t)
+	issue := reviewRoot()
+	issue.Repo, issue.GitHubRepo = "acme/widgets", "acme/widgets"
+	seedAt(t, pool, issue, phase.Reviewing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: issue.Repo,
+		Number: 42, Branch: claim.IssueBranch(issue.Key), HeadSHA: headOne})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	publish := streamPublisherWith(t, pool, engine, intake.ConsumerSpec{
+		Project: issue.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(issue.Repo)},
+		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
+	})
+	// Reconstructed from GitHub's review GET (same ID and submitted_at) and its review_dismissed
+	// timeline event (previous state approved, dismissed at 2026-12-07T01:43:35Z). Both webhook
+	// payloads name the original submission time. Repository, actor, and commit names are anonymized.
+	approval := intake.PullRequestReview{Repo: issue.Repo, Number: 42, ID: 6214393395, State: "approved",
+		CommitID: headOne, HeadSHA: headOne, Author: "maintainer",
+		SubmittedAt: time.Date(2026, 12, 7, 1, 6, 17, 0, time.UTC)}
+	apply := func(review intake.PullRequestReview) {
+		t.Helper()
+		action := "submitted"
+		if review.State == "dismissed" {
+			action = "dismissed"
+		}
+		publish("notifications.github.acme.widgets.pr.42.review", "github", map[string]any{
+			"kind": "review", "action": action, "repo": review.Repo, "number": strconv.Itoa(review.Number),
+			"parent_kind": "pr", "state": review.State, "review_id": strconv.FormatInt(review.ID, 10),
+			"submitted_at": review.SubmittedAt.Format(time.RFC3339), "commit_id": review.CommitID,
+			"head_sha": review.HeadSHA, "author": review.Author,
+		})
+	}
+	return apply, func() string {
+		if d := reviewerDecision(t, pool); d != nil {
+			return d.State
+		}
+		return ""
+	}, approval
 }
 
 // The reviewer can complete before its review arrives and before the issue is held from reviewing:

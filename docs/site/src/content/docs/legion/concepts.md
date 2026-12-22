@@ -670,8 +670,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   marking a linked pull request ready while the round is in reviewing brings it back into the round.
   A boot's read of the issues' links, a read of a task's branches and a push to a branch each record every pull request they report before the round is decided.
   A plain comment decides nothing, and the architect is told when the round is stuck.
-  The daemon hears of a review from GitHub's webhook. The newest deciding review counts, and
-  counts once: a review the daemon already applied decides nothing again. A review submitted while
+  The daemon hears about reviews and dismissals from GitHub's webhooks. It orders reviews by
+  submission time, then by review ID. A dismissed review does not count, even if its submission
+  arrives after its dismissal. A later approval can decide the round again. A review submitted while
   no round is open (the work is being implemented or tested) decides no later round when its
   webhook arrives before the next round opens. One it first hears of after that round opened can
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's

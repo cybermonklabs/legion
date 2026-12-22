@@ -146,12 +146,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
 		decision := decisionTo(row.Decision)
-		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
-			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
-			// Only the engine's review handler creates deciding decisions. The core can
-			// carry a decision forward, mark it, or clear it.
-			decision.PullRequest = prior.PullRequest
-		}
+		decision.CarryReviewSource(written.Decision)
 		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
