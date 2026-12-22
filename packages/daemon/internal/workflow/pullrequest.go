@@ -58,8 +58,8 @@ import (
 // ReopenPullRequestsEndedWhileLeft), which write that row alone and mark no issue moved: the pull
 // request is none of its issue's (record.HoldsPullRequest) while its end or reopen is written, and a
 // return or a link that makes it the issue's again queues the read that applies the end in full.
-// MarkPullRequestMergeStateUnread invalidates an answer after a retarget, a link or an
-// unanswered conflict check. It leaves work owed, without recording a new GitHub answer.
+// A repository return, a link, a retarget or an unanswered conflict check can invalidate
+// a merge answer through the store. These writes leave work owed without recording an answer.
 // A new write site that only records a read belongs with the first three; every write that
 // changes what the record knows of the pull request belongs here.
 //

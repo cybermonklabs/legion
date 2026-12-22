@@ -395,8 +395,8 @@ type Consumers struct {
 // (durable_names.go).
 type consumerNaming interface {
 	// open settles config's durable, whose Durable is its fixed name, and returns the consumer to
-	// read, with this boot's configuration.
-	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
+	// read. Only boot checks an existing GitHub consumer for a gap in retained messages.
+	open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error)
 	// info is the info of the durable whose fixed name is name, read fresh, creating nothing.
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	// watch runs beside Run until ctx ends; an error it returns ends Run.
@@ -485,7 +485,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
 	}
-	consumers.github, err = consumers.open(ctx, githubConsumerConfig(spec, spec.Repositories))
+	consumers.github, err = names.open(ctx, githubConsumerConfig(spec, spec.Repositories), true)
 	if err != nil {
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
@@ -551,7 +551,7 @@ func (c *Consumers) Close() {
 
 // open opens config's durable, whose Durable is its fixed name, through the naming the boot chose.
 func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	return c.names.open(ctx, config)
+	return c.names.open(ctx, config, false)
 }
 
 // consumerInfo is the info of the durable whose fixed name is name, read fresh through a handle of
@@ -709,7 +709,7 @@ func (c *Consumers) Records() Records {
 // and the stream's first may have been handled by the consumer before it went missing, or may have
 // been missed. The daemon applied none of them, and nothing replays them. A consumer with no
 // position starts at the next message.
-func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	existing, err := stream.Consumer(ctx, config.Durable)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
@@ -717,7 +717,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	if err != nil {
 		return nil, err
 	}
-	if spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
+	if checkExistingGap && spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
 		if err := recoverExistingGitHubGap(ctx, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
 			return nil, err
 		}

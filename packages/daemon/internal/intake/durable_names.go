@@ -357,7 +357,7 @@ func (d *durableNames) close() {
 // what the record selects is not known then, and the consumer Run reads from stays bound to its
 // own connection, so a failed repositories change or rank-projects change stops nothing and its
 // caller retries it.
-func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	logical := config.Durable
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
@@ -378,7 +378,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
 		d.toldOfGap(logical)
 	}
-	if !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
+	if checkExistingGap && !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
 		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
 			return nil, d.failed(logical, sel, operationUpdate, err)
 		}

@@ -51,11 +51,11 @@ func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.
 
 // open opens config's durable, whose Durable is its fixed name, on the fixed names (openConsumer),
 // once the cutover marker has been read since the connection's last reconnect (rereadMarker).
-func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
+	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config, checkExistingGap)
 }
 
 // info is the info of the durable named name, read fresh through a handle of its own.
