@@ -25,6 +25,13 @@ import (
 
 func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
+	return newTellerCaseLeaving(t, mode, nil)
+}
+
+// newTellerCaseLeaving is newTellerCase whose staging ends with the departure that leave makes of
+// its conflict, a staging that left members (StagingLeaves); a nil leave keeps the conflict.
+func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.StagingLeft)) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+	t.Helper()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	for _, sql := range []string{
@@ -50,7 +57,12 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 		t.Fatalf("staging: %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: group.Repo, Staging: staging.ID, Number: 2, Head: group.Members[0].Head, IssueKey: "HIDDEN-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
-	if ok, err := s.EndStaging(ctx, staging.Repo, staging.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{left}, nil, mergebot.ModeLand); err != nil || !ok {
+	verdict := mergebot.StagingConflict
+	if leave != nil {
+		leave(&left)
+		verdict = mergebot.StagingLeaves
+	}
+	if ok, err := s.EndStaging(ctx, staging.Repo, staging.ID, 0, 0, verdict, []mergebot.StagingLeft{left}, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatalf("end: %t %v", ok, err)
 	}
 	broker := events.NewBroker()
@@ -108,19 +120,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 				t.Fatalf("comment events = %d: %v", n, err)
 			}
 		})
-	}
-}
-
-func TestMergeBotTellerNamesPersonOrderOnHolderConflict(t *testing.T) {
-	t.Parallel()
-	left := mergebot.StagingLeft{
-		Repo: "cybermonklabs/legion", Number: 1, Head: strings.Repeat("a", 40),
-		Reason: mergebot.LeftConflict, Test: "a.go",
-		Detail: "dispatch://INFRA-1/ask/019404f0-0000-7000-8000-000000000001",
-	}
-	body, err := mergeBotTellBody(left, mergebot.ModeLand)
-	if err != nil || !strings.Contains(body, left.Detail) || !strings.Contains(body, "merges main") {
-		t.Fatalf("holder conflict comment = %q, %v", body, err)
 	}
 }
 
@@ -237,5 +236,39 @@ func TestMergeBotTellerOrdinaryPathOnlyAddsAFence(t *testing.T) {
 	want := fmt.Sprintf("#2 at bbbbbbbbbbbb left merge bot staging %s on acme/widgets.\nReason: it conflicts with main and the pull requests before it in the staging.\nRun: none (no commit was built)\nFiles:\n```\npkg/x.go\n```\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot.", left.Staging)
 	if err != nil || body != want {
 		t.Fatalf("ordinary path body = %q, %v; want %q", body, err, want)
+	}
+}
+
+// R8's comment on a member that left for its own build failure prints the failing action's log
+// line, as the staging stored it beside the departure, whole on one line and fenced as untrusted
+// text. A departure with no log line prints none.
+func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
+	t.Parallel()
+	const line = "pkg/x.go:3:2: undefined: y, as `go vet` says"
+	teller, database, _ := newTellerCaseLeaving(t, mergebot.ModeLand, func(l *mergebot.StagingLeft) {
+		l.Reason, l.Run, l.Test, l.Log = mergebot.LeftOwnFailure, 402, "//pkg:x_test", line
+	})
+	left, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), "acme/widgets", 10)
+	if err != nil || len(left) != 1 || left[0].Log != line {
+		t.Fatalf("stored departures %+v, %v; want one with the log line %q", left, err, line)
+	}
+	if told, err := teller.Tell(t.Context(), left[0]); !told || err != nil {
+		t.Fatalf("Tell = %t %v", told, err)
+	}
+	var body string
+	if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	want := "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```\nLog line:\n```\n" + line + "\n```"
+	if !strings.Contains(body, want) {
+		t.Fatalf("comment %q; want %q", body, want)
+	}
+	if err := itemblocks.Check("body", body); err != nil {
+		t.Errorf("the real body validator refused the comment: %v", err)
+	}
+	plain := left[0]
+	plain.Log = ""
+	if body, err := mergeBotTellBody(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
+		t.Fatalf("a departure with no log line: %q, %v", body, err)
 	}
 }

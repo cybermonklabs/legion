@@ -499,8 +499,9 @@ type loadPlantedFailure struct {
 }
 
 // TestAdmissionPassLoadSmoke runs every part of the rig once on a small seed.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadSmoke(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 1) })
 	report := loadSmokeReport{}
 	mix := loadMixOf(t)
@@ -546,16 +547,18 @@ func TestAdmissionPassLoadSmoke(t *testing.T) {
 // runs after the rest from the last pass; the failed pass leaves it owed, and the plan reads the
 // timer's own owed pass after the rest as its retry. A listed fact's own pass that comes first pays
 // the owe too, which is right but exercises no retry, so the head plants only once its launches
-// have settled (launchesSettled), publishes nothing else until the retry is read, and plants again,
-// up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each attempt.
+// have settled (launchesUnsettled), publishes nothing else until the retry is read, and plants
+// again, up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each
+// attempt.
 func (r *loadRig) plantFailure() loadPlantedFailure {
 	if r.in.arm == "base" {
 		return r.plantOnce(0)
 	}
 	var attempts []string
 	for attempt := range 3 {
-		if !testwait.Holds(5*time.Minute, time.Second, r.launchesSettled) {
-			r.t.Fatal("the daemon's launches did not settle within 5 minutes: a claim is mid-launch or its task confirmation is not applied")
+		var unsettled string
+		if !testwait.Holds(5*time.Minute, time.Second, func() bool { unsettled = r.launchesUnsettled(); return unsettled == "" }) {
+			r.t.Fatalf("the daemon's launches did not settle within 5 minutes: %s", unsettled)
 		}
 		failure := r.plantOnce(attempt)
 		switch {
@@ -653,33 +656,57 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 	return nil
 }
 
-// launchesSettled is whether nothing the daemon's own launches bring will pay an owe before the
-// timer: no claim of the project is mid-launch (queued, launching, launch uncertain, its shim
-// connected or its agent registered but not yet ready); every claim the seed starts, each
-// completion root's planner, has had the task confirmation of its launch (TaskConfirmed, a fact
-// that owes a pass, event id task-confirmed:<claim>:...) since the last boot either commit, in
-// processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
-// of any claim, such as the architect of a root a step admitted, committed or failed in the last
-// 5 s. A failed confirmation is dropped for the next tick to decide (workflow_supervision.go's
-// taskConfirmed), and at INFRA's hourly wake no tick comes within the wait, so a planner whose
-// confirmation failed waits on nothing the timer's retry could be paid by.
-func (r *loadRig) launchesSettled() bool {
+// launchesUnsettled is why something the daemon's own launches bring may still pay an owe before
+// the timer, "" for nothing: a claim of the project mid-launch (queued, launching, launch
+// uncertain, its shim connected or its agent registered but not yet ready); a claim the seed
+// starts, each completion root's planner, whose current task's confirmation (TaskConfirmed, a fact
+// that owes a pass) neither committed, in processed_events, nor failed since the last boot, in the
+// daemon's log (confirmationsSettled); or a task confirmation of any claim, such as the architect
+// of a root a step admitted, whose processed_at falls in, or that failed in, the last 5 s. A
+// planner's confirmation is read under the daemon's own event id,
+// task-confirmed:<claim>:<the id of its pending delivery> or, with no pending delivery,
+// :<the claim's generation> (workflow_supervision.go's taskConfirmed),
+// whenever it committed: a restart sends a task whose confirmation it holds in doubt again under
+// the same delivery id, and that confirmation is then the row an earlier boot committed. A failed
+// confirmation is dropped for the next tick to decide (taskConfirmed), and at INFRA's hourly wake
+// no tick comes within the wait, so a planner whose confirmation failed waits on nothing the
+// timer's retry could be paid by.
+func (r *loadRig) launchesUnsettled() string {
 	var tokens []string
 	for _, key := range r.seed.completions {
 		tokens = append(tokens, string(r.token(key, claim.RolePlanner)))
 	}
-	var midLaunch, recent int
-	var unconfirmed []string
-	if err := r.pool.QueryRow(r.t.Context(), `select
-		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered')),
-		array(select t.token from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
-			where p.source = 'supervise' and p.event_id like 'task-confirmed:' || t.token || ':%' and p.processed_at >= $3)),
+	var midLaunch, unconfirmed, keys []string
+	var recent int
+	if err := r.pool.QueryRow(r.t.Context(), `with planner as (
+			select t.n, t.token, 'task-confirmed:' || t.token || ':' || coalesce(d.delivery_id, c.generation::text) as event_id
+			from unnest($2::text[]) with ordinality as t(token, n)
+			left join claims c on c.token = t.token left join pending_task_deliveries d on d.claim_token = t.token),
+		unconfirmed as (
+			select * from planner where not exists (select 1 from processed_events p
+				where p.source = 'supervise' and p.event_id = planner.event_id))
+		select
+		array(select token || ' ' || state::text from claims where project = $1
+			and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered') order by token),
+		array(select token from unconfirmed order by n),
+		array(select coalesce(event_id, token || ' (no claim)') from unconfirmed order by n),
 		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'
 			and processed_at > now() - interval '5 seconds')`,
-		r.projectToken, tokens, r.booted).Scan(&midLaunch, &unconfirmed, &recent); err != nil {
+		r.projectToken, tokens).Scan(&midLaunch, &unconfirmed, &keys, &recent); err != nil {
 		r.t.Fatalf("read whether the launches settled: %v", err)
 	}
-	return midLaunch == 0 && recent == 0 && confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now())
+	var why []string
+	if len(midLaunch) > 0 {
+		why = append(why, fmt.Sprintf("%d claim(s) mid-launch: %s", len(midLaunch), strings.Join(midLaunch, ", ")))
+	}
+	if !confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now()) {
+		why = append(why, fmt.Sprintf("a planner's task confirmation neither committed nor failed since the last boot, or one failed in the last 5 s; not committed: [%s]",
+			strings.Join(keys, ", ")))
+	}
+	if recent > 0 {
+		why = append(why, fmt.Sprintf("%d task confirmation(s) committed in the last 5 s", recent))
+	}
+	return strings.Join(why, "; ")
 }
 
 // readUnavailable stops the arm's nats-server and reads the daemon's state route until a consumer
@@ -727,8 +754,9 @@ type loadCoalesceReport struct {
 // the Dispatch path (15 roots of the line, 15 slot holders, 5 unrecorded issues out of todo, 10
 // unrecorded unlabelled issues in todo with a slot free, 5 new labelled roots), the listed facts in
 // their order, and 10 minutes of Dispatch events at 1/s by the mix's class shares.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadCoalesce(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 1) })
 	mix := loadMixOf(t)
 	report := loadCoalesceReport{}
@@ -807,8 +835,9 @@ type loadRestartReading struct {
 // hold and its release, a slot released, a queued root moved under a live tree and back 200 ms
 // later, the planted failure of a pass, and a stop while a pass is owed, booted again with nothing
 // published.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadSameDecisions(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 2) })
 	report := loadSameDecisionsReport{}
 	step := func(name string, drive func() string) {
@@ -1104,8 +1133,9 @@ type loadKeepsUpReport struct {
 
 // TestAdmissionPassLoadKeepsUp drives c-keeps-up: 30 minutes at R3's rates with the 20
 // completions spread over the window, each consumer read every minute.
+//
+//nolint:paralleltest // it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 func TestAdmissionPassLoadKeepsUp(t *testing.T) {
-	// Not parallel: it owns the one PostgreSQL, nats-server and tmux server the script started for this arm.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
 	mix := loadMixOf(t)
 	report := loadKeepsUpReport{}
@@ -1154,8 +1184,9 @@ type loadNineXReport struct {
 // TestAdmissionPassLoadKeepsUp9x drives c-keeps-up-9x: 30 minutes of Dispatch events at 2/s,
 // GitHub envelopes at nine times the measured rate in the measured mix, and listener wakes at
 // 1.5/s, each consumer read every minute.
+//
+//nolint:paralleltest // this arm owns its PostgreSQL, JetStream and tmux server.
 func TestAdmissionPassLoadKeepsUp9x(t *testing.T) {
-	// Not parallel: this arm owns its PostgreSQL, JetStream and tmux server.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
 	report := loadNineXReport{}
 	window := cmp.Or(r.in.window, 30*time.Minute)
@@ -1242,8 +1273,8 @@ type loadHotTreeReport struct {
 	StoppedAtBurstEnd bool `json:"stoppedAtBurstEnd"`
 }
 
+//nolint:paralleltest // this arm owns its PostgreSQL, JetStream and tmux server.
 func TestAdmissionPassLoadHotTree(t *testing.T) {
-	// Not parallel: this arm owns its PostgreSQL, JetStream and tmux server.
 	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
 	window := cmp.Or(r.in.window, 20*time.Minute)
 	hot := r.issue(r.seed.holders[0])
@@ -1393,8 +1424,9 @@ func readReport[T any](t *testing.T, dir, arm, mode string) (T, bool) {
 // the head and every base control failed as its negative control says; not-run where a check
 // could not be judged (a rate under 95%, a rank fallback, a Dispatch event the daemon dropped as
 // not stored, a base that kept up); fail otherwise.
+//
+//nolint:paralleltest // it prints the run's RESULT lines and VERDICT in one order, after both arms ran.
 func TestAdmissionPassLoadJudge(t *testing.T) {
-	// Not parallel: it prints the run's RESULT lines and VERDICT in one order, after both arms ran.
 	dir := os.Getenv(loadReportsEnv)
 	if dir == "" {
 		t.Skipf("%s is unset; scripts/e2e/admission-pass-load.sh runs the judge over both arms' reports", loadReportsEnv)

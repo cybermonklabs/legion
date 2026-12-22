@@ -176,8 +176,7 @@ async function expectWithdrawn(
 
 // SLOW(>=2s): two pages of the issue, one of them the document editor with its own socket, then a
 // close, the version history, the closed issue's settlement window, a reopen and a reload.
-// @pr: Create through answer to close: the Close withdraws the issue's asks and writes one version showing them resolved, and Reopen brings them back in one more.
-test("a person's Close withdraws the issue's asks and writes one version showing them resolved, and Reopen brings the asks back in one more @pr", async ({
+test("a person's Close withdraws the issue's asks and writes one version showing them resolved, and Reopen brings the asks back in one more", async ({
   browser,
 }) => {
   const seeded = await seedIssue("CLOSE");

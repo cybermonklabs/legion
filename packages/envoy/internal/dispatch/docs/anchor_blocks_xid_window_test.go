@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// The anchor-block backfill's own write transaction under storetest's xid rig (INFRA-636). The
+// The anchor-block backfill's own write transaction under xidwindowtest's xid rig (INFRA-636). The
 // command is a one-off an operator runs, and it writes comment and ask rows the server is
 // serving, so it is a write route for this issue's purposes: a backfill nobody counted is the
 // writer nobody measured.
@@ -24,12 +24,11 @@ import (
 // the reads because a read takes none.
 //
 // The file builds without the race detector, as xid_window_test.go does and for its reason.
+//
+//nolint:paralleltest // it measures with the xid window rig (XidTracer.Measure), which sets the whole process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel (requireMeasuredAlone).
 func TestXidWindowAnchorBlockBackfill(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
-	spec, quotes := storetest.XidSpec("DOC", 1)
+	spec, quotes := xidwindowtest.XidSpec("DOC", 1)
 	artifactID := createIssueDocument(t, database, 1, spec)
 	// The live text the quote is resolved against: the backfill reads the document through the
 	// room, and the reads that load it run in the row's own transaction (Service.Join).
@@ -42,7 +41,7 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	var backfill AnchorBlockBackfill
 	report := tracer.Measure(t, database.Pool, func() {
 		var err error
-		backfill, err = service.BackfillAnchorBlocks(storetest.MarkXid(context.Background()))
+		backfill, err = service.BackfillAnchorBlocks(xidwindowtest.MarkXid(context.Background()))
 		if err != nil {
 			t.Errorf("backfill anchor blocks: %v", err)
 		}
@@ -73,6 +72,6 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 		}
 	}
 
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(2,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(2,
 		"the one update that pins the row's block and its COMMIT"))
 }

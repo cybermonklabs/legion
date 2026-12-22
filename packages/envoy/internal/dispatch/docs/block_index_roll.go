@@ -627,7 +627,7 @@ func (s *Service) blockIndexHorizon() *events.Horizon {
 			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
 				"error", err)
 		}
-		s.eventHorizon = events.NewHorizon(db)
+		s.eventHorizon = events.NewHorizon(db).Named("block_index")
 	})
 	return s.eventHorizon
 }

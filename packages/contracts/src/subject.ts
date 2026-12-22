@@ -4,6 +4,29 @@ import { sha256Hex } from "./sha256";
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
 
+/** Literal namespaces that may omit `notifications.` in a subscription or unsubscription. */
+export const SHORT_TOPIC_NAMESPACES = [
+  "github",
+  "dispatch",
+  "agent",
+  "role",
+  "team",
+  "slack",
+  "legion",
+  "ghostwispr",
+  "whatsapp",
+  "envoy",
+] as const;
+
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
+
+/** Use the listener's spelling before local follow filtering and warning matching. */
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+}
+
 /**
  * The project token of a message name that belongs to no project: an agent message or a role
  * lane outside every project, such as a lead role's. A project key matches `PROJECT_KEY_PATTERN`
@@ -165,6 +188,39 @@ export type GithubSubject<
 export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
 
 /**
+ * The kind token, the fifth, under which every CI subject of GitHub's lane sits:
+ * `notifications.github.<owner>.<repo>.ci.>`. A CI delivery's copy is one of them. The Go twin is
+ * `contracts.GithubCIKind`.
+ */
+export const GITHUB_CI_KIND = "ci" as const;
+
+/** The place of a GitHub subject's kind token, counting from zero. */
+const GITHUB_KIND_INDEX = 4;
+
+/**
+ * Whether `subject` is under the CI kind on GitHub's lane, a copy or any other CI subject. The Go
+ * twin is `contracts.IsGithubCIKindSubject`.
+ */
+export function isGithubCIKindSubject(subject: string): boolean {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return false;
+  const tokens = subject.split(".");
+  return tokens.length > GITHUB_KIND_INDEX + 1 && tokens[GITHUB_KIND_INDEX] === GITHUB_CI_KIND;
+}
+
+/**
+ * Whether `topic`, a followed topic, is a topic of GitHub's lane that holds the CI kind itself in
+ * the kind's place: the only topics that reach a subject under the CI kind. A `*` there or before
+ * the owner's place, or a `>` at or before the kind's place, does not. The Go twin is
+ * `contracts.NamesGithubCI`; the listener's subject index holds sessions to the same rule, and
+ * `fixtures/github-ci-follow.json` is one table both run.
+ */
+export function topicNamesGithubCIKind(topic: string): boolean {
+  return (
+    topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === GITHUB_CI_KIND
+  );
+}
+
+/**
  * Every GitHub subject begins with its repository's owner and name, each one segment: a name may
  * hold a dot, which a NATS subject splits on, so both go through `sanitizeSubjectSegment`
  * (`sjawhar/.github` is `notifications.github.sjawhar._github`). The payload's `repo` is the exact
@@ -290,6 +346,30 @@ export type GithubPushRefType = "branch" | "tag";
  * `contracts.SubjectMaxBytes`.
  */
 export const SUBJECT_MAX_BYTES = 4032;
+
+/**
+ * The longest protocol line nats-server takes from a client, in bytes: `MAX_CONTROL_LINE_SIZE`,
+ * the default `max_control_line` (nats-server `server/const.go`, line 90, at v2.15.1 and v2.15.3).
+ * The server closes a client connection whose control line runs past it. It measures the line's
+ * arguments alone; these contracts measure the whole line, verb, spaces and CRLF included, which is
+ * a few bytes more and so keeps under the server's limit. `scripts/gen-go.ts` emits it as
+ * `native.NatsMaxControlLineBytes`.
+ */
+export const NATS_MAX_CONTROL_LINE_BYTES = 4096;
+
+/**
+ * The widest size field of a `PUB` or `HPUB` line, in decimal digits: nats-server's `parseSize`
+ * refuses a longer one (`maxParseSizeLen`, `server/util.go` line 84, at v2.15.1 and v2.15.3).
+ * `scripts/gen-go.ts` emits it as `native.NatsSizeFieldMaxDigits`.
+ */
+export const NATS_SIZE_FIELD_MAX_DIGITS = 9;
+
+/**
+ * The widest subscription id of a `SUB` line, in decimal digits: nats.go v1.55.0's subscription id
+ * is an `int64`, whose largest value has 19 digits. `scripts/gen-go.ts` emits it as
+ * `native.NatsSubscriptionIDMaxDigits`.
+ */
+export const NATS_SUBSCRIPTION_ID_MAX_DIGITS = 19;
 
 export type GithubPushSubject<
   Owner extends string = string,

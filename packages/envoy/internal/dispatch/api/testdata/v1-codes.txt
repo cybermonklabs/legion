@@ -281,6 +281,7 @@ WAIT_INPUT 400
 
 # Added on main after c8a44f97.
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
+ANSWERS_CURSOR_STALE 409 # INFRA-3663, a session reads what changed in its answers since a cursor, and a cursor the log no longer holds is read whole again
 ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 ANSWER_NOT_FOUND 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
@@ -315,11 +316,13 @@ DEFINE_NO_MODEL 503 # a person's Define needs the model group of Rewrite and Def
 DEFINITION_ANSWER_LATE 409 # a definition takes the asking session's answer within the side question's wait
 DEFINITION_INPUT 400 # a person's Define names the words and where they are
 DEFINITION_NOT_FOUND 404 # a definition is kept for the person who asked for it alone
+DELEGATION_ONLY_TOKEN 403 # #9341, a token a daemon traded for its registered session reads and writes only the text answers its policy names
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
+DOC_SOCKET_CREDENTIAL_REFUSED 401 # #5588, the document socket admits a sign-in or a broker-issued token and refuses every other credential
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
@@ -333,6 +336,7 @@ INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a sessio
 INVALID_POINTER 400 # #4193, a pointer tuple at a node its type rule does not admit
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
 INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each role of an issue
+LEGION_LABEL_NOT_PERMITTED 403 # #11612
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
 LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
@@ -347,6 +351,7 @@ NODE_STATE_NOT_WRITABLE 409 # #4193, a node state transition the route does not 
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
+PERSON_POD_TOKEN 403 # INFRA-9191, a person's pod's token acts for its person, and an answer, an approval, a decline or a hand-on of that person's ask is the person's own decision
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mortem lens away from pre-mortem
@@ -382,6 +387,7 @@ SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results an
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
 STATE_NOT_PERMITTED 403 # #4193, a state transition restricted to a person or the node's own author
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
+STATUS_WRITE_NOT_PERMITTED 403 # #11612
 STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step

@@ -53,8 +53,9 @@ const rigSmokeTask = "Reply with the one word READY and nothing else. Call no to
 // each part's NATS user, the claim ready through the real shim, a role message, the scratch
 // Dispatch, a daemon restart, the front's block, the controller, and the run's teardown reader with
 // a killed process group.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startRig(t, rigOptions{script: "scripts/e2e/live-rig-smoke.sh", model: rigModelEither, dispatch: true})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
@@ -525,8 +526,8 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
 	key := ticks[0].key
-	if !strings.HasPrefix(key, "legion-outbox:") {
-		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's mark legion-outbox:<row>", session, first, key)
+	if _, createdAt, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
+		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
 	}
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
 		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -639,9 +640,9 @@ func requireReadEndedAtItsBudget(t *testing.T, trace *closureReadTrace, what str
 	case !read.rolledBack:
 		t.Errorf("%s never rolled back its read's transaction on the read's connection", what)
 	}
-	var timeout *pgconn.PgError
-	if !errors.As(read.err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
-		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (57014) that its budget sets, not its context", what, read.err)
+	state := store.ReadSQLState(read.err)
+	if !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (%s) that its budget sets, not its context", what, read.err, pgerrcode.QueryCanceled)
 	}
 	return read.budgets
 }
@@ -1348,8 +1349,9 @@ func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) 
 // A deploy that reads markdown differently moves an issue's references validator, however the
 // answer itself comes out: the display parser version is hashed into it, so no ETag the build
 // before it gave is matched by this one.
+//
+//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
-	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 	handler, issueKey, _ := issueReferencesNameFixture(t)
 	target := "/api/v1/issues/" + issueKey + "/references"
 	before := listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), "GET "+target)

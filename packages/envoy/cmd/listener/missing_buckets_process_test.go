@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// selfHealthTicks is how long a test waits for the self-health monitor to have acted on a missing
-// bucket three times over: its 30 s interval times its threshold of 3, which is when a listener
-// that took a missing bucket for a failure a restart repairs terminates itself, and the restart's
-// store open created the bucket again, losing every write the deleted bucket acknowledged.
-const selfHealthTicks = 3*30*time.Second + 10*time.Second
-
 // healthzMissing is /healthz's answer on port: its status code, its "status" and the buckets its
 // "missing_buckets" names.
 func healthzMissing(t *testing.T, port int) (int, string, []string) {
@@ -111,11 +105,9 @@ func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when
 // gate, which answers 503, and /healthz names the bucket there as 503 "waiting", since that start
 // serves no route.
 //
-// The listener holds its route budget (heldWindowsListenerBinary): sendRequestBudgetBuild at 1000h
-// also scales the bus clients' request wait, the known-session record write bound and the
-// registration call budget through the same build flag. No verdict in this test reads any of these:
-// the missing-bucket 503, the health states, the monitor intervals and the restart gate deadlines
-// are unchanged.
+// The listener holds its route budget and uses a prompt monitor tick
+// (fastHealthHeldWindowsListenerBinary). The test reads completed probes, not the tick's duration.
+// The missing-bucket 503, health states and restart gate deadlines are unchanged.
 //
 // At main the self-health monitor terminates the listener after its third interval (a missing
 // stream was terminal) and the restart's store open creates the bucket again, so the write the
@@ -123,7 +115,7 @@ func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when
 // control is run on the real main binary in the PR's evidence.
 func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	t.Parallel()
-	binary := heldWindowsListenerBinary(t)
+	binary := fastHealthHeldWindowsListenerBinary(t)
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -142,6 +134,7 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	sessionID := "ses_bucket_deleted_" + run
 	registration := consumerRegistrationIn(t, sessionID, "epoch-1", "/work/bucket-deleted", "notifications.team.bucket-deleted-"+run)
 	postListener(t, listener.port, "/v1/interests/subscribe", registration)
+	outputBeforeDelete := len(listener.Output.String())
 
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
@@ -162,14 +155,32 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 		t.Fatalf("a registration while the session bucket is missing answered %d %s, want 503", code, answer)
 	}
 
-	for time.Since(deleted) < selfHealthTicks {
+	// A fourth completed probe can only be reached after the first three failures have been
+	// processed. That is stronger than waiting three nominal intervals: a slow probe cannot
+	// make the clock run out before the monitor has reached its restart threshold.
+	observed := 0
+	testwait.Eventually(t, "four missing-bucket self-health probes while the listener stays up", func() bool {
 		select {
 		case <-listener.Exited:
 			t.Fatalf("the listener exited %s after the session bucket was deleted, want it serving on:\n%s", time.Since(deleted).Round(time.Second), listener.Output.String())
-		case <-time.After(5 * time.Second):
+		default:
 		}
-		requireBucketMissing(t, js, bus.SessionBucket, "while the listener runs")
-	}
+		output := listener.Output.String()[outputBeforeDelete:]
+		if strings.Contains(output, "self-health rebuild") || strings.Contains(output, "terminating for restart") {
+			t.Fatalf("the self-health monitor rebuilt or terminated over a missing bucket:\n%s", output)
+		}
+		probes := 0
+		for _, line := range strings.Split(output, "\n") {
+			if strings.Contains(line, "self-health probe failed") && strings.Contains(line, bus.SessionBucket) {
+				probes++
+			}
+		}
+		if probes > observed {
+			requireBucketMissing(t, js, bus.SessionBucket, "while the listener runs")
+			observed = probes
+		}
+		return probes >= 4
+	})
 	output := listener.Output.String()
 	if !strings.Contains(output, missingBucketLine) {
 		t.Fatalf("the listener never logged %q", missingBucketLine)

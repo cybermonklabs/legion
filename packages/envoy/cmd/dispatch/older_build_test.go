@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -121,11 +122,39 @@ func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-// buildAtNewerVersion builds this tree's envoy-dispatch with an embedded blocks.json one schema
-// version ahead and declaring the typed block newer at that version, as the release introducing it
-// would ship it. The change is a Go overlay of the one file, so the tree itself is not touched.
+// buildAtNewerVersion is this tree's envoy-dispatch with an embedded blocks.json one schema version
+// ahead and declaring the typed block newer at that version, as the release introducing it would
+// ship it. The change is a Go overlay of the one file, so the tree itself is not touched: Bazel's
+// envoy-dispatch-newer (checkoutBuildsEnv), or under go test a cmdtest build with the overlay
+// writeNewerBuildCommand writes. Bazel's build embeds newer-blocks.json, beside it, which must be
+// the bytes raisedManifest writes for a go test run: the attributes' key order is the order the
+// server writes them in a typed block, so a manifest raised another way is another build.
 func buildAtNewerVersion(t *testing.T) string {
 	t.Helper()
+	if binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-newer"); declared {
+		embedded, _ := declaredCheckoutBuild(t, "newer-blocks.json")
+		got, err := os.ReadFile(embedded)
+		if err != nil {
+			t.Fatalf("read the manifest the declared newer build embeds: %v", err)
+		}
+		body, err := os.ReadFile(filepath.Clean(blockSchemaFile))
+		if err != nil {
+			t.Fatalf("read %s: %v", blockSchemaFile, err)
+		}
+		want, err := raisedManifest(body, pmdoc.BuiltSchemaVersion()+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			at := 0
+			for at < len(got) && at < len(want) && got[at] == want[at] {
+				at++
+			}
+			t.Errorf("the declared newer build embeds %s, which differs at byte %d from the manifest writeNewerBuildCommand writes for a go test run (%d bytes, want %d)",
+				embedded, at, len(got), len(want))
+		}
+		return binary
+	}
 	command, err := newerBuildCommand()
 	if err != nil {
 		t.Fatal(err)
@@ -159,9 +188,9 @@ func newerBuildCommand() (cmdtest.Command, error) {
 	return newerBuildOverlay.command, newerBuildOverlay.err
 }
 
-// writeNewerBuildCommand writes the replacement manifest and Go overlay into dir. The overlay's
-// key is the file in the checkout, where cmdtest's go build reads it (under Bazel the working
-// directory is the runfiles tree, whose path no build reads: testcheckout).
+// writeNewerBuildCommand writes the replacement manifest (raisedManifest) and Go overlay into dir,
+// for a go test run. The overlay's key is the file in the checkout, where cmdtest's go build reads
+// it.
 func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	var empty cmdtest.Command
 	checkout, err := testcheckout.Find()
@@ -173,22 +202,9 @@ func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	if err != nil {
 		return empty, fmt.Errorf("read %s: %w", blockSchemaFile, err)
 	}
-	var manifest map[string]any
-	if err := json.Unmarshal(body, &manifest); err != nil {
-		return empty, fmt.Errorf("decode %s: %w", blockSchemaFile, err)
-	}
-	types, ok := manifest["types"].([]any)
-	if !ok {
-		return empty, fmt.Errorf("%s declares no types array", blockSchemaFile)
-	}
-	manifest["version"] = newer
-	manifest["types"] = append(types, map[string]any{
-		"name": "newer", "content": "paragraph+", "render": "host", "attributes": map[string]any{},
-		"since": newer, "creatable_since": newer,
-	})
-	raised, err := json.Marshal(manifest)
+	raised, err := raisedManifest(body, newer)
 	if err != nil {
-		return empty, fmt.Errorf("encode the raised manifest: %w", err)
+		return empty, err
 	}
 	replacement := filepath.Join(dir, "blocks.json")
 	if err := os.WriteFile(replacement, raised, 0o600); err != nil {
@@ -202,7 +218,31 @@ func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
 		return empty, fmt.Errorf("write the overlay: %w", err)
 	}
-	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}}, nil
+	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-tags", serverTag, "-overlay", overlayFile}}, nil
+}
+
+// raisedManifest is body, blocks.json, raised to the schema version newer and declaring the typed
+// block newer from that version, encoded as json.Marshal encodes a map: keys sorted, compact.
+// checkout-builds.sh writes the same bytes with jq -S -c -j for Bazel's build.
+func raisedManifest(body []byte, newer int) ([]byte, error) {
+	var manifest map[string]any
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", blockSchemaFile, err)
+	}
+	types, ok := manifest["types"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s declares no types array", blockSchemaFile)
+	}
+	manifest["version"] = newer
+	manifest["types"] = append(types, map[string]any{
+		"name": "newer", "content": "paragraph+", "render": "host", "attributes": map[string]any{},
+		"since": newer, "creatable_since": newer,
+	})
+	raised, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, fmt.Errorf("encode the raised manifest: %w", err)
+	}
+	return raised, nil
 }
 
 // createSpecThrough creates an issue of the project OLDR whose spec is markdown, through p, and

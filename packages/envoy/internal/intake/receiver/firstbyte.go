@@ -2,8 +2,8 @@ package receiver
 
 import (
 	"bytes"
-	"context"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,13 +32,9 @@ func (l *requestListener) Accept() (net.Conn, error) {
 // resets it for the next request on a keep-alive connection. The stamp lives on
 // the connection's request context, not in any sender-controlled header.
 //
-// It also sees each answer net/http writes for a request no handler ran for, which this receiver
-// must count: 431 for a request line and headers past maxRequestHeaderBytes, and the 400, 417, 501
-// and 505 net/http answers a request it cannot read as HTTP. net/http writes those answers on the
-// connection itself, so the connection reports them (refusedByServer), under the route of its
-// first request line where it read that line whole, and NoRoute otherwise: the bytes read after an
-// answer can begin anywhere in a later request net/http has already buffered, so they name no
-// request line.
+// It reports HTTP/1 status lines written before a handler runs as refusedByServer.
+// After the first request, buffered bytes can start anywhere in a request, so
+// the observer uses NoRoute instead of trying to recover a later request line.
 type requestConnection struct {
 	net.Conn
 	clock           clock.Clock
@@ -161,8 +157,13 @@ func lineRoute(line string) delivery.Route {
 	return NoRoute
 }
 
-func firstByte(ctx context.Context, c clock.Clock) time.Time {
-	if conn, ok := ctx.Value(firstByteKey{}).(*requestConnection); ok {
+func requestStart(req *http.Request, c clock.Clock) time.Time {
+	// net/http dispatches each HTTP/2 stream after decoding its own header
+	// block. A read timestamp on the shared socket would bind one stream to another.
+	if req.ProtoMajor == 2 {
+		return c.Now()
+	}
+	if conn, ok := req.Context().Value(firstByteKey{}).(*requestConnection); ok {
 		conn.mu.Lock()
 		at := conn.at
 		// net/http can already hold a pipelined request in its buffer, with

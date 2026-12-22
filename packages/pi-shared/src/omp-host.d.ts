@@ -6,6 +6,15 @@ declare module "@oh-my-pi/pi-coding-agent" {
   export interface AgentRef {
     readonly id: string;
     readonly kind: AgentKind;
+    /** The agent that spawned this one; absent on a top-level session. */
+    readonly parentId?: string;
+    /** The ids above this agent, nearest first, as the registry knew them when it minted the
+     *  entry; a subagent in between that ended since stays in them. Absent on an entry no
+     *  registry minted. */
+    readonly ancestors?: readonly string[];
+    /** `rootSessionId`: the id of the main session whose subagent tree this agent joined,
+     *  recorded at its spawn or restore. */
+    readonly history?: { readonly rootSessionId?: string };
     /** Null exactly when parked or aborted. These are `AgentSession` getters, absent on a build
      *  older than them. The pin's file commands and prompt templates both require descriptions. */
     readonly session: {
@@ -103,8 +112,8 @@ declare module "@oh-my-pi/pi-tui/text/width" {
  * subpath of its package). */
 declare module "@oh-my-pi/pi-ai/error" {
   /** Whether `error` (an error, its causes, an assistant message or a message string) is OpenAI's
-   * `cyber_policy` refusal (`flags.ts:1044` at the pinned tag). The host sets a `prompt_result`'s
-   * `code: "cyber_policy"` from it. */
+   * `cyber_policy` refusal (`flags.ts:1132` at the pinned tag); the reply of a call a model-call
+   * guard held is none. The host sets a `prompt_result`'s `code: "cyber_policy"` from it. */
   export function isCyberPolicyRefusal(error: unknown): boolean;
 }
 

@@ -1,7 +1,7 @@
 {
   "case": "readers",
   "complete": true,
-  "creatable_since": 18,
+  "creatable_since": 19,
   "database_created_by": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
   "execution_writers": false,
   "previous_producer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
@@ -11,6 +11,6 @@
     "dispatch doc-read --blocks",
     "daemon dispatch.PlanDocument"
   ],
-  "reader_schema": 17,
-  "writer": "same production binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1"
+  "reader_schema": 19,
+  "writer": "the testhooks server binary, which creates the issue scalar without a test hook"
 }

@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -806,17 +807,18 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 
 // seedBootWork writes what a production daemon's records hold of the boot's own work, with the
 // engine the arm's configuration builds (engineConfig), on the direct connection, never through
-// the delay proxy. The step_starts row of every run the seed stands in, as a production daemon
-// holds one for each run in progress: the engine's own boot pass over the runs no start counted
-// (workflow.Engine.OpenUncountedRuns), in one transaction. And the once-only record of the cutover
-// merger repair (event id cutover-merger-repair:<project>, which a production daemon's
-// processed_events holds since its first boot of that release): the real fact, applied once
-// through the engine, as the daemon's repairCutoverMergers applies it. This engine holds no pod
-// records (Config.Pods), so its repair owes no merger; the daemon's would owe none either, since
-// the repair owes only a merger the idle release suspended and every seeded claim is
-// operator-suspended. Without these records every boot opens a run for each running issue and
-// repairs the whole project, work no production boot does; with them each boot opens none and
-// takes the repair as a duplicate, as a production boot does.
+// the delay proxy. The engine's own boot pass over the runs no start counted
+// (workflow.Engine.OpenUncountedRuns), in one transaction, which opens none: the seed writes the
+// step_starts row of every run it stands in (seedRecords' recordtest.SeedAt), as a production
+// daemon holds one for each run in progress. And the once-only record of the cutover merger repair
+// (event id cutover-merger-repair:<project>, which a production daemon's processed_events holds
+// since its first boot of that release): the real fact, applied once through the engine, as the
+// daemon's repairCutoverMergers applies it. This engine holds no pod records (Config.Pods), so its
+// repair owes no merger; the daemon's would owe none either, since the repair owes only a merger
+// the idle release suspended and every seeded claim is operator-suspended. Without these records
+// every boot opens a run for each running issue and repairs the whole project, work no production
+// boot does; with them each boot opens none and takes the repair as a duplicate, as a production
+// boot does.
 // The boot's other steps up to the consumers' start keep no once-only record: they run at every
 // boot, as production's do.
 func (r *loadRig) seedBootWork() {
@@ -897,7 +899,7 @@ func (r *loadRig) step(name string, body func()) {
 }
 
 // openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
-// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// and with JIT off as production's Cloud SQL database has it (docs/testing/a-database-a-go-test-creates.md, "A database a Go
 // test creates"; the rig's server runs with jit=off too), migrates it with this build's
 // migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {
@@ -1033,11 +1035,15 @@ func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 }
 
 // seedRecords writes every recorded issue of the seed into the arm's database as the daemon holds
-// it at its boot: each slot holder its tree's root with its slot, its lifecycle open, its pull
-// request and its worker's claim, operator-suspended with its session kept (the boot resumes no
-// such claim); a completion root's planner mid-launch with its start's task pending, so the boot
-// starts its stand-in; each running child's implementer operator-suspended; each root of the line
-// in todo. Phase rows match the seeded claims, so the boot owes no entry repair.
+// it at its boot, each past admitted standing at its phase as the workflow leaves it there
+// (recordtest.SeedAt): each slot holder its tree's root with its slot, its lifecycle open, its pull
+// request and its worker's claim on the open run of its step, operator-suspended with its session
+// kept (the boot resumes no such claim); each reviewer's entry on its run (recordtest.SeedEntry),
+// its claim and a completion root's planner's mid-launch, so the boot launches each again, the
+// planner with its start's task pending; each running child's implementer operator-suspended; each
+// parent of running children in awaiting_children, its wait holding its task's start of
+// implementing; each root of the line in todo. Phase rows match the seeded claims, so the boot owes
+// no entry repair.
 func (r *loadRig) seedRecords() {
 	t := r.t
 	ctx := t.Context()
@@ -1081,37 +1087,23 @@ func (r *loadRig) seedRecords() {
 			// (planning, implementing, testing, reviewing) is seeded there with its default plan and
 			// the open run of its place, as the workflow's entry into the phase writes them: the
 			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
-			// gives it no phase task.
+			// gives it no phase task. A parent in awaiting_children is seeded there with its default
+			// plan's one task running at the start its wait holds, the wait's owner
+			// (record.ChildrenWait.Owner, which SeedAt names): the store refuses a wait whose owner is
+			// no task of the issue's generation, and a wait holds its owner's start only where the
+			// owner runs at that start's place (record.Issue.WaitHolds), so a task at no act leaves the
+			// parent standing at admitted.
+			if i.phase == phase.AwaitingChildren {
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: time.Now().Add(-time.Hour)})
+			}
 			switch i.phase {
-			case phase.Admitted, phase.AwaitingChildren:
+			case phase.Admitted:
 				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 					return err
 				}
 			default:
 				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
-					return err
-				}
-			}
-			if i.phase == phase.AwaitingChildren {
-				// A wait on children holds the start of one task of the issue's own plan at its
-				// generation, which owns it (record.ChildrenWait.Owner): the seed writes that plan,
-				// one running implementation task, and the wait after it.
-				v := record.PlanVersion{Issue: i.key, Generation: 1, Version: 1, ArtifactID: "plan-" + i.key, Source: record.PlanSourceOwner,
-					GivenBy: mustClaimToken(t, i.key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-				task := record.PlanTask{Issue: i.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Continue " + i.key + ".", State: record.TaskRunning}
-				steps := []record.PlanStep{{Issue: i.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
-				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-					return err
-				}
-				owner, err := recordtest.TaskOf(ctx, tx, records, i.key, 1, "a")
-				if err != nil {
-					return err
-				}
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Owner: owner, Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
-				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.AwaitingChildren}); err != nil {
 					return err
 				}
 			}
@@ -1124,11 +1116,13 @@ func (r *loadRig) seedRecords() {
 				}
 			}
 			if i.role != "" {
-				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				if i.role == claim.RoleReviewer {
-					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}); err != nil {
+					return err
 				}
-				if err := records.PutPhase(ctx, tx, row); err != nil {
+			}
+			if i.role == claim.RoleReviewer {
+				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review " + i.key},
+					time.Now().Add(-time.Hour)); err != nil {
 					return err
 				}
 			}
@@ -1175,9 +1169,8 @@ func (r *loadRig) seedRecords() {
 		}
 		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
 		// not finish, which the boot launches again: the load completes the planners and approves
-		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
-		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
-		// within 5 minutes on either arm).
+		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
+		// operator-suspended claim, so its stand-in would never register.
 		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
@@ -1293,7 +1286,8 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxLinkDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	if broker != "" {
@@ -1302,7 +1296,7 @@ github_apps:
 	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})

@@ -259,9 +259,13 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // database's now after its own writes, all of it once, in a template of the scenario's own
 // (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
 // two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run beside each other, each in a copy of the scenario's template of its own, in which
+// a scenario run one after another, each in a copy of the scenario's template of its own, in which
 // it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's.
+// order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
+// servers go when the case ends, so each scenario holds one case's database and connections at a
+// time: a PostgreSQL backend keeps the memory its largest statement took until its connection
+// closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
+// past the 3 GiB a test server may have.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
@@ -311,7 +315,6 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			t.Parallel()
 			for _, c := range cutReadsCases() {
 				t.Run(c.name(), func(t *testing.T) {
-					t.Parallel()
 					holdCutCase(t, crossing, c)
 				})
 			}
@@ -770,13 +773,15 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	for at, read := range selects {
 		arrays[at] = "to_jsonb(array(" + read + "))"
 	}
-	const columnsEnd = "t.capped\n  from totals t cross join q"
+	// The final select is the outer one over the page row (searchPageAndTailReading), which at a
+	// cut answers no list columns, so its columns end at p.capped.
+	const columnsEnd = "p.capped\n  from (\n"
 	if strings.Count(sql, columnsEnd) != 1 {
 		t.Fatalf("the meaning statement holds %d of the end of its final select's columns, %q, want 1: cutSideReadOf has nowhere to add its column",
 			strings.Count(sql, columnsEnd), columnsEnd)
 	}
-	statement.SQL = strings.Replace(sql, columnsEnd, "t.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
-		") end\n  from totals t cross join q", 1)
+	statement.SQL = strings.Replace(sql, columnsEnd, "p.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
+		") end\n  from (\n", 1)
 	trailing := &cutTrailingRows{}
 	read := cutSideRead{rows: cutScanResponse(t, database, statement, 0, trailing)}
 	if len(trailing.kept) != 1 {
@@ -1303,12 +1308,18 @@ func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) exp
 	return main
 }
 
+// cutPageSelect is where a search statement's final select begins (searchPageAndTailReading):
+// the select over the finished page row, which adds the second headline and the text it is cut
+// from to the page's own columns. Every member of the WITH list stands before it, so a helper
+// that adds members or replaces the select cuts the text here.
+const cutPageSelect = "\nselect p.total,"
+
 // cutReading is statement with final in place of its final select, the page, which it keeps as a
 // member of its WITH list that nothing reads, so that the member still types every parameter the
 // page reads.
 func cutReading(t *testing.T, statement explaintest.Statement, final string) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 {
 		t.Fatal("the meaning statement has no final page select")
 	}
@@ -1647,7 +1658,7 @@ func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.
 // sequence.
 func cutUnpaged(t *testing.T, statement explaintest.Statement) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 || strings.Count(statement.SQL[boundary:], "(page r left join") != 1 {
 		t.Fatal("the meaning statement's page and tail no longer have the shape cutUnpaged reads")
 	}

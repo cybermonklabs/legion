@@ -409,8 +409,9 @@ func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
 // under 002, and under 077, which a role's shell may run and under which a mkdir's mode would land
 // with no bit for group or other, though every role must read and run the check. The test sets the
 // process's umask, so it does not run beside another.
+//
+//nolint:paralleltest // syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
-	// Not parallel: syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 	const deeper = "revert-gate/fixtures/case.txt"
 	members := theCheck(answersItsHelp)
 	members[deeper] = leakguardtest.Member{Body: "a case the revert gate reads\n"}
@@ -1091,9 +1092,10 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // fixture is the run's standard output byte for byte. leak-check-v40 has leak-check-v39's
 // public-leak-check.sh byte for byte, and its --help, run the same way, prints leak-check-v39's
 // standard output: the fixture of leak-check-v39 is also its help, so it has no row of its own.
-// leak-check-v54 likewise has leak-check-v53's public-leak-check.sh byte for byte, and its --help,
-// exported with `git archive leak-check-v54 leak-check` and run the same way, prints
-// leak-check-v53's fixture byte for byte, so it has no row of its own either.
+// leak-check-v54, leak-check-v55, leak-check-v56 and leak-check-v57 likewise have
+// leak-check-v53's public-leak-check.sh byte for byte, and the --help of each, exported with
+// `git archive <tag> leak-check` and run the same way, prints leak-check-v53's fixture byte for
+// byte, so none has a row of its own.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 	t.Parallel()
 	diagnostics := printsToStderr(

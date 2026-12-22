@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The CI lane's marker, stored for a `workflow_job` or `workflow_run` whose body is past the hub's
+  maximum payload, now has the summary of the job or run it stands for, with `; body left out,
+  <bytes> bytes, <reason>` after it: a job's name, run id and status, or a run's name, id, attempt,
+  triggering event and status. Before, its `payload_summary` named only the event, the action and
+  the repository.
+time: 2026-12-20T10:02:22Z
+custom:
+  Issue: INFRA-3663

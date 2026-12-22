@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "proxy",
     srcs = [
-        "account.go",
         "address.go",
         "aws.go",
         "azure.go",
@@ -15,12 +14,17 @@ go_library(
         "destination.go",
         "dpop.go",
         "enrollment.go",
+        "github_account.go",
         "github_conditional.go",
         "github_conditional_metadata.go",
         "github_conditional_scan.go",
+        "github_events.go",
+        "github_owner.go",
+        "github_route.go",
         "intermediate.go",
         "leftover.go",
         "proxy.go",
+        "proxy_caller.go",
         "record.go",
         "refuse.go",
         "slack.go",
@@ -29,6 +33,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -59,7 +64,6 @@ go_test(
     name = "proxy_test",
     timeout = "long",  # keep
     srcs = [
-        "account_test.go",
         "anthropic_kind_test.go",
         "aws_test.go",
         "azure_bound_test.go",
@@ -74,10 +78,19 @@ go_test(
         "embedded_test.go",
         "enrollment_test.go",
         "field_cut_test.go",
+        "github_account_test.go",
+        "github_call_line_test.go",
         "github_conditional_test.go",
+        "github_events_test.go",
+        "github_graphql_cost_test.go",
+        "github_owner_test.go",
+        "github_repository_id_test.go",
+        "github_route_test.go",
+        "github_variables_test.go",
         "grant_read_bound_test.go",
         "h2_test.go",
         "held_test.go",
+        "held_values_test.go",
         "informational_test.go",
         "intermediate_bounds_test.go",
         "intermediate_test.go",
@@ -96,7 +109,6 @@ go_test(
         "slack_test.go",
         "trailer_test.go",
         "upgrade_test.go",
-        "webhook_deliveries_test.go",
         "zone_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log.
@@ -106,6 +118,7 @@ go_test(
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",

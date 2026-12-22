@@ -17,12 +17,12 @@
 # A fork is a read whose result decides the checks after it: the bar's layout, narrow under
 # 640 px, and whether the chips line draws a +N more. A check after one names it in its last two
 # fields.
-row	k-one-row	stub	k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr
-row	k-bar	stub	k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr
-row	k-no-growth	stub	k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr
-row	k-one-row	stub-phone	k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr
-row	k-bar	stub-phone	k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr
-row	k-no-growth	stub-phone	k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr
+row	k-one-row	stub	k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone
+row	k-bar	stub	k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone
+row	k-no-growth	stub	k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone
+row	k-one-row	stub-phone	k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone
+row	k-bar	stub-phone	k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone
+row	k-no-growth	stub-phone	k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone
 check	k-one-row	stub	Inbox	1440x900	no narrowing on	one control row
 check	k-one-row	stub	Inbox	1440x900	no narrowing on	the control row has a height
 check	k-one-row	stub	Inbox	1440x900	no narrowing on	one header line

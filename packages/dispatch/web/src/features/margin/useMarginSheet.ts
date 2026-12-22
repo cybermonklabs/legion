@@ -28,6 +28,7 @@ import {
   marginComposeSendKey,
   marginReplySendKey,
   useMargin,
+  useMarginHover,
 } from "./margin-context";
 import {
   composerOwner,
@@ -102,8 +103,6 @@ export function useMarginSheet(
     focusBlock,
     focusRequest,
     grantComposeFocus,
-    hoveredItemId,
-    hoveredMarkId,
     markPlacements,
     placementsReported,
     retypeCompose,
@@ -114,6 +113,7 @@ export function useMarginSheet(
     setMarkItemIds,
     shownCompose,
   } = useMargin();
+  const { hoveredItemId, hoveredMarkId } = useMarginHover();
   const store = useHeldSends();
   const queryClient = useQueryClient();
   const { hash, key: locationKey, pathname, search } = useLocation();
@@ -146,7 +146,7 @@ export function useMarginSheet(
   const queryItem = itemFromSearch(search);
   // In Details the item the address names, and whether the margin is its landing, are the new
   // page's rule (`MarginDrawer.page.routeItem`): an item stands beside the document the address
-  // opens - `?mark=`, which "View in document" builds, or an item at a pinned version - only
+  // opens - `?mark=`, which "Open in document" builds, or an item at a pinned version - only
   // where the address opens one at it. Every other item an issue's address names - by its own
   // route or by `?comment=` and `?ask=` - is a node of the outline, which the page opens on that
   // node: the margin marks its own copy of that item and lands on nothing, since an expanded
