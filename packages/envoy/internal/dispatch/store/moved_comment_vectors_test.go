@@ -1,14 +1,23 @@
 package store_test
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // movedCopies is what moved_comment_vectors holds, or must hold, by window id: the comment, the
@@ -78,24 +87,28 @@ func (p *mirrorPosts) expectCopy(what, id string, want bool) {
 //     one.
 //   - After the copy: the vector copy's twin of a window embedded before the migrations; the park
 //     twin of a window pending at them, and its vector; a moved post of a project made later, whose
-//     copy is in the default partition; a base window the mirror twins, and the vector a base scan
-//     commits on the message row, which the mirror carries; a release-1 reply's pending window and
-//     its later vector; a text rewrite that keeps the old vector pending; a claim and an extension
-//     of the claim on that window, which leave its copy's row where it was; a re-embed; a model
-//     change; the coverage pass's drop of another embedder's vectors and the queue's embed of them
-//     again; a window an edit drops; the base's delete of a moved post, whose tombstone takes its
-//     windows; release 1's delete of one; a direct delete of a marked comment, which leaves its
-//     windows and takes their copies; a moved direct post's window, which has no project and no
-//     copy; an unmarked release-1 post's window, which has no copy; and a truncate of embeddings.
-//
-// The partitions of projects made after the migrations, which a background pass makes and fills
-// from the default partition, are not this test's.
+//     copy is in the default partition; the attach of that project's partition, held after it has
+//     locked the default partition, meeting a base delete of that post and an embed of another's
+//     window, both planned against the partition map before the attach: the embed fails with
+//     SQLSTATE 23514 and its rows wait for their claim's end, after which it copies the window into
+//     the project's partition, and the delete deletes nothing in the default partition and leaves
+//     the post's copy in the project's partition until the attach's queued repair takes it; a base
+//     window the mirror twins, and the vector a base scan commits on the message row, which the
+//     mirror carries; a release-1 reply's pending window and its later vector; a text rewrite that
+//     keeps the old vector pending; a claim and an extension of the claim on that window, which
+//     leave its copy's row where it was; a re-embed; a model change; the coverage pass's drop of
+//     another embedder's vectors and the queue's embed of them again; a window an edit drops; the
+//     base's delete of a moved post, whose tombstone takes its windows; release 1's delete of one; a
+//     direct delete of a marked comment, which leaves its windows and takes their copies; a moved
+//     direct post's window, which has no project and no copy; an unmarked release-1 post's window,
+//     which has no copy; and a truncate of embeddings.
 //
 // Production change that fails it: the copy triggers dropped (a mirrored base write leaves no
 // copy); embeddings_moved_copy without its delete on an update that clears the vector (the cleared
 // window's copy stays); comments_moved_delete_key without its delete branch (the directly deleted
-// comment's copies stay); or the copy triggers created after the arm (the base's window
-// written in between has no copy).
+// comment's copies stay); the copy triggers created after the arm (the base's window
+// written in between has no copy); or no repair of the posts an attach moved
+// (RepairMovedCommentVectors: the deleted post's copy stays).
 func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 	t.Parallel()
 	p, migrations := openMovedWindowPosts(t)
@@ -147,6 +160,122 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 		t.Errorf("the copy of a window of project LATER, made after the migrations, is in %s, want the default partition", partition)
 	}
 	p.expectCopies("a moved post of a project made later")
+
+	// The attach of LATER's partition, held after it has locked the default partition and moved
+	// LATER's copies into the new partition (a trigger on the queue of repairs it then writes waits
+	// for gate), meets a base delete of a moved post and a vector write of another, each issued then
+	// and so planned against the partition map before the attach: a write issued before it would
+	// hold the default partition and time the attach out under its 500 ms.
+	deps := embedqueue.Deps{Store: p.database, Embedder: embed.NewDev()}
+	laterWindow := windowOf("comment", later, "b1")
+	pending := post()
+	pendingWindow := windowOf("comment", pending, "b1")
+	p.baseMessage(pending, "LATER-1", "A second post on the project made after the migrations.")
+	p.baseWindow("message", pending, "b1", "A second post on the project made after the migrations.")
+	p.expectCopy("the pending window of LATER's second post", pendingWindow, false)
+	gate, err := p.database.Pool.Begin(p.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	var gatePID int
+	if err := gate.QueryRow(p.ctx, `select pg_backend_pid()`).Scan(&gatePID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gate.Exec(p.ctx, `select pg_advisory_xact_lock(672253567)`); err != nil {
+		t.Fatal(err)
+	}
+	p.exec("hold the attach at its queue of repairs", `create function public.test_hold_moved_attach() returns trigger language plpgsql as $$
+		begin
+		  perform set_config('lock_timeout', '0', true);
+		  perform pg_advisory_xact_lock(672253567);
+		  return new;
+		end $$;
+		create trigger test_hold_moved_attach before insert on public.moved_comment_vector_repairs
+		for each row execute function public.test_hold_moved_attach()`)
+	attached := make(chan error, 1)
+	go func() { attached <- p.database.EnsureMovedCommentVectorPartitions(p.ctx) }()
+	testwait.Eventually(t, "the attach to reach its queue of repairs holding the default partition", func() bool {
+		var held bool
+		if err := p.database.Pool.QueryRow(p.ctx, `select exists (select from pg_stat_activity
+			where $1::int = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("advisory")+`
+			  and query like '%moved_comment_vector_repairs%')`, gatePID).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	})
+	deleted := make(chan error, 1)
+	go func() {
+		deleted <- pgx.BeginFunc(p.ctx, p.database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(p.ctx, `insert into post_body_history (message_id, body, edited_by) select id, body, $2 from messages where id = $1`,
+				later, mirrorAlice); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(p.ctx, `update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, later, mirrorAlice); err != nil {
+				return err
+			}
+			if err := storetest.IndexBaseMessage(p.ctx, tx, later, time.Now(), mirrorOrigins); err != nil {
+				return err
+			}
+			return storetest.TombstoneBaseMessage(p.ctx, tx, later)
+		})
+	}()
+	vectored := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := embedqueue.ProcessBatch(p.ctx, deps)
+		vectored <- err
+	}()
+	testwait.Eventually(t, "the base's delete and the embed to wait for the default partition", func() bool {
+		var waiting int
+		if err := p.database.Pool.QueryRow(p.ctx, `select count(distinct pid) from pg_locks
+			where not granted and relation = 'public.moved_comment_vectors_default'::regclass`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting == 2
+	})
+	if err := gate.Rollback(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the attach of LATER's partition", attached); err != nil {
+		t.Fatalf("give LATER its partition: %v", err)
+	}
+	if err := testwait.Receive(t, "the base's delete of "+later, deleted); err != nil {
+		t.Fatalf("the base's delete of %s, planned before the attach: %v", later, err)
+	}
+	if err := testwait.Receive(t, "the embed of "+pendingWindow, vectored); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Fatalf("the embed of %s, planned before the attach, ended with %v, want SQLSTATE %s", pendingWindow, err, pgerrcode.CheckViolation)
+	}
+	p.exec("drop the attach's hold", `drop trigger test_hold_moved_attach on public.moved_comment_vector_repairs; drop function public.test_hold_moved_attach()`)
+	if partition := p.value(t, `select coalesce(to_regclass(moved_comment_vectors_partition_name('LATER'))::text, '<none>')`); partition != "moved_comment_vectors_p_later" {
+		t.Fatalf("after the attach LATER's partition is %s, want moved_comment_vectors_p_later", partition)
+	}
+	if left := p.value(t, `select count(*)::text from moved_comment_vectors_default where project_key = 'LATER'`); left != "0" {
+		t.Errorf("after the attach the default partition holds %s copies of LATER, want none", left)
+	}
+	if row := p.value(t, `select (select count(*) from embeddings where kind = 'comment_block' and id = $1)::text || ' ' ||
+		coalesce((select tableoid::regclass::text from moved_comment_vectors where id = $1), '<no copy>')`, laterWindow); row != "0 moved_comment_vectors_p_later" {
+		t.Errorf("after the base's delete planned before the attach, %s's window count and copy read %q, want its window gone and its copy left in LATER's partition",
+			later, row)
+	}
+	if row := p.value(t, `select (embedding is null)::text || ' ' || (next_attempt_at > now() + interval '1 minute')::text || ' ' || attempt_count::text
+		from embeddings where kind = 'comment_block' and id = $1`, pendingWindow); row != "true true 0" {
+		t.Errorf("after the failed embed %s reads vector unset, claimed and attempt count %q, want %q: tried again only when its claim ends", pendingWindow, row, "true true 0")
+	}
+	p.expectCopy("the window whose embed the attach failed", pendingWindow, false)
+	if ended := p.exec("end the claims of the failed embed's rows, as their claim's end does", `
+		update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash and next_attempt_at > now()`); ended == 0 {
+		t.Fatal("the failed embed left no claimed row")
+	}
+	p.embedPending(deps)
+	if partition := p.value(t, `select coalesce((select tableoid::regclass::text from moved_comment_vectors where id = $1), '<no copy>')`,
+		pendingWindow); partition != "moved_comment_vectors_p_later" {
+		t.Errorf("the embed tried again after the attach copied %s into %s, want LATER's partition", pendingWindow, partition)
+	}
+	if repaired, err := store.RepairMovedCommentVectors(p.ctx, p.database.Pool, store.MovedCommentVectorRepairBatch); err != nil || repaired != 1 {
+		t.Errorf("the repair of the attach's queued posts repaired %d posts (%v), want %s's", repaired, err, later)
+	}
+	p.expectCopy("the deleted post's window after the repair", laterWindow, false)
+	p.expectCopies("the attach of a later project's partition, its writes planned before it and its repair")
 
 	mirrored := post()
 	p.baseMessage(mirrored, "MIRROR-1", "A post the base writes after the copy.")
@@ -206,7 +335,6 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 	p.embedWindow("comment_block", replyWindow, "other-model", 0.5)
 	p.expectCopies("a model change")
 
-	deps := embedqueue.Deps{Store: p.database, Embedder: embed.NewDev()}
 	if err := embedqueue.Cover(p.ctx, deps); err != nil {
 		t.Fatalf("run the coverage pass: %v", err)
 	}
