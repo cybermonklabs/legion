@@ -32,7 +32,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { conversationFilter, holdFirstRequest } from "./editor";
+import { conversationFilter, holdFirstRequest, openedTurnThread } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
 import { openIssueDetails } from "./issue-details";
@@ -155,18 +155,38 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(cards.first()).toContainText("From a disconnected agent");
     await expect(cards.last()).toContainText("First bold line");
     await expect(turn(page, "First bold line").locator("strong")).toHaveText("bold");
-    await expect(turn(page, "const x = 1;").locator("pre code")).toContainText("const x = 1;");
-    await expect(turn(page, "First bold line")).toContainText("Planner (e2e)");
-    await expect(turn(page, "From a disconnected agent")).toContainText("session:ghost-se…");
+    // A message is drawn as the comment card with its id, whose collapsed preview cuts its body to
+    // two lines of text: a code block, and the author's name, are drawn once its thread is open.
+    const codeThread = await openedTurnThread(page, cards.filter({ hasText: "const x = 1;" }));
+    await expect(codeThread.locator("pre code")).toContainText("const x = 1;");
+    const boldThread = await openedTurnThread(page, turn(page, "First bold line"));
+    await expect(boldThread).toContainText("Planner (e2e)");
+    const ghostThread = await openedTurnThread(page, turn(page, "From a disconnected agent"));
+    await expect(ghostThread).toContainText("session:ghost-se…");
 
-    // The pin is the shared icon toggle at the turn's top-right, not a text button beside it.
+    // The pin is the shared icon toggle, not a text button, at the right end of the actions row
+    // a comment card draws under its thread card, beside Collapse thread.
     const firstTurn = turn(page, "First bold line");
     const pin = firstTurn.getByRole("button", { name: "Pin" });
     await expect(pin).toHaveAttribute("aria-pressed", "false");
-    const [turnBox, pinBox] = await Promise.all([firstTurn.boundingBox(), pin.boundingBox()]);
-    if (turnBox === null || pinBox === null) throw new Error("turn or pin has no layout box");
+    await expect(pin).toHaveText("");
+    const [turnBox, threadBox, toggleBox, pinBox] = await Promise.all([
+      firstTurn.boundingBox(),
+      firstTurn.locator("[data-margin-item]").first().boundingBox(),
+      firstTurn.getByRole("button", { exact: true, name: "Collapse thread" }).boundingBox(),
+      pin.boundingBox(),
+    ]);
+    if (turnBox === null || threadBox === null || toggleBox === null || pinBox === null) {
+      throw new Error(
+        "the turn, its thread card, its Collapse thread or its pin has no layout box"
+      );
+    }
     expect(pinBox.x + pinBox.width).toBeGreaterThan(turnBox.x + turnBox.width - 16);
-    expect(pinBox.y).toBeLessThan(turnBox.y + 16);
+    expect(pinBox.y).toBeGreaterThanOrEqual(threadBox.y + threadBox.height - 1);
+    expect(pinBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
+    expect(
+      Math.abs(pinBox.y + pinBox.height / 2 - (toggleBox.y + toggleBox.height / 2))
+    ).toBeLessThanOrEqual(4);
     await pin.click();
     await expect(firstTurn.getByRole("button", { name: "Unpin" })).toHaveAttribute(
       "aria-pressed",
@@ -437,7 +457,7 @@ test("the open thread's reply box is fitted again when its width changes, with n
   }
 });
 
-test("a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn", async ({
+test("a message reply is listed in its parent's thread, and deep links scroll to the parent turn", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -450,9 +470,10 @@ test("a message reply nests under its parent with the quoted link, and deep link
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    const rootTurn = turn(page, "Ship the build tonight");
-    const reply = threadReply(page, rootTurn, "Sounds good, thanks!");
-    await expect(reply.getByRole("link", { name: "Ship the build tonight" })).toBeVisible();
+    // A reply is a comment of its root's thread: the root's card lists it once the thread is open,
+    // and the reply draws no card of its own.
+    const rootTurn = await openedTurnThread(page, turn(page, "Ship the build tonight"));
+    await expect(threadReply(page, rootTurn, "Sounds good, thanks!")).toBeVisible();
     await expect(
       page
         .getByRole("list", { name: "Conversation turns" })
@@ -483,8 +504,8 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
   );
   // The reply's mention reads the session's live title from the agents list, which lands after
   // the turns render, and a collapsed comment card shows no author. A later message from the same
-  // session heads its turn with that title once the list is in, from the same render the Reply
-  // button reads, so the click waits for it.
+  // session, its thread opened, names its author by that title once the list is in, from the same
+  // render the Reply button reads, so the click waits for it.
   await createMessage(
     issue.key,
     { body: "Build is green." },
@@ -498,7 +519,10 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(turn(page, "Build is green.")).toContainText("planner");
+    const status = turn(page, "Build is green.");
+    await expect(await openedTurnThread(page, status)).toContainText("planner");
+    // An open thread mounts its own reply box, a second composer beside the one this row reads.
+    await status.getByRole("button", { exact: true, name: "Collapse thread" }).click();
     const card = turn(page, "Can this ship?");
     await card.getByRole("button", { name: "Reply" }).click();
     const composer = page.getByRole("form", { name: "Comment composer" });
@@ -592,7 +616,8 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     );
     if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
     expect(answer.reply_to).toBe(message.id);
-    await expect(threadReply(page, card, "Loud and clear.")).toBeVisible();
+    const opened = await openedTurnThread(page, card);
+    await expect(threadReply(page, opened, "Loud and clear.")).toBeVisible();
     await expect(card.getByRole("button", { name: /instead$/ })).toHaveCount(0);
     const { comment: stored } = await getComment(message.id);
     expect(stored.deliveries).toMatchObject([
@@ -1592,12 +1617,14 @@ test("a reply quotes the passage it names", async ({ browser }) => {
     { body: "On the message's second paragraph." },
     bob
   );
+  // A post the message route wrote is the comment with its id, so the block its reply quotes is
+  // that comment's.
   const thread = await getMessage(issue.key, message.id);
   expect(
     (thread.replies ?? []).find((reply) => reply.id === messageReply.id)?.reply_block
   ).toMatchObject({
     block_id: "b2",
-    node: `message/${message.id}#b2`,
+    node: `comment/${message.id}#b2`,
     removed: false,
     text: "Delta second.",
   });
@@ -1620,9 +1647,11 @@ test("a reply quotes the passage it names", async ({ browser }) => {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
+    // The message's card by its id: no element of its collapsed preview holds "Gamma first." alone.
+    const messageCard = page.locator(`[data-turn="comment:${message.id}"]`);
     const messageQuote = threadReply(
       page,
-      turn(page, "Gamma first."),
+      await openedTurnThread(page, messageCard),
       "On the message's second paragraph."
     );
     await expect(messageQuote).toContainText("Replying to Planner (e2e)'s passage — Delta second.");
@@ -1907,8 +1936,8 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
 // The read mark clears about a second after the Conversation opens. A `New` mark with a block of
 // its own would drop every card under it by that block's height as it went, under a finger
 // already reaching for one. A comment's thread card and an ask's card draw no line to carry the
-// mark, so it hangs over the card's corner; a message's mark, which shares the card's own byline,
-// is here as the control.
+// mark, so it hangs over the card's corner. A post the message route wrote is the comment card
+// with its id, so its mark hangs over that card's corner too.
 test("clearing a conversation's New mark moves no card @phone", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "New mark layout" });
@@ -1942,12 +1971,12 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
         });
       });
     const before = await boxes();
-    // The three cards the row is about, one of each placement named above: a comment's thread
-    // card, an ask's card, and a message's byline mark.
+    // The three cards the row is about: two comment thread cards, the comment's and the post the
+    // message route wrote, and the ask's card.
     expect(before.map((card) => card.turn.split(":")[0]).sort()).toEqual([
       "ask",
       "comment",
-      "message",
+      "comment",
     ]);
 
     await (await held).continue();

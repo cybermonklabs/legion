@@ -13,7 +13,6 @@ import {
   agentIn,
   livePath,
   messageTurn,
-  openedTurnThread,
   runCurrent,
   runId,
   seed,
@@ -22,6 +21,7 @@ import {
 } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
+import { openedTurnThread } from "./editor";
 import { askCard } from "./inbox-pane";
 import { stubbed } from "./stub/stub-test";
 
