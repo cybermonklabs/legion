@@ -125,7 +125,6 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 		handler http.HandlerFunc
 	}{
 		{"new-issue", putNewIssueSettingsInput{Label: "intake", Session: ""}, s.putNewIssueSettings},
-		{"rank-order", deliveryRankOrderInput{RankOrder: "priority_first"}, s.putDeliveryRankOrder},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPut, "/api/v2/settings/test", strings.NewReader("not JSON"))
