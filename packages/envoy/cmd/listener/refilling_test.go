@@ -128,7 +128,7 @@ func (w *heldScanWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.up
 // watch option for their watchers, so this is how a test injects one, as stallSessionReads swaps
 // the session handle. The field is read and written under the lock owner's other readers of it
 // hold (watcherGuard), and the old watcher is ended outside that lock, as the session package's
-// own swap does (useKV).
+// own swap does (rebuildWatcher).
 func replaceWatcher(t *testing.T, owner any, field, name string, wrap func(jetstream.KeyValue) jetstream.KeyValue, options ...kvwatch.Option) {
 	t.Helper()
 	slotField := reflect.ValueOf(owner).Elem().FieldByName(field)

@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
-  The session reaper takes the clock it measures a pass's 5 s stored-message read budget on from its
-  caller; production passes the real clock, so a pass reads as before, and a test holds it, so a slow
-  server answer no longer spends the budget the test's counts depend on. The session package's tests
-  hold the clocks they judge record ages and expiry by, and the converted tests wait for the facts
-  they check until the test's shared give-up, rather than for a fixed sleep, a fixed context or a
-  request's default wait.
+  The session reaper measures a pass's 5 s stored-message read budget on a clock that the package's
+  tests can hold: `ReapSessions` uses the real clock, so a pass reads as before, and a test holds it,
+  so a slow server answer no longer spends the budget the test's counts depend on. The session
+  package's tests hold the clocks they judge record ages and expiry by, and the converted tests take
+  each request bound of their bus clients, registries, watchers and known stores from one fixture
+  per kind, so they wait for the facts they check until the test's shared give-up, rather than for a
+  fixed sleep, a fixed context or a request's default wait.
 time: 2026-12-18T22:41:52Z
 custom:
     Issue: INFRA-8445
