@@ -325,7 +325,6 @@ for (const subject of [PI, CLAUDE, CODEX]) {
   });
 }
 
-// SLOW(>=2s): a live view of forty turns, opened once and read in place.
 test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
   page,
 }) => {
@@ -353,16 +352,14 @@ test("a held part and a formatted part each hold their words in the element thei
   await expect(held).toBeAttached();
   await expect(formatted).toBeVisible();
   for (const words of [held, formatted]) {
-    const controls = await view
-      .getByTestId("agent-reasoning")
-      .filter({ has: words })
-      .getByTestId("agent-reasoning-toggle")
-      .getAttribute("aria-controls");
     expect(
-      await words.evaluate(
-        (element, target) => document.getElementById(target ?? "")?.contains(element) ?? false,
-        controls
-      )
+      await words.evaluate((element) => {
+        const toggle = element
+          .closest('[data-testid="agent-reasoning"]')
+          ?.querySelector('[data-testid="agent-reasoning-toggle"]');
+        const target = toggle?.getAttribute("aria-controls");
+        return target != null && (document.getElementById(target)?.contains(element) ?? false);
+      })
     ).toBe(true);
   }
   const type = (words: Locator) =>
