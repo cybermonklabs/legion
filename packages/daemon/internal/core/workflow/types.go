@@ -256,7 +256,8 @@ type Task struct {
 	CIFix      *CIFix
 	// Forward holds GitHub's answer to the read of whether only merges of
 	// main lead between the two heads, or an empty From if it gave no answer.
-	Forward Forward
+	Forward            Forward
+	AttestationTargets []string // nil resolves the default from Needs
 }
 
 type LineStep struct {

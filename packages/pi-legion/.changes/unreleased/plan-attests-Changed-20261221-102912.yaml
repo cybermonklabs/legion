@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool explains how an integration task selects attestation targets with `attests`, and preserves that field in the plan registration and state answers.
+time: 2026-12-21T10:29:12Z
+custom:
+  Issue: INFRA-3570

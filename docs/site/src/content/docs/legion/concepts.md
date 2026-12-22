@@ -262,9 +262,19 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A plan can name several tasks and their `needs`.
+A task starts after the tasks it needs pass their steps.
+Each task has its own branch; a later task can join the work of its needed tasks for testing and review.
+
+An integration task has testing or review steps and no implementation step.
+To attest only some of the implementation tasks it directly needs, list those task references in `attests`, in the same form as `needs`.
+For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+An empty `attests` (for example, `attests=""`) selects no attestation targets.
+Without `attests`, Legion resolves attestation targets from `needs`, including implementation tasks reached through integration tasks.
+Legion ignores references that name no task in the plan or name tasks the integration task does not directly need.
+A selected task must have an implementation step that can take the work back after a failure.
+A task with an implementation step attests its own work and ignores its `attests` list.
+A run that started before task attestations keeps its original completion rules and does not use `attests`.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and

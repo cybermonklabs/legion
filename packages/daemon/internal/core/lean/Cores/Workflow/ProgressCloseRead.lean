@@ -5,8 +5,8 @@ import Cores.Workflow.ProgressCloseLacking
 
 The close of a fact changes, after the settle's last pass reads its state, only the state, wait, place, count of
 returns or joins and retro notices of a task (`returnLacking`, `agentAvailable`). The readers of the attestation
-(`implementationInputs`, `reads`, `containsAttestationHeads`, `joinInputs`, `joinedCurrent`, `inputsDone`) read of the
-other tasks their ids, lines, needs and heads (`SameView`), and their states only through `stepsPassed` and `inputDone`.
+(`attestationTargets`, `reads`, `containsAttestationHeads`, `joinInputs`, `joinedCurrent`, `inputsDone`) read the
+task fields in `SameView` and consult states only through `stepsPassed` and `inputDone`.
 This file gives each reader's value on one state from its value on the other, and the readers' own facts the close's
 proof uses: when `joinInputs` is ready, and what `taskAttested` false names.
 -/
@@ -21,20 +21,25 @@ namespace Close
 def SameView (x y : Task) : Prop :=
   y.id = x.id ∧ y.line = x.line ∧ y.needs = x.needs ∧ y.passedHead = x.passedHead ∧ y.joinedHead = x.joinedHead ∧
     y.joinedInputs = x.joinedInputs ∧ y.pullState = x.pullState ∧ y.pullHead = x.pullHead ∧
-    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain
+    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain ∧
+    y.attestationTargets = x.attestationTargets
 
-theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem SameView.refl (x : Task) : SameView x x :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem SameView.targets {x y : Task} (h : SameView x y) : y.attestationTargets = x.attestationTargets :=
+  h.2.2.2.2.2.2.2.2.2.2
 
 theorem SameView.trans {x y z : Task} (h1 : SameView x y) (h2 : SameView y z) : SameView x z := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10⟩ := h2
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := h2
   exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
-    b9.trans a9, b10.trans a10⟩
+    b9.trans a9, b10.trans a10, b11.trans a11⟩
 
 /-- A task and the task with another wait are of one view: the hold for a verifying (`waitVerifying`) writes the wait
 alone. -/
 theorem SameView.wait (x : Task) (w : String) : SameView x { x with wait := w } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Two finds of an id that the readers read alike: found on both or neither, and the same task but perhaps its wait,
 which no reader of the attestation reads (the hold for a verifying writes the wait alone, `waitVerifying`). -/
@@ -409,12 +414,12 @@ def passBody (s : State) (attester : Task) (r : Option (Option (List String × B
     Id (ForInStep (Option (Option (List String × Bool)) × List String × Bool)) :=
   if (!attester.line.any fun step => step.attests) = true then
     pure (ForInStep.yield (none, r.snd.fst, r.snd.snd))
-  else if (!(attesterInputs s attester).any fun id => r.snd.fst.contains id) = true then
+  else if (!(attestationTargets s.tasks attester).any fun id => r.snd.fst.contains id) = true then
     pure (ForInStep.yield (none, r.snd.fst, r.snd.snd))
   else if (!attesterCovered s attester) = true then
     pure (ForInStep.done (some none, r.snd.fst, r.snd.snd))
   else
-    let q := addInputs (attesterInputs s attester) (r.snd.fst, r.snd.snd)
+    let q := addInputs (attestationTargets s.tasks attester) (r.snd.fst, r.snd.snd)
     pure (ForInStep.yield (none, q.fst, q.snd))
 
 theorem attestedPass_eq (s : State) (required : List String) :
@@ -430,34 +435,22 @@ theorem attestedPass_eq (s : State) (required : List String) :
   have hb : (fun attester (__s : Option (Option (List String × Bool)) × List String × Bool) =>
       if (!attester.line.any fun step => step.attests) = true then
         (pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd)) : Id _)
-      else if (!implements attester) = true then
-        if (!(implementationInputs s.tasks attester).any fun id => __s.snd.fst.contains id) = true then
-          pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd))
-        else if (!attesterCovered s attester) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
-        else do
-          let __s ← forIn (implementationInputs s.tasks attester) (__s.snd.fst, __s.snd.snd) fun id __s =>
-            if (!__s.fst.contains id) = true then pure (ForInStep.yield (__s.fst ++ [id], true))
-            else pure (ForInStep.yield (__s.fst, __s.snd))
-          pure (ForInStep.yield (none, __s.fst, __s.snd))
-      else if (![attester.id].any fun id => __s.snd.fst.contains id) = true then
+      else if (!(attestationTargets s.tasks attester).any fun id => __s.snd.fst.contains id) = true then
         pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd))
       else if (!attesterCovered s attester) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
       else do
-        let __s ← forIn [attester.id] (__s.snd.fst, __s.snd.snd) fun id __s =>
+        let __s ← forIn (attestationTargets s.tasks attester) (__s.snd.fst, __s.snd.snd) fun id __s =>
           if (!__s.fst.contains id) = true then pure (ForInStep.yield (__s.fst ++ [id], true))
           else pure (ForInStep.yield (__s.fst, __s.snd))
-        pure (ForInStep.yield (none, __s.fst, __s.snd))) = passBody s := by
-    funext attester r
-    unfold passBody attesterInputs addInputs
-    by_cases hi : implements attester = true <;> simp [hi] <;> rfl
+        pure (ForInStep.yield (none, __s.fst, __s.snd))) = passBody s := rfl
   rw [hb]
   generalize forIn s.tasks ((none : Option (Option (List String × Bool))), required, false) (passBody s) = st
   rcases st with ⟨_ | _, _, _⟩ <;> rfl
 
 theorem addInputs_reach (s : State) (a : String) {v : Task} (hv : v ∈ s.tasks)
     (hatt : v.line.any (fun step => step.attests) = true) (hcov : attesterCovered s v = true) {y : String}
-    (hy : AttestReach s a y) (hyi : y ∈ attesterInputs s v) :
-    ∀ (l : List String), (∀ x ∈ l, x ∈ attesterInputs s v) → ∀ (init : List String × Bool),
+    (hy : AttestReach s a y) (hyi : y ∈ attestationTargets s.tasks v) :
+    ∀ (l : List String), (∀ x ∈ l, x ∈ attestationTargets s.tasks v) → ∀ (init : List String × Bool),
       (∀ x ∈ init.1, AttestReach s a x) → ∀ x ∈ (addInputs l init).1, AttestReach s a x := by
   intro l
   induction l with
@@ -479,10 +472,10 @@ theorem addInputs_reach (s : State) (a : String) {v : Task} (hv : v ∈ s.tasks)
 theorem attestedPass_reach (s : State) (a : String) (required : List String)
     (hr : ∀ x ∈ required, AttestReach s a x) :
     (attestedPass s required = none → ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-        ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false) ∧
+        ∃ x, AttestReach s a x ∧ x ∈ attestationTargets s.tasks u ∧ attesterCovered s u = false) ∧
       ∀ r g, attestedPass s required = some (r, g) → ∀ x ∈ r, AttestReach s a x := by
   let W : Prop := ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-    ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false
+    ∃ x, AttestReach s a x ∧ x ∈ attestationTargets s.tasks u ∧ attesterCovered s u = false
   let I : Option (Option (List String × Bool)) × List String × Bool → Prop := fun st =>
     (∀ x ∈ st.2.1, AttestReach s a x) ∧ (st.1 = none ∨ st.1 = some none ∧ W)
   have hI : I (Id.run (forIn s.tasks ((none : Option (Option (List String × Bool))), required, false)
@@ -496,7 +489,7 @@ theorem attestedPass_reach (s : State) (a : String) (required : List String)
       split
       · exact ⟨hst.1, Or.inl rfl⟩
       · rename_i hany
-        have hany' : (attesterInputs s v).any (fun id => st.2.1.contains id) = true := by simpa using hany
+        have hany' : (attestationTargets s.tasks v).any (fun id => st.2.1.contains id) = true := by simpa using hany
         obtain ⟨y, hyi, hyc⟩ := List.any_eq_true.mp hany'
         have hy : AttestReach s a y := hst.1 y (by simpa using hyc)
         split
@@ -522,12 +515,12 @@ theorem attestedPass_reach (s : State) (a : String) (required : List String)
 cover its inputs. -/
 theorem uncovered_of_taskAttested {s : State} {a : String} (h : taskAttested s a = false) :
     ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-      ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false := by
+      ∃ x, AttestReach s a x ∧ x ∈ attestationTargets s.tasks u ∧ attesterCovered s u = false := by
   unfold taskAttested at h
   have key : ∀ (fuel : Nat) (required : List String), (∀ x ∈ required, AttestReach s a x) →
       growAttested s fuel required = false →
       ∃ u ∈ s.tasks, u.line.any (fun step => step.attests) = true ∧
-        ∃ x, AttestReach s a x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false := by
+        ∃ x, AttestReach s a x ∧ x ∈ attestationTargets s.tasks u ∧ attesterCovered s u = false := by
     intro fuel
     induction fuel with
     | zero => intro _ _ h; exact absurd h (by simp [growAttested])

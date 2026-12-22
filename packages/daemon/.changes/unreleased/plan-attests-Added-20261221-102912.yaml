@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An integration task can use `attests` to select which directly needed tasks its testing and review steps attest.
+  It still joins all the work in `needs`.
+time: 2026-12-21T10:29:12Z
+custom:
+  Issue: INFRA-3570

@@ -105,7 +105,8 @@ theorem not_finishedAttesterUncovered {s : State}
 decided over the state's tasks. -/
 instance (s : State) : Decidable (HeadsRecorded s) :=
   decidable_of_iff (∀ t ∈ s.tasks, OpenAttesting s t → ∀ u ∈ s.tasks,
-      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨
+        u.id ∈ attestationTargets s.tasks t ∧
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
 
