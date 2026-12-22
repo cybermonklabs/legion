@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -212,4 +214,45 @@ type addressedConn struct{ net.Conn }
 
 func (addressedConn) LocalAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4222}
+}
+
+func TestPublishRewriteRelayKeepsHeadersReplyAndOtherPayloads(t *testing.T) {
+	t.Parallel()
+	url := URL(t)
+	const subject = "notes.to-rewrite"
+	relay := StartPublishRewriteRelayOn(t, url, subject, func(data []byte) ([]byte, error) {
+		if string(data) != "original" {
+			t.Errorf("rewrite saw %q, want original", data)
+		}
+		return []byte("a replacement of a different length"), nil
+	})
+	observer := Connect(t, url)
+	messages := make(chan *natsgo.Msg, 3)
+	if _, err := observer.ChanSubscribe("notes.>", messages); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	writer := Connect(t, relay.URL())
+	for _, header := range []string{"", "kept"} {
+		msg := &natsgo.Msg{Subject: subject, Reply: "reply.fixture", Data: []byte("original")}
+		if header != "" {
+			msg.Header = natsgo.Header{"Fixture": {header}}
+		}
+		if err := writer.PublishMsg(msg); err != nil {
+			t.Fatal(err)
+		}
+		got := testwait.Receive(t, "the rewritten publish", messages)
+		if got.Subject != subject || got.Reply != "reply.fixture" || got.Header.Get("Fixture") != header || string(got.Data) != "a replacement of a different length" {
+			t.Errorf("rewritten publish = %+v with data %q, want its subject, reply and header %q unchanged and replacement data", got, got.Data, header)
+		}
+	}
+	if err := writer.Publish("notes.untouched", []byte("untouched")); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the untouched publish", messages)
+	if got.Subject != "notes.untouched" || string(got.Data) != "untouched" {
+		t.Errorf("other publish = %+v with data %q, want notes.untouched and untouched", got, got.Data)
+	}
 }

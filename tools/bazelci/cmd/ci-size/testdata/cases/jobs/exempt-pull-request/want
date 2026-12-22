@@ -1,0 +1,4 @@
+exit 1
+jobs	pull_request	5
+FAIL	ci.yaml:rig-image	((github.event_name != 'workflow_dispatch') && (needs.targets.outputs.reach-test-rig == 'true'))	a rig job's condition can be true on pull_request
+FAIL	ci.yaml:test-rig	((github.event_name != 'workflow_dispatch') && (needs.targets.outputs.reach-test-rig == 'true'))	a rig job's condition can be true on pull_request

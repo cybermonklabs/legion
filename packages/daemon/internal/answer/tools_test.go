@@ -249,6 +249,7 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 // the stand-in records, within a few seconds of the server's initialize; the bound is well past
 // that.
 func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
+	t.Parallel()
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +262,7 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 		{name: "slower than its own connect timeout", timeoutMS: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const bound = 10 * time.Second
 			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 			reaped := make(chan struct{})
@@ -363,6 +365,7 @@ func TestAnswerRefusesASecondAnswerOnTheSameSession(t *testing.T) {
 // precedence over provider defaults and the generated override of a priced, unlisted built-in.
 // The unrelated requiresToolResultId setting must still change the actual tool-result payload.
 func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, modelOverride, providerResultID string
 	}{

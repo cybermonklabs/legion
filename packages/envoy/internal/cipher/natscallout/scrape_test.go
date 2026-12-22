@@ -48,7 +48,7 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 		return text, strings.Contains(text, decisionSeries+"{")
 	})
 	stalled := &stalledScrape{writeGate: newWriteGate(), name: decisionSeries, header: http.Header{}}
-	t.Cleanup(stalled.release)
+	stalled.releaseAtCleanup(t)
 	go registry.Handler().ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
 }
@@ -57,7 +57,7 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 // the response write would keep Metrics.record from returning and answer from releasing its
 // slot, even after sending the reply.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce).
+	// Not parallel: the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
@@ -74,7 +74,7 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 // More than concurrentDecisions refusals would fill every slot if each kept its slot while
 // recording its decision.
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
+	// Not parallel: the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

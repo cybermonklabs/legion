@@ -11,10 +11,19 @@ import { postSlackReply, SLACK_BOT_TOKEN_SECRET, trailingPunctuationReads } from
 const FAKE_AGENT_SECRETS = `#!/bin/sh
 printf '%s\\n' "$@" > "$FAKE_ARGS"
 case "$FAKE_BROKER" in
-  pending)
+  retry-*)
+    echo '2026/12/21 11:36:20 WARN retrying after HTTP 503 POLICY_STALE operation="request a grant" retry=1 wait=1s' >&2 ;;
+esac
+case "$FAKE_BROKER" in
+  pending|retry-pending)
     echo "agent-secrets: request req-1 is waiting for approval; waiting up to 0s" >&2
     echo "agent-secrets: request req-1 is still waiting for approval; nothing was run. Check it with: agent-secrets status req-1" >&2
     exit 75 ;;
+  retry-refused)
+    echo "agent-secrets: policy behind (POLICY_STALE); asked the broker AGENT_SECRETS_URL names (memory)" >&2
+    exit 1 ;;
+  retry-timeout)
+    exec sleep 60 ;;
   denied)
     echo "agent-secrets: request req-1 was denied" >&2
     exit 77 ;;
@@ -25,6 +34,9 @@ esac
 while [ "$1" != "--" ]; do shift; done
 shift
 echo "agent-secrets: LEGION_SLACK_BOT_TOKEN from the broker AGENT_SECRETS_URL names (GCP Secret Manager)" >&2
+if [ "$FAKE_BROKER" = timeout-after-inject ]; then
+  exec sleep 60
+fi
 if [ "$FAKE_BROKER" = crash-after-inject ]; then
   echo "the poster's private stderr" >&2
   exit 1
@@ -83,9 +95,10 @@ function reflectingSlack(answer: (authorization: string) => Response): {
 }
 
 /** What postSlackReply hands its caller, the session's tool result: its answer or its error. */
-async function outcome(env: Record<string, string>): Promise<string> {
+async function outcome(env: Record<string, string>, timeoutMs?: number): Promise<string> {
+  const options = { env, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
   try {
-    return JSON.stringify(await postSlackReply(reply, { env }));
+    return JSON.stringify(await postSlackReply(reply, options));
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -176,6 +189,49 @@ describe("postSlackReply", () => {
     );
     await expect(failure).rejects.toThrow("nothing was posted");
     await expect(failure).rejects.toThrow("agent-secrets: request req-1 is still waiting");
+    expect(slack.calls).toEqual([]);
+  });
+
+  for (const [mode, want, diagnostic] of [
+    ["retry-refused", "did not release LEGION_SLACK_BOT_TOKEN", "agent-secrets: policy behind"],
+    ["retry-pending", "its request is waiting for approval", "agent-secrets: request req-1"],
+  ] as const) {
+    test(`a retry log does not hide the broker's final answer (${mode})`, async () => {
+      const slack = fakeSlack({ ok: true, ts: "1.2" });
+      const { env } = brokerEnvironment(mode, slack.url);
+
+      const said = await outcome(env);
+
+      expect(said).toContain(want);
+      expect(said).toContain(diagnostic);
+      expect(said).toContain("nothing was posted");
+      expect(said).not.toContain("may have been posted");
+      expect(slack.calls).toEqual([]);
+    });
+  }
+
+  test("a timeout during a broker retry reports that nothing was posted", async () => {
+    const slack = fakeSlack({ ok: true, ts: "1.2" });
+    const { env } = brokerEnvironment("retry-timeout", slack.url);
+
+    const said = await outcome(env, 1_000);
+
+    expect(said).toContain("did not release LEGION_SLACK_BOT_TOKEN within 1 s");
+    expect(said).toContain("retrying after HTTP 503 POLICY_STALE");
+    expect(said).toContain("nothing was posted");
+    expect(said).not.toContain("may have been posted");
+    expect(slack.calls).toEqual([]);
+  });
+
+  test("a timeout after the injection line still reports an unknown outcome", async () => {
+    const slack = fakeSlack({ ok: true, ts: "1.2" });
+    const { env } = brokerEnvironment("timeout-after-inject", slack.url);
+
+    const said = await outcome(env, 1_000);
+
+    expect(said).toContain("the message may have been posted");
+    expect(said).not.toContain("nothing was posted");
+    expect(said).not.toContain("agent-secrets: LEGION_SLACK_BOT_TOKEN");
     expect(slack.calls).toEqual([]);
   });
 
