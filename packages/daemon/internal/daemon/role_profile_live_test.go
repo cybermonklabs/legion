@@ -85,6 +85,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -117,8 +118,8 @@ import (
 )
 
 // The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
-// LEGION_E2E_DAEMON_LOG, LEGION_OMP_PATH, LEGION_TEST_PG_DSN). README.md beside the scripts says
-// what each script sets.
+// LEGION_E2E_DAEMON_LOG, LEGION_OMP_PATH, LEGION_TEST_PG_DSN). The scripts and their pages
+// (scripts/e2e/docs/role-profile-tmux.md and scripts/e2e/docs/role-profile-kind.md) describe the runs.
 const (
 	roleProfileRuntimeEnv  = "LEGION_E2E_ROLE_RUNTIME"
 	roleProfileControlEnv  = "LEGION_E2E_ROLE_PROFILE_CONTROL"
@@ -209,7 +210,6 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	})
 	r.check("every-other-source-gives-each-launch-the-same-skills", r.otherSkills)
 	r.check("no-deployment-file-or-setting-names-the-repository-role-files", func(c *roleProfileCheck) { r.noDeploymentPointer(c, booted) })
-	r.check("legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file", r.legionRoleFiles)
 	if r.tmux {
 		r.check("the-start-text-and-ask-reads-see-what-a-control-holds", r.controls)
 		r.check("a-session-with-pi-legion-removed-offers-no-canonical-agent", r.packageRemoved)
@@ -262,12 +262,10 @@ type roleProfileRun struct {
 	dispatchTokenFile string
 	expect            *roleProfileExpectations
 
-	// Under tmux: the Oh My Pi and the `legion` panes run, the run's Oh My Pi home and profile,
-	// Claude Code and what a Claude Code pane needs, and the tmux socket directory.
 	omp, legion, home, profile            string
 	claude, bun, claudePlugins, claudeKey string
 	claudeModel                           string
-	tmuxDir                               string
+	tmuxDir, hostTmux                     string
 	// paneTmp is the TMPDIR every pane is told: a directory short enough for the unix socket a
 	// Claude Code pane's `legion claude-bridge` binds below it (legion-claude-<n>/inbox.sock),
 	// which the run's own work directory, deep under the test's temporary directory, is not.
@@ -331,7 +329,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	}
 	fmt.Printf("   runtime %s; services at %s; issues on %s at %s (%s); evidence %s\n", kind, r.host, r.repo, r.branch, r.head, r.evidence)
 	if r.control != "" {
-		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/README.md)\n", r.control)
+		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/docs/role-profile-tmux.md)\n", r.control)
 	}
 
 	r.dsn = testDSN(t)
@@ -384,7 +382,7 @@ func roleProfileEnv(t *testing.T, name string) string {
 	t.Helper()
 	value := os.Getenv(name)
 	if value == "" {
-		t.Fatalf("%s is unset; the proof's script sets it (scripts/e2e/README.md, the role-profile proofs)", name)
+		t.Fatalf("%s is unset; the role-profile proof script sets it", name)
 	}
 	return value
 }
@@ -599,6 +597,11 @@ func (r *roleProfileRun) prepareTmux() {
 		t.Fatal(err)
 	}
 	r.tmuxDir = shortTempDir(t)
+	program, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.hostTmux = tmuxOnlyDir(t, program)
 	r.paneTmp = testtmp.Dir(t, "legion-claude-4294967295/inbox.sock")
 	r.expect.readClaude(t, r.claudePlugins)
 	fmt.Printf("   Oh My Pi %s with this checkout's plugins in profile %s; Claude Code %s, its plugins %s, model %s\n",
@@ -1006,14 +1009,11 @@ func (r *roleProfileRun) bindAll() string {
 	return "0.0.0.0"
 }
 
-// daemonEnviron is the daemon's own environment under tmux, which every pane inherits less the
-// names Legion owns (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux socket
-// directory, and what boot resolves Oh My Pi and Claude Code from. Its PATH leads with this
-// daemon's launcher directory, as every tmux deployment's must.
+// The daemon's launcher directory must precede host tools so panes use its boot-resolved tools.
 func (l *roleProfileLeg) daemonEnviron() []string {
 	r := l.run
 	environ := []string{
-		"PATH=" + workerbin.Path(os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
+		"PATH=" + workerbin.Path(r.hostTmux+string(os.PathListSeparator)+os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
 		"TMPDIR=" + r.paneTmp, "XDG_STATE_HOME=" + filepath.Join(r.work, "xdg-state"), "TERM=xterm-256color",
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,

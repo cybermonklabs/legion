@@ -55,7 +55,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
 - reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the temporary `daemon: live records refresh timing (temporary)` where the arm's tree writes it, each boot's `opened the runs a start of an earlier release began` and cutover merger repair line, and each `intake: a Dispatch event that Dispatch does not store was dropped`), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
   It reads the log from where its last read ended, and the live records read's counter by its `queryid`, found once, so its own reads add little to the database it measures.
 
-The readers of those lines and reads carry no build tag (`admission_load_readers_test.go`), and their unit tests hold them to the lines under `packages/daemon/internal/daemon/testdata/admission-load/`, each captured from a real run.
+The readers of those lines and reads are in `admission_load_readers_test.go`, which carries `//go:build e2e` as the driver does.
 
 A run whose daemon logs `delivery rank fallback: Dispatch serves no delivery-rank route`, and a run whose publisher reached less than 95% of a stated rate, is `not-run`.
 An arm whose daemon's log in a mode holds any `intake: a Dispatch event that Dispatch does not store was dropped` line ran less load than the mode states, so that arm's result for the mode is `not-run`, naming how many such lines the log holds, whatever the check's rule read.

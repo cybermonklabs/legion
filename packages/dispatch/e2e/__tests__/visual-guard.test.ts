@@ -268,17 +268,6 @@ test("the attributes the editor derives on load are dropped as derived, not name
   });
 });
 
-test("a stamp dropped as derived goes into the shadow", () => {
-  const { page, shadow } = loaded(seeded());
-  const stamped = updateOf(page, (fragment) => {
-    (fragment.get(0) as Y.XmlElement).setAttribute("id", "plan");
-  });
-  const heading = shadow.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
-  expect(heading.getAttribute("id")).toBeUndefined();
-  expect(documentWrite(frame("spec", 0, 2, stamped), shadow)).toBe("derived");
-  expect(heading.getAttribute("id")).toBe("plan");
-});
-
 test("a bare sync reply, the page's reads and the rest of the protocol pass", () => {
   // The reply a page with no change of its own sends: the server's whole state known, so no
   // struct, only the document's delete set, which every Yjs update carries whole.

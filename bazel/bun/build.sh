@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# The action of bun_build (bazel/bun/defs.bzl): runs a package script in a copy of the files the
-# target declares and copies the directory the script writes into the target's output directory.
+# The action of bun_build (bazel/bun/defs.bzl): runs a package script, or a command, in a copy of
+# the files the target declares and copies the directory it writes into the target's output
+# directory.
 #
 # Usage (the rule writes it):
-#   build.sh <bun> <bun-checkout.sh> <install.tar> <directory> <script> <out_dir> <output> <files>
+#   build.sh <bun> <bun-checkout.sh> <install.tar> <directory> <script> <out_dir> <output> <files> [<command>...]
 # <bun> is the pinned Bun; <bun-checkout.sh> and <install.tar> the declared install's publisher
 # and archive (@bun_checkout//:install, with its install.sha256, members.txt and workspaces.txt);
-# <directory> the one, from the root, the script runs in; <out_dir> the directory, from
-# <directory>, the script writes; <output> the declared directory it goes to; <files> a file
-# listing every declared input, one path from the execution root a line.
+# <directory> the one, from the root, the script runs in; <script> the package script, or empty
+# for the <command> that runs instead; <out_dir> the directory, from <directory>, the script
+# writes; <output> the declared directory it goes to; <files> a file listing every declared input,
+# one path from the execution root a line.
 #
-# The script runs on the Bun runtime (`bun --bun run`), and `node` on PATH is the same Bun, as in
+# The script, or the command, runs on the Bun runtime (`bun --bun run`, or the pinned Bun first on
+# PATH), and `node` on PATH is the same Bun, as in
 # the image build of the web app (packages/envoy/docker/Dockerfile builds it in the oven/bun image,
 # whose `node` is a link to bun): a Node from the host would be an input no key holds.
 #
@@ -45,9 +48,17 @@ export BUN_INSTALL_CACHE_DIR=$work/bun-cache
 export DO_NOT_TRACK=1
 export NO_COLOR=1
 
-(cd "$ws/$directory" && "$bun" --bun run "$script")
+if [[ -n "$script" ]]; then
+  (cd "$ws/$directory" && "$bun" --bun run "$script")
+else
+  (($# > 8)) || {
+    echo "build.sh: no script and no command to run" >&2
+    exit 2
+  }
+  (cd "$ws/$directory" && "${@:9}")
+fi
 [ -d "$ws/$directory/$out_dir" ] || {
-  echo "build.sh: bun run $script wrote no $directory/$out_dir" >&2
+  echo "build.sh: ${script:+bun run $script}${script:-${*:9}} wrote no $directory/$out_dir" >&2
   exit 1
 }
 mkdir -p "$output"

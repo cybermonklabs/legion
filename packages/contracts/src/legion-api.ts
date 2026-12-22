@@ -1320,9 +1320,13 @@ const legionIssue = z.object({
    * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
-   * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
+   * not merged and its plan has two or more tasks with every stored needs array empty (and no one
+   * of them at its merge with every other done), which no writer of this release stores, until
+   * its architect registers a version that records them. A caller whose contract (the one it states,
+   * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
+   * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
+   * beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
    * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
@@ -1333,7 +1337,7 @@ const legionIssue = z.object({
    * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
    * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
    * `withoutRecordFields`), so every reader takes it as optional. */
-  holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
+  holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
    * only a root carries a linger, and a re-admission or a request on the root clears it. It is
@@ -3004,10 +3008,13 @@ export const LegionPodUpdateResponse = z.object({
 });
 
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
- * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
- * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
- * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
- * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
+ * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
+ * (controller-notice-key); a release before published `legion-outbox:<id>`, which the route still
+ * reads as the row of that id). It takes a controller grant alone (`CONTROLLER_REQUIRED`); a key
+ * that is no outbox key is `INVALID_KEY`, and one under which the daemon published no notice to
+ * this project's controller, one that names the row's id with another created_at, or one it no
+ * longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
   key: nonEmptyString,
@@ -3995,7 +4002,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the whole commit id of the pull request's head when the role saw it (COMMIT_ID_PATTERN,
+ * either length from the sha256-defect-heads entry on), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

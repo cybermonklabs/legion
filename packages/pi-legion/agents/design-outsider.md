@@ -5,7 +5,7 @@ description: |
   design, or to challenge a draft. It proposes a solution from scratch when no draft exists.
   It asks whether the thing should exist, what the smallest useful solution is, and what to delete.
 # @oracle is the deployment's `oracle` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes.md, "Operator configuration").
+# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
 model: ["@oracle"]
 tools: todo, web_search
 color: magenta

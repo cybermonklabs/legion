@@ -1172,7 +1172,7 @@ leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
 check "verdict asks the reader about exactly the part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
@@ -1796,7 +1796,7 @@ check "records the comparator's status and output" \
 leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict judges the fresh run over the set" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt $temp/leg/fresh/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt --action-logs $temp/leg/fresh/action-stderr $temp/leg/fresh/bep.json")"
 
 new_case "a comparator difference fails the leg verdict"
 ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
@@ -2348,7 +2348,7 @@ new_case "restores names go-envoy-infra for a part that holds one of the entry's
 select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-infra=true for host_pulumilive_test, whose provider build reads it" \
+check "writes go-envoy-infra=true for host_pulumilive_test, whose SDK consumer build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
@@ -2470,6 +2470,16 @@ check "an inheritor needs the restore" "$(has "$(cat "$temp/build-output")" "dis
 select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/no-build-output" leg restores test-x86_64 1
 check "a part without inheritors skips it" "$(has "$(cat "$temp/no-build-output")" "dispatch-build-cache=false")"
+
+new_case "restores requests the worker tar cache only for its declared env_inherit variable"
+select_leg test-x86_64 1 '["//packages/daemon:worker_image"]' '[]' \
+  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE"]'
+GITHUB_OUTPUT="$temp/tar-cache" leg restores test-x86_64 1
+check "requests the cache for its reader" "$(has "$(cat "$temp/tar-cache")" "worker-tar-cache=true")"
+select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
+  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE_OTHER"]'
+GITHUB_OUTPUT="$temp/no-tar-cache" leg restores test-x86_64 1
+check "does not request it for a near match" "$(has "$(cat "$temp/no-tar-cache")" "worker-tar-cache=false")"
 
 new_case "restores writes each variable tool true only where a test of the part declares its variable"
 select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_test"]' '[]' \

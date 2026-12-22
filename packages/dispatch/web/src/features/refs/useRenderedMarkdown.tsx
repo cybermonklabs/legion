@@ -331,8 +331,8 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
-  /** Called after each render lands; none by default. */
-  onRendered?: () => void;
+  /** Called after each paint lands, with whether it was for the latest committed render. */
+  onRendered?: (current: boolean) => void;
   /** The `elementtiming` value each text holder a paint builds carries, and each picture: the
    *  body's identifier in the selected Inbox result's scope (`useInboxOpenElementTiming`), none
    *  elsewhere. A new one builds the body again (`useRenderedMarkdown`). */
@@ -1052,7 +1052,9 @@ export function useRenderedMarkdown(
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const onRenderedRef = useRef(onRendered);
-  onRenderedRef.current = onRendered;
+  useLayoutEffect(() => {
+    onRenderedRef.current = onRendered;
+  }, [onRendered]);
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
@@ -1268,7 +1270,9 @@ export function useRenderedMarkdown(
             listener(element);
           }
         }
-        if (runner === undefined || preservingPaint.current === runner) onRenderedRef.current?.();
+        if (runner === undefined || preservingPaint.current === runner) {
+          onRenderedRef.current?.(!owed());
+        }
       };
       if (engine === undefined || parsed === undefined) {
         releaseDiagrams();

@@ -981,6 +981,7 @@ function RecordAskHeader({
   trailing,
 }: PlaceProps): ReactNode {
   const author = ask?.author;
+  const firstScreen = useTurnFirstScreen();
   const labelBox = useInboxOpenElementTiming();
   const labelClass = `inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`;
   // A failed copy's words take a line of their own under the record's sentence.
@@ -998,7 +999,7 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5">
+        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
           {facts.stateLabel === null ? null : labelBox === undefined ? (
             <span className={labelClass} {...facts.stateLabel.attributes}>
               {facts.stateLabel.words}
