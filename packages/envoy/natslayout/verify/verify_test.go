@@ -817,6 +817,13 @@ func verifierRows() []verifierRow {
 		{"alias-protected", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "notifications.envoy.authority.cinfo"
 		}, RuleJSAPIAlias, contextInfo.Subject, false},
+		{"alias-in-protected-family", containment, func(t *testing.T, in *Input) {
+			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.CTX.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
+			in.rows.families = append(in.rows.families, reviewed.Family{Pattern: "$JS.CTX.API.>"})
+		}, RuleJSAPIAlias, contextInfo.Subject, false},
+		{"alias-outside-protected-family", containment, func(t *testing.T, in *Input) {
+			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.CTX.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
+		}, RuleJSAPIAlias, "", true},
 		{"alias-maps-wide", containment, func(t *testing.T, in *Input) {
 			wide := "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*"
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Subject = wide

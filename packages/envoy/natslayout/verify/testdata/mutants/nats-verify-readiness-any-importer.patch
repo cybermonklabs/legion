@@ -1,0 +1,14 @@
+# nats-verify-readiness-any-importer: fanout-crossing admits the literal readiness import into any account, not the role account and, at the containment cut, CLIENTS alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/readiness-third-importer
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1154,7 +1154,7 @@
+ 			sameName := i.Alias == ""
+ 			switch {
+ 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName:
+-			case i.Subject == readinessGet && sameName && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
++			case i.Subject == readinessGet && sameName:
+ 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
+ 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
+ 			case j.firstHoldAPI(a.Name, i):
