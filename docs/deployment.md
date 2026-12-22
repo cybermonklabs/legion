@@ -567,8 +567,9 @@ guard's curl read and `legion git-credential`'s fork read do the same. With the 
 `GH_TOKEN` or `GITHUB_TOKEN`, which under `agent-secrets GH_TOKEN` is the airlock's placeholder,
 gh keeps the airlock's proxy, which alone puts the real token in its place: that read works where
 the machine's trust store holds the airlock's roots and fails verifying the airlock where it does
-not. The airlock is known by its URL's user, `agent-secrets` (`cipheraddr.NamesAirlockProxy`), a
-convention and no proof: any proxy URL with that user is left out the same way. Two limits
+not. The airlock is known by its URL's user, `agent-secrets` alone or `agent-secrets+` and the
+caller's session, machine and invocation (`cipheraddr.NamesAirlockProxy`), a convention and no
+proof: any proxy URL with such a user is left out the same way. Two limits
 follow. A deployment whose only route to GitHub is a proxy has none for a read with a directory's
 token inside such a command, for one of two causes: `agent-secrets` replaced a proxy named in
 `HTTPS_PROXY` or `https_proxy` with the airlock's, and the guard itself leaves out a proxy named
