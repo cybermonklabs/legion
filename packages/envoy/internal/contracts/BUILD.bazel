@@ -33,6 +33,7 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_unattributed_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "envelope_size_test.go",

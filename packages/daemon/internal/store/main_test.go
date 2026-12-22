@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // storeTestParallelism is how many of this package's tests run at once when the command line
@@ -51,5 +52,5 @@ func TestMain(m *testing.M) {
 			return err
 		}
 		return store.BuildClaimIndexes(ctx)
-	}, m.Run))
+	}, func() int { return testwait.Run(m) }))
 }

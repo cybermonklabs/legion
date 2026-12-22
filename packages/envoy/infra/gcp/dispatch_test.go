@@ -914,6 +914,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside a Workspace domain", "signInWorkspaceDomains[1]", func(a *gcp.DispatchArgs) {
 			a.SignInWorkspaceDomains = []string{"example.net", lower + ".example.org"}
 		}},
+		{"a seed as a parent-status rule project", "parentStatusRuleProjects[1]", func(a *gcp.DispatchArgs) {
+			a.ParentStatusRuleProjects = []string{"ACME", seed}
+		}},
 		{"a seed inside the outside origin", "outsideOrigin", func(a *gcp.DispatchArgs) { a.OutsideOrigin = "https://" + lower + ".example.com" }},
 		{"a seed inside the public origin", "publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = "https://" + lower + ".example.com" }},
 		{"a seed inside a served address", "servedOrigins[1]", func(a *gcp.DispatchArgs) {
