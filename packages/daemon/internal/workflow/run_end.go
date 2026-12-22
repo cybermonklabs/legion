@@ -22,7 +22,8 @@ import (
 //     another generation (standingStep);
 //   - its place starts again (startStep): a new run of the place begins, as the promotion of a
 //     tree admitted again starts a member's merger again; or
-//   - its tree's root has left the workflow, unless the issue still awaits a merge.
+//   - its tree's root has left the workflow, unless the issue awaits a merge or is an active
+//     member of a tree reopened for its members.
 //
 // The first and the last do not end the retro of a run whose retro after the close is open
 // (record.RunRetro.Open): it runs after its issue left its phases, and its record ends first.
@@ -508,6 +509,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	// The plan of each run's own generation is read once for its issue and generation, for the end
 	// rule (runOver) and the step the end is written for: nothing in the loop writes plan rows.
 	plans := map[runGeneration]*record.StoredPlan{}
+	reopened := map[string]bool{}
 	for _, row := range stored {
 		run := runAt{issue: row.Ref.Issue(), generation: row.Ref.Generation(), place: row.Ref.Place()}
 		now, err := read(run.issue)
@@ -518,7 +520,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
-		ended, err := e.runOver(ctx, tx, run, now, ranPlan, read)
+		ended, err := e.runOver(ctx, tx, run, now, ranPlan, read, reopened)
 		if err != nil {
 			return err
 		}
@@ -701,15 +703,16 @@ type issueReader func(key string) (*record.Issue, error)
 // the task of its run stands at another place on the walk of its run or in another generation
 // (standingStep, on the task's scope, scopeOrNoPlan, which a task its plan no longer holds has none
 // of, and which a task its plan holds stands in no step of); or when its tree's root has left the
-// workflow and it no longer awaits a merge. An open retro after a close is an exception
-// regardless of the issue's standing: its report, bound or todo ends its record first. The retro
-// record is only read when the standing would otherwise end the run. The core settles its own
-// issues (runOver and settleStart); this path also covers missing issues and the boot's runs.
-func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.Issue, stored *record.StoredPlan, read issueReader) (bool, error) {
+// workflow and it neither awaits a merge nor runs as a member of a reopened tree. An open retro
+// after a close is an exception regardless of the issue's standing: its report, bound or todo
+// ends its record first. The retro record is read only when the standing would end the run.
+// The core settles its own issues (runOver and settleStart); this path also covers missing
+// issues and the boot's runs.
+func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.Issue, stored *record.StoredPlan, read issueReader, reopened map[string]bool) (bool, error) {
 	if now == nil {
 		return true, nil
 	}
-	over, err := runOverByStanding(run, *now, stored, read)
+	over, err := e.runOverByStanding(ctx, tx, run, *now, stored, read, reopened)
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
@@ -722,7 +725,8 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.
 
 // GitHub may still report a merge it already made. Leave the awaiting merge open to take that
 // fact even when the tree's root has left.
-func runOverByStanding(run runAt, now record.Issue, stored *record.StoredPlan, read issueReader) (bool, error) {
+// reopened caches the lifecycle decision per root for a settle that visits several runs.
+func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, now record.Issue, stored *record.StoredPlan, read issueReader, reopened map[string]bool) (bool, error) {
 	if now.Generation != run.generation {
 		return true, nil
 	}
@@ -740,10 +744,24 @@ func runOverByStanding(run runAt, now record.Issue, stored *record.StoredPlan, r
 			return false, err
 		}
 	}
-	if root == nil || root.Phase != phase.Done {
+	if root == nil || root.Phase != phase.Done || s.awaitsMerge() {
 		return false, nil
 	}
-	return !s.awaitsMerge(), nil
+	if now.Key == root.Key || !record.InWorkflow(now) || root.TreeReopenedEpoch == 0 {
+		return true, nil
+	}
+	running, known := reopened[root.Key]
+	if !known {
+		var err error
+		running, err = ReopenedTreeRuns(ctx, e.store, tx, *root)
+		if err != nil {
+			return false, err
+		}
+		if reopened != nil {
+			reopened[root.Key] = running
+		}
+	}
+	return !running, nil
 }
 
 // uncountedRunOpen is the boot's answer (OpenUncountedRuns) to whether s's task, as read reads its
@@ -758,7 +776,7 @@ func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		return runAt{}, false, nil
 	}
 	run := runAt{issue: issue.Key, generation: issue.Generation, place: step.place}
-	over, err := e.runOver(ctx, tx, run, &issue, s.plan, read)
+	over, err := e.runOver(ctx, tx, run, &issue, s.plan, read, nil)
 	if err != nil || over {
 		return run, false, err
 	}

@@ -68,48 +68,81 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	api := newIssueSandboxAPI(issueSandbox(name, "sandbox-uid", issue.Tree, issue.Key))
 	server := httptest.NewServer(api)
 	t.Cleanup(func() { cancel(); server.Close() })
+	// Stand in for the worker process, not its supervisor or the Sandbox's teardown.
+	workers := fake.NewRuntime()
+	workers.InPod = true
+	type workerRuntime struct{ runtime.Runtime }
+	type sandboxTeardown interface {
+		runtime.IssueSuspender
+		store.TreeReleaser
+	}
+	type issueRuntime struct {
+		workerRuntime
+		sandboxTeardown
+	}
 	newSupervisorRuntime := func() (*supervisor, context.CancelFunc) {
 		t.Helper()
-		runtimeCtx, stopRuntime := context.WithCancel(ctx)
-		t.Cleanup(stopRuntime)
+		stateDir := t.TempDir()
 		reopened, err := store.Open(ctx, pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(reopened.Close)
+		runtimeCtx, cancelRuntime := context.WithCancel(ctx)
+		sup := newSupervisor(runtimeCtx, reopened, "legion", "LEGION", stateDir, quietLogger())
+		stop := sync.OnceFunc(func() {
+			cancelRuntime()
+			sup.stop()
+			reopened.Close()
+		})
+		t.Cleanup(stop)
 		rt, err := sandbox.New(runtimeCtx, sandboxRESTConfig(server.URL), issueSandboxOptions(t, reopened, quietLogger()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		sup := newSupervisor(runtimeCtx, reopened, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps = supervise.Deps{
-			Runtime: rt, Conns: fake.NewConns(), Store: reopened, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+			Runtime: issueRuntime{workerRuntime{workers}, rt}, Conns: fake.NewConns(), Store: reopened, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 			PluginContract: 24,
 			RefreshGate:    supervise.NewRefreshGate(0),
 		}
-		t.Cleanup(sup.stop)
-		return sup, stopRuntime
+		return sup, stop
 	}
 	sup, stopRuntime := newSupervisorRuntime()
 	clock := time.Now()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	// newRunner is the outbox over the given supervisor: the restart below builds a second one
 	// over the restarted runtime, since the outbox carries locks a copy must not.
 	newRunner := func(sup *supervisor) *outbox {
-		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
+		return &outbox{pool: sup.store.Pool(), records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: sup.store,
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 			handlers: []intake.Handler{engine}, log: quietLogger(), now: func() time.Time { return clock },
 			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 		}
 	}
 	runner := newRunner(sup)
-	token := claim.Token("legion-legion-legion-208-planner")
-	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RolePlanner,
-		State: supervise.StateLaunching, Generation: 1, Session: "saved-planner", SessionFile: "/legion/sessions/planner.jsonl"}
-	if err := st.PutClaim(ctx, stored); err != nil {
+	const session, sessionFile = "saved-planner", "/legion/sessions/planner.jsonl"
+	token := mustClaimToken(t, issue.Key, claim.RolePlanner)
+	planner, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	handleAll(t, planner, supervise.RequestSpawn{Claim: token})
+	generation := planner.Claim().Generation
+	// Leave a real turn open: instant tree close can retire a processless launch, but must let a
+	// running turn finish before it retires the claim and deletes the Sandbox.
+	handleAll(t, planner,
+		supervise.StreamHello{Claim: token, Generation: generation},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: sessionFile,
+			CapabilityHash: []byte("planner-capability"), PluginContract: sup.deps.PluginContract},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
+		supervise.StreamTurnStart{Claim: token})
+	working := planner.Claim()
+	if working.State != supervise.StateWorking || working.Locator == nil {
+		t.Fatalf("planner before close = %+v, want a running turn on a recorded process", working)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "close", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
 		t.Fatal(err)
@@ -119,24 +152,63 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := api.mode(name); got != "Running" {
-		t.Fatalf("close during launch changed Sandbox to %s", got)
+		t.Fatalf("close during the planner's turn changed Sandbox to %s", got)
 	}
-	var pendingStop bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'suspend' and payload->>'role' = 'planner')`, issue.Key).Scan(&pendingStop); err != nil || !pendingStop {
-		t.Fatalf("close lost the stored launching role's stop before its machine appeared: pending=%t, err=%v", pendingStop, err)
+	pendingStop := func() (int64, int) {
+		t.Helper()
+		var id int64
+		var attempts int
+		var why string
+		if err := pool.QueryRow(ctx, `select id, attempts, last_error from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'suspend' and payload->>'role' = 'planner'`, issue.Key).Scan(&id, &attempts, &why); err != nil {
+			t.Fatalf("read the pending planner stop: %v", err)
+		}
+		if !strings.Contains(why, supervise.ErrSuspendHeld.Error()) {
+			t.Fatalf("pending planner stop %d: %q, want a wait for the turn to end", id, why)
+		}
+		return id, attempts
 	}
-	// Restart the runtime and outbox while the close still waits. Neither has retained watch
-	// membership or an in-memory suspension request; the same database owns the pending effect.
+	stopID, attempts := pendingStop()
+	if attempts != 1 || !planner.Claim().SuspensionHeld {
+		t.Fatalf("planner stop %d attempted %d times; want its first attempt held for the turn", stopID, attempts)
+	}
+	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || !live {
+		t.Fatalf("tree before restart is live = %t, %v; want cleanup still unconfirmed", live, err)
+	}
+	// The process survives, but the daemon's held suspension does not. The new supervisor
+	// must recover the stop from the durable outbox effects.
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	claims, err := snapshotClaims(ctx, st, "legion")
+	claims, err := snapshotClaims(ctx, restarted.store, "legion")
 	if err != nil {
 		t.Fatalf("read the pending claim for the restarted supervisor: %v", err)
 	}
-	if unfinished, err := restarted.restore(ctx, claims); err != nil || !slices.Equal(unfinished, []claim.Token{token}) {
-		t.Fatalf("restore unfinished launches = %v, %v; want only %s", unfinished, err, token)
+	if unfinished, err := restarted.restore(ctx, claims); err != nil || len(unfinished) != 0 {
+		t.Fatalf("restore unfinished launches = %v, %v; the planner's process was recorded", unfinished, err)
+	}
+	restored, found := restarted.Machine(token)
+	if !found || restored == planner {
+		t.Fatal("the restarted supervisor did not restore a new machine for the planner")
+	}
+	if c := restored.Claim(); c.State != supervise.StateWorking || c.Generation != generation ||
+		c.Locator == nil || c.Locator.Incarnation != working.Locator.Incarnation || c.SuspensionHeld {
+		t.Fatalf("restored planner = %+v, want the same running turn without the in-memory suspension", c)
+	}
+	restarted.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	clock = clock.Add(time.Minute)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, retried := pendingStop(); id != stopID || retried != attempts+1 || !restored.Claim().SuspensionHeld {
+		t.Fatalf("restarted stop %d attempted %d times; want the same stop %d retried and held again", id, retried, stopID)
+	}
+	if got := api.mode(name); got != "Running" {
+		t.Fatalf("retried close during the planner's turn changed Sandbox to %s", got)
+	}
+	endTurn(ctx, t, restored, token)
+	if c := restored.Claim(); c.State != supervise.StateSuspended || c.Locator != nil {
+		t.Fatalf("planner after its turn = %+v, want the replayed suspension to stop its process", c)
 	}
 	for range 3 {
 		clock = clock.Add(time.Minute)
@@ -144,15 +216,19 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var stopLeft bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, stopID).Scan(&stopLeft); err != nil || stopLeft {
+		t.Fatalf("replayed planner stop %d still queued = %t, %v; want it finished", stopID, stopLeft, err)
+	}
 	if got := api.mode(name); got != "deleted" {
-		t.Fatalf("Sandbox after issue close = %s, want it suspended and then deleted", got)
+		t.Fatalf("Sandbox after the planner stopped = %s, want deleted", got)
 	}
 	if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
 		t.Fatalf("Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
 	}
 	claims, err = snapshotClaims(ctx, st, "legion")
-	if err != nil || len(claims) != 1 || claims[0].State != supervise.StateRetired ||
-		claims[0].Session != stored.Session || claims[0].SessionFile != stored.SessionFile {
+	if err != nil || len(claims) != 1 || claims[0].Token != token || claims[0].State != supervise.StateRetired || claims[0].Locator != nil ||
+		claims[0].Session != session || claims[0].SessionFile != sessionFile {
 		t.Fatalf("claim after the restarted close = %+v, %v; want retired with its session and file kept", claims, err)
 	}
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || live {

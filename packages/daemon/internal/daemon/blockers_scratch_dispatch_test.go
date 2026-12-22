@@ -56,7 +56,8 @@ import (
 //  8. two blocked children stay in their tree after its root closes, and their requests can
 //     reopen it without giving either child a slot.
 //  9. the root's own todo takes its tree back despite the same unfinished blocker.
-//  10. the children start in that tree only when the blocker closes.
+//  10. after the rerun's architect opens its design gate, each child still waits on its own
+//     blocked-by link. Closing that blocker starts both without changing their tree or runs.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	// testnats.URL empties the server of streams. The scratch fixture provisions
@@ -76,7 +77,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// not be what step 6 sees: an hour before the runtime's first tick (o.controllerFirstWake,
 	// below) and an hour between ticks mean this run applies no tick at all.
 	cfg.ControllerWakeInterval = time.Hour
-	// Gate registration alone opens the tree in this fixture; no document approval holds a Todo child.
+	// The architect must register the design on each root run, but no person must approve it.
 	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
@@ -188,15 +189,19 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the architect claim token of %s: %v", free, err)
 	}
-	testwait.Eventually(t, "the daemon to launch the architect of "+free, func() bool {
-		for _, call := range rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect {
-				return true
+	awaitArchitectLaunch := func(after int) runtime.SpawnSpec {
+		t.Helper()
+		testwait.Eventually(t, "the daemon to launch the architect of "+free, func() bool {
+			for _, call := range rt.Calls()[after:] {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect {
+					return true
+				}
 			}
-		}
-		return false
-	})
-	grant := architectGrants(t, d, lastLaunch(t, rt, architect), free)
+			return false
+		})
+		return lastLaunch(t, rt, architect)
+	}
+	grant := architectGrants(t, d, awaitArchitectLaunch(0), free)
 
 	// Dispatch refuses a new issue whose title shares a word with one already in its project as a
 	// possible duplicate, so the issues this step and the last add share no word with those before.
@@ -264,11 +269,16 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 
 	// The tree's design gate is what lets any child of it start; with the policy off, registering
 	// the root's own document opens it.
-	if status, answer := d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: free, ArtifactID: dispatchPrimaryArtifact(t, baseURL, free), Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
+	designArtifact := dispatchPrimaryArtifact(t, baseURL, free)
+	registerDesign := func(grantID string) {
+		t.Helper()
+		if status, answer := d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+			GrantID: grantID, Issue: free, ArtifactID: designArtifact, Version: 1,
+		}, false); status != http.StatusOK {
+			t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
+		}
 	}
+	registerDesign(grant())
 	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
 		gate := s.Issues[free].DesignGate
 		if gate == nil || gate.ApprovedVersion == nil {
@@ -720,6 +730,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	checked(child, "once its tree reopened", state, body)
 	checked(unlinked, "after its todo", state, body)
+	heldRuns := map[string]uint64{child: beforeChild, unlinked: state.Issues[unlinked].Generation}
 
 	// 9. The root's own todo is still a readmission. The root can take a slot despite its
 	// unfinished blocker; the two children cannot.
@@ -729,6 +740,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		_, _, confirmed := lifecycle()
 		return s.Issues[free].Status == "backlog" && confirmed
 	})
+	callsBeforeReadmission := len(rt.Calls())
 	setDispatchStatus(t, baseURL, free, "todo")
 	state, body = settled(t, d, "take "+free+" back once a person set it to todo", func(s api.State) bool {
 		_, named := blockedOn(s, free)
@@ -750,19 +762,47 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if namedTakenBack != nil {
 		t.Fatalf("Legion named the re-admitted root %s in admission.blocked = %v\nstate %s", free, namedTakenBack, body)
 	}
+	if got := state.Issues[free]; got.Generation != beforeRoot+1 || got.DesignGate != nil {
+		t.Fatalf("%s was re-admitted in generation %d with gate %+v; want generation %d with no registered gate\nstate %s",
+			free, got.Generation, got.DesignGate, beforeRoot+1, body)
+	}
 	for _, key := range []string{child, unlinked} {
 		checked(key, "after its root was re-admitted", state, body)
 	}
 
-	// 10. Closing the blocker starts both children in the same tree.
+	// 10. Re-admission cleared the old run's gate. Register through the new architect's grant
+	// before closing the blocker so that each child's own link is the only thing holding it.
+	rerunGrant := architectGrants(t, d, awaitArchitectLaunch(callsBeforeReadmission), free)
+	registerDesign(rerunGrant())
+	state, body = settled(t, d, "open the design gate for the new run of "+free, func(s api.State) bool {
+		gate := s.Issues[free].DesignGate
+		return gate != nil && gate.ArtifactID == designArtifact &&
+			gate.ApprovedVersion != nil && *gate.ApprovedVersion == gate.CurrentVersion
+	})
+	for _, key := range []string{child, unlinked} {
+		checked(key, "after its root's new gate opened", state, body)
+		if !slices.ContainsFunc(state.Admission.Held, func(hold api.HeldIssue) bool {
+			return hold.Issue == key && hold.Reason == record.HeldDispatchBlocker && slices.Equal(hold.HeldBy, []string{elsewhere})
+		}) {
+			t.Fatalf("the state's admission.held is %v after %s opened its gate; want %s held by the Dispatch blocker %s\nstate %s",
+				state.Admission.Held, free, key, elsewhere, body)
+		}
+	}
+	t.Logf("%s opened its new design gate; %s and %s still wait on %s", free, child, unlinked, elsewhere)
+
+	// Closing the only remaining blocker starts both children in the same tree.
 	setDispatchStatus(t, baseURL, elsewhere, "done")
 	state, body = settled(t, d, "admit "+child+" and "+unlinked+" once "+elsewhere+" closed", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, child) && slices.Contains(s.Admission.Active, unlinked)
 	})
 	t.Logf("%s closed through Dispatch, so the children it held are admitted:\n%s", elsewhere, body)
 	for _, key := range []string{child, unlinked} {
-		if got := state.Issues[key]; got.Tree != free {
+		got := state.Issues[key]
+		if got.Tree != free {
 			t.Fatalf("%s started in %s, want its tree %s\nstate %s", key, got.Tree, free, body)
+		}
+		if got.Generation != heldRuns[key] {
+			t.Fatalf("%s started in generation %d, want its held run %d\nstate %s", key, got.Generation, heldRuns[key], body)
 		}
 		if waits, ok := blockedOn(state, key); ok {
 			t.Fatalf("%s is admitted and the state still lists it blocked by %v\nstate %s", key, waits, body)

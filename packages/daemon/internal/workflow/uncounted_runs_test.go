@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // A run no start of this release counted is open only where this release's own end rule holds it
@@ -152,6 +153,54 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 			}
 		}
 	})
+}
+
+func TestAReopenedTreeKeepsItsActiveMembersRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status string
+		staleMark    uint64
+		want         record.StepRun
+		bootOpens    int
+	}{
+		{name: "active member", status: "in_progress", want: record.RunOpen, bootOpens: 1},
+		{name: "parked member", status: "backlog", want: record.RunEnded},
+		{name: "epoch does not match the mark", status: "in_progress", staleMark: 1, want: record.RunEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const root, member = "LEGION-208", "LEGION-209"
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "sjawhar/legion",
+				DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Generation: 1, Status: "in_progress"}, phase.Done)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				lifecycle, err := engine.store.OpenTreeLifecycle(t.Context(), tx, "legion", root, treelifecycle.AuthorityWorkflow)
+				if err != nil {
+					return err
+				}
+				return engine.store.MarkTreeReopened(t.Context(), tx, root, lifecycle.Epoch+tc.staleMark)
+			})
+			child := stepChildRecord(member, phase.Testing, nil)
+			child.Status = tc.status
+			seedAt(t, pool, child, phase.Testing)
+			place := placeOf("step", 3)
+			if got := readStepStartRow(t, pool, member, place); got.run != record.RunOpen {
+				t.Fatalf("member's run before the root write = %s, want open", got.run)
+			}
+			onStored(t, pool, engine, root, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				issue.Rank = "X"
+				return recordtest.WriteIssue(ctx, tx, engine.store, issue)
+			})
+			if got := readStepStartRow(t, pool, member, place); got.run != tc.want {
+				t.Fatalf("member's run after the root write = %s, want %s", got.run, tc.want)
+			}
+
+			countedNone(t, pool, member)
+			if opened := openUncountedRuns(t, pool, engine); opened != tc.bootOpens {
+				t.Fatalf("the boot opened %d runs, want %d", opened, tc.bootOpens)
+			}
+		})
+	}
 }
 
 // countStepStarts is how many rows of step_starts issue has.
