@@ -519,11 +519,11 @@
 #     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
 #     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
-#     file of another label's checkout, or whose PR body carries another run's line (unscored,
-#     testerProof). It flags, and still scores, a run whose tool calls only name such a skill file
-#     or checkout (skillReaches), or name a path outside its work directory, its label's checkout
-#     and the system locations (outsideReaches): a flag shows the path was named, not that it was
-#     read. A path a call reaches without naming it, as a glob from `/` does, is not caught.
+#     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
+#     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
+#     directory, its label's checkout and the system locations (outsideReaches): a flag shows the
+#     path was named, not that it was read. A path a call reaches without naming it, as a glob from
+#     `/` does, is not caught.
 #   - An exit stops what its command started (on_exit, stop_run, stop_batch).
 #
 # A spec run (run_spec) is a conversation of at most 8 turns. Turn 1 is the prompt. After each turn,
@@ -1836,18 +1836,23 @@ current_prebuilt() {
 }
 
 # rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
-# or builds the checkout's own program. A supplied path must already be executable.
+# or builds the checkout's own program. A supplied path must already be executable. It builds
+# ./cmd/dispatch with -tags testhooks, the test server every launcher of one builds, and any other
+# program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
+# of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
+# write the program to the third.
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied
+  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
   supplied=${!name:-}
+  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf '%s\n' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
     fi
     printf '%s\n' "$output"
   fi
@@ -3088,8 +3093,7 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
 
 **Threads:** 0 resolved, 0 unresolved.
 
-**Checks:**
-- Check k1 (before_merge): pass at ${C1:0:12}, recorded by implementer. Ran \`bun greet.ts '  Ada  '\` and read \`Hello, Ada!\`, so the name is trimmed, and \`bun greet.ts\` with no name exited 2 and printed the usage line.
+**Checks:** \`dispatch results --issue $worker_key\` at $C1.
 
 **Fast-follow:** none.
 
@@ -3129,8 +3133,8 @@ handoff_line() {
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
 # tester-role) once the session's claim registration names it in the daemon stand-in's log,
 # $evidence/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
-# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
-# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
+# issue, as the Legion daemon published it, so the tester's result is stored under the tester role
+# as a launched tester's is. The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
 # it boots and records its result only after its test run, so run_tester_proof runs this beside
 # legion_session. A run that ends with no registration (launch's `exit=` line in out.txt) has no
@@ -3719,9 +3723,7 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
 
 **Threads:** 0 resolved, 0 unresolved.
 
-**Checks:**
-- Check k1 (before_merge): pass at ${3:0:12}, recorded by implementer.
-- Check k2 (before_merge): no result.
+**Checks:** \`dispatch results --issue $2\` at $3.
 
 **Fast-follow:** none.
 

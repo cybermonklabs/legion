@@ -72,13 +72,13 @@ func checkedPageHeadBinary(t *testing.T) string {
 	commit := os.Getenv("DISPATCH_TEST_SOURCE_COMMIT")
 	if commit == "" {
 		t.Log("source build: unstamped (DISPATCH_TEST_SOURCE_COMMIT unset)")
-		return cmdtest.Build(t, "envoy-dispatch")
+		return cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	if !checkedPageCommitPattern.MatchString(commit) {
 		t.Fatalf("DISPATCH_TEST_SOURCE_COMMIT=%q: set it to a whole commit ID or leave it unset", commit)
 	}
 	t.Logf("source build: stamped commit %s", commit)
-	return cmdtest.BuildStamped(t, "envoy-dispatch", commit)
+	return cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 }
 
 // start starts one process of this tree and returns once it answers /healthz.
