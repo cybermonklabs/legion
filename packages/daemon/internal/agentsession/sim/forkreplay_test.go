@@ -327,12 +327,18 @@ func (r *forkReplay) step(action string, prev, next forkState) error {
 		r.hidden[write(event.KindToolPlanned, event.ToolPlanned{Turn: turn, CallID: key, Name: "task", Placement: event.PlacementDriver, Args: []byte(`{}`)})] = true
 		at := write(event.KindToolStarted, event.ToolStarted{CallID: key, ExecutorID: "driver"})
 		var err error
-		r.child, err = r.db.log.Create(r.ctx, event.SessionActor(r.sid), sessionlog.SessionSpec{Parent: &r.sid, ParentSeq: at, Agent: "sim", Key: key, Detached: true})
+		r.child, err = r.db.log.Create(r.ctx, event.SessionActor(r.sid), sessionlog.SessionSpec{
+			Parent: &r.sid, ParentSeq: at, ParentEpoch: epoch, Agent: "sim", Key: key, Detached: true,
+		})
 		if err != nil {
 			return err
 		}
 		r.join(childRole, r.child)
-		if err := r.append(r.child, event.SessionActor(r.sid), de(event.KindInput, event.Input{Source: event.SourceParent, DeliveryID: key, Wake: true, Items: []event.Item{event.Text(event.RoleUser, "child")}})); err != nil {
+		task := de(event.KindInput, event.Input{
+			Source: event.SourceParent, DeliveryID: "task:" + r.child.String(), Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, "child")},
+		})
+		if _, _, err := r.db.log.AppendInput(r.ctx, r.child, event.SessionActor(r.sid), task, sessionlog.AppendOpts{ParentEpoch: epoch}); err != nil {
 			return err
 		}
 		r.hidden[write(event.KindToolResult, event.ToolResult{CallID: key, Status: event.StatusOK, Result: event.TextResult("started child", false)})] = true

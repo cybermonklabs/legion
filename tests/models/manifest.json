@@ -400,6 +400,7 @@
       "properties": [
         { "name": "ForkReadsFixedPrefix", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterRewind", "kind": "hold", "stage": "inductive" },
+        { "name": "FencedTaskWrites", "kind": "hold", "stage": "inductive" },
         { "name": "AbandonedTurnOffLine", "kind": "hold", "stage": "inductive" },
         { "name": "RewindStopsChildren", "kind": "hold", "stage": "inductive" },
         { "name": "LineMatchesTree", "kind": "hold", "stage": "inductive" },
@@ -415,6 +416,7 @@
       ],
       "faults": [
         { "name": "start-during-rewind", "patch": "tests/models/agentsession-fork/faults/start-during-rewind.patch", "violates": "NoStartAfterRewind" },
+        { "name": "stale-task-writer", "patch": "tests/models/agentsession-fork/faults/stale-task-writer.patch", "violates": "FencedTaskWrites", "tests": ["taskWritesAfterTakeoverTest"] },
         { "name": "rewind-before-turn-ends", "patch": "tests/models/agentsession-fork/faults/rewind-before-turn-ends.patch", "violates": "AbandonedTurnOffLine" },
         { "name": "rewind-skips-children", "patch": "tests/models/agentsession-fork/faults/rewind-skips-children.patch", "violates": "RewindStopsChildren" },
         { "name": "inputs-during-rewind", "patch": "tests/models/agentsession-fork/faults/inputs-during-rewind.patch", "violates": "InputsSurviveRewind" },

@@ -226,7 +226,8 @@ def AckAfterCommit (adm : Entry → Ack) : Prop :=
   ∀ e, (adm e).seq = e.seq ∧ (adm e).dup = e.dup
 
 /-- `noStaleWrite`: a fenced write commits exactly under the head's epoch before its lease
-expires: never with a lower (or any other) epoch, never at or after `expiresAt`. -/
+expires: never with a lower (or any other) epoch, never at or after `expiresAt`.
+For a task child creation or delivery, the head is the parent's lease row, not the child's. -/
 def NoStaleWrite (acc : Head → Write → Int64 → Bool) : Prop :=
   ∀ h w now, acc h w now = true ↔ (w.epoch = h.epoch ∧ now < h.expiresAt)
 

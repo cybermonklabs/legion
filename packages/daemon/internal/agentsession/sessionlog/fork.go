@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// CreateFork commits a fork's row and opening checkpoint together, without a driver lease.
+// CreateFork commits a fork's row and opening checkpoint together. A task child uses its parent's lease.
 func (l *PG) CreateFork(ctx context.Context, id uuid.UUID, creator event.Actor, s SessionSpec, open event.Event) (uuid.UUID, error) {
 	if s.Fork == nil || id == uuid.Nil || admit(forkDoor, open) != nil {
 		return uuid.Nil, ErrWriter

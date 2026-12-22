@@ -59,6 +59,80 @@ func appendDeniedAt(t *testing.T, l *PG, sid uuid.UUID, actor event.Actor, ev ev
 	}
 }
 
+func TestTaskWritesUseParentFence(t *testing.T) {
+	for _, fork := range []bool{false, true} {
+		name := "fresh"
+		if fork {
+			name = "fork"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			l := openLog(t, time.Minute)
+			parent := newSession(t, l)
+			point, _ := mustAppend(t, l, parent, input(t, "opening", false, "source"), AppendOpts{})
+			actor := event.SessionActor(parent)
+			old := acquire(t, l, parent, "old-parent-driver")
+			create := func(key string, epoch int64) (uuid.UUID, error) {
+				spec := SessionSpec{Parent: &parent, ParentSeq: point, Key: key, ParentEpoch: epoch}
+				if fork {
+					spec.Fork = &ForkPoint{Session: parent, Seq: point}
+					return l.CreateFork(ctx, uuid.New(), actor, spec, forkOpen(t, parent, point))
+				}
+				return l.Create(ctx, actor, spec)
+			}
+			child, err := create("before", old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Release(ctx, parent, old); err != nil {
+				t.Fatal(err)
+			}
+			takeover := acquire(t, l, parent, "new-parent-driver")
+			if takeover <= old {
+				t.Fatalf("takeover epoch %d did not advance %d", takeover, old)
+			}
+			if id, err := create("late", old); id != uuid.Nil || !errors.Is(err, ErrFenced) {
+				t.Errorf("stale create: %s, %v; want ErrFenced", id, err)
+			}
+			if late, err := l.TaskChild(ctx, parent, "late"); err != nil || late.ID != uuid.Nil {
+				t.Errorf("stale create became visible: %+v, %v", late, err)
+			}
+			if id, err := create("before", old); id != uuid.Nil || !errors.Is(err, ErrFenced) {
+				t.Errorf("stale create retry: %s, %v; want ErrFenced before deduplication", id, err)
+			}
+			if id, err := create("epoch-omitted", 0); id != uuid.Nil || !errors.Is(err, ErrWriter) {
+				t.Errorf("task create without an epoch: %s, %v; want ErrWriter", id, err)
+			}
+			task := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+				Source: event.SourceParent, DeliveryID: "task:" + child.String(), Wake: true,
+				Items: []event.Item{event.Text(event.RoleUser, "start work")},
+			})
+			before := forkHead(t, l, child).HeadSeq
+			if seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{}); seq != 0 || dup || !errors.Is(err, ErrWriter) {
+				t.Errorf("task append without an epoch: %d, %t, %v; want ErrWriter", seq, dup, err)
+			}
+			if seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentEpoch: old}); seq != 0 || dup || !errors.Is(err, ErrFenced) {
+				t.Errorf("stale task append: %d, %t, %v; want ErrFenced", seq, dup, err)
+			}
+			if after := forkHead(t, l, child).HeadSeq; after != before {
+				t.Errorf("stale append moved child's head from %d to %d", before, after)
+			}
+			if seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentEpoch: takeover}); seq != before+1 || dup || err != nil {
+				t.Errorf("recovery did not deliver exactly the missing input: %d, %t, %v", seq, dup, err)
+			}
+			if seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentEpoch: takeover}); seq != before+1 || !dup || err != nil {
+				t.Errorf("current holder's retry: %d, %t, %v; want the same input", seq, dup, err)
+			}
+			if seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentEpoch: old}); seq != 0 || dup || !errors.Is(err, ErrFenced) {
+				t.Errorf("stale task retry: %d, %t, %v; want ErrFenced before deduplication", seq, dup, err)
+			}
+			if after := forkHead(t, l, child).HeadSeq; after != before+1 {
+				t.Errorf("recovery moved child's head to %d; want one input after %d", after, before)
+			}
+		})
+	}
+}
+
 func TestCreateFork(t *testing.T) {
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)

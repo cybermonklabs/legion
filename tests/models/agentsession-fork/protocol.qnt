@@ -377,10 +377,26 @@ module protocol {
     callStatus' = if (cancelled and callStatus == "planned") "cancelled" else callStatus,
   }
 
+  pure def taskWriteAllowed(writer: int, current: int, live: bool): bool =
+    writer == current and live
+
+  type TaskRecords = { created: bool, delivered: bool }
+  pure val noTask = { created: false, delivered: false }
+  pure val createdTask = { created: true, delivered: false }
+
+  pure def createTask(records: TaskRecords, writer: int, current: int, live: bool): TaskRecords =
+    if (not(records.created) and taskWriteAllowed(writer, current, live)) createdTask else records
+
+  pure def deliverTask(records: TaskRecords, writer: int, current: int, live: bool): TaskRecords =
+    if (records.created and taskWriteAllowed(writer, current, live))
+      { created: true, delivered: true }
+    else records
+
   // A task call is distinct from the bounded executor call. It is started by the driver;
   // K's parentSeq is the resulting tool_started, not the reply that requested the task.
   action startChild = all {
     lease, hasRoom, MAX_CHILDREN > 0, childParentSeq == 0,
+    deliverTask(createTask(noTask, leaseEpoch, leaseEpoch, leaseLive), leaseEpoch, leaseEpoch, leaseLive).delivered,
     running != 0, not(stopping), pendingRewinds == Set(),
     keepFork, keepInputs, keepTurn, keepLease, keepRecovery,
     callTurn' = callTurn, callStatus' = callStatus, runEpoch' = runEpoch,
@@ -514,6 +530,10 @@ module protocol {
 
   val ForkReadsFixedPrefix = forkSeq == 0 or forkPrefix == lineAt(forkSeq)
   val NoStartAfterRewind = not(afterRequestStart)
+  val FencedTaskWrites = EPOCHS.forall(current => EPOCHS.forall(writer => Bool.forall(live =>
+    (writer != current or not(live)) implies
+      createTask(noTask, writer, current, live) == noTask and
+      deliverTask(createdTask, writer, current, live) == createdTask)))
   val LineMatchesTree = treeAt(pHead) == lineAt(pHead)
   val AbandonedTurnOffLine = all {
     not(cutUnsafe), not(afterCutTurn), not(afterRequestStart),
