@@ -87,16 +87,46 @@ func TestAnEarlyOwnMergeInAHeldIssueTellsTheArchitect(t *testing.T) {
 	}
 }
 
-// s5HeldTake seeds a at its merge and b still implementing in an issue held for its plan's
-// unrecorded needs (s5HeldMerges), and has a person merge a's own pull request #44 on GitHub: the
-// merge handler takes it as the held task's alone (takeHeldTaskMerge), a done at its merge, b still
-// running, the issue still held. It answers the apply of the facts that follow.
+// s5HeldTake seeds issue's plan: a at its merge, running, with its own open pull request #44 (into
+// main, at head-a) on a branch of its own and its steps passed at head-a, and b waiting at no act
+// with no branch, pull request or run, so b holds no implementation work and a version may drop it
+// (intake.TaskWorkRemoved); the run started on the line of the retro beside the merge; and the plan
+// marked as stored before intake recorded its tasks' needs (markedAsTheUpgradeMarks). The daemon
+// boots, which holds the issue for its plan's unrecorded needs, as b is not done. A person then
+// merges #44 on GitHub: the merge handler takes it as the held task's alone (takeHeldTaskMerge), a
+// done at its merge, b still waiting, the issue still held. It answers the apply of the facts that
+// follow.
 func s5HeldTake(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) func(string, intake.Fact) intake.Result {
 	t.Helper()
-	pulls, apply := s5HeldMerges(t, pool, engine, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5BesideA(record.TaskRunning, stepPlace(1)), true)
-	mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-held-take-a-merged", s5MergedOwn(pulls["a"], "a")))
-	if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskDone || b != record.TaskRunning {
-		t.Fatalf("premise: after a's merge a stands %q and b %q, want a done at its merge and b running", a, b)
+	seedTasks(t, pool, root.Key, root.Generation, s5TaskA(record.TaskRunning, s5AtMergePlace),
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting})
+	var own record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		// The issue's branch holds only a's own pull request, not stepRoot's #42.
+		if err := records.DeletePullRequest(ctx, tx, "sjawhar/legion", 42); err != nil {
+			return err
+		}
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"))
+		if err != nil {
+			return err
+		}
+		own = record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 44, Branch: branch,
+			Base: "main", HeadSHA: "head-a", Failing: []string{}}
+		if err := records.SetPassedHead(ctx, tx, root.Key, root.Generation, "a", "head-a"); err != nil {
+			return err
+		}
+		return records.MarkRunStarted(ctx, tx, root.Key, root.Generation, root.Tree, stepClock, true)
+	})
+	seedPR(t, pool, own)
+	markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+	heldForSinks(t, pool, engine, root.Key, "after the boot", "")
+	apply := applyFacts(t, pool, engine)
+	mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-held-take-a-merged", s5MergedOwn(own, "a")))
+	if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskDone || b != record.TaskWaiting {
+		t.Fatalf("premise: after a's merge a stands %q and b %q, want a done at its merge and b waiting", a, b)
 	}
 	heldForSinks(t, pool, engine, root.Key, "after a's merge", "")
 	return apply
@@ -132,14 +162,14 @@ func TestAHeldTaskMergeKeepsItsTakenMergeMark(t *testing.T) {
 }
 
 // An issue whose only take was a held task's (takeHeldTaskMerge) enters verifying once its last
-// unfinished task is finished: a took its merge while the issue was held, then the owner stops b and
-// gives version 2 of the plan, which holds a alone. The version ends the hold and asks the core's
-// issue-final decision (afterVersion's recheckMerges), which reads a as done with its merge taken at
-// its merge place (tookMergeAtMergePlace) and enters the issue into verifying once, with no second
-// take, no merger and no second taken merge.
+// unfinished task is finished: a took its merge while the issue was held, then the owner gives
+// version 2 of the plan, which holds a alone and drops b, waiting with no implementation work. The
+// version ends the hold and asks the core's issue-final decision (afterVersion's recheckMerges),
+// which reads a as done with its merge taken at its merge place (tookMergeAtMergePlace) and enters
+// the issue into verifying once, with no second take, no merger and no second taken merge.
 //
-// Control: version 2 keeps b and changes only its text, so the issue still has unfinished work and
-// does not verify.
+// Control: version 2 keeps b and changes only its text, so the issue still has unfinished work (b
+// starts, its needs done) and does not verify.
 //
 // The fault it catches: a held take that keeps no taken-merge mark, under which the issue-final
 // decision finds no task that took its merge, and the issue, every task of its plan finished, never
@@ -149,11 +179,10 @@ func TestAnIssueWhoseOnlyTakeWasAHeldTakeVerifiesOnceItsLastTaskIsDone(t *testin
 	aOnly := plan.Task{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}}}
 	for _, tc := range []struct {
 		name     string
-		cancel   bool
 		version  []plan.Task
 		verifies bool
 	}{
-		{name: "drops b", cancel: true, version: []plan.Task{aOnly}, verifies: true},
+		{name: "drops b", version: []plan.Task{aOnly}, verifies: true},
 		{name: "keeps b, its text changed", version: []plan.Task{aOnly, {ID: "b", Text: "Do b. Again.", Steps: []plan.Step{{Role: "implementer"}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,9 +191,6 @@ func TestAnIssueWhoseOnlyTakeWasAHeldTakeVerifiesOnceItsLastTaskIsDone(t *testin
 			root := stepRoot(t, pool, phase.Implementing)
 			apply := s5HeldTake(t, pool, engine, root)
 			s5NotVerifying(t, pool, root, "a's held take")
-			if tc.cancel {
-				stopTasks(t, pool, root.Key, root.Generation, "b")
-			}
 			mark := lastOutboxID(t, pool)
 			mustTake(t, "version 2", apply("s5-held-take-version-2", laterVersion(t, root.Key, root.Generation, 2, tc.version...)))
 			if want := len(tc.version) - 1; s5PlanTasks(t, pool, root, "b") != want {
