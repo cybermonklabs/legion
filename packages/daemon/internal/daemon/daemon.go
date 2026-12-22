@@ -337,10 +337,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
-	// The store's pool holds the leader gate of the project: it refuses each write until the boot
-	// takes the project's next epoch, below, and a write that finds a newer epoch stops the daemon
-	// (deposed).
-	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(cfg.Project, o, log)}
+	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(o, log)}
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
@@ -528,11 +525,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
-		// The git identity reads each role's App over the boot's one reader of a claim's App
-		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
-		// the plan lends it below: nothing asks it while openWorkflow runs.
-		workflow.roleApps = claimApps
-		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs
+		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
@@ -543,7 +536,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
-		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
+		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
@@ -560,7 +553,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
-		plan.worksCurrentRun = workflow.worksCurrentRun
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
@@ -569,8 +561,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.startAtRefused = workflow.startAtRefused
-		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The state event of every write the run makes from here on. openWorkflow queued the run's
 		// boot event in its boot's record (recordBoot), with the design-gate answers that boot's

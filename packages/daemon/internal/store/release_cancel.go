@@ -882,7 +882,7 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 				and `+startNamesClaim("w.claim")+` and outbox.id = any($6) and `+outboxReadable+`
 			returning outbox.id, w.claim as claim, outbox.payload->>'wakeKind' as kind,
 				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
-				coalesce((outbox.payload->>'retroWake')::boolean, false) as retro_wake,
+				coalesce(outbox.payload->'retroWake' = 'true'::jsonb, false) as retro_wake,
 				coalesce(outbox.payload->>'waitId', '') as wait_id)
 		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false), coalesce(s.wait_id, '')
 		from woken w left join started s on s.claim = w.claim

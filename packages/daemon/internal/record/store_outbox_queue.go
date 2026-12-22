@@ -430,10 +430,11 @@ var (
 // a row of the same generation whose payload names no place, so the place stays on the row that
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
-// hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// hands a row back after a failure that follows its delivery — so its role may already have
+// started its working copy at the branch. That costs nothing: `legion working-copy` moves nothing
+// in a working copy already at the branch (workspace.StartAtBranch). It rides over whatever role
+// the row written starts, since every phase worker's start of the generation on the issue's own
+// branch carries it.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
@@ -612,7 +613,8 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 // this build can read them (outboxread.LockReadable).
 func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	const unfenced = `kind = $1 and issue = $2 and not payload ? 'wakeAt'
-		and ((payload->>'openedAt')::timestamptz = $3 or
+		and (case when pg_input_is_valid(payload->>'openedAt', 'timestamptz')
+			then (payload->>'openedAt')::timestamptz = $3 else false end or
 			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`
 	locked, err := outboxread.LockReadable(ctx, tx, unfenced, string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0)
 	if err != nil {

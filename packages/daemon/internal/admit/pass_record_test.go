@@ -179,6 +179,9 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The tree-lifecycle opens and the reservation take the project barrier, which only a
+				// transaction the runner marked takes: the fixture's transaction stands for the runner's
+				// (testpg.Held).
 				inTx(t, pool, func(tx pgx.Tx) {
 					ctx := testpg.Held(t, t.Context())
 					records := record.NewStore()
