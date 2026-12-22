@@ -349,7 +349,8 @@ theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : St
   generalize entryRun st.s.runs t.id t.«at» line.role = er
   obtain ⟨entry, ran⟩ := er
   dsimp only
-  refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+  refine Frame.same (Frame.same (Frame.same ?_ (same_forgetRunningAgent _ _))
+    (same_tellEnded _ _)) (same_emit _ _)
   exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
 
 theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
