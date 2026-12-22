@@ -38,12 +38,14 @@ go_library(
 
 go_test(
     name = "agentloop_test",
+    size = "small",
     srcs = [
         "cache_test.go",
         "call_test.go",
         "compaction_test.go",
         "convert_test.go",
         "decide_test.go",
+        "gateway_test.go",
         "kinds_test.go",
         "live_test.go",
         "partial_test.go",
@@ -55,6 +57,7 @@ go_test(
         "transport_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 45,  # keep
     embed = [":agentloop"],
     deps = [
         "//packages/envoy/agentloop/anthropicsdk",

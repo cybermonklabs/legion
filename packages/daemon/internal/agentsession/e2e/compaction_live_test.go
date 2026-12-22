@@ -1,4 +1,4 @@
-//go:build modellive
+//go:build harnesslive
 
 package e2e
 

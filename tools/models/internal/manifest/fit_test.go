@@ -167,6 +167,46 @@ func TestFitChargesResidentTranspilerOnlyWhereItCanStay(t *testing.T) {
 	}
 }
 
+// Each leg is checked against the hosted runner's limits on its own.
+func TestFitJudgesEachDeepLeg(t *testing.T) {
+	f := newFixture(t)
+	f.addGo(f.model, "replay")
+	addComparison(f.model, "agrees", "replay")
+	f.model["faults"] = []fields{}
+	deep := f.depth("deep")
+	deep["legs"] = []fields{
+		{"name": "quint", "stages": []string{"typecheck", "simulate", "exhaustive"}},
+		{"name": "go", "stages": []string{"go-tests"}},
+	}
+	timeouts := fields{"hold": "100m", "witness": "100m", "transpile": "1m"}
+	deep["exhaustive"].(fields)["timeouts"] = timeouts
+	model := f.load().Models()[0]
+	quint, goTests := Fit(model, "deep", "quint", HostedRunner), Fit(model, "deep", "go", HostedRunner)
+	if !quint.Fits || !goTests.Fits || quint.WorstMinutes <= 100 || goTests.WorstMinutes >= 100 {
+		t.Fatalf("legs: quint %+v, go %+v; want both to fit, with TLC checks in the Quint leg alone", quint, goTests)
+	}
+	timeouts["hold"] = "400m"
+	f.refused("depths.deep.legs[0]", "at --jobs 4, the time term")
+}
+
+func TestDeepLegsPartitionPropertiesOfSharedSearchStages(t *testing.T) {
+	f := newFixture(t)
+	legs := []fields{
+		{"name": "safety", "stages": []string{"typecheck", "simulate", "exhaustive"}, "properties": []string{"mutex"}},
+		{"name": "witness", "stages": []string{"simulate", "exhaustive"}, "properties": []string{"bothEntered"}},
+	}
+	f.depth("deep")["legs"] = legs
+	f.valid(1)
+	legs[1]["properties"] = []string{"mutex"}
+	f.refused("depths.deep.legs[1].properties", "already assigned")
+	legs[1]["properties"] = []string{"bothEntered"}
+	legs[1]["stages"] = []string{"exhaustive"}
+	f.refused("depths.deep.legs[1].stages", "simulate decides bothEntered")
+	legs[1]["stages"] = []string{"simulate", "exhaustive"}
+	legs[1]["properties"] = []string{"absent"}
+	f.refused("depths.deep.legs[1].properties", "not checked at deep")
+}
+
 // A Lean model fuzzes only the targets of the Go tests whose properties deep checks.
 func TestFitCountsFuzzOnlyForTargetsDeepChecks(t *testing.T) {
 	f := newFixture(t)
@@ -201,10 +241,10 @@ func TestFitTakesAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
 // tree of its own, so the schedule runs one transpile for each entry and one for each fault.
 func TestWorstCaseRunsOneTranspilePerEntryAndFault(t *testing.T) {
 	f := newFixture(t)
-	ex := temporalEntries(f)
-	for k, v := range ex {
-		f.depth("deep")["exhaustive"].(fields)[k] = v
-	}
+	f.declareTemporal()
+	f.write(fixtureDir+"/bounds.qnt", "module safety { invariant mutex = true val bothEntered = false }\nmodule live { temporal live = always(true) }\n")
+	ex := f.depth("deep")["exhaustive"].(fields)
+	ex["main"], ex["module"], ex["temporal_module"] = "bounds.qnt", "safety", "live"
 	f.fault()["violates"] = "live"
 	deep := f.depth("deep")
 	delete(deep, "simulate")

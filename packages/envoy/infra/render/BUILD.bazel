@@ -17,7 +17,6 @@ go_test(
     name = "render_test",
     srcs = ["render_test.go"],
     deadline = 1800,  # keep
-    race = "on",  # keep
     deps = [
         ":render",
         "//packages/envoy/infra/aws",

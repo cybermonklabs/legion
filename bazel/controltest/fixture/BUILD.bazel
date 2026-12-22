@@ -11,6 +11,7 @@ go_library(
 
 go_test(
     name = "fixture_test",
+    size = "small",  # keep
     srcs = ["fixture_test.go"],
     args = ["-fixture-arg=present"],  # keep
     data = glob(["testdata/**"]),

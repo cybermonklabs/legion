@@ -20,6 +20,13 @@ context_windows:
 request_bytes:
   claude-byte-budget: 32000000
 rules:
+  - name: smoke-turn
+    match: legion-smoke-$((6*7))
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo legion-smoke-$((6*7))"}
+      - text: legion-smoke-42
   - name: audit-write
     match: audit-write
     steps:

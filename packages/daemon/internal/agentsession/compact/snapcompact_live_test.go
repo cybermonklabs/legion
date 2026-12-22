@@ -1,4 +1,4 @@
-//go:build modellive
+//go:build harnesslive
 
 package compact
 
@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// TestSnapcompactReadBack requires a real vision model. Run with -tags=modellive.
+// TestSnapcompactReadBack requires a real vision model. Run with -tags=harnesslive.
 func TestSnapcompactReadBack(t *testing.T) {
 	const (
 		tableEnv = "LEGION_LIVE_MODELS_FILE"

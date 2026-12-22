@@ -39,6 +39,7 @@ filegroup(
 # keep
 go_test(
     name = "executor_test",
+    size = "medium",
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
@@ -48,19 +49,24 @@ go_test(
         ":executor_credential_guest",
         TOOLWRAP,
     ],
+    deadline = 240,
     embed = ["//packages/daemon/internal/agentsession/credentialtest"],
     env = TOOLWRAP_ENV | CREDENTIAL_ENV | {
         "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)",
     },
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
-    tags = ["requires-docker"],
+    tags = [
+        "no-remote-exec",
+        "requires-docker",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # keep
 go_test(
     name = "executor_core_test",
+    size = "medium",
     srcs = [
         "directory_test.go",
         "executor_test.go",
@@ -97,6 +103,7 @@ go_test(
 # keep
 go_control_test(
     name = "control_simulation_start_without_fenced_write",
+    size = "small",
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":executor",
     patch = "//packages/daemon/internal/agentsession/sim:controls/start-without-fenced-write.patch",

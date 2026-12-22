@@ -18,12 +18,13 @@ go_library(
 
 go_test(
     name = "selection_test",
+    size = "small",  # keep
     srcs = [
         "matrix_test.go",
         "test_fault_test.go",
     ],
     data = ["//tests/models:manifest.json"],  # keep
-    deadline = 900,  # keep
+    deadline = 55,  # keep
     embed = [":selection"],
     deps = [
         "//tools/models/internal/buildjob",

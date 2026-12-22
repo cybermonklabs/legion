@@ -32,15 +32,15 @@ type harnessConfig struct {
 		// Maximum time for one HTTP request to an executor, including its response (default 10s).
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
 	} `yaml:"driver"`
-	ToolEnv         map[string]string    `yaml:"tool_env"`
-	CompactAt       *int                 `yaml:"compact_at"`
-	OutputTokens    *int                 `yaml:"output_tokens"`
-	CostLimit       *float64             `yaml:"cost_limit"`
-	Operators       []string             `yaml:"operators"`
-	StdioActor      string               `yaml:"stdio_actor"`
-	RecordDir       string               `yaml:"record_dir"`
-	OutputDir       string               `yaml:"output_dir"`
-	Compaction      struct {
+	ToolEnv      map[string]string `yaml:"tool_env"`
+	CompactAt    *int              `yaml:"compact_at"`
+	OutputTokens *int              `yaml:"output_tokens"`
+	CostLimit    *float64          `yaml:"cost_limit"`
+	Operators    []string          `yaml:"operators"`
+	StdioActor   string            `yaml:"stdio_actor"`
+	RecordDir    string            `yaml:"record_dir"`
+	OutputDir    string            `yaml:"output_dir"`
+	Compaction   struct {
 		Order []string `yaml:"order"`
 	} `yaml:"compaction"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.

@@ -40,11 +40,11 @@ const (
 // runtime's two-minute forced collection, after which freed memory goes back to the kernel.
 const settleWindow = 130 * time.Second
 
-// TestDriverMemory (c-footprint): one driver serves 1,000 sessions, each left idle after a turn
-// that leaves 64 KiB of tool output in its log, then 8 turns at once held on a tool and 8 held in
-// a model call, then sessions with 20, 50 and 200 MiB of history behind the same checkpoint. It
-// reports each reading against its target, and the bytes the driver reads from Postgres to resume
-// each history.
+// TestDriverMemory measures three workloads. a10 checks how much data one turn reads to
+// resume each of three checkpointed histories. turns_not_sessions compares memory before
+// and after preloading 1,000 sessions and while eight turns are held. checkpoint_history
+// checks the data read and the memory held for eight concurrent turns on 20, 50 and 200 MiB
+// histories. Bazel selects the workloads separately.
 //
 // It fails when the idle driver's memory grows with the sessions it served (control: a driver
 // that keeps a session's history after its turn), or when the bytes a resume reads grow with the
@@ -85,7 +85,7 @@ func TestDriverMemory(t *testing.T) {
 			r.startAll()
 			r.sessionCountMemory(t, r.proc(r.driverRole()))
 		})
-		// The full-history control can retain large requests; do not run its two modes at once.
+		// Keep the modes serial for unfiltered Go runs: the full-history control can retain large requests.
 		historyMu.Lock()
 		defer historyMu.Unlock()
 		t.Run("checkpoint_history", func(t *testing.T) { checkpointHistoryMemory(t, m) })

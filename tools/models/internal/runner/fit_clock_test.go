@@ -102,11 +102,7 @@ func fitTree(t *testing.T, root string, m manifest.Model) {
 // fitModels reads the checked-in bounds for the models the fake clock runs.
 func fitModels(t *testing.T) []manifest.Model {
 	t.Helper()
-	root, err := manifest.Root(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(root, manifest.Path))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", manifest.Path))
 	if err != nil {
 		t.Fatal(err)
 	}

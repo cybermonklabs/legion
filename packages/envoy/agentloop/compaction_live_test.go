@@ -1,4 +1,4 @@
-//go:build modellive
+//go:build modellive && harnesslive
 
 package agentloop
 

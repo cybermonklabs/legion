@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "reqctx_test",
+    size = "small",  # keep
     srcs = [
         "log_test.go",
         "readable_test.go",

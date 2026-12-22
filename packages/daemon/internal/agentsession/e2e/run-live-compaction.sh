@@ -13,7 +13,7 @@ e2e_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 daemon_dir=$(cd -- "$e2e_dir/../../.." && pwd -P)
 envoy_dir=$(cd -- "$daemon_dir/../envoy" && pwd -P)
 
-AGENTLOOP_LIVE_MODEL=$LEGION_LIVE_ANTHROPIC_MODEL go -C "$envoy_dir" test -tags=modellive -count=1 -v ./agentloop -run '^TestLiveCompactionAnthropic$'
-AGENTLOOP_LIVE_MODEL=$LEGION_LIVE_OPENAI_MODEL go -C "$envoy_dir" test -tags=modellive -count=1 -v ./agentloop -run '^TestLiveCompactionOpenAI$'
-go -C "$daemon_dir" test -tags=modellive -count=1 -v ./internal/agentsession/compact -run '^TestSnapcompactReadBack$'
-go -C "$daemon_dir" test -tags=modellive -count=1 -v ./internal/agentsession/e2e -run '^TestCompactionLive$'
+AGENTLOOP_LIVE_MODEL=$LEGION_LIVE_ANTHROPIC_MODEL go -C "$envoy_dir" test -tags=modellive,harnesslive -count=1 -v ./agentloop -run '^TestLiveCompactionAnthropic$'
+AGENTLOOP_LIVE_MODEL=$LEGION_LIVE_OPENAI_MODEL go -C "$envoy_dir" test -tags=modellive,harnesslive -count=1 -v ./agentloop -run '^TestLiveCompactionOpenAI$'
+go -C "$daemon_dir" test -tags=harnesslive -count=1 -v ./internal/agentsession/compact -run '^TestSnapcompactReadBack$'
+go -C "$daemon_dir" test -tags=harnesslive -count=1 -v ./internal/agentsession/e2e -run '^TestCompactionLive$'

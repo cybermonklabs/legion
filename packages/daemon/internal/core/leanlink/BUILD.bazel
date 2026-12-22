@@ -20,10 +20,12 @@ go_library(
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/leanlink",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/testwait"],
 )
 
 go_test(
     name = "leanlink_test",
+    size = "medium",  # keep
     srcs = ["lake_test.go"],
     data = glob(
         ["testdata/**"],
@@ -31,4 +33,5 @@ go_test(
     ),
     embed = [":leanlink"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "filetool_test",
+    size = "small",  # keep
     srcs = ["filetool_test.go"],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [

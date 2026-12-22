@@ -14,6 +14,7 @@ go_library(
 # toolwrap is this test binary itself, which the linux-sandbox lets it start.
 go_test(
     name = "sim_test",
+    size = "medium",  # keep
     srcs = [
         "check_test.go",
         "model_test.go",
@@ -26,7 +27,7 @@ go_test(
         "//tests/models:agentsession/agentsession.qnt",  # keep
         "//tests/models:agentsession/protocol.qnt",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 285,  # keep
     embed = [":sim"],
     services = ["postgres"],
     tags = [
