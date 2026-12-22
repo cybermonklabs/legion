@@ -766,7 +766,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Reach s t r st →
-      Reach s t r (tellPullRequestAtAnotherHead st T row pr)
+      Reach s t r (tellPullRequestAtAnotherHead st T row pr r.gitHubUnread)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/

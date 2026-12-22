@@ -53,7 +53,7 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Pre s t r st →
       Pre s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Pre s t r st →
-      Pre s t r (tellPullRequestAtAnotherHead st T row pr)
+      Pre s t r (tellPullRequestAtAnotherHead st T row pr r.gitHubUnread)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
 
 /-- What rule 17 does with a taken report: at most one move, of the report's own task. -/

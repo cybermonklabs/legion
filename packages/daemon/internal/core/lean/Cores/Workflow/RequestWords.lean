@@ -54,7 +54,7 @@ def backwardTwoWords (task issue : String) (p1 : Int64) (w1 : String) (p2 : Int6
     (roles : String) : String :=
   s!"task {task} of {issue} has more than one earlier step that runs as {to}; the two nearest are {p1} ({w1}) and {p2} ({w2}), " ++
     s!"so a move back to {to} does not say which one the task returns to; this move changed nothing. A move back from {«at»} names " ++
-    s!"the place with request_backward_move and returnTo, sent by {roles}."
+    s!"the place with request_backward_move and return_to, sent by {roles}."
 
 def backwardUnservedWords («at» to : Phase) (role issue : String) : String :=
   s!"a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of {«at»} serves {to}; the {role}'s move of {issue} changed nothing"

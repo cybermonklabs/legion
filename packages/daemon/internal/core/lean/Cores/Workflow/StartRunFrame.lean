@@ -367,8 +367,8 @@ theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Rf.spend {st : Stepping} {r : Report} (h : Rf X G st) : Rf X G (spend st r) := h
 
-theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Rf X G st) :
-    Rf X G (tellPullRequestAtAnotherHead st t row pr) := by
+theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    {unread : Bool} (h : Rf X G st) : Rf X G (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' rf_step
 

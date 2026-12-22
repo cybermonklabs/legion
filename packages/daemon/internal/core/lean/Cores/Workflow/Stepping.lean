@@ -158,6 +158,10 @@ def implementationCompletion (t : Task) (stands : Phase) (verdict : String) : Bo
 The settle of the attestations reads it, and so does a pull request event. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
+def claimOf (s : State) (t : Task) (place : Int64) : String :=
+  let (step, _) := stepAt t place
+  if step.phase == Retro && t.ownersRetro then s.ownArchitect else step.claim
+
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging

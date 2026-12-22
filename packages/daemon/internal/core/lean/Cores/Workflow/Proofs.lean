@@ -336,8 +336,8 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -1140,7 +1140,7 @@ def Valid : Prop := Taken s r ∧ Current s r
 def Passing : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
   reportImplements s r = true ∧ appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
     reportImplements s r = false ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
@@ -1226,10 +1226,9 @@ section Cases
 
 variable (s : State) (t : Core.Time) (r : Report)
 
-/-- Group 5: an implementer's completion the route read no pull request for, open at another head. -/
+/-- Group 5: an implementation completion whose own open pull request is stored at another head. -/
 def HeldImplementation : Prop :=
-  reportImplements s r = true ∧ r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
-    s.pullRequest.head ≠ r.commit
+  reportImplements s r = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
 
 /-- Group 2: the round of the reviewer's completion is stuck. -/
 def Stuck : Prop :=
@@ -1249,11 +1248,12 @@ end Cases
 def missingNotice (s : State) (r : Report) : Effect :=
   noticeOf { (default : Notice) with
     to := s.owner, kind := NoticePullRequestMissing, task := (Case.task s r).id, place := (Case.task s r).«at»,
-    why := heldHeadWords s (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } s.pullRequest }
+    why := heldHeadWords s (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim }
+      s.pullRequest r.gitHubUnread }
 
 theorem heldHeadWords_completed (s x : State) (t : Core.Time) (r : Report) (pr : PullRequest) :
-    heldHeadWords x (Case.task s r) (completedRow s t r) pr =
-      heldHeadWords x (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } pr := by
+    heldHeadWords x (Case.task s r) (completedRow s t r) pr r.gitHubUnread =
+      heldHeadWords x (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } pr r.gitHubUnread := by
   have fields : (completedRow s t r).commit = r.commit ∧ (completedRow s t r).claim = r.claim ∧
       (completedRow s t r).role = (Case.row s r).role := by
     unfold completedRow
@@ -1740,8 +1740,8 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
     (hp : (Case.stands s r == Planning || Case.stands s r == Retro) = false)
     (hi : reportImplements s r = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (if (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
-        tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) (completedRow s t r) s.pullRequest
+      (if (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
+        tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) (completedRow s t r) s.pullRequest r.gitHubUnread
       else if appliesImplementation s.pullRequest = true then
         moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else takenSt s t r)) := by
@@ -3363,7 +3363,7 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
   · have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
     rw [afterTaken_implementing hc hl hpl h, takenSt_off_unreviewed ha (by simp [reviewsReportStep, h])]
-    have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+    have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
   · have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
@@ -3616,10 +3616,10 @@ theorem stays_of {notices : List Effect} (hv : Valid s r) (ha : s.attests = fals
 /-- Group 5: a held implementation moves nothing and tells the owner the pull request is at another head. -/
 theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hh : HeldImplementation s r) :
     TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 [missingNotice s r] := by
-  obtain ⟨h, hg, ho, hd⟩ := hh
+  obtain ⟨h, ho, hd⟩ := hh
   have hc : Case.current s r = true := hv.2
-  have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
-    simp [hg, ho, hd]
+  have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
+    simp [ho, hd]
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
     rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
   refine stays_of hv ha (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide) ?_
@@ -3649,11 +3649,11 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
       cases h : appliesImplementation s.pullRequest
       · rfl
       · exact absurd (Or.inr (Or.inr (Or.inl ⟨hI, h, fun hh => hnh ⟨hI, hh⟩⟩))) hnp
-    have hg : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
-      cases h : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit)
+    have hg : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+      cases h : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit)
       · rfl
       · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
-        exact absurd ⟨hI, h.1.1, h.1.2, h.2⟩ hnh
+        exact absurd ⟨hI, h⟩ hnh
     rw [afterTaken_implementing hc hl hpr hI, takenSt_off_unreviewed ha (by simp [reviewsReportStep, hI])]
     simp only [hg, hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
@@ -5941,7 +5941,7 @@ theorem gateShut_iff (st : Stepping) (ti : Nat) : GateShut st ti ↔ (passAttest
 `stepTaken` is the snapshot from which the pass would move. -/
 def GateHolds (s : State) (t : Core.Time) (r : Report) : Prop :=
   (reportImplements s r = true → appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
   GateShut (stepTaken s t r) (Case.index s r)
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) := by
@@ -5951,7 +5951,7 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) 
 theorem gateHolds_copy {s : State} {t : Core.Time} {r : Report} :
     GateHolds s t r ↔
       (reportImplements s r = true → appliesImplementation s.pullRequest = true ∧
-        ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
+        ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit)) ∧
       (passAttested (stepTaken s t r) (Case.index s r)).1 = true := by
   unfold GateHolds
   rw [gateShut_iff]
@@ -6084,7 +6084,7 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
       (moveOn (stepTaken s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
     by_cases hi : reportImplements s r = true
     · obtain ⟨hm, hn⟩ := hmay hi
-      have hnone : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) =
+      have hnone : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) =
           false := by simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hn
       rw [afterTaken_implementing hc hl hpl hi]
       simp only [hm, hnone, Bool.false_eq_true, ↓reduceIte, stepTaken, reviewsReportStep, hi, Bool.not_true,
@@ -6485,8 +6485,8 @@ theorem Al.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h :
 
 theorem Al.spend {st : Stepping} {r : Report} (h : Al L st) : Al L (spend st r) := h
 
-theorem Al.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : Row} {pr : PullRequest} (h : Al L st) :
-    Al L (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Al.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : Row} {pr : PullRequest}
+    {unread : Bool} (h : Al L st) : Al L (tellPullRequestAtAnotherHead st t c pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' al_step
 
@@ -6895,7 +6895,7 @@ reviewer approves whose attestation of its inputs holds. -/
 def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
   reportImplements s r = true ∧ appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
     reportImplements s r = false ∨
   Case.stands s r = Reviewing ∧
@@ -7004,7 +7004,7 @@ theorem afterTaken_passBase (hc : Case.current s r = true)
   · have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
       rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
     rw [afterTaken_implementing hc hl hpl h]
-    have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+    have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     have hb : passBase s t r = takenSt s t r := by
       rcases reportImplements_phases h with h' | h'
@@ -7285,6 +7285,17 @@ theorem takenSt_fields (hc : Case.current s r = true) (ha : s.attests = true) :
   rw [takenSt_attests hc ha]
   exact keepAttestations_fields _ _ _ _
 
+private theorem takenSt_ownArchitect (hc : Case.current s r = true) (ha : s.attests = true) :
+    (takenSt s t r).s.ownArchitect = s.ownArchitect := by
+  have frame (st : Stepping) (kept : List Attestation) :
+      (keepEvidence st kept).s.ownArchitect = st.s.ownArchitect := by
+    unfold keepEvidence
+    refine forIn_yields (fun x : Stepping => x.s.ownArchitect = st.s.ownArchitect) _ ?_ kept st rfl
+    intro _ x hx
+    exact ⟨_, rfl, hx⟩
+  rw [takenSt_attests hc ha, keepAttestations_eq]
+  split <;> exact frame _ _
+
 /-- A current report on an attesting plan whose step leaves a stepping `X` that keeps the taken step's frame as it
 is but for `notices`. -/
 theorem stays_attest_from {notices : List Effect} {X : Stepping} (hv : Valid s r)
@@ -7355,14 +7366,14 @@ theorem stays_told_attest_from {X Y : Stepping} (hv : Valid s r)
 another head. -/
 theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hh : HeldImplementation s r) : StaysAttest s t r (report s t r) [missingNotice s r] := by
-  obtain ⟨h, hg, ho, hd⟩ := hh
+  obtain ⟨h, ho, hd⟩ := hh
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
     cases h' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
     · rfl
     · exact absurd ⟨hv.2, h'⟩ hnl
-  have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
-    simp [hg, ho, hd]
+  have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true := by
+    simp [ho, hd]
   obtain ⟨fo, fi, fm, -⟩ := takenSt_fields (t := t) hc ha
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
     rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide
@@ -7372,15 +7383,15 @@ theorem clause_held_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   rw [afterTaken_implementing hc hl hpr h]
   simp only [hg', ↓reduceIte, tellPullRequestAtAnotherHead]
   rw [heldHeadWords_completed]
-  unfold heldHeadWords
-  rw [fo, fi, fm]
+  unfold heldHeadWords claimOf
+  rw [fo, fi, fm, takenSt_ownArchitect hc ha]
   rfl
 
 /-- A valid report on an attesting plan that moves nothing: an implementation held while its pull request can still
 change, a test or step with neither verdict, a review round still open, or a phase with no move. -/
 def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   reportImplements s r = true ∧ appliesImplementation s.pullRequest = false ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict ≠ VerdictPass ∧ r.verdict ≠ VerdictFail ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundOpen ∨
@@ -7406,7 +7417,7 @@ theorem clause_still_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
       (by simp [reviewsReportStep, h]) ?_
     rw [afterTaken_implementing hc hl
       (by rcases reportImplements_phases h with h' | h' <;> rw [h'] <;> decide) h]
-    have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
+    have hg' : (s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
     simp only [hg', hlm, Bool.false_eq_true, ↓reduceIte]
     rfl
@@ -10628,7 +10639,7 @@ merged pull request's head applies whichever branch it merged into, and the revi
 def Passing : Prop :=
   stands s r = Planning ∨ stands s r = Retro ∨
   implementationCompletion (task s r) (stands s r) r.verdict = true ∧ appliesImplementation s.pullRequest = true ∧
-    ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
+    ¬ (s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧
     implementationCompletion (task s r) (stands s r) r.verdict = false ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved
@@ -10661,10 +10672,10 @@ def AttestRefused : Prop :=
   Judged s r ∧ (Current s r ∨ Left s r) ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ¬ ForwardFenced s r ∧
     AttestationRefused s r
 
-/-- Rule 17 (doc.go:536-538): implementing, GitHubUnread, and the pull request open at another head. -/
+/-- Rule 17: an implementation completion holds if the own open pull request is at another head. -/
 def HeldImplementation : Prop :=
   implementationCompletion (task s r) (stands s r) r.verdict = true ∧
-    r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
+    s.pullRequest.state = PullRequestOpen ∧
     s.pullRequest.head ≠ r.commit
 
 /-- The review round stuck (doc.go:746-755). -/
