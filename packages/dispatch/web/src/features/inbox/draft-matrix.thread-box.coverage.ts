@@ -21,7 +21,7 @@ const REASONS = {
   9: "9. An Agent row's box is drawn only while its session is in the live list; a session that leaves it and comes back unmounts and draws the box again at the same thread, as the move to another row and back does.",
   10: "10. A thread in a document is drawn inside the document's page where its block is found and beside it where the document fails or the block is gone (`ThreadPane`, `DocumentPane`, `ProofDocument`, keyed by the document); moving between the two draws the box afresh at the same thread, as the move to another row and back does, and a version or an admission that hides the document's page keeps the box mounted at its thread. Whether the document's editor shares the reader's presence (`ProofDocument`'s `awareness`: never in a pane, and not in the compact layout) is read as the editor is made, and it changes only the presence and cursors the editor shares and draws, so it moves no box.",
   11: "11. A box answers its thread's root. A successful single-comment read supplies the root and replies together; a missing root is a failed read, which leaves no box (7). The box drawn when the root can be read again holds the same thread's draft.",
-  12: "12. The Inbox page draws the selected thread's box in `ReadingPane`: beside the list in `columns`, or in the reading view that replaces the list below the split width. At every width the drawer draws a box only in its one open card (`OpenCardRow`). Closing that card or opening another row unmounts the box. Crossing the split width, returning to the short list, closing the drawer (`InboxDrawer`), leaving the Inbox route (`/` or `/credentials/*`), or losing the selected row to an empty list, loading line or error can also unmount it. Reopening the thread restores its draft at the same `threadSendKey`. The list stays mounted but hidden under the page's reading view; the drawer never uses that view.",
+  12: "12. The Inbox page draws the selected thread's box in `ReadingPane`: beside the list in `columns`, or in the reading view that replaces the list below the split width. At every width a closed drawer row is an `InboxShortRow` with no composer. Only the open row uses the keyed `OpenCardRow`, whose `InboxRowShell` wraps `ThreadRowCard`, `AnsweredCard` or `InboxDrawerAsk` for that row. Closing the card or opening another row unmounts its box. Crossing the split width, returning to the short list, closing the drawer (`InboxDrawer`), leaving the Inbox route (`/` or `/credentials/*`), or losing the selected row to an empty list, loading line or error can also unmount it. The page and drawer use the same `threadSendKey`. `Inbox.reply-kept.test.tsx` checks that opening an ask removes the previous thread's box and that reopening that thread restores its reply draft. The list stays mounted but hidden under the page's reading view; the drawer never uses that view.",
   13: "13. Short rows contain no reply box. Below the split width `PhoneReadingView` draws the same `ReadingPane` under its strip. On the list, `PhoneInboxBar` holds the search and puts the active filter chips in Filter; the first band has no heading over its first row. Crossing the split width draws the pane afresh at the same thread and `useSearchFocusAcrossLayouts` hands search focus to the new layout, which reads the same search words from the address (`filter.q`). The header, filter chips, band headings and selection bar contain no reply box. Drawing the bar's actions, focusing or scrolling rows, updating the address and its history entry (`inboxOverList`, `inboxDefaultPick`), and drawing the list beside the column do not change the draft's thread. If a row leaves without a press by the reader, the reading view closes and says \"This item left your Inbox.\" or \"This item left Done.\" (`onOpenRowLeft`, `ROW_LEFT_WORDS`) unless the box has unsent words or focus; in that case the reading column or view keeps the thread, box, draft and focus until the reader sends, picks another row, or goes Back below the split width (`paneRow`, `Inbox.reply-kept.test.tsx`). An open drawer card the reader's hand holds after its row leaves also keeps its box and shows the notice. The app shell's forms are the sign-in file's.",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in Done: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
@@ -370,14 +370,12 @@ export const coverage: readonly CoverageEntry[] = [
       ),
       ...answers(`DismissedRows | ${body} | key | <WindowSlotContext key={rowId(row)}>`, window),
       ...answers(`DismissedWindow | ${body} | form | (props.box === undefined) ? …`, window),
-      ...answers(`InboxRowShell | ${body} | form | <li className>`, layout),
       ...answers(`InboxBody | ${body} | form | (mode === "columns") ? …`, layout),
       ...answers(`InboxBody | ${body} | form | <div className>`, layout),
       ...answers(`InboxBody | ${body} | form | <div hidden={readingView}>`, layout),
       ...answers(`InboxBody | ${body} | form | <ul className>`, layout),
     ];
   }),
-  ...answers("InboxRowShell | - | form | (selected) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | ThreadRowCard | address prop | thread={row.thread}", {
     reason: REASONS[13],
   }),
@@ -454,8 +452,12 @@ export const coverage: readonly CoverageEntry[] = [
   // The list's frame (`ListFrame`) draws the section this picks the class of, and the anchor's
   // scroller and the section's style turn on the same test: the list beside the reading column.
   ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | (mode === "cards") ? …', { reason: REASONS[12] }),
-  ...answers('InboxBody | - | form | mode === "cards" && …', { reason: REASONS[12] }),
+  // `bulkSnoozing` keeps the closed ask's Snooze control visible while its write is out;
+  // `selected` marks the page's short row. Neither changes the open card's slot.
+  ...answers('InboxBody | - | form | mode === "cards" && row.kind === "ask" && …', {
+    reason: REASONS[13],
+  }),
+  ...answers('InboxBody | - | form | mode !== "cards" && …', { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (id === openInDrawer) ? …", { reason: REASONS[12] }),
   ...answers("InboxBody | - | form | if (control === null)", { reason: REASONS[12] }),
   ...answers('InboxBody | - | form | if (mode === "list")', { reason: REASONS[13] }),

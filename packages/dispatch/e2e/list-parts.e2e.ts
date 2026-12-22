@@ -716,21 +716,21 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
   const alice = await asUser(browser, READER);
   try {
     const page = await readerPage(alice, seeded.clock);
+    const split = hasReadingPane(page);
+    if (split) await page.setViewportSize({ ...DESKTOP, width: 1024 });
     await page.goto("/");
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      // The wide pane's byline says the long form. The phone's byline is under 32rem and says
-      // the short form. The phone strip holds no urgency notch for an open card.
-      const wide = hasReadingPane(page);
+      // The shared byline uses a short age in the narrow split pane and the phone view.
       const card = await expectAskCard(inboxPane(page), seeded, side);
-      await expectAskBylineAge(
-        card,
-        seeded.asks[side].created_at,
-        seeded.clock,
-        wide ? "long" : "short"
-      );
-      if (!wide) {
+      const at = seeded.asks[side].created_at;
+      await expectAskBylineAge(card, at, seeded.clock, "short");
+      if (split) {
+        await page.setViewportSize({ ...DESKTOP, width: 1920 });
+        await expectAskBylineAge(card, at, seeded.clock, "long");
+        await page.setViewportSize({ ...DESKTOP, width: 1024 });
+      } else {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
       // The card head holds the priority control at both widths.

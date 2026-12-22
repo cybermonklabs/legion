@@ -65,14 +65,22 @@ interface Reading {
 function readRow(hand: Hand): Promise<Reading> {
   return hand.frame.evaluate((frame) => {
     const origin = frame.getBoundingClientRect();
-    const row = frame.querySelector("[data-ask-card-end]");
+    // The shared card draws provenance and Rewrite in its byline. Hosts not yet migrated
+    // still draw them at the end of the old header.
+    const row = frame.querySelector("[data-ask-byline]") ?? frame.querySelector("[data-ask-card-end]");
     if (row === null) throw new Error("the card draws no top row");
     const box = row.getBoundingClientRect();
-    const card = row.closest("[data-ask-card]") ?? row.closest("[data-ask-body]");
+    // The decision shell owns its portaled header. The card's article is in the footer slot.
+    const card = frame.matches('[data-proof-block-type="ask"]')
+      ? frame
+      : (row.closest("[data-ask-card]") ?? row.closest("[data-ask-body]"));
     if (card === null) throw new Error("the top row stands in no card");
     const { left, right } = card.getBoundingClientRect();
     const outside: string[] = [];
-    for (const element of [row, ...row.querySelectorAll("*")]) {
+    const head = frame.querySelector("[data-ask-card-head]");
+    const headBox = head?.getBoundingClientRect();
+    const rows = head === null ? [row] : [head, row];
+    for (const element of rows.flatMap((part) => [part, ...part.querySelectorAll("*")])) {
       // The parts a reader sees: none that is hidden, or inside what is hidden from every reader.
       const own = getComputedStyle(element);
       if (own.visibility === "hidden" || own.display === "none") continue;
@@ -98,7 +106,7 @@ function readRow(hand: Hand): Promise<Reading> {
       pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       questionTop:
         question === null ? Number.NaN : question.getBoundingClientRect().top - origin.top,
-      rowHeight: box.height,
+      rowHeight: headBox === undefined ? box.height : box.bottom - headBox.top,
     };
   });
 }
@@ -154,7 +162,9 @@ for (const { font, width } of SCREENS) {
         const { created_at } = await askNow(seeded.askId);
         await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
         const hand = await openSurface(page, surface, seeded, "phone");
-        await expect(hand.frame.locator("[data-ask-card-asked]")).toContainText("(for alice)");
+        await expect(
+          hand.frame.locator("[data-byline-provenance], [data-ask-card-asked]")
+        ).toContainText("(for alice)");
         await hand.grab();
         const before = await settled(hand);
         expect(
