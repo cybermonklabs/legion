@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..f6fcc89627 100644
+index 84ed953ff9..b7a62d1079 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -759,12 +759,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
+@@ -860,12 +860,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause
  			}
  			payload = decoded
  		}
@@ -16,4 +16,4 @@ index 5b59bd9a14..f6fcc89627 100644
 +		// on its issue nor alerted.
  		// Nobody else is told, and the line is what says the message is lost. It is at Error, since
  		// the daemon built a message the listener will never take.
- 		follow := r.refusedNoReaderEnd(row, payload, kept)
+ 		told := func() {

@@ -41,6 +41,12 @@ rewrites the lines after `sendPending`'s stale-plugin guard (sg1's task send, e4
 `task-arrival`, whose context was those lines, was remade there with `git diff`, with the same
 inserted lines inside the same guard. Every other patch applies alone to cbbf751c.
 
+The rehearsed merge of the merge train's base `89be59bb` (`5b3c76268fb0cd15a925c77a15173f49486a7a1d`)
+runs a refused no-reader notice's finish under the project barrier, so the lines after the
+unheard telling in `finishRefused` changed, and `l4i-message-refused`, whose context was those
+lines, was remade there with `git diff`, with the same deleted block. Every other patch applies
+alone to 5b3c7626.
+
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
 on a run branch that is the commit it names plus this directory, `rows.tsv` and `run.sh`:
