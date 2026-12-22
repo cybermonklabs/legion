@@ -28,7 +28,7 @@ func subArchitectCatchUp(generation, launch uint64) record.Notice {
 // subArchitectOn creates LEGION-2's architect claim in state at launch, suspended by by.
 func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64, by supervise.SuspendSource) {
 	t.Helper()
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect,
 		State: state, Session: "ses_sub", Generation: launch, SuspendedBy: by,
 	}, ""); err != nil {

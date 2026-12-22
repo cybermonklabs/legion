@@ -32,7 +32,7 @@ import (
 // holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
 // which is what a version table made with no default held.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	applied := store.Migrate(t)
 	if len(applied) == 0 {
@@ -81,7 +81,10 @@ func ciConnectFailures(log string) int {
 func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
-	store := telemetrytest.Start(t, options)
+	store := sharedStore.Start(t, options)
+	const throwCount = "SELECT sum(value) FROM system.errors WHERE name = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'"
+	const natsErrors = "SELECT groupArray(name || ' ' || toString(value)) FROM (SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%' AND value > 0 ORDER BY name)"
+	natsBefore := store.Query(t, telemetrytest.Admin, natsErrors)
 	if applied := store.Migrate(t); len(applied) == 0 {
 		t.Fatal("the run applied no version on a store with no CI stream")
 	}
@@ -137,14 +140,15 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	}
 	t.Logf("the reader logged %d failed connects of its CI input while the stream was absent and %d in all, and read the CI stream %s after it appeared, with no restart", absent, after, read.Round(time.Millisecond))
 	admin := store.Client(telemetrytest.Admin)
+	before := count(t, store, throwCount)
 	if _, err := admin.Query(t.Context(), "SELECT throwIf(1, 'the control of system.errors')"); err == nil {
 		t.Fatal("control: a throwIf(1) answered")
 	}
-	if thrown := count(t, store, "SELECT count() FROM system.errors WHERE name = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO' AND value > 0"); thrown == 0 {
-		t.Fatalf("control: system.errors does not count the throwIf the test made fail, so the read of it sees no error")
+	if after := count(t, store, throwCount); after <= before {
+		t.Fatalf("control: the throwIf count changed from %d to %d, want an increase", before, after)
 	}
-	if nats := store.Query(t, telemetrytest.Admin, "SELECT groupArray(name || ' ' || toString(value)) FROM system.errors WHERE name ILIKE '%NATS%' AND value > 0"); nats != "[]" {
-		t.Errorf("ClickHouse counts NATS errors %s, and it reads no NATS", nats)
+	if after := store.Query(t, telemetrytest.Admin, natsErrors); after != natsBefore {
+		t.Errorf("ClickHouse's NATS errors changed from %s to %s, and it reads no NATS", natsBefore, after)
 	}
 }
 
@@ -155,27 +159,32 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // runners that read the recorded versions before either applies one, as runners that held no key
 // would, each apply every version, and the server finished two inserts for each.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	var key sync.Mutex
-	held := func(ctx context.Context, fn func(context.Context) error) error {
-		key.Lock()
-		defer key.Unlock()
-		return fn(ctx)
-	}
-	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-	versions := runTwo(t, store.Client(telemetrytest.Schema), held)
-	if inserts := versionInserts(t, store, since); inserts != versions {
-		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
-	}
-
-	control := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	barrier := newReadBarrier(t, control.URL, 2)
-	unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
-	since = control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-	runTwo(t, telemetry.NewClient(barrier, telemetrytest.Schema), unheld)
-	if inserts := versionInserts(t, control, since); inserts != 2*versions {
-		t.Errorf("control: two runners that both read before either applied made %d inserts of a version for %d versions, want two each", inserts, versions)
-	}
+	var versions int
+	options := telemetrytest.EnvOptions()
+	t.Run("under-key", func(t *testing.T) {
+		store := sharedStore.Start(t, options)
+		var key sync.Mutex
+		held := func(ctx context.Context, fn func(context.Context) error) error {
+			key.Lock()
+			defer key.Unlock()
+			return fn(ctx)
+		}
+		since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+		versions = runTwo(t, store.Client(telemetrytest.Schema), held)
+		if inserts := versionInserts(t, store, since); inserts != versions {
+			t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
+		}
+	})
+	t.Run("without-key", func(t *testing.T) {
+		control := sharedStore.Start(t, options)
+		barrier := newReadBarrier(t, control.URL, 2)
+		unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+		since := control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+		runTwo(t, telemetry.NewClient(barrier, telemetrytest.Schema), unheld)
+		if inserts := versionInserts(t, control, since); inserts != 2*versions {
+			t.Errorf("control: two runners that both read before either applied made %d inserts of a version for %d versions, want two each", inserts, versions)
+		}
+	})
 }
 
 // versionInserts is how many inserts into events.legion_schema_versions the store's server
@@ -262,7 +271,9 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths"}, timelineViews)
 
-// Each timeline and tree view has a public twin, <name>_public, that legion_reader reads.
+// timelineViews are the views of the timeline migration, 20261222010854_issue_timeline, and of the
+// tree migration, 20261221195937_tree_facts; each has a public view, <name>_public, that
+// legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
 	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries", "issue_roots", "first_starts"}
 
@@ -885,21 +896,25 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	subject := messages[0].Subject
 	held := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
+	defer release()
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
-	// The durable delivers again 1 s after a delivery the reader has not acknowledged, and each
-	// held insert takes 2.5 s, so three minutes with one copy is a hold that does not hold.
+	// The first insert takes 2.5 s, so the durable's 1 s wait expires and the
+	// durable delivers the same message again.
 	waited := time.Now()
 	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
 		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
 	})
-	release()
 	if copies < 2 {
 		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
 	} else {
 		store.Settle(t)
+		if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
+			t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
+		}
 		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
 	}
+	release()
 
 	// The control: the same view with a definer that may read events.bus_in and may not insert
 	// into events.bus refuses the same insert, so the definer's rights, not the inserting login's,

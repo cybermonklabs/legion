@@ -51,25 +51,42 @@ export type SessionActivityReport = LegionSessionActivityBody;
 export type SessionActivityPhase = SessionActivityReport["phase"];
 
 /**
- * What `asyncJobKinds` reads of a host's async-job snapshot: the jobs running now, and what
- * registered each. Oh My Pi's `AsyncJobSnapshot` (`src/pi-types.ts`,
+ * What `asyncJobKinds` reads of a host's async-job snapshot: the jobs running now, the jobs that
+ * have ended, and the jobs whose result the host still owes the conversation, each with what
+ * registered it. Oh My Pi's `AsyncJobSnapshot` (`src/pi-types.ts`,
  * `SessionContext.getAsyncJobSnapshot`) is one. It is declared structurally here so this module
  * stays clear of the Oh My Pi host surface, which a Claude Code pane does not build against.
  */
 export interface RunningAsyncJobs {
-  readonly running: readonly { readonly type: string }[];
+  readonly running: readonly { readonly id?: string; readonly type: string }[];
+  readonly recent?: readonly { readonly id: string; readonly type: string }[];
+  readonly delivery?: { readonly pendingJobIds: readonly string[] };
 }
 
 /**
- * The kinds of background work an Oh My Pi session is running now, from
- * `SessionContext.getAsyncJobSnapshot()`. A `task` job is a subagent and everything else the
- * manager runs — a backgrounded `bash` command, an eval — is an async job; a host that answers
- * null, or one that has no such member at all, is running none that this pane can see. Repeats
- * are left in: `sessionActivity` is where a report's kinds are made canonical.
+ * The kinds of background work an Oh My Pi session has, from
+ * `SessionContext.getAsyncJobSnapshot()`: each job running now, and each job that has ended whose
+ * result the manager still owes the conversation (`delivery.pendingJobIds`: queued, in delivery,
+ * or waiting out a failed delivery's backoff). Such a result starts a turn of the session, in the
+ * working copy it shares with the other roles of its issue, so the job holds the session until its
+ * result is handed over, as a running one does. A `task` job is a subagent and everything else the
+ * manager runs — a backgrounded `bash` command, an eval — is an async job; a pending job no longer
+ * among `recent` is an async job too, since nothing says what registered it. A host that answers
+ * null, or one that has no such member at all, has none that this pane can see. Repeats are left
+ * in: `sessionActivity` is where a report's kinds are made canonical.
  */
 export function asyncJobKinds(snapshot: RunningAsyncJobs | null | undefined): string[] {
   if (snapshot === null || snapshot === undefined) return [];
-  return snapshot.running.map((job) => (job.type === "task" ? SUBAGENT_KIND : ASYNC_JOB_KIND));
+  const kind = (type: string | undefined): string =>
+    type === "task" ? SUBAGENT_KIND : ASYNC_JOB_KIND;
+  const running = new Set(
+    snapshot.running.flatMap((job) => (job.id === undefined ? [] : [job.id]))
+  );
+  const owed = (snapshot.delivery?.pendingJobIds ?? []).filter((id) => !running.has(id));
+  return [
+    ...snapshot.running.map((job) => kind(job.type)),
+    ...owed.map((id) => kind(snapshot.recent?.find((job) => job.id === id)?.type)),
+  ];
 }
 
 /**

@@ -863,7 +863,7 @@ func TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair(t *testing.T) {
 
 // timelineVersion is the timeline migration's version: the store of the release before it holds
 // every older migration.
-const timelineVersion = 20261221105839
+const timelineVersion = 20261222010854
 
 // The timeline migration keeps each project's stored visibility until Dispatch's next boot snapshot,
 // which may be late, or never come while a later statement of the migration fails: events.public_projects

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The event store now gives each issue's timeline of work. Migration
-  `20261221105839_issue_timeline`, which Dispatch applies at boot with the store's other
+  `20261222010854_issue_timeline`, which Dispatch applies at boot with the store's other
   migrations, adds views over the typed tables: `events.issue_lives` (each issue's type, status
   moves, blocks and last move to done), `events.stage_visits` (each stage visit from the farm's
   stage comments, Legion's step records and phases, and the workers' hand-offs, with a Legion

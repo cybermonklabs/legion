@@ -21,6 +21,7 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
@@ -35,6 +36,7 @@ import {
   readCodexSessionRecord,
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
+import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
@@ -47,6 +49,9 @@ const {
   PATH = "",
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
+// Each Codex home's tmux runs under that home's HOME, where a version manager's shim of tmux
+// exits 1, so tmux goes by its own path.
+const tmux = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
@@ -123,13 +128,17 @@ async function until<T>(
   what: string,
   deadline: number,
   read: () => T | undefined | Promise<T | undefined>,
+  // Read only once the deadline has passed, so a wait that ends in time never reads it.
+  late?: () => string,
 ): Promise<T> {
   while (true) {
     if (modelFailure !== undefined) throw modelFailure
     const found = await read()
     if (modelFailure !== undefined) throw modelFailure
     if (found !== undefined) return found
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for ${what}${late === undefined ? "" : `\n${late()}`}`)
+    }
     await Bun.sleep(75)
   }
 }
@@ -510,7 +519,14 @@ async function daemon(home: Home) {
   // The daemon and the plugin servers it starts inherit this command's environment.
   await checked([home.codex, "app-server", "daemon", "start"], {
     ...home,
-    env: { ...home.env, ENVOY_SESSION_TITLE: SHARED_SERVER_TITLE_DECOY },
+    env: {
+      ...home.env,
+      ENVOY_SESSION_TITLE: SHARED_SERVER_TITLE_DECOY,
+      // A timed-out SessionEnd wait quotes these two targets' spans (codex-daemon-records.ts);
+      // `error` keeps what Codex 0.172.0 writes to daemon.stderr.log with no RUST_LOG.
+      RUST_LOG: "error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace",
+      LOG_FORMAT: "json",
+    },
   })
   // Codex's local daemon speaks WebSocket on a Unix socket. The loopback bridge lets Bun's
   // WebSocket client make one independent Unix connection per test client.
@@ -1170,6 +1186,13 @@ async function ended(home: Home, thread: Thread) {
   const generation = (await readCodexSessionRecord(record))?.generation
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
   const before = hookCalls().length
+  const closing = {
+    codexHome: home.codexHome,
+    // Every caller's home is viaDaemon's, whose app server runs `codex`, the binary setup() read.
+    codexVersion,
+    thread: thread.id,
+    from: Date.now(),
+  }
   thread.control.close()
   return until(
     `SessionEnd hook for ${thread.id}`,
@@ -1178,6 +1201,7 @@ async function ended(home: Home, thread: Thread) {
       hookCalls()
         .slice(before)
         .find((hook) => hook.event === "session-end")?.at,
+    () => sessionEndRecords({ ...closing, to: Date.now() }),
   )
 }
 
@@ -2264,7 +2288,7 @@ scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
-    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
+    [tmux, "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
     home,
   )
   if (result.code !== 0) throw new Error(`Codex terminal ${target} closed: ${result.stderr}`)
@@ -2272,22 +2296,13 @@ async function screen(home: Home, target: string) {
 }
 
 async function keys(home: Home, target: string, ...key: string[]) {
-  await checked(["tmux", "-S", home.tmux, "send-keys", "-t", target, ...key], home)
+  await checked([tmux, "-S", home.tmux, "send-keys", "-t", target, ...key], home)
 }
 
 async function composer(home: Home, target: string) {
   const [cursor, row] = (
     await checked(
-      [
-        "tmux",
-        "-S",
-        home.tmux,
-        "display-message",
-        "-p",
-        "-t",
-        target,
-        "#{cursor_flag} #{cursor_y}",
-      ],
+      [tmux, "-S", home.tmux, "display-message", "-p", "-t", target, "#{cursor_flag} #{cursor_y}"],
       home,
     )
   )
@@ -2295,7 +2310,7 @@ async function composer(home: Home, target: string) {
     .split(" ")
   if (cursor !== "1" || row === undefined) return undefined
   const line = await checked(
-    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
+    [tmux, "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
     home,
   )
   // The split Command Center of 0.174.0 draws the composer right of a `│` divider.
@@ -2334,10 +2349,10 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
   const beforeHooks = hookCalls().length
   const target = `codex:${label}`
   const newServer =
-    (await command(["tmux", "-S", home.tmux, "has-session", "-t", "codex"], home)).code !== 0
+    (await command([tmux, "-S", home.tmux, "has-session", "-t", "codex"], home)).code !== 0
   await checked(
     [
-      "tmux",
+      tmux,
       "-S",
       home.tmux,
       "-f",
@@ -2396,7 +2411,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
         // Paste one input event only after the conversation composer owns the visible cursor.
         await checked(
           [
-            "tmux",
+            tmux,
             "-S",
             home.tmux,
             "set-buffer",
@@ -2554,7 +2569,7 @@ scenario("own-process", async () => {
     if (process !== undefined) {
       expect(await process.exited).toBe(0)
     } else if (opened !== undefined) {
-      await checked(["tmux", "-S", home.tmux, "kill-window", "-t", opened.target], home)
+      await checked([tmux, "-S", home.tmux, "kill-window", "-t", opened.target], home)
     }
     await absent(record.session_id, Date.now())
     console.log(`${label} ran under "${commandLine}" as thread ${record.session_id}`)
@@ -2579,7 +2594,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
       }
       for (const home of homes) {
         try {
-          if (existsSync(home.tmux)) await command(["tmux", "-S", home.tmux, "kill-server"], home)
+          if (existsSync(home.tmux)) await command([tmux, "-S", home.tmux, "kill-server"], home)
           if (existsSync(join(home.codexHome, "app-server-control"))) await stopDaemon(home)
         } catch (error) {
           failures.push(error)
@@ -2704,9 +2719,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
             const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
             if (!existsSync(log)) continue
             const lines = readFileSync(log, "utf8").trim().split("\n")
-            for (const line of lines
-              .filter((text) => /envoy-channel|hook|ERROR/.test(text))
-              .slice(-12)) {
+            for (const line of dumpedDaemonLines(lines)) {
               console.error(line)
             }
           }
