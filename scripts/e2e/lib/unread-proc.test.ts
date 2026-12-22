@@ -472,7 +472,7 @@ cat "$work/proof.err" >&2
 exit "$status"
 `);
     const pids = pidsIn(/^fixture pids: (.*)$/m.exec(r.out)?.[1] ?? "");
-    expect(r.code).toBe(0);
+    expect(r.code, `proof stdout:\n${r.out}\nproof stderr:\n${r.err}`).toBe(0);
     expect(pids).toHaveLength(2);
     expect(r.out).toContain("with leak: 2");
     expect(r.out).toContain("without leak: 0");

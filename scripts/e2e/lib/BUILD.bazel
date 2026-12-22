@@ -85,6 +85,8 @@ bun_test(
         "rig.sh",
         "row-waits.ts",
         "script-functions.ts",
+        # The EXIT sweep fixture runs this from the sandbox copy. //scripts:e2e_files does not cross into this package.
+        "subreaper.py",
         "unread-proc-fixture.ts",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/pi-legion:reads_scripts_e2e_lib",
