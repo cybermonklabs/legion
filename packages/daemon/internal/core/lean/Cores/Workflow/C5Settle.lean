@@ -3,13 +3,10 @@ import Cores.Workflow.C5
 /-!
 # C5 at a run's end, over a whole `Settle`
 
-`C5.lean` proves the run-end pass alone (`endOverRuns_pass`): it withdraws, as run end, every task still owed for a
-run it ends. This module proves that no other pass of a `Settle` puts such a task back: the attestation pass before
-it emits no run-end effect, and the release and join passes after it add an owed task only together with an owe
-effect of this step for it (`AddsOwes`). The clause (`SettleRunEndOwes`, `settle_run_end_owes`): after a `Settle`, a
-task owed for a run the run-end pass ended is one an owe effect of this step opened after that run's end, at an entry
-the release pass made. `Faults/ReleaseKeepsOwed.lean` refutes it with a release pass that leaves the withdrawn task
-owed without an owe.
+The ordinary run-end pass (`endOverRuns_pass`) and a grouped entry can both stop a run. Each removes the owe for
+the run it stops. If a later pass owes that run again, its own owe must follow the stop
+(`AddsOwes`, `SettleRunEndOwes`). `Faults/ReleaseKeepsOwed.lean` refutes the clause with a release that puts the
+withdrawn task back without an owe.
 -/
 
 namespace Workflow
@@ -18,22 +15,84 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A pass that owes a task only by an owe -/
 
-/-- `b` is `a` and then effects `l`, none a run-end effect, and every task `b` owes is one `a` owes or one an owe in
-`l` opened. -/
+private def EndsThenOwes (l : List Effect) (b : Stepping) : Prop :=
+  ∀ (i : Nat) (g : Effect), l[i]? = some g → g.kind = EffectEndStep → g.step.result = ResultStopped →
+    0 < g.step.entry → ∀ o ∈ b.s.owed, OwedForRun o g →
+      ∃ j h, i < j ∧ l[j]? = some h ∧ OwedBy [h] o
+
+private theorem noEndsThenOwes {l : List Effect} {b : Stepping} (h : ∀ f ∈ l, ¬ RunEndEffect f) :
+    EndsThenOwes l b := by
+  intro i g hg hk hr _ _ _ _
+  exact (h g (List.mem_of_getElem? hg) (Or.inr ⟨hk, hr⟩)).elim
+
+private theorem EndsThenOwes.append {l m : List Effect} {b c : Stepping}
+    (hl : EndsThenOwes l b) (hm : EndsThenOwes m c)
+    (ho : ∀ o ∈ c.s.owed, o ∈ b.s.owed ∨ OwedBy m o) : EndsThenOwes (l ++ m) c := by
+  intro i g hg hk hr hp o hoc hfor
+  by_cases hi : i < l.length
+  · rw [List.getElem?_append_left hi] at hg
+    rcases ho o hoc with hb | hb
+    · obtain ⟨j, h, hj, hg', hn⟩ := hl i g hg hk hr hp o hb hfor
+      exact ⟨j, h, hj, by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hg').1]; exact hg', hn⟩
+    · obtain ⟨h, hh, rest⟩ := hb
+      obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hh
+      refine ⟨l.length + j, h, by omega, ?_, ⟨h, List.mem_singleton_self _, rest⟩⟩
+      rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
+      exact hj
+  · obtain ⟨k, rfl⟩ : ∃ k, i = l.length + k := ⟨i - l.length, by omega⟩
+    rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left] at hg
+    obtain ⟨j, h, hj, hh, hn⟩ := hm k g hg hk hr hp o hoc hfor
+    refine ⟨l.length + j, h, by omega, ?_, hn⟩
+    rw [List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
+    exact hh
+
+private theorem EndsThenOwes.strip {l m : List Effect} {b : Stepping}
+    (h : EndsThenOwes l b) (heq : l.map Workflow.strip = m.map Workflow.strip) : EndsThenOwes m b := by
+  have read (i : Nat) : Option.map Workflow.strip l[i]? = Option.map Workflow.strip m[i]? := by
+    simpa only [List.getElem?_map] using congrArg (fun xs : List Effect => xs[i]?) heq
+  intro i g hg hk hr hp o ho hfor
+  have hi := read i
+  rw [hg] at hi
+  cases hlg : l[i]? with
+  | none => simp only [hlg, Option.map_none, Option.map_some, reduceCtorEq] at hi
+  | some g' =>
+    have he : Workflow.strip g' = Workflow.strip g := by
+      simpa only [hlg, Option.map_some, Option.some.injEq] using hi
+    have hk' : g'.kind = g.kind := by
+      change (Workflow.strip g').kind = (Workflow.strip g).kind
+      exact congrArg Effect.kind he
+    have hstep : g'.step = g.step := by
+      change (Workflow.strip g').step = (Workflow.strip g).step
+      exact congrArg Effect.step he
+    obtain ⟨j, f, hij, hf, hby⟩ := h i g' hlg (hk'.trans hk) (by rw [hstep]; exact hr)
+      (by rw [hstep]; exact hp) o ho (by simpa only [OwedForRun, hstep] using hfor)
+    have hj := read j
+    rw [hf] at hj
+    cases hmf : m[j]? with
+    | none => simp only [hmf, Option.map_none, Option.map_some, reduceCtorEq] at hj
+    | some f' =>
+      have he : Workflow.strip f = Workflow.strip f' := by
+        simpa only [hmf, Option.map_some, Option.some.injEq] using hj
+      have hstrip : [f].map Workflow.strip = [f'].map Workflow.strip := congrArg (· :: []) he
+      exact ⟨j, f', hij, hmf, OwedBy.strip hstrip hby⟩
+
+/-- `b` appends `l` to `a`; each new owe is in `l`, and a positive-entry run stopped in `l` may be owed in `b` only
+by an owe later in `l`. Group entry retires its old runs before starting the members
+(`core/workflow/group.go:173–185,191–202`); the ready member owes after that retirement (`core/workflow/step.go:518–519`). -/
 def AddsOwes (a b : Stepping) : Prop :=
-  ∃ l, b.effects = a.effects ++ l ∧ (∀ f ∈ l, ¬ RunEndEffect f) ∧ ∀ o ∈ b.s.owed, o ∈ a.s.owed ∨ OwedBy l o
+  ∃ l, b.effects = a.effects ++ l ∧ EndsThenOwes l b ∧ ∀ o ∈ b.s.owed, o ∈ a.s.owed ∨ OwedBy l o
 
 theorem OwedBy.sub {l l' : List Effect} {o : Owed} (h : OwedBy l o) (hs : ∀ g ∈ l, g ∈ l') : OwedBy l' o := by
   obtain ⟨g, hg, rest⟩ := h
   exact ⟨g, hs g hg, rest⟩
 
 theorem AddsOwes.refl (a : Stepping) : AddsOwes a a :=
-  ⟨[], by rw [List.append_nil], by simp, fun _ h => Or.inl h⟩
+  ⟨[], by rw [List.append_nil], noEndsThenOwes (by simp), fun _ h => Or.inl h⟩
 
 theorem AddsOwes.trans {a b c : Stepping} (h1 : AddsOwes a b) (h2 : AddsOwes b c) : AddsOwes a c := by
   obtain ⟨l1, e1, n1, o1⟩ := h1
   obtain ⟨l2, e2, n2, o2⟩ := h2
-  refine ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc], fun f hf => (List.mem_append.mp hf).elim (n1 f) (n2 f),
+  refine ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc], n1.append n2 o2,
     fun o ho => ?_⟩
   rcases o2 o ho with h | h
   · rcases o1 o h with h' | h'
@@ -75,18 +134,18 @@ macro "not_run_end" : tactic => `(tactic| exact not_runEnd (by not_run_end_moot)
 theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
     {cy : List GroupReport} (h : AddsOwes a x) (he : E = x.effects) (ho : S.owed = x.s.owed) :
     AddsOwes a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
-  h.trans ⟨[], by rw [he, List.append_nil], by simp, fun o hoo => Or.inl (ho ▸ hoo)⟩
+  h.trans ⟨[], by rw [he, List.append_nil], noEndsThenOwes (by simp), fun o hoo => Or.inl (ho ▸ hoo)⟩
 
 theorem AddsOwes.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (h : AddsOwes a x) :
     AddsOwes a (emit x f).2 :=
-  h.trans ⟨[{ f with id := x.s.lastEffect + 1 }], by rw [emit_eq], by
+  h.trans ⟨[{ f with id := x.s.lastEffect + 1 }], by rw [emit_eq], noEndsThenOwes (by
     intro g hg
     rw [List.mem_singleton] at hg
     subst hg
-    exact hf, fun o ho => Or.inl ho⟩
+    exact hf), fun o ho => Or.inl ho⟩
 
 theorem AddsOwes.keeps {a x y : Stepping} (hk : Keeps x y) (h : AddsOwes a x) : AddsOwes a y :=
-  h.trans ⟨[], by rw [hk.effects, List.append_nil], by simp, fun o ho => Or.inl (hk.owed ▸ ho)⟩
+  h.trans ⟨[], by rw [hk.effects, List.append_nil], noEndsThenOwes (by simp), fun o ho => Or.inl (hk.owed ▸ ho)⟩
 
 theorem AddsOwes.forgetRunningAgent {a x : Stepping} {task : String} (h : AddsOwes a x) :
     AddsOwes a (forgetRunningAgent x task) :=
@@ -102,7 +161,7 @@ theorem AddsOwes.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : Ad
 
 theorem AddsOwes.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (hby : by_ ≠ Core.RunEnd)
     (h : AddsOwes a x) : AddsOwes a (mootOwed x m by_) := by
-  refine h.trans ⟨_, by rw [mootOwed_eq], fun f hf => ?_, fun o ho => ?_⟩
+  refine h.trans ⟨_, by rw [mootOwed_eq], noEndsThenOwes (fun f hf => ?_), fun o ho => ?_⟩
   · obtain ⟨hk, hb⟩ := mem_emitted_moot hf
     exact not_runEnd (Or.inr (Or.inr (by rw [hb]; exact hby))) (Or.inl (by rw [hk]; decide))
   · rw [mootOwed_eq] at ho
@@ -111,7 +170,7 @@ theorem AddsOwes.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withd
 theorem AddsOwes.owe {a x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind = EffectOweTask)
     (hr : o.resent = false) (h : AddsOwes a x) : AddsOwes a (owe x kind o) := by
   subst hk
-  refine h.trans ⟨_, by rw [owe_eq], fun f hf => ?_, fun o' ho => ?_⟩
+  refine h.trans ⟨_, by rw [owe_eq], noEndsThenOwes (fun f hf => ?_), fun o' ho => ?_⟩
   · simp only [owedEffects, List.mem_cons, List.mem_nil_iff, or_false] at hf
     rcases hf with rfl | rfl
     · not_run_end
@@ -133,7 +192,7 @@ theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.With
     AddsOwes a (mootAgentTask x task by_) := by
   have hs := startMoots_mootAgentTask x task by_
   obtain ⟨l, hl, hlk⟩ := hs.effects
-  refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
+  refine h.trans ⟨l, hl, noEndsThenOwes (fun f hf => ?_), fun o ho => Or.inl (hs.owed ▸ ho)⟩
   obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
   exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
 
@@ -141,7 +200,7 @@ theorem AddsOwes.mootAgentMember {a x : Stepping} {task : String} {place : Int64
     (h : AddsOwes a x) : AddsOwes a (mootAgentMember x task place by_) := by
   have hs := startMoots_mootAgentMember x task place by_
   obtain ⟨l, hl, hlk⟩ := hs.effects
-  refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
+  refine h.trans ⟨l, hl, noEndsThenOwes (fun f hf => ?_), fun o ho => Or.inl (hs.owed ▸ ho)⟩
   obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
   exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
 
@@ -455,10 +514,42 @@ theorem AddsOwes.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff
     simp only [Workflow.enterMembers]
     exact AddsOwes.enterMembers (AddsOwes.enterMember h)
 
+private theorem AddsOwes.ofRunEnds {a b : Stepping} (h : RunEndSoFar none a b) : AddsOwes a b := by
+  obtain ⟨l, hl, _, ho, hend⟩ := h
+  refine ⟨l, hl, ?_, fun o hm => Or.inl (ho o hm)⟩
+  intro i g hg hk _ hp o hm hfor
+  exact (hend g (List.mem_of_getElem? hg) hk hp (by rintro ⟨_, h, _⟩; cases h) o hm hfor).elim
+
+private theorem entryRuns_pass (st : Stepping) (t : Task) (last : Int64) :
+    RunEndSoFar none st (Workflow.endGroupEntryRuns st t last) := by
+  have go : ∀ (rs : List OpenRun) (x : Stepping), RunEndSoFar none st x →
+      RunEndSoFar none st (rs.foldl (Workflow.endUnnamedGroupRun st.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ h => h
+    | cons r rs ih =>
+      intro x hx
+      apply ih
+      unfold Workflow.endUnnamedGroupRun
+      split
+      · exact hx
+      · unfold Workflow.endRunStopped
+        dsimp only
+        split
+        · exact hx.endRun
+        · rename_i hp
+          exact hx.endRunNoEntry hp
+  unfold Workflow.endGroupEntryRuns
+  dsimp only
+  -- The final write filters openRuns and keeps effects and owed rows unchanged.
+  simpa only [RunEndSoFar] using go _ st (RunEndSoFar.refl none st)
+
 theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact AddsOwes.enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk h rfl rfl))
+  let R := Workflow.endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
+  have hR : AddsOwes a R := h.trans (AddsOwes.ofRunEnds (entryRuns_pass x t _))
+  exact AddsOwes.enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk hR rfl rfl))
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
@@ -537,16 +628,16 @@ theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 
-/-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+/-- An attestation pass justifies each owed task and each retired run's later owe. -/
 theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
   repeat' adds_step
 
-/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
+/-- Repeating the attestation pass preserves the order between a stopped end and any later owe for its run. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
   SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
 
-/-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+/-- A release may re-enter a group: its retirement precedes the new entry's owes. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' adds_step
@@ -570,38 +661,17 @@ theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {place :
   rcases oweFailedFrom_shape x.effects n id (place := place) why with he | ⟨i, hi, he⟩
   · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id place why = _; rw [he, el], nl, ol⟩
   have hai : a.effects.length ≤ i := Nat.le_trans hn hi
-  have hset : Workflow.oweFailedFrom x.effects n id place why =
-      a.effects ++ l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why } := by
+  let m := l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why }
+  have hset : Workflow.oweFailedFrom x.effects n id place why = a.effects ++ m := by
+    unfold m
     rw [he, el, List.set_append_right _ _ hai]
-  have hget : ∀ hk : i - a.effects.length < l.length, x.effects.getD i default = l[i - a.effects.length] := by
-    intro hk
-    rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai, List.getElem?_eq_getElem hk,
-      Option.getD_some]
-  refine ⟨l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why }, hset, fun f hf => ?_,
-    fun o ho => ?_⟩
-  · rcases List.mem_or_eq_of_mem_set hf with hf | rfl
-    · exact nl f hf
-    · by_cases hk : i - a.effects.length < l.length
-      · have hm := nl _ (List.getElem_mem hk)
-        rw [← hget hk] at hm
-        exact fun hr => hm hr
-      · have hg : x.effects.getD i default = default := by
-          rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai,
-            List.getElem?_eq_none (Nat.le_of_not_gt hk), Option.getD_none]
-        rw [hg]
-        not_run_end
-  · rcases ol o ho with h1 | ⟨g0, hg0, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
-    · exact Or.inl h1
-    · right
-      obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hg0
-      by_cases hji : j = i - a.effects.length
-      · subst hji
-        refine ⟨{ x.effects.getD i default with owe.failed := why },
-          List.mem_iff_getElem.mpr ⟨i - a.effects.length, by simpa using hj, by simp⟩, ?_⟩
-        rw [hget hj]
-        exact ⟨hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
-      · refine ⟨l[j], List.mem_iff_getElem.mpr ⟨j, by simpa using hj, ?_⟩, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
-        rw [List.getElem_set_ne (Ne.symm hji)]
+  have hmap : (a.effects ++ m).map strip = (a.effects ++ l).map strip := calc
+    _ = (Workflow.oweFailedFrom x.effects n id place why).map strip := congrArg (List.map strip) hset.symm
+    _ = x.effects.map strip := oweFailedFrom_strip x.effects n id (place := place) why
+    _ = _ := congrArg (List.map strip) el
+  simp only [List.map_append] at hmap
+  have hs := (List.append_cancel_left hmap).symm
+  exact ⟨m, hset, EndsThenOwes.strip nl hs, fun o ho => (ol o ho).imp (fun h => h) (OwedBy.strip hs)⟩
 
 /-- The return's search for the start it owed changes only the held starts. -/
 theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
@@ -637,7 +707,7 @@ theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} 
     AddsOwes.mk hq rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
-/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
+/-- Returning a task can end runs before re-entering a group. Its new owes are in the appended effects. -/
 theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -657,7 +727,7 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
 
 /-- C5 at a run's end, over a whole `Settle` (`doc.go`, "A Settle at time t"): after a `Settle`, a task owed for a run
 the step ended (a `stopped` `end_step` of the task's task, role and an entry above 0, at index `i`) is one an owe effect
-of this step opened after that end, at an entry the release pass or the return pass made. -/
+of this step opened after that end. -/
 def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle →
     ∀ (i : Nat) (g : Effect), (stepFn s e).2[i]? = some g → g.kind = EffectEndStep → g.step.result = ResultStopped →
@@ -667,45 +737,25 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at a run's end over a whole `Settle`: the end of the waits for a verifying, the attestation pass and the join pass
-emit no run-end effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed
-for its run; and the release, join and return passes after it owe a task only by an owe effect of theirs
-(`AddsOwes`). -/
+/-- Each pass of `Settle` preserves the order from a stop to a later owe for its run. -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations
-    (AddsOwes.releaseVerifying (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
-  generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
-  have hR := endOverRuns_pass sa none
-  generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
-  obtain ⟨l0, e0, n0, -⟩ := hA
-  obtain ⟨m, em, -, -, mc⟩ := hR
-  obtain ⟨l2, e2, n2, o2⟩ := hF
-  have heff : fin.effects = l0 ++ m ++ l2 := by rw [e2, em, e0, List.nil_append]
-  rw [heff] at hg
-  have hre : RunEndEffect g := Or.inr ⟨hk, hr⟩
-  by_cases hi0 : i < l0.length
-  · exfalso
-    rw [List.append_assoc, List.getElem?_append_left hi0] at hg
-    exact n0 g (List.mem_of_getElem? hg) hre
-  by_cases hi1 : i < l0.length + m.length
-  · rw [List.getElem?_append_left (by rw [List.length_append]; exact hi1),
-      List.getElem?_append_right (Nat.le_of_not_gt hi0)] at hg
-    have hgm : g ∈ m := List.mem_of_getElem? hg
-    rcases o2 o ho with hmid | hby
-    · exact absurd hfor (mc g hgm hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o hmid)
-    · obtain ⟨h, hh, rest⟩ := hby
-      obtain ⟨k, hkk⟩ := List.mem_iff_getElem?.mp hh
-      refine ⟨l0.length + m.length + k, h, by omega, ?_, ⟨h, List.mem_singleton_self _, rest⟩⟩
-      rw [heff, List.getElem?_append_right (by rw [List.length_append]; omega), List.length_append]
-      simpa using hkk
-  · exfalso
-    rw [List.getElem?_append_right (by rw [List.length_append]; omega)] at hg
-    exact n2 g (List.mem_of_getElem? hg) hre
+  let a : Stepping := { s, effects := [], «at» := e.«at» }
+  let before := settleAttestations (releaseVerifying a)
+  let closed := endOverRuns before none
+  let after := returnLacking (joinCarried (releaseHeldRetro closed))
+  have hA : AddsOwes a before := AddsOwes.settleAttestations (AddsOwes.releaseVerifying (AddsOwes.refl a))
+  have hR : AddsOwes before closed := AddsOwes.ofRunEnds (endOverRuns_pass before none)
+  have hF : AddsOwes a after := AddsOwes.returnLacking
+    (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (hA.trans hR)))
+  obtain ⟨l, heff, hend, _⟩ := hF
+  have heff' : after.effects = l := heff
+  change after.effects[i]? = some g at hg
+  change ∃ j h, i < j ∧ after.effects[j]? = some h ∧ OwedBy [h] o
+  rw [heff'] at hg ⊢
+  exact hend i g hg hk hr hpos o ho hfor
 
 /-- A `Settle` ends a run of another generation, withdrawing as run end the task still owed for it, and leaves nothing
 owed for it: the clause's hypotheses hold of the copy, which owes no task for the run again. -/
