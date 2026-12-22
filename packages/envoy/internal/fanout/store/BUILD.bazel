@@ -77,6 +77,7 @@ go_test(
         "marker_capacity_live_test.go",
         "mixed_snapshot_live_test.go",
         "nonce_fence_live_test.go",
+        "pass_hold_live_test.go",
         "predecessor_live_test.go",
         "predecessor_stale_live_test.go",
         "predecessor_time_live_test.go",

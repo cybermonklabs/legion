@@ -217,6 +217,13 @@ type AuthorityWriter struct {
 	// rewrittenAt is when the last pass that stored every set in force started; zero before one in
 	// the term.
 	rewrittenAt time.Time
+	// namedControl and namedNotifications are the identities of ENVOY_CONTROL and
+	// ENVOY_NOTIFICATIONS that the pass under way names (readNames), and notificationsReconnects and
+	// notificationsViolation the storage connection's marks of a writer hold when the writer last read
+	// ENVOY_NOTIFICATIONS' identity (readNames, readNamesAfterHold).
+	namedControl, namedNotifications string
+	notificationsReconnects          uint64
+	notificationsViolation           error
 
 	refusalsMu sync.Mutex
 	refusals   map[string]uint64
@@ -341,6 +348,11 @@ func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
 func (a *AuthorityWriter) Forget() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.forgetLocked()
+}
+
+// forgetLocked is Forget under a.mu.
+func (a *AuthorityWriter) forgetLocked() {
 	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
 	a.controlTip, a.controlTipped = 0, false
@@ -380,12 +392,15 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 // then in ENVOY_NOTIFICATIONS (storePass). A write refused before the copy is stored discards the
 // pass and is its error, which Discarded counts and an error line reports; a refusal by either
 // fence, a refusal of the pass after its copy and a write of the pass whose outcome is unknown
-// stop the owner. A stopped owner stores nothing and answers its stop.
+// stop the owner. A restore that a write of the pass reads after a writer hold discards the pass
+// or stops the owner (readNamesAfterHold); one read once the copy is stored discards it after its
+// copy (ErrRestoredAfterCopy), which Discarded does not count. A stopped owner stores nothing and
+// answers its stop.
 func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	err := a.passLocked(ctx)
-	if err != nil && a.owner.Err() == nil && ctx.Err() == nil {
+	if err != nil && a.owner.Err() == nil && ctx.Err() == nil && !errors.Is(err, ErrRestoredAfterCopy) {
 		a.cfg.Discarded.Inc()
 		a.owner.log.Error("partition 0's authority pass was discarded before its copy; the next pass stores what it still owes, and a run of discards longer than ENVOY_NOTIFICATIONS' age past ENVOY_CONTROL's, followed by a fill and a takeover, stops that takeover at damage",
 			"term", a.owner.term, "error", err)
@@ -928,15 +943,19 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 }
 
 // write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
-// copy fence (fencedWrite, as a write of a pass), and answers the sequence it is stored at, which
-// becomes the subject's tip. A write the stream refuses is its error, and a refusal by the copy
-// fence stops the owner, but for one fencedWrite answers ErrWriteUnavailable, which is its error
-// too, and so is a send nats.go refused while it reconnects, which stored nothing. A write of a
-// pass, its key records, its index and the pass record itself, whose answer does not come stops the
-// owner (ErrUnanswered), and so does one answered as a wrong last sequence while the copy fence
+// copy fence (fencedWrite, as a write of a pass), once it has read what a writer hold may have
+// changed (readNamesAfterHold), and answers the sequence it is stored at, which becomes the
+// subject's tip. A write the stream refuses is its error, and a refusal by the copy fence stops the
+// owner, but for one fencedWrite answers ErrWriteUnavailable, which is its error too, and so is a
+// send nats.go refused while it reconnects, which stored nothing. A write of a pass, its key
+// records, its index and the pass record itself, whose answer does not come stops the owner
+// (ErrUnanswered), and so does one answered as a wrong last sequence while the copy fence
 // holds the owner's version: it may have stored, and the replica that takes the partition over
 // proves each chain from its tips before it writes, so no pass write is read back or sent again.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
+	if err := a.readNamesAfterHold(ctx); err != nil {
+		return 0, err
+	}
 	fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, subject, body, true)
 	if !sent {
 		return 0, err
