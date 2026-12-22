@@ -60,6 +60,7 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   ["check.tsx", '<input type="checkbox" className="size-4" />;', ["nativeControl"]],
   ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height", "nativeControl"]],
   ["native-select.tsx", "<select>{options}</select>;", ["nativeControl"]],
+  ["drawn-menu.tsx", '<div role="menu" />;', ["dialog"]],
   [
     "native-input.tsx",
     '<input type={kind} />;\n<input type={"hidden"} />;\n<input type="file" />;',
