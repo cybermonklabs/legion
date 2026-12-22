@@ -1014,7 +1014,7 @@ def staleOwe (s : State) (r : Report) : Owe :=
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+      refuse (if freeTaskAt s.tasks (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
