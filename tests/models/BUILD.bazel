@@ -6,7 +6,6 @@ load("//bazel/sh:defs.bzl", "step_test")
 # its narrower manifest_paths is private to the runner test.
 _MANIFEST_READS = [
     ":manifest_paths",
-    "//.github/actions/install-model-tools:all_files",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
@@ -96,16 +95,21 @@ exports_files(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# Validation checks each model's README, walks its directory for Quint imports,
-# and opens the manifest's fault patches.
+# Every file of a model under this directory, which validation reads: each model's README and Quint
+# or Lean sources, the manifest's fault patches, a Lean model's proofs, an input of any kind and a
+# generator program. A new model is in the data by this glob alone. Not this directory's own
+# BUILD, README or the leg script, which no validation reads.
 # keep
 filegroup(
     name = "manifest_paths",
-    srcs = ["manifest.json"] + glob([
-        "**/*.patch",
-        "**/*.qnt",
-        "*/README.md",
-    ]),
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "README.md",
+            "matrix-leg.sh",
+        ],
+    ),
     visibility = [
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
