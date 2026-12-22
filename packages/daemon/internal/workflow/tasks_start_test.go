@@ -265,8 +265,11 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					}
 					need := keyed(t, "need", "", []string{"implementer:need"})
 					sibling := keyed(t, "sibling", "", []string{"implementer:sibling"}, "need")
+					// close, needing the fixing task and the sibling and never started, is the
+					// version's one task that no task needs, as intake requires (record.HoldPlanSinks).
+					closing := keyed(t, "close", "", []string{"implementer:close"}, fixingID, "sibling")
 					// The internal fact exercises needs without changing register_plan's public gate.
-					given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling)
+					given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
 					mustTake(t, "version 2", apply("version-2", given))
 					fixText := given.Plan.Tasks[0].Text
 
@@ -282,7 +285,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 						}
 						return tasks
 					}
-					tasks := identity(fixingID, "need", "sibling")
+					tasks := identity(fixingID, "close", "need", "sibling")
 					assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
 					assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
 					// The need is another task that starts in the same fact, after the restart carried the defect.
@@ -389,7 +392,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					switch row.how {
 					case stoppedThenLaterVersion:
 						mustTake(t, "the owner's stop of the waiting fixing task", apply("stop-fixing", ownersStop(t, root, fixingID)))
-						again := laterVersion(t, root.Key, root.Generation, 3, fixing(" Fix the retry and its budget."), need, sibling)
+						again := laterVersion(t, root.Key, root.Generation, 3, fixing(" Fix the retry and its budget."), need, sibling, closing)
 						mustTake(t, "version 3", apply("version-3", again))
 						fixText = again.Plan.Tasks[0].Text
 					case stoppedThenTodo:
@@ -401,7 +404,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 						mustTake(t, "the person's todo", apply("todo", personsTodo(root.Key)))
 					}
 					if row.how != needFinishes {
-						tasks = identity(fixingID, "need", "sibling")
+						tasks = identity(fixingID, "close", "need", "sibling")
 						assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
 						assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
 						if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, fixingID); len(starts) != 0 {
@@ -416,7 +419,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					taskPull("need")
 					taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
 
-					tasks = identity(fixingID, "need", "sibling")
+					tasks = identity(fixingID, "close", "need", "sibling")
 					assertTask(t, tasks, "need", record.TaskDone, stepPlace(1))
 					assertTask(t, tasks, fixingID, record.TaskRunning, stepPlace(1))
 					for _, start := range startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need") {
@@ -425,7 +428,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					if held {
 						noChildHold()
 					}
-					tasks = identity(fixingID, "need", "sibling")
+					tasks = identity(fixingID, "close", "need", "sibling")
 					assertTask(t, tasks, fixingID, record.TaskRunning, stepPlace(1))
 					if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.ChildrenWait != nil {
 						t.Fatalf("after readiness and any child wait: issue %+v, task %+v; want implementing with no held start",

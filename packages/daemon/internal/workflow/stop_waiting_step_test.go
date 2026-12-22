@@ -16,8 +16,9 @@ import (
 
 // waitingSteps is a plan whose tasks y and d wait at their steps: task m runs its step of the
 // implementer keyed k; task y's step, of agent k too, waits for k, and task d's step, which needs c,
-// waits for its join. It answers the pool, the engine, the issue and the function that applies a
-// fact.
+// waits for its join. Task z, needing m, y and d and never started, is the plan's one task that no
+// task needs, as intake requires (record.HoldPlanSinks), and each later version keeps such a z. It
+// answers the pool, the engine, the issue and the function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -28,7 +29,8 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"implementer"}, needs: []string{"m", "y", "d"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "m", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "y", "legion/"+root.Key+".y")
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
@@ -141,7 +143,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k"}),
-			keyed(t, "d", " Again.", []string{"tester"}, "c"))))
+			keyed(t, "d", " Again.", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer"}, "m", "y", "d"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)

@@ -27,13 +27,8 @@
 #      `.internal.example`, optionally `.com`, `.net` or `.org`) passes, and so does the NATS
 #      client's own `this` property of that name in the Claude plugin's bundle that vendors it
 #      (packages/claude-envoy/dist/envoy-channel.js, which reaches this check on main and through
-#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff). In the Pi
-#      Envoy bundle, packages/pi-envoy/dist/envoy.js, which vendors the client too, the property
-#      passes once a run, as `this`, the property and `.push`, case-sensitively, while its line
-#      and the line on each side of it are the 62 bytes the client compiles to, as audited (their
-#      SHA-256 is listed below), whatever the bundle's other bytes are; a second copy of those
-#      lines, or a changed byte in them, is refused. The property passes nowhere else. A
-#      namespace passes too: a name holding a capital letter, then a segment spelled
+#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff).
+#      A namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
 #      a namespace share, so a host written that way passes with it. So does Lean's own option
@@ -115,9 +110,8 @@
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex or Oh My Pi plugin's whole package, out below a directory of its own for that
-# package, names that directory PRIVATE_NAME_SCAN_ROOT and passes the package's path. Claude and
-# Codex use packages/claude-envoy; the Pi plugins use packages/pi-envoy and packages/pi-legion.
+# or a packed Codex or Pi Legion plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
+# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
@@ -149,17 +143,6 @@
 # run outside Actions with no list names this command in its warning and on stdout, and a
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
-# CI runs it with the deployment's list over a pull request's head and its title, body, branch
-# name, commits, issue comments, reviews and review comments, with main's copy of this
-# script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
-# before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
-# dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too;
-# over the whole packed Pi plugins in pi_envoy_names and pi_legion_names; and
-# over each release's rendered changelog entries, the file its publish
-# job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
-# in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
-# PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
 # private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
@@ -240,35 +223,6 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 # method after it, as src/Lean/Elab/Frontend.lean of leanprover/lean4 sets it.
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
-
-# The audited upstream matches: public text that a committed rule mistakes for a private name,
-# each held to the bytes it was audited in, so a changed copy, another path or another rule gains
-# nothing. permitted (below) reads them, each for the one rule it is listed under.
-#
-# The NATS client's property in the Pi Envoy bundle: one whole match of the host rule, read
-# case-sensitively, at that path from the scan root, while the match's line and the line on each
-# side of it are the 62 bytes the client compiles to (three lines, each ending in a line feed),
-# whose SHA-256 this is; and only the run's first such match there, so a second copy of those
-# lines is refused. The bundle's other bytes, its version stamp among them, may differ.
-pi_nats_bundle='packages/pi-envoy/dist/envoy.js'
-pi_nats_property='this[.]internal[.]push'
-pi_nats_bytes=62
-pi_nats_sha256=93d5199339a13d6379b7f9039ad982c69e997089c59111cf205b615e0a242771
-pi_nats_used=no
-# permitted_pi_nats <file> <line> <match>: whether this whole match of the host rule is that
-# property in those 62 bytes, and the run's first.
-permitted_pi_nats() {
-  local text sum
-  local -a lines=()
-  [ "$pi_nats_used" = no ] && [ "$1" = "$pi_nats_bundle" ] && [[ $3 =~ ^$pi_nats_property$ ]] &&
-    [ "$2" -ge 2 ] || return 1
-  mapfile -s $(($2 - 2)) -n 3 lines < "$1" || return 1
-  printf -v text '%s' "${lines[@]}"
-  [ "$(byte_length "$text")" = "$pi_nats_bytes" ] || return 1
-  sum=$(printf '%s' "$text" | sha256sum) || return 1
-  [ "${sum%% *}" = "$pi_nats_sha256" ] || return 1
-  pi_nats_used=yes
-}
 
 # Six files of the compound-engineering package that the Pi Legion plugin bundles, as
 # EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
@@ -551,8 +505,8 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
   list_unchecked+=" job over the built site, the names jobs of release.yaml and release-envoy-listener.yaml"
-  list_unchecked+=" over each release's changelog entries, release.yaml's pi_envoy_names and"
-  list_unchecked+=" pi_legion_names jobs over the whole packed pi-envoy and pi-legion packages, and"
+  list_unchecked+=" over their packages' changelog entries, release.yaml's pi_legion_names"
+  list_unchecked+=" job over the whole packed pi-legion package, and"
   list_unchecked+=" release.yaml's claude_envoy_names job over the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
@@ -654,26 +608,14 @@ allowed() {
   [[ $1 == "$vendored_nats" && $match =~ ^$vendored_property$ ]]
 }
 
-# permitted <rule> <file> <line> <match>: whether the audited upstream matches above let this
-# whole match of that committed rule pass. Two rules share the company's label, so the rule's own
-# name says which list applies.
-permitted() {
-  case $1 in
-    private_host_rule) permitted_pi_nats "$2" "$3" "$4" ;;
-    proper_noun_rule) permitted_audited "$2" "$3" "$4" ;;
-    *) return 1 ;;
-  esac
-}
-
 # search <label> <rule> <grep pattern option...>: appends one "line<TAB>label<TAB>path" record per
 # line of a file where the pattern (`-E -e <rule>`, or `-E -i -f <patterns file>`) matches,
 # searching every file of $files with one grep per batch xargs makes (an exit of 2 or more from any
 # batch fails the search). Each batch runs under sh with no SHELLOPTS or BASHOPTS, so no option
 # this script's caller exported (xtrace, errexit) reaches it. <rule> names the committed rule
 # (repository_rule, company_rule, proper_noun_rule, private_host_rule or bare_host_rule), or is
-# `term` for the fourth rule. For a committed rule, a whole match that allowed names, or that
-# permitted lets pass for that rule, is dropped first; a term has no such exception. Each match
-# is its own record, so a dropped one leaves every other match on its line standing.
+# `term` for the fourth rule. A committed rule can drop one whole match without dropping
+# other matches on the same line. A term has no such exception.
 search() {
   local label=$1 rule=$2 file rest
   shift 2
@@ -684,7 +626,7 @@ search() {
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
-      if permitted "$rule" "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
+      if [[ $rule == proper_noun_rule ]] && permitted_audited "$file" "${rest%%:*}" "${rest#*:}"; then continue; fi
     fi
     printf '%s\t%s\t%s\0' "${rest%%:*}" "$label" "$file"
   done < "$matches" >> "$hits"
