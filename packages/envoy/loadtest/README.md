@@ -5447,12 +5447,12 @@ census, the intake server and its NATS durables, the auxiliary server with its l
 stand-in model, PostgreSQL's statement log, the measured server's document loops, and each lock
 key another site or the load takes (the fixture's projects, person and session, and the global
 keys). A site whose holder takes a key every other lane's setup takes (the fixture project's owner
-and rank locks, the fixture person's marks, the process registry) or whose setup changes every
-route (`legacy-process`) runs alone. Before a second-boot site the intake and auxiliary servers
-stop unless it uses them, since they run the same duty leases. Each lane has its own holder,
-watch, staging session and contention sampler; the write capture's watched backends and keys are
-kept per holder. `lock-waits.json` records the schedule, each site's lane and the reason, and the
-quiet-owner sites' issues made and settled before the phase loop (`prepared`).
+and rank locks, the fixture person's marks, the process registry) runs alone. Before a second-boot
+site the intake and auxiliary servers stop unless it uses them, since they run the same duty
+leases. Each lane has its own holder, watch, staging session and contention sampler; the write
+capture's watched backends and keys are kept per holder. `lock-waits.json` records the schedule,
+each site's lane and the reason, and the quiet-owner sites' issues made and settled before the
+phase loop (`prepared`).
 
 The schedule fits its bound only on measured times: `inputs --site-times FILE` (the drive's
 `--site-times`) takes rows of `id`, `status` and `elapsed_s` as `site-times.json` writes them, and
@@ -7713,7 +7713,6 @@ the previous attempt's enabled project.
 | `legion-settings-delete` | `legion-setting` | Delete a fresh project's Legion setting; its delete and cursor reset commit after release |
 | `session-group-rename` | `session-groups` | Rename a freshly created group through v1; the changed name is durable |
 | `session-group-create-v2`, `session-group-rename-v2`, `session-group-delete-v2` | `session-groups` | Create, rename and delete through the v2 API, each with a fresh group and its durable result |
-| `legacy-issue-patch` | `owner-row`: `select 1 from issues where key = $1 for no key update` | Register a live protocol-0 process as an earlier build does, then PATCH the issue while that build's writer holds its row; the issue's title update is captured on `issues` |
 | `project-copy-reconciliation` | `copy`, the fixture project's copy lock | Insert a new block ask into a settled project document; its settlement reconciles that unindexed ask under the copy lock and opens it |
 | `project-copy-stamp` | `copy`, the fixture project's copy lock | Insert a paragraph without a block id through a browser socket into a project document holding an indexed ask; its settlement takes the copy lock before stamping and writes the paragraph's version. This is a lock the head adds outside the transaction, not a moved wait: the base takes no copy lock on this stamp path, and its drive records no waiting request |
 | `shutdown-cursor` | `room`, the document's room key | Boot a process with a 24 h settle delay, make one durable browser edit, then stop the process while another session holds the room. The head's Shutdown tries once and leaves the settlement owed; the base's waits at most 100 ms (`lock_timeout` in a savepoint). A fresh boot then settles the document once, and a further boot writes nothing |

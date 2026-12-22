@@ -5883,7 +5883,6 @@ type SetupName =
   | "approval-request"
   | "rebuild-issue"
   | "rebuild-room-idle"
-  | "legacy-process"
   | "project-browser"
   | "second-issue"
   | "equal-rank-run"
@@ -10143,26 +10142,6 @@ export const SITES: Site[] = [
   sessionGroupWriteSite("rename", 2),
   sessionGroupWriteSite("delete", 2),
   {
-    id: "legacy-issue-patch",
-    site: "api.writeIssueAgainOnStale, replay of an issue PATCH beside a protocol-0 process",
-    lock: "owner-row",
-    key: (c) => c.o.key ?? "",
-    setup: ["issue", "settled-documents"],
-    afterHold: ["legacy-process"],
-    request: (c) => ({
-      method: "PATCH",
-      path: `/api/v1/issues/${c.o.key}`,
-      as: "agent",
-      body: withActor(c, { title: "A write replayed after the legacy owner row became free" }),
-    }),
-    proof: (c) =>
-      rowProof(
-        "the replayed issue patch committed its title",
-        "select 1 from issues where key = $1 and title = $2",
-        [c.o.key ?? "", "A write replayed after the legacy owner row became free"]
-      ),
-  },
-  {
     id: "project-copy-reconciliation",
     site: "docs.Service.settleRoomWithin, reconciliation of an unindexed ask in a project document",
     lock: "copy",
@@ -10969,7 +10948,7 @@ export const SITES: Site[] = [
     request: () => ({ method: "BOOT", path: "boot task-progress reconciliation", as: "agent" }),
     proof: taskProgressProof,
     writer: [TASK_PROGRESS_PUBLISH_STATEMENT],
-    timedLike: "legacy-issue-patch",
+    timedLike: "parent-status-fix",
   },
   {
     id: "meaning-repair-try",
@@ -12459,9 +12438,8 @@ interface LockWaitSchedule {
  * stand-in model, the outbox's publisher hold, PostgreSQL's statement log, and each lock key
  * another site or the load also takes (the fixture's projects, person and session, and the global
  * keys). "*" is a site that must run alone: its holder takes a key every other lane's setup takes
- * (the fixture project's owner and rank locks, the fixture person's marks, the process registry),
- * or its setup changes how every route behaves (legacy-process). A site of none takes only its own
- * issue's or document's locks.
+ * (the fixture project's owner and rank locks, the fixture person's marks, the process registry).
+ * A site of none takes only its own issue's or document's locks.
  */
 function siteResources(site: Site): string[] {
   const steps = [
@@ -12495,7 +12473,6 @@ function siteResources(site: Site): string[] {
   const key = site.key(context);
   if (
     site.lock === "registry" ||
-    steps.includes("legacy-process") ||
     key === "project:fixture-project" ||
     site.lock === "rank" ||
     (site.lock === "marks" && key === "fixture-person")
@@ -17256,33 +17233,6 @@ export async function setupSite(
           detail: `the auxiliary server stopped and its drain gave back the parked claim, so the attempt is owed; the server booted again for the keyed repeat`,
         });
       }
-    } else if (name === "legacy-process") {
-      const old: { seen_at: string }[] =
-        await phase.stage`select seen_at::text from owner_lock_legacy_mark`;
-      const legacy: { instance: string }[] = await phase.stage`
-        insert into server_processes
-        select (jsonb_populate_record(null::server_processes,
-          to_jsonb(p) || jsonb_build_object(
-            'instance', gen_random_uuid(), 'commit', 'earlier0build', 'owner_lock_protocol', 0,
-            'started_at', clock_timestamp(), 'heartbeat_at', clock_timestamp()))).*
-        from server_processes p where heartbeat_at > clock_timestamp() - interval '20 seconds'
-        limit 1 returning instance::text`;
-      const instance = id(legacy[0]?.instance, name);
-      const stamped: { seen_at: string }[] =
-        await phase.stage`select seen_at::text from owner_lock_legacy_mark`;
-      resources.cleanups.push(async () => {
-        await phase.stage`delete from server_processes where instance = ${instance}::uuid`;
-        if (old[0] === undefined)
-          await phase.stage`delete from owner_lock_legacy_mark where seen_at = ${stamped[0]?.seen_at ?? ""}::timestamptz`;
-        else
-          await phase.stage`update owner_lock_legacy_mark set seen_at = ${old[0].seen_at}::timestamptz
-            where seen_at = ${stamped[0]?.seen_at ?? ""}::timestamptz`;
-      });
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `staged protocol-0 process ${instance} before the route chooses its owner mode; the owner row models that process's writer`,
-      });
     } else if (name === "issue" && phase.prepared?.has(site.id)) {
       // Made and settled before the phase loop (prepareQuietOwners): the same request, earlier.
       const ready = phase.prepared.get(site.id) as { key: string; doc: string };

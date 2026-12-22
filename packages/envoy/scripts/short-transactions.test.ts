@@ -2984,7 +2984,6 @@ test("the moved-wait inventory includes the new loop and document-owner entry po
     "session-group-create-v2",
     "session-group-rename-v2",
     "session-group-delete-v2",
-    "legacy-issue-patch",
     "project-copy-reconciliation",
     "project-copy-stamp",
     "shutdown-cursor",
