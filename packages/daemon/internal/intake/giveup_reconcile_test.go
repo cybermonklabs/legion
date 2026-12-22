@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A message of the Dispatch consumer the intake gives up tells the daemon's issue reconcile the key
@@ -67,7 +68,7 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 
 	t.Run("a give-up whose transaction does not commit", func(t *testing.T) {
 		var told atomic.Int64
-		refusing := &failingRecordPool{TxPool: pool}
+		refusing := &failingRecordPool{TxPool: testpg.ForProject(pool)}
 		refusing.refuseNextCommit.Store(true)
 		run := boundRun(t, refusing, &lockedBuffer{}, clocktest.New(now))
 		run.spec.DispatchGivenUp = func(string) { told.Add(1) }
@@ -112,7 +113,7 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			if row.exists {
-				if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+				if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers before the counted open: %v", err)
 				}
 				if row.consumer != "" {
@@ -130,7 +131,7 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			}
 			var told atomic.Int64
 			spec.DispatchGap = func() { told.Add(1) }
-			if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+			if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			if got := told.Load(); got != row.told {
