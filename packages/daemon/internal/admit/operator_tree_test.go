@@ -17,15 +17,26 @@ import (
 // The operator can run a tree of its own under the key of a root waiting for its slot: the root's
 // promotion waits on the operator's lifetime (TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission).
 // That tree's claims and pod carry the root's tokens and names, so when the waiting root leaves the
-// workflow — a person parks it, or someone moves it to a running tree's status and admission releases
-// it — the workflow's record goes to done and nothing acts on the operator's tree: no suspend, no
-// IssueSuspend, no linger close. Set back to todo with the label, the root waits again behind the
-// operator's lifetime.
+// workflow — a person parks it in icebox, or someone moves it to a running tree's status and
+// admission releases it — the workflow's record goes to done and nothing acts on the operator's
+// tree: no suspend, no IssueSuspend, no linger close. A person's backlog keeps the root in the
+// workflow (R36 of dispatch://INFRA-3570/spec) and queues no backlog stop either, since nothing of
+// the workflow's runs under that key to stop, and a stop would end the operator's sessions and
+// suspend its pod. Set back to todo with the label, the root waits again behind the operator's
+// lifetime: re-admitted at the next generation after a leave, at its own generation after the
+// backlog.
 func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, actor, status string }{
-		{name: "a person's backlog", status: "backlog"},
-		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress"},
+	for _, tc := range []struct {
+		name, actor, status string
+		// leaves is whether the move takes the root out of the workflow, and generation the one it
+		// waits at once set back to todo.
+		leaves     bool
+		generation uint64
+	}{
+		{name: "a person's icebox", status: "icebox", leaves: true, generation: 2},
+		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress", leaves: true, generation: 2},
+		{name: "a person's backlog", status: "backlog", generation: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -38,15 +49,19 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 			}
 
 			apply(t, pool, admission, "moved", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-OPS", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
-			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != tc.status {
+			got := issue(t, pool, "LEGION-OPS")
+			if tc.leaves && (got.Phase != phase.Done || got.LingerUntil != nil || got.Status != tc.status) {
 				t.Fatalf("LEGION-OPS after the %s = %#v, want it out of the workflow at phase done, not lingering", tc.status, got)
+			}
+			if !tc.leaves && (got.Phase != phase.Admitted || got.LingerUntil != nil || got.DispatchStatus != tc.status || got.BacklogAt != nil) {
+				t.Fatalf("LEGION-OPS after the %s = %#v, want it waiting at admitted in the workflow, Dispatch showing %s, with no backlog stop under way", tc.status, got, tc.status)
 			}
 			for _, effect := range effects(t, pool) {
 				if effect.issue != "LEGION-OPS" {
 					continue
 				}
 				switch payload := effect.payload.(type) {
-				case record.SuperviseRequest, record.IssueSuspend, record.LingerClose:
+				case record.SuperviseRequest, record.IssueSuspend, record.LingerClose, record.BacklogStop:
 					t.Fatalf("queued %T %#v for LEGION-OPS, want nothing that acts on the operator's tree", payload, payload)
 				}
 			}
@@ -63,8 +78,8 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 			// label: it waits again, behind the operator's lifetime, and starts nothing.
 			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-OPS", Rank: "B", HandedOver: true}, engine)
-			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Admitted || got.Generation != 2 {
-				t.Fatalf("LEGION-OPS set back to todo = %#v, want it admitted at generation 2", got)
+			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Admitted || got.Generation != tc.generation {
+				t.Fatalf("LEGION-OPS set back to todo = %#v, want it admitted at generation %d", got, tc.generation)
 			}
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{"LEGION-OPS"})

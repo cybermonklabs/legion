@@ -505,10 +505,11 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 }
 
 // A tree taken back is one that ran and finished. A root that never held a slot — it stood
-// blocked on the waiting line, a person moved it out of todo (to backlog, say, or took it off the
-// board) and later back — has no run of its own to resume and finished nothing: it is checked
-// like any other root, and the blocker it still waits on keeps it on the waiting line with no
-// slot. Its round trip out of the workflow must not turn it into a tree taken back.
+// blocked on the waiting line, a person moved it out of the workflow (to icebox, say, or took it
+// off the board) and later back — has no run of its own to resume and finished nothing: it is
+// checked like any other root, and the blocker it still waits on keeps it on the waiting line with
+// no slot. Its round trip out of the workflow must not turn it into a tree taken back. (A Dispatch
+// backlog keeps the root in the workflow: no round trip out of it at all.)
 func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	t.Parallel()
 	const root, blocker = "LEGION-758", "LEGION-BLOCKER"
@@ -526,7 +527,7 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, []string{root})
 
-	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	applyMirrored(t, pool, admission, "to-icebox", moved(2, "icebox"), admission.engine)
 	assertWaiting(t, pool, nil)
 
 	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo"), admission.engine)
@@ -730,10 +731,11 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 }
 
 // The whole path, with nothing seeded but a root in its slot: the opening of its design gate starts
-// its first phase, which marks it as having run; a person then moves it out of the workflow, and
-// its tree lingers; and set back to todo while Dispatch says it waits on an unfinished issue, it
-// is re-admitted into a slot at once. Re-admission wrote no mark: the one the root's own run earned
-// is what exempts it.
+// its first phase, which marks it as having run; a person then moves it out of the workflow, to
+// icebox, and its tree lingers; and set back to todo while Dispatch says it waits on an unfinished
+// issue, it is re-admitted into a slot at once. Re-admission wrote no mark: the one the root's own
+// run earned is what exempts it. (A Dispatch backlog would keep the root in the workflow, and its
+// todo would restore the same run rather than re-admit it.)
 func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	t.Parallel()
 	const root, blocker = "LEGION-208", "LEGION-BLOCKER"
@@ -757,7 +759,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 			Status: status, Title: root, Rank: "A", HandedOver: handed, Blockers: waits}
 	}
 
-	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	applyMirrored(t, pool, admission, "to-icebox", moved(2, "icebox"), admission.engine)
 	if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() || !got.TakenBack {
 		t.Fatalf("the root out of the workflow = %#v, want it done, lingering and still marked", got)
 	}
