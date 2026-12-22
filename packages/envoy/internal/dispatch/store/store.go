@@ -1216,7 +1216,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			}
 		}
 		zzE := time.Now()
-		zzErr := locking.Exec(ctx, tx, measured, s.Pool.Config().BeforeConnect)
+		zzErr := locking.ExecText(ctx, tx, migration, measured.SQL, s.Pool.Config().BeforeConnect)
 		zzAdd(zzName, zzE)
 		if err := zzErr; err != nil {
 			if refusal := plan.refusal(migration, err); refusal != nil {
