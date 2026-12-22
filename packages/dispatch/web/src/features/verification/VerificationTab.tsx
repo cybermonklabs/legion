@@ -1,5 +1,6 @@
 import {
   TEST_REPORT_HISTORY_WORDS,
+  TEST_REPORT_MISSING_TESTS_WORDS,
   TEST_REPORT_NO_BINDINGS_WORDS,
   derivedResult,
   mergedPullRequestsWords,
@@ -17,10 +18,14 @@ import { issueResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { safeExternalHref } from "../../lib/external-href";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
   dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -379,6 +384,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
   const results = check.results ?? [];
   const report = check.report;
   const reportRun = report === undefined ? undefined : testReportRunWords(report);
+  const reportHref = report?.run_url ? safeExternalHref(report.run_url) : null;
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -430,7 +436,18 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         )}
         {reportRun === undefined ? null : (
           <Fact label="CI test report" testId="verification-check-test-report">
-            {reportRun}
+            {reportHref === null ? (
+              reportRun
+            ) : (
+              <a
+                className={`underline ${linkText} ${linkHoverText} ${focusVisibleRing}`}
+                href={reportHref}
+                rel="noreferrer"
+                target="_blank"
+              >
+                {reportRun}
+              </a>
+            )}
           </Fact>
         )}
         {report?.tests.length ? (
@@ -438,6 +455,15 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             <ul>
               {report.tests.map((test) => (
                 <li key={`${test.test_id}:${test.revision}`}>{testReportTestWords(test)}</li>
+              ))}
+            </ul>
+          </Fact>
+        ) : null}
+        {report?.missing_tests?.length ? (
+          <Fact label={TEST_REPORT_MISSING_TESTS_WORDS} testId="verification-check-report-missing">
+            <ul>
+              {report.missing_tests.map((target) => (
+                <li key={target}>{target}</li>
               ))}
             </ul>
           </Fact>

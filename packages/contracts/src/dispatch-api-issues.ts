@@ -520,9 +520,10 @@ export const CHECK_CI_CASES_TEST_REPORT = [
  *  and true only then, marks an event that tells a follower of no change it can act on, which
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
  *  before the publishing process started, unchanged since (the backlog the first start of a
- *  release that appends it publishes); a state `no` for `no_result` before any CI run of its
- *  check ended, where the check held no state at the head (each check of a push's new head, a
- *  check a version of the Verification document adds) or after a state of no result there; the
+ *  release that appends it publishes); a state `no` for `no_result` before any CI job or test
+ *  report settled the check at that head, where the check held no state or only no result.
+ *  Waiting for a report on a declared check is quiet with `ci_case: test_not_run`; a finished
+ *  report with the same public fields is not quiet. Other quiet events are the
  *  `yes` of a check new at a head that already holds states, since a check added alone makes no
  *  head ready; or the set form of a head whose set lost checks, unless the loss made the head
  *  ready: every state it still holds is `yes`, and a check it lost was not `yes` there. At a head

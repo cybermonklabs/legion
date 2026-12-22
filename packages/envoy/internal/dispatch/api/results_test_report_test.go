@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testreport"
 )
 
 type readerReportBinding struct {
@@ -111,6 +112,22 @@ func TestADeclaredHeadIsQuietUntilATestReportEnds(t *testing.T) {
 	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 	pending := wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "test_not_run")
 	wantQuiet(t, "new head inherited a declaration but not a report", pending, true)
+	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue+"/results?at="+eachHeadH2, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the pending report: %d %s", response.Code, response.Body)
+	}
+	read := decodeBody[struct {
+		Checks []struct {
+			Report *struct {
+				RunURL       *string  `json:"run_url"`
+				MissingTests []string `json:"missing_tests"`
+			} `json:"report"`
+		} `json:"checks"`
+	}](t, response)
+	if len(read.Checks) != 1 || read.Checks[0].Report == nil || read.Checks[0].Report.RunURL != nil ||
+		!slices.Equal(read.Checks[0].Report.MissingTests, []string{"//:one"}) {
+		t.Fatalf("pending report must name the missing test without a run link: %s", response.Body)
+	}
 
 	rig.settler = rig.newSettler(t, "settlement after the pending state was published")
 	binding.outcome = "not_run"
@@ -230,6 +247,7 @@ func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 			RunID      int64          `json:"run_id"`
 			RunAttempt int            `json:"run_attempt"`
 			RunKind    string         `json:"run_kind"`
+			RunURL     string         `json:"run_url"`
 			Tests      []reportedTest `json:"tests"`
 			History    []struct {
 				RunID int64          `json:"run_id"`
@@ -260,6 +278,9 @@ func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 		if report.RunID != 101 || report.RunAttempt != 1 || report.RunKind != "pull_request" || len(report.Tests) != 2 {
 			t.Fatalf("%s has wrong deciding report: %+v", path, report)
 		}
+		if report.RunURL != "https://github.com/example-org/example-repo/actions/runs/101/attempts/1" {
+			t.Fatalf("%s links the failed report to %q", path, report.RunURL)
+		}
 		for _, test := range report.Tests {
 			switch test.TestID {
 			case "//:fresh-pass":
@@ -287,19 +308,7 @@ func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, head); err != nil {
 		t.Fatal(err)
 	}
-	var staging string
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
-		values ($1, gen_random_uuid(), gen_random_uuid(), $2,
-			jsonb_build_array(jsonb_build_object('number', 70, 'head', $3::text)), $4, '[]')
-		returning id::text`, ciJobRepository, eachHeadH2, eachHeadH1, eachHeadMerged).Scan(&staging); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, sent_at, run)
-		values ($1, $2::uuid, 1, 'automation/merge-bot/group', 'start', now(), 102)`, ciJobRepository, staging); err != nil {
-		t.Fatal(err)
-	}
+	seedReaderStagingRun(t, rig.database, ciJobRepository, eachHeadH1, eachHeadMerged, 102)
 	readerTestReportKind(t, rig.database, eachHeadMerged, "legion/work", "group", 102,
 		readerReportBinding{rig.issue, "k1", "//:stale-fail", "fail", initial.Version - 1})
 	if staged := readAt(v1); staged.Report.RunID != 102 || staged.Report.RunKind != "group" {
@@ -308,12 +317,79 @@ func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 	readerTestReportKind(t, rig.database, eachHeadMerged, "legion/work", "main", 99,
 		readerReportBinding{rig.issue, "k1", "//:fresh-pass", "pass", initial.Version})
 	merged := readAt(v1)
-	if merged.PassStands.Answer != "yes" || merged.Report.RunID != 99 || merged.Report.RunKind != "main" {
+	if merged.PassStands.Answer != "yes" || merged.Report.RunID != 99 || merged.Report.RunKind != "main" ||
+		merged.Report.RunURL != "https://github.com/example-org/example-repo/actions/runs/99/attempts/1" {
 		t.Fatalf("merged state = %+v, report %+v, want the main pass without a stale veto", merged.PassStands, merged.Report)
 	}
 	wantHistory := []reportedTest{{TestID: "//:stale-fail", Outcome: "fail", Revision: initial.Version - 1, Freshness: "stale"}}
 	if history := merged.Report.History; len(history) != 1 || history[0].RunID != 102 || !slices.Equal(history[0].Tests, wantHistory) {
 		t.Fatalf("merged report history = %+v, want the stale failure from run 102", history)
+	}
+}
+
+func seedReaderStagingRun(t *testing.T, database *store.Store, repository, head, staged string, run int64) {
+	t.Helper()
+	var staging string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
+		values ($1, gen_random_uuid(), gen_random_uuid(), $2,
+			jsonb_build_array(jsonb_build_object('number', 70, 'head', $3::text)), $4, '[]')
+		returning id::text`, repository, eachHeadH2, head, staged).Scan(&staging); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, database, "bind staging run", `
+		insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, sent_at, run)
+		values ($1, $2::uuid, 1, 'automation/merge-bot/group', 'start', now(), $3)`, repository, staging, run)
+}
+
+func TestAStagingReportLinksItsOwnRepositoryAndNamesMissingTests(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	const repo = "acme/linked"
+	linkPullRequests(t, rig.handler, rig.issue, "https://github.com/acme/linked/pull/70")
+	writeKnownMergeOnBase(t, rig.database, repo, 70, eachHeadH1, "", "main", eachHeadMerged)
+	seedReaderStagingRun(t, rig.database, repo, eachHeadH1, eachHeadMerged, 105)
+	testA := testreport.Binding{Issue: rig.issue, Block: "k1", Revision: 1, TestID: "//:a", Outcome: "pass", Branch: "legion/work"}
+	testB := testA
+	testB.TestID = "//:b"
+	for _, row := range []struct {
+		attempt int
+		digest  string
+		tests   []testreport.Binding
+	}{
+		{1, strings.Repeat("a", 64), []testreport.Binding{testA, testB}},
+		{2, strings.Repeat("b", 64), []testreport.Binding{testA}},
+	} {
+		if _, inserted, err := testreport.Insert(t.Context(), rig.database.Pool, testreport.Report{
+			Project: "LINKED", Repository: repo, RepositoryID: 42, RepositoryOwnerID: 8,
+			Commit: eachHeadMerged, RunID: 105, RunAttempt: row.attempt, RunKind: "group",
+			Branch: "automation/merge-bot/group", PayloadSHA256: row.digest,
+		}, row.tests); err != nil || !inserted {
+			t.Fatalf("seed staging attempt %d: inserted %t, error %v", row.attempt, inserted, err)
+		}
+	}
+	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue+"/results", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read linked staging results: %d %s", response.Code, response.Body)
+	}
+	read := decodeBody[struct {
+		Checks []struct {
+			PassStands struct {
+				Answer string `json:"answer"`
+			} `json:"pass_stands"`
+			Report *struct {
+				RunURL       string   `json:"run_url"`
+				MissingTests []string `json:"missing_tests"`
+			} `json:"report"`
+		} `json:"checks"`
+	}](t, response)
+	if len(read.Checks) != 1 || read.Checks[0].Report == nil || read.Checks[0].PassStands.Answer != "no" {
+		t.Fatalf("partial staging report did not leave the check at no: %s", response.Body)
+	}
+	report := read.Checks[0].Report
+	if report.RunURL != "https://github.com/acme/linked/actions/runs/105/attempts/2" ||
+		!slices.Equal(report.MissingTests, []string{"//:b"}) {
+		t.Fatalf("partial staging report = %+v, want its exact linked run attempt and missing //:b", report)
 	}
 }
 

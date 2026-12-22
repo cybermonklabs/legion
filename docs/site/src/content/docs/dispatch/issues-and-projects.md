@@ -427,9 +427,9 @@ stop working at once.
   that commit is one of the compared commits, and whether the check's words moved after the result
   was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
 
-  When tests declare a check, Dispatch uses the test reports to decide it. The tab shows the
-  deciding CI run and attempt, each test's outcome and tag revision, and whether that revision
-  is current or stale. If no report can decide, the tab says why. When two reports from one
+  When tests declare a check, Dispatch uses test reports to decide it. The tab links to the
+  deciding CI run attempt and shows each test's outcome, tag revision, and freshness.
+  It names missing tests and explains when no report can decide. If two reports from one
   attempt disagree, the history shows both, even if one names no test for this check.
   Agent results remain visible but do not count while tests declare the check.
   [Test reports](/legion/dispatch/server/test-reports/) explains what counts and how to submit a report.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/testreport"
 )
 
@@ -127,7 +129,19 @@ func testReportTests(tests []testreport.Test) []model.CheckReportTest {
 
 func (e testReportEvidence) report() *model.CheckReport {
 	a := e.answer
-	report := &model.CheckReport{RunID: a.RunID, RunAttempt: a.RunAttempt, RunKind: a.RunKind, Tests: testReportTests(a.Tests), Reason: a.Reason}
+	report := &model.CheckReport{
+		RunID: a.RunID, RunAttempt: a.RunAttempt, RunKind: a.RunKind,
+		Tests: testReportTests(a.Tests), MissingTests: a.MissingTests, Reason: a.Reason,
+	}
+	if a.RunID > 0 && a.RunAttempt > 0 {
+		owner, name, err := refs.ParseGitHubRepo(a.Repository)
+		if err == nil {
+			report.RunURL = fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/attempts/%d", owner, name, a.RunID, a.RunAttempt)
+		}
+	}
+	if a.State == "none" && len(report.MissingTests) == 0 {
+		report.MissingTests = e.declared
+	}
 	for _, observation := range a.Observations {
 		if !observation.AttemptConflict && observation.RunID == a.RunID && observation.RunAttempt == a.RunAttempt && observation.RunKind == a.RunKind && slices.Equal(observation.Tests, a.Tests) {
 			continue

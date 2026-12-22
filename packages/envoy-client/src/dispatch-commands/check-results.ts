@@ -17,6 +17,7 @@ import {
 } from "@legion/contracts";
 import {
   TEST_REPORT_HISTORY_WORDS,
+  TEST_REPORT_MISSING_TESTS_WORDS,
   TEST_REPORT_NO_BINDINGS_WORDS,
   testReportObservationWords,
   testReportRunWords,
@@ -476,7 +477,11 @@ function reportLines(report: CheckBlock["report"]): string[] {
   if (report === undefined) return [];
   const run = testReportRunWords(report);
   const lines = run === undefined ? [] : [`  ${run}`];
+  if (run !== undefined && report.run_url) lines.push(`    Run URL: ${report.run_url}`);
   for (const test of report.tests) lines.push(`    ${testReportTestWords(test)}`);
+  if (report.missing_tests?.length) {
+    lines.push(`  ${TEST_REPORT_MISSING_TESTS_WORDS}: ${report.missing_tests.join(", ")}`);
+  }
   if (report.reason !== "") lines.push(`  ${report.reason}`);
   if (report.history?.length) {
     lines.push(`  ${TEST_REPORT_HISTORY_WORDS}:`);

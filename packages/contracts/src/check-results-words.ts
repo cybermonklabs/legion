@@ -18,6 +18,7 @@ type TestReportRun = Pick<TestReport, "run_id" | "run_attempt" | "run_kind">;
 type TestReportObservation = NonNullable<TestReport["history"]>[number];
 
 export const TEST_REPORT_HISTORY_WORDS = "CI test report history";
+export const TEST_REPORT_MISSING_TESTS_WORDS = "Missing CI tests";
 export const TEST_REPORT_NO_BINDINGS_WORDS = "No test in this report declares this check.";
 
 const REPORT_RUN_KIND_WORDS: Readonly<Record<string, string>> = {

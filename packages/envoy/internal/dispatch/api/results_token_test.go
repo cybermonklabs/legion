@@ -229,6 +229,17 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 		walked++
 	}
 
+	// Name the report route independently of the mounted table so an absent mount cannot pass the walk.
+	path := "/api/v2/projects/" + resultsTokenProject + "/test-reports"
+	report := rig.serve(caller.presenting(t, http.MethodPost, path, presented, map[string]any{
+		"repository": "example-org/example-repo", "commit": "0123456789abcdef0123456789abcdef01234567",
+		"run_id": 7, "run_attempt": 2, "run_kind": "main", "tests": []any{},
+	}))
+	if report.Code != http.StatusForbidden || gateRefusalOf(report).Code != "CHECK_RUN_NOT_THE_RUNS" {
+		t.Errorf("POST %s with another attempt answered %d %s, want 403 CHECK_RUN_NOT_THE_RUNS from the report handler",
+			path, report.Code, report.Body.String())
+	}
+
 	live := rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, presented, nil))
 	if why := notTheGatesRefusal(live, token.refusal, ""); why != "" {
 		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)

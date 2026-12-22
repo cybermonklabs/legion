@@ -6,6 +6,12 @@
       },
       "type": "array"
     },
+    "missing_tests": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "reason": {
       "type": "string"
     },
@@ -23,6 +29,9 @@
         "group",
         "main"
       ],
+      "type": "string"
+    },
+    "run_url": {
       "type": "string"
     },
     "tests": {

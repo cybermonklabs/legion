@@ -228,7 +228,9 @@ func TestAnUnrelatedAttemptAtTheSameCommitCannotDecideAnotherBasis(t *testing.T)
 	t.Parallel()
 	db := storetest.Open(t)
 	insert(t, db, report(group, "group", 10, 2), binding(testA, "pass", revision))
-	wantState(t, db, Staging(repo, group, 10, 1), "none")
+	if answer := wantState(t, db, Staging(repo, group, 10, 1), "none"); answer.Repository != "" || len(answer.MissingTests) != 0 {
+		t.Fatalf("answer = %+v; want no deciding repository or missing tests without a report", answer)
+	}
 	wantState(t, db, Staging(repo, group, 10, 2), "pass")
 	wantState(t, db, Staging(repo, group, 11, 2), "none")
 	insert(t, db, report(merge, "pull_request", 20, 1), binding(testA, "pass", revision))
@@ -241,16 +243,26 @@ func TestAStagingAttemptCannotPassByOmittingAnotherAttemptsDeclaration(t *testin
 	db := storetest.Open(t)
 	first := Staging(repo, group, 10, 1)
 	second := Staging(repo, group, 10, 2)
-	insert(t, db, report(group, "group", 10, 1), binding(testA, "pass", revision))
+	const testC = "//checks:c_test"
+	incomplete := report(group, "group", 10, 1)
+	incomplete.Repository = "Acme/Widgets"
+	insert(t, db, incomplete, binding(testA, "pass", revision))
 	wantState(t, db, first, "pass")
-	insert(t, db, report(group, "group", 10, 2), binding(testA, "pass", revision), binding(testB, "pass", revision))
-	if answer := wantState(t, db, first, "not_run"); answer.RunAttempt != 1 || !slices.Equal(answer.Tests, []Test{
+	insert(t, db, report(group, "group", 10, 2), binding(testC, "pass", revision), binding(testB, "pass", revision), binding(testA, "pass", revision))
+	if answer := wantState(t, db, first, "not_run"); answer.RunAttempt != 1 || answer.Repository != "Acme/Widgets" ||
+		!slices.Equal(answer.MissingTests, []string{"//checks:b_test", "//checks:c_test"}) || !slices.Equal(answer.Tests, []Test{
 		{TestID: "//checks:a_test", Outcome: "pass", Revision: 18, Freshness: "fresh"},
 	}) {
-		t.Fatalf("answer = %+v; want attempt 1's single observation, without credit for attempt 2's test", answer)
+		t.Fatalf("answer = %+v; want only attempt 1's recorded test and sorted names of omitted tests", answer)
 	}
-	if answer := wantState(t, db, second, "pass"); answer.RunAttempt != 2 || len(answer.Tests) != 2 {
-		t.Fatalf("answer = %+v; want attempt 2's two passing tests", answer)
+	if answer := wantState(t, db, second, "pass"); answer.RunAttempt != 2 || answer.Repository != "acme/widgets" ||
+		len(answer.Tests) != 3 || len(answer.MissingTests) != 0 {
+		t.Fatalf("answer = %+v; want attempt 2's three passing tests and no omissions", answer)
+	}
+	insert(t, db, report(group, "group", 10, 3), binding(testA, "pass", revision), binding(testB, "not_run", revision), binding(testC, "pass", revision))
+	if answer := wantState(t, db, Staging(repo, group, 10, 3), "not_run"); len(answer.MissingTests) != 0 || len(answer.Tests) != 3 ||
+		answer.Tests[1] != (Test{TestID: "//checks:b_test", Outcome: "not_run", Revision: 18, Freshness: "fresh"}) {
+		t.Fatalf("answer = %+v; want the reported not_run observation, not an omission", answer)
 	}
 }
 

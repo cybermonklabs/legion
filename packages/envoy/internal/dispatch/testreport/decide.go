@@ -3,6 +3,7 @@ package testreport
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // Basis pins the commits and runs that can authorize a check. Its project and branch scope also limit vetoes.
@@ -65,7 +66,9 @@ type Answer struct {
 	RunID        int64
 	RunAttempt   int
 	RunKind      string
+	Repository   string
 	Tests        []Test
+	MissingTests []string
 	Reason       string
 	Observations []Observation
 }
@@ -90,7 +93,7 @@ type Observation struct {
 // The attempt probe ranges over the report headers, so a payload that omits the check or falls
 // outside its current scope can still contradict a payload that binds it.
 const observationsAt = `
-select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, lower(r.repository),
+select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, r.repository,
        scope.compatible, scope.compatible and exists (select 1 from test_reports other
                where other.project = r.project and lower(other.repository) = lower(r.repository)
                  and (other.repository_id, other.repository_owner_id) = (r.repository_id, r.repository_owner_id)
@@ -110,11 +113,11 @@ where lower(r.repository) = lower($1) and r.commit_sha = $2
 order by r.run_id desc, r.run_attempt desc, r.id desc, b.test_id, b.revision, b.outcome, b.branch`
 
 type attemptKey struct {
-	project, repository string
-	repositoryID        int64
-	repositoryOwnerID   int64
-	runID               int64
-	attempt             int
+	project           string
+	repositoryID      int64
+	repositoryOwnerID int64
+	runID             int64
+	attempt           int
 }
 
 type observedReport struct {
@@ -122,6 +125,7 @@ type observedReport struct {
 	key        attemptKey
 	compatible bool
 	scoped     []Test
+	repository string
 }
 
 func readObservations(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) ([]observedReport, error) {
@@ -146,8 +150,9 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 		if current == nil || current.ReportID != header.ReportID {
 			reports = append(reports, observedReport{
 				Observation: header,
-				key:         attemptKey{project, repository, header.RepositoryID, header.RepositoryOwnerID, header.RunID, header.RunAttempt},
+				key:         attemptKey{project, header.RepositoryID, header.RepositoryOwnerID, header.RunID, header.RunAttempt},
 				compatible:  compatible,
+				repository:  repository,
 			})
 			current = &reports[len(reports)-1]
 		}
@@ -228,6 +233,7 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 		if stateOrder(state) > stateOrder(answer.State) {
 			answer.State, answer.Reason = state, reason
 			answer.RunID, answer.RunAttempt, answer.RunKind = r.RunID, r.RunAttempt, r.RunKind
+			answer.Repository = r.repository
 			answer.Tests = r.scoped
 		}
 	}
@@ -236,6 +242,17 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 	}
 	if answer.State == "pass" && failedAtRevision {
 		answer.State, answer.Reason = "unknown", "an applicable report at the same commit failed the current check revision"
+	} else if answer.State != "pass" && answer.RunID != 0 {
+		for _, test := range answer.Tests {
+			delete(expected, test.TestID)
+		}
+		if len(expected) != 0 {
+			answer.MissingTests = make([]string, 0, len(expected))
+			for id := range expected {
+				answer.MissingTests = append(answer.MissingTests, id)
+			}
+			slices.Sort(answer.MissingTests)
+		}
 	}
 	return answer, nil
 }

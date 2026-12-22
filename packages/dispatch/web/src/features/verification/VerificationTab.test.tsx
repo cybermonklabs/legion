@@ -915,6 +915,7 @@ test("a check the server gives no ci reads as an ordinary check", async () => {
 });
 
 test("a test report names its run, attempt and tests without inferring a pass", async () => {
+  const runUrl = "https://github.com/acme/widgets/actions/runs/720/attempts/2";
   const entry = check("c-report", [result({ not_counted: "CI declares this check" })], {
     pass_stands: { answer: "no" },
     version: 18,
@@ -926,6 +927,7 @@ test("a test report names its run, attempt and tests without inferring a pass", 
         run_id: 720,
         run_attempt: 2,
         run_kind: "pull_request",
+        run_url: runUrl,
         tests: [
           { test_id: "//widgets:unit", outcome: "fail", revision: 17, freshness: "stale" },
           { test_id: "//widgets:smoke", outcome: "pass", revision: 18, freshness: "fresh" },
@@ -941,10 +943,40 @@ test("a test report names its run, attempt and tests without inferring a pass", 
 
   const card = await screen.findByTestId("verification-check");
   expect(card.getAttribute("data-pass-stands")).toBe("no");
-  expect(card.textContent).toContain("CI run 720 attempt 2 (pull request)");
+  const runLink = within(card).getByRole("link", { name: "CI run 720 attempt 2 (pull request)" });
+  expect(runLink.getAttribute("href")).toBe(runUrl);
   expect(card.textContent).toContain("//widgets:unit: fail (revision 17, stale)");
   expect(card.textContent).toContain("//widgets:smoke: pass (revision 18, fresh)");
   expect(card.textContent).toContain("CI declares this check");
+});
+
+test("a test report names missing targets and keeps a run without a URL as text", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-missing", [], {
+      pass_stands: { answer: "no" },
+      report: {
+        run_id: 721,
+        run_attempt: 1,
+        run_kind: "pull_request",
+        tests: [{ test_id: "//widgets:unit", outcome: "pass", revision: 18, freshness: "fresh" }],
+        missing_tests: ["//widgets:integration"],
+        reason: "A declaring test has no usable result.",
+      },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  const runName = "CI run 721 attempt 1 (pull request)";
+  expect(within(card).getByText(runName).textContent).toBe(runName);
+  expect(within(card).queryByRole("link", { name: runName })).toBeNull();
+  expect(within(card).getByTestId("verification-check-report-missing").textContent).toBe(
+    "//widgets:integration"
+  );
+  expect(card.getAttribute("data-pass-stands")).toBe("no");
 });
 
 test("a test report that cannot decide a check shows the server's reason", async () => {

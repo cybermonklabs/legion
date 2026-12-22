@@ -27,12 +27,14 @@ function render(entry: CheckBlock): string[] {
 }
 
 test("results names the deciding CI run and preserves test outcome and freshness", () => {
+  const runUrl = "https://github.com/acme/widgets/actions/runs/720/attempts/2";
   const entry = {
     ...check,
     report: {
       run_id: 720,
       run_attempt: 2,
       run_kind: "pull_request",
+      run_url: runUrl,
       tests: [
         { test_id: "//widgets:unit", outcome: "fail", revision: 17, freshness: "stale" },
         { test_id: "//widgets:smoke", outcome: "pass", revision: 18, freshness: "fresh" },
@@ -42,9 +44,26 @@ test("results names the deciding CI run and preserves test outcome and freshness
   } satisfies CheckBlock;
   const lines = render(entry);
   expect(lines).toContain("  CI run 720 attempt 2 (pull request)");
+  expect(lines).toContain(`    Run URL: ${runUrl}`);
   expect(lines).toContain("    //widgets:unit: fail (revision 17, stale)");
   expect(lines).toContain("    //widgets:smoke: pass (revision 18, fresh)");
   expect(lines.find((line) => line.startsWith("- c-report"))).toContain("A pass stands: no.");
+});
+
+test("results names missing test targets even when no run decides the check", () => {
+  const lines = render({
+    ...check,
+    report: {
+      run_id: 0,
+      run_attempt: 0,
+      run_kind: "",
+      tests: [],
+      missing_tests: ["//widgets:integration", "//widgets:unit"],
+      reason: "No accepted report tested this commit.",
+    },
+  });
+  expect(lines).toContain("  Missing CI tests: //widgets:integration, //widgets:unit");
+  expect(lines.some((line) => line.includes("Run URL:"))).toBe(false);
 });
 
 test("results prints the server's reason when no CI report counts", () => {

@@ -1898,12 +1898,14 @@ type CheckReportObservation struct {
 }
 
 type CheckReport struct {
-	RunID      int64                    `json:"run_id"`
-	RunAttempt int                      `json:"run_attempt"`
-	RunKind    string                   `json:"run_kind" enum:",pull_request,group,main"`
-	Tests      []CheckReportTest        `json:"tests"`
-	Reason     string                   `json:"reason"`
-	History    []CheckReportObservation `json:"history,omitempty"`
+	RunID        int64                    `json:"run_id"`
+	RunAttempt   int                      `json:"run_attempt"`
+	RunKind      string                   `json:"run_kind" enum:",pull_request,group,main"`
+	RunURL       string                   `json:"run_url,omitempty"`
+	Tests        []CheckReportTest        `json:"tests"`
+	MissingTests []string                 `json:"missing_tests,omitempty"`
+	Reason       string                   `json:"reason"`
+	History      []CheckReportObservation `json:"history,omitempty"`
 }
 
 // The reasons a pass_stands answer and its subjects give. PassStandsReasonPassAndFail is a pass

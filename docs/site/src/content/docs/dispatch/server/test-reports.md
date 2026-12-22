@@ -49,5 +49,7 @@ Dispatch uses the declaration inventory at the merge commit first, then the stag
 A late report at an older head cannot replace a newer inventory.
 Until a newer report removes a declaration, Dispatch retains agent results for that check in history but does not count them.
 
-The issue's results and the Verification tab show the deciding run, attempt and tests, or the reason no report counts.
+The issue's results and the Verification tab link to the exact deciding run attempt and show its tests.
+They name tests missing from that attempt without taking their verdicts from another run.
+If no report counts, they explain why.
 Each test shows the revision its tag names and whether that revision is fresh or stale, separately from the test outcome.
