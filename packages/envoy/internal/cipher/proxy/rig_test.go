@@ -108,7 +108,7 @@ func TestMain(m *testing.M) {
 		// run_named_test in scripts/airlock-mutants.sh matches this line word for word to check
 		// that the binary ran only the requested protocol. Update the script if this text changes.
 		fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
-		if run := m.Run(); run != 0 {
+		if run := testwait.Run(m); run != 0 {
 			code = run
 		}
 	}
@@ -934,7 +934,13 @@ func (r *rig) client(password string) *http.Client {
 // every other wait gives up, and a streamed answer runs for as long as the row reads it.
 func (r *rig) clientAt(addr, password string) *http.Client {
 	r.t.Helper()
-	proxyURL, err := url.Parse("http://agent:" + password + "@" + addr)
+	return r.clientAs(addr, "agent", password)
+}
+
+// clientAs lets a test send an explicit proxy user to exercise caller attribution.
+func (r *rig) clientAs(addr, user, password string) *http.Client {
+	r.t.Helper()
+	proxyURL, err := url.Parse("http://" + user + ":" + password + "@" + addr)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		r.t.Fatal("the proxy URL, which holds the grant's password, does not parse")

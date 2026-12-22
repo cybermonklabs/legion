@@ -146,7 +146,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
-	// The daemon side's report is waited for with no span of its own (testwait.Receive).
+	// The daemon side's report is waited for with testwait.Receive.
 	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
@@ -350,9 +350,9 @@ esac
 
 	var stdout, stderr bytes.Buffer
 	started := time.Now()
-	// The shim's return is waited for with no span of its own: the wait for the warm-up must be
+	// The shim's return is waited for with testwait.Receive: the wait for the warm-up must be
 	// bounded, so a shim that waited on it for ever fails here by name before the test binary's
-	// deadline (testwait.Receive), and a shim a loaded machine makes slow passes.
+	// deadline, and a shim a loaded machine makes slow passes.
 	returned := make(chan int, 1)
 	go func() {
 		returned <- run(context.Background(), []string{"legion", "worker-shim",
@@ -427,7 +427,7 @@ esac
 	first.Env = append(os.Environ(), testMainEnv+"=1")
 	var printed bytes.Buffer
 	first.Stdout, first.Stderr = &printed, &printed
-	first.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+	first.WaitDelay = testwait.Remaining(t)
 	if err := first.Start(); err != nil {
 		t.Fatalf("start the first shim: %v", err)
 	}
@@ -698,12 +698,11 @@ exit 9
 			command.Env = append(os.Environ(), testMainEnv+"=1")
 			var printed bytes.Buffer
 			command.Stdout, command.Stderr = &printed, &printed
-			// A shim that ran no stop leaves the agent holding these pipes until it gives up on
-			// its own, a minute on, and Wait reads them to their end. The delay that cuts that
-			// read short has no span of its own, only what is left of the test binary's deadline
-			// less 30 s (testwait.Bounded): a span would cut short a read of the shim's last lines
-			// that a loaded machine made slow, and fail the row where the stop ran.
-			command.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+			// A shim that ran no stop leaves the agent holding these pipes until it gives up on its
+			// own, a minute on, and Wait reads them to their end. The delay that cuts that read
+			// short is testwait.Remaining's: a short one would cut short a read of the shim's last
+			// lines that a loaded machine made slow, and fail the row where the stop ran.
+			command.WaitDelay = testwait.Remaining(t)
 			if err := command.Start(); err != nil {
 				t.Fatalf("start the shim: %v", err)
 			}
