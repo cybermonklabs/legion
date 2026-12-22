@@ -63,7 +63,19 @@ notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
+notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 ```
+
+With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
+subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
+(its state in place of the action), and a pull request's `enqueued` and `dequeued`. Its payload is
+GitHub's body byte for byte; a body past the bus's maximum payload is a marker naming the delivery
+and its object instead. A `status` is published only when the merge window's App delivered it
+(`ENVOY_MERGE_WINDOW_APP_ID`). Dispatch's delivery intake and the Legion daemon do not read these
+copies. A session following `notifications.github.<owner>.<repo>.>` does not receive them: name
+`notifications.github.<owner>.<repo>.ci.>` to follow them.
+The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
+`github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
 
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
@@ -153,7 +165,9 @@ the CI lane holds it) `delivery` and `target_id`, and the `github mention detect
 line `delivery`. A merge group's `github published` line also names, after `resent`, the group's
 head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
 them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
-`checks_requested`).
+`checks_requested`). A CI copy's `github published` line also names, after `resent`, the
+delivery's `object_id` and `change_key`, as its `github delivery identity` line does: for a
+`workflow_job`, the job's id and its status and conclusion.
 
 For each verified delivery with a valid JSON body, the listener logs `github delivery identity`
 with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id`,
@@ -172,9 +186,17 @@ Body-derived string fields in these two lines are cut to their first 256 bytes b
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A failed delivery
+number of successful stores, including zero when all observations were ignored. A stored CI copy
+makes the outcome `published` only for a `workflow_job` or `workflow_run`; for every other CI kind
+the outcome is what it is without the copy. A failed delivery
 logs no outcome, though it can have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
+
+A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
+record's `github ci record failed: <error>`), names after the error the delivery, its event and,
+for a publish, the topic that failed: `delivery="<guid>" event="<event>" topic=<topic>`. A
+redelivery's failure logs the same line behind `redelivery <delivery>: `. A Slack event's
+`slack publish failed` line names its `event_id`, its type and its topic the same way.
 
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as
@@ -331,12 +353,19 @@ each state, and the first start of a release that appends it publishes one event
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
 shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
-check ended at the head carries `quiet: true` the same way where the head held no state, as each
-check of a push's new head does, or where the check already held a state of no result there: it
-tells a session of no change it can act on. A state of no result that replaces a pass, a fail or
-`unknown`, that follows a CI run that ended proving nothing (`neutral`, `skipped`, `cancelled`),
-or of a check added at a head that already holds states is not quiet, and neither is any other
-state that changes after that start. The stream keeps every one, so a reader that follows each
+check ended at the head carries `quiet: true` the same way where the check held no state at the
+head, as each check of a push's new head does and as a check a version of the Verification
+document adds does at each open head, or where the check already held a state of no result there:
+it tells a session of no change it can act on. A state of no result that replaces a pass, a fail
+or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
+`cancelled`), is not quiet. The `yes` of a check new at a head that already holds states, as a
+check a version of the Verification document adds is, carries `quiet: true` too, since a check
+added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
+check and no check's own event at a head carries the head's new set, Dispatch publishes the set
+form (`check: null`) there, and it carries `quiet: true` unless the removal made that head ready:
+every state the head still holds is `yes`, and a check it lost was not `yes` there. At a head a
+removal made ready no event is quiet, whichever carries its new set. No other state that
+changes after that start is quiet. The stream keeps every one, so a reader that follows each
 issue's check states, such as the Legion daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,

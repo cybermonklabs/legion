@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ var _ = moduleRoutes("dispatch-legion",
 	"GET /api/v2/projects/{key}/legion/daemon",
 	"GET /api/v2/projects/{key}/legion/observations",
 	"GET /api/v2/projects/{key}/plans",
+	"GET /api/v2/workflow-changes",
 	"POST /api/v2/projects/{key}/legion-outages",
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
@@ -51,6 +53,10 @@ var _ = AddReadRowDrives(map[string]rowDrive{
 	"GET /api/v1/projects/{key}/legion/observations": {
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
+	},
+	"GET /api/v2/workflow-changes": {
+		target:    "/api/v2/workflow-changes?day=2026-12-07",
+		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
 	},
 })
 
@@ -235,6 +241,26 @@ func stepsTourSteps() []tourStep {
 			Missing: []tourMissing{issueMissing},
 		},
 	}
+}
+
+var _ = AddTourSteps("workflow-changes", workflowChangesTourSteps)
+
+// workflowChangesTourSteps reads the workflow changes of a day holding one write of the toured
+// issue's plan, so the tour's contract holds a change's members to the committed document.
+func workflowChangesTourSteps() []tourStep {
+	return []tourStep{{
+		Method: http.MethodGet, Pattern: "/workflow-changes", Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			seedExec(t, tour.database, "a plan of the toured issue",
+				`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('plan', 'tour-plan', 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
+			seedExec(t, tour.database, "a write of that plan",
+				`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('plan', 'tour-plan', 'issue', 'value', $1, '2026-12-07T10:00:00Z', '{}', 0)`, issue.Key)
+			return tourRequest{Query: url.Values{"day": {"2026-12-07"}}, As: tourPerson("alice")}
+		},
+	}}
 }
 
 var _ = AddTourSteps("legion-outages", legionOutagesTourSteps)

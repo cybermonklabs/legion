@@ -689,8 +689,10 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // other code of either package writes an issue. It gives no phase: it writes the issue where the
 // one function puts it (derivedStanding, over the plan read in the caller's transaction, after any
 // move of a task, and over the issue's own states the caller set: OwnState, Awaiting,
-// ChildrenWait), through the one writer (putStanding), whatever the caller's copy of the phase
-// names.
+// ChildrenWait). The caller's copy of the phase names where it stands in one thing alone: whether
+// its change has merged (record.ChangeMerged, the copy in verifying or at done), which decides the
+// hold of a plan whose two or more tasks record no needs (record.SinksHold); a caller that
+// moves the issue past its merge writes that copy, or its own state, and the write reads it.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := e.writeIssue(ctx, tx, issue)
 	return err

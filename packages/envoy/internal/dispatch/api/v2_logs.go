@@ -572,7 +572,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	limit := query.Limit
-	response, err := s.readMyReplies(r.Context(), caller, myRepliesRead{
+	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
 		trees: wantsDisplayTrees(r),
