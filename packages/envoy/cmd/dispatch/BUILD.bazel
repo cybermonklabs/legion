@@ -99,7 +99,7 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag serverTag (main_test.go) gives cmdtest: the go_binary rules below build with it.
+# The build tag serverTag (main_test.go) gives cmdtest.
 # keep
 _SERVER_TAG = "testhooks"
 
