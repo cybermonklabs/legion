@@ -2,6 +2,7 @@ import {
   type CompactRowProps,
   Row,
   type RowKind,
+  type RowMark,
   type RowStatusState,
 } from "@legion/design/compositions";
 import { Kind, Link, Person, Priority, Status, Time } from "@legion/design/forms";
@@ -115,6 +116,29 @@ function GeneralExample() {
       </Row>
       <p data-testid="general-action-result">Edits: {edits}</p>
     </Section>
+  );
+}
+
+function MarkedExample({ id, mark }: { readonly id: string; readonly mark: RowMark }) {
+  const [presses, setPresses] = useState(0);
+  const expanded = presses % 2 === 1;
+  return (
+    <div data-testid={`fold-${id}`}>
+      <button type="button">Before {id}</button>
+      <Row
+        fold={{
+          expanded,
+          label: expanded ? `Fold ${id}` : `Unfold ${id}`,
+          onToggle: () => setPresses((count) => count + 1),
+        }}
+        href="#row"
+        mark={mark}
+        title={`Read ${id}`}
+      >
+        {expanded && <p>Open {id}</p>}
+      </Row>
+      <p data-testid="fold-presses">Fold presses: {presses}</p>
+    </div>
   );
 }
 
@@ -340,6 +364,18 @@ export function Page() {
             <Time compact value={AGE} />
           </TooltipsOff>
         </div>
+      </Section>
+      <Section heading="Outline mark examples">
+        <MarkedExample id="status" mark={{ domain: "issue", state: "done" }} />
+        <MarkedExample id="kind" mark={{ kind: "decision", word: "Decision" }} />
+        <MarkedExample id="bullet" mark={{ bullet: true }} />
+        <Row data-testid="leaf-status" mark={{ domain: "issue", state: "done" }} title="Done leaf" />
+        <Row
+          data-testid="leaf-kind"
+          mark={{ kind: "decision", word: "Decision" }}
+          title="Decision leaf"
+        />
+        <Row data-testid="leaf-bullet" mark={{ bullet: true }} title="Bullet leaf" />
       </Section>
     </div>
   );

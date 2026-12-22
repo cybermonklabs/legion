@@ -144,6 +144,22 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   expect(part(container, "status").textContent).toBe("Pending handoff");
 });
 
+test.each([
+  [{ domain: "issue", state: "done" }, "Done"],
+  [{ kind: "decision", word: "Decision" }, "Decision"],
+] as const)("general Row exposes %j beside, not inside, its fold", (value, name) => {
+  const { container } = render(
+    <Row fold={{ expanded: false, label: "Unfold", onToggle: () => {} }} mark={value} title="Words" />
+  );
+  const mark = part(container, "mark");
+  const button = within(mark).getByRole("button", { name: "Unfold" });
+  const semantic = within(mark).getByRole("img", { name });
+  expect(button.contains(semantic)).toBe(false);
+  expect(semantic.parentElement?.parentElement).toBe(mark);
+  expect(within(button).queryByRole("img")).toBeNull();
+  expect(button.querySelector('[aria-hidden="true"] [role="img"]')).not.toBeNull();
+});
+
 test("general Row keeps the 28 px indent and caps the depth at six", () => {
   expect(ROW_MAX_DEPTH).toBe(6);
   const { container, rerender } = render(<Row title="Words" />);
@@ -174,7 +190,7 @@ test("general Row draws a bullet, a named check status, or a named kind mark", (
   const mark = part(container, "mark");
   const bullet = mark.querySelector("svg");
   expect(bullet?.getAttribute("aria-hidden")).toBe("true");
-  expect(bullet?.querySelector("circle")).not.toBeNull();
+  expect(bullet?.querySelector("circle")?.getAttribute("r")).toBe("3.5");
   expect(bullet?.classList.contains("size-4")).toBe(true);
   expect(screen.queryByRole("button")).toBeNull();
 

@@ -216,6 +216,216 @@ test("the general Row follows the captured outline layout without overflow", asy
   }
 });
 
+const TYPED_MARKS = [
+  ["status", "Done"],
+  ["kind", "Decision"],
+] as const;
+
+test("outline leaf marks are directly named without a fold button", async ({ page }) => {
+  await openRows(page, 390);
+  for (const [id, name] of TYPED_MARKS) {
+    const mark = part(page.getByTestId(`leaf-${id}`), "mark");
+    await expect(mark).toMatchAriaSnapshot(`
+      - /children: deep-equal
+      - img "${name}"
+    `);
+  }
+});
+
+test("outline leaf and fold bullets both draw a 7 px dot", async ({ page }) => {
+  await openRows(page, 390);
+  for (const id of ["leaf-bullet", "fold-bullet"]) {
+    const dot = part(page.getByTestId(id), "mark").locator("circle[fill='currentColor']");
+    const { width, height } = await box(dot);
+    expect.soft([width, height], `${id}: 7 px dot`).toEqual([7, 7]);
+  }
+});
+
+for (const [id, name] of TYPED_MARKS) {
+  test(`outline ${id} mark is a named sibling of a childless fold`, async ({ page }) => {
+    await openRows(page, 390);
+    const mark = part(page.getByTestId(`fold-${id}`), "mark");
+    await expect(mark).toMatchAriaSnapshot(`
+      - /children: deep-equal
+      - button "Unfold ${id}" [expanded=false]
+      - img "${name}"
+    `);
+  });
+
+  test(`outline ${id} fold keeps keyboard order, focus and geometry`, async ({ page }, info) => {
+    for (const [width, wordStart, foldStart, foldWidth] of [
+      [1440, 26, 0, 18],
+      [1024, 26, 0, 18],
+      [390, 22, -4, 24],
+    ]) {
+      await openRows(page, width);
+      const host = page.getByTestId(`fold-${id}`);
+      const mark = part(host, "mark");
+      const fold = mark.getByRole("button");
+      const title = host.getByRole("link", { name: `Read ${id}`, exact: true });
+      const presses = host.getByTestId("fold-presses");
+      const body = host.getByText(`Open ${id}`, { exact: true });
+      await host.getByRole("button", { name: `Before ${id}`, exact: true }).focus();
+      await page.keyboard.press("Tab");
+      await expect(fold).toBeFocused();
+      await expect(fold).toHaveAccessibleName(`Unfold ${id}`);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(presses).toHaveText("Fold presses: 0");
+      await expect(body).toBeHidden();
+
+      const geometry = async () => {
+        const frame = await box(host.locator("[data-row-layout]"));
+        const words = await box(title);
+        const target = await box(fold);
+        const place = await box(mark);
+        return {
+          wordStart: words.x - frame.x,
+          foldStart: target.x - frame.x,
+          foldTop: target.y - frame.y,
+          foldWidth: target.width,
+          foldHeight: target.height,
+          markWidth: place.width,
+        };
+      };
+      const closed = await geometry();
+      expect(closed.wordStart).toBeCloseTo(wordStart, 0);
+      expect(closed.foldStart).toBeCloseTo(foldStart, 0);
+      expect(closed.foldWidth).toBeCloseTo(foldWidth, 0);
+      expect(closed.foldHeight).toBe(24);
+      expect(closed.foldStart + closed.foldWidth).toBeLessThan(closed.wordStart);
+
+      await page.keyboard.press("Space");
+      await expect(fold).toBeFocused();
+      await expect(fold).toHaveAccessibleName(`Fold ${id}`);
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(presses).toHaveText("Fold presses: 1");
+      await expect(body).toBeVisible();
+      expect(await geometry()).toEqual(closed);
+
+      await page.keyboard.press("Enter");
+      await expect(fold).toBeFocused();
+      await expect(fold).toHaveAccessibleName(`Unfold ${id}`);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(presses).toHaveText("Fold presses: 2");
+      await expect(body).toBeHidden();
+      expect(await geometry()).toEqual(closed);
+      await page.keyboard.press("Tab");
+      await expect(title).toBeFocused();
+      await info.attach(`${id}-${width}-geometry`, {
+        body: JSON.stringify(closed),
+        contentType: "application/json",
+      });
+    }
+  });
+}
+
+async function foldPaint(page: Page, id: string) {
+  const host = page.getByTestId(`fold-${id}`);
+  const fold = part(host, "mark").getByRole("button");
+  const before = host.getByRole("button", { name: `Before ${id}`, exact: true });
+  await fold.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await page.mouse.move(0, 0);
+  const { x, y, width, height } = await box(fold);
+  const center = { x: x + width / 2, y: y + height / 2 };
+  const words = (await box(part(host, "words"))).x;
+  const left = Math.floor(center.x - 17);
+  const clip = {
+    x: left,
+    y: Math.floor(center.y - 17),
+    width: Math.ceil(words + 6) - left,
+    height: 34,
+  };
+  const screenshot = () => page.screenshot({ animations: "disabled", clip, scale: "css" });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  const closed = await screenshot();
+  await fold.focus();
+  await page.keyboard.press("Space");
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await before.evaluate((node) => {
+    (node as HTMLElement).focus({ preventScroll: true });
+    (node as HTMLElement).blur();
+  });
+  expect(await box(fold)).toEqual({ x, y, width, height });
+  const open = await screenshot();
+  return page.evaluate(
+    async ({ captures, center, clip, words }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = clip.width;
+      canvas.height = clip.height;
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("Cannot read fold screenshots");
+      const [closed, open] = await Promise.all(
+        captures.map(async (png) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${png}`;
+          await image.decode();
+          if (image.width !== clip.width || image.height !== clip.height)
+            throw new Error("Fold screenshot does not match its crop");
+          context.clearRect(0, 0, clip.width, clip.height);
+          context.drawImage(image, 0, 0);
+          return context.getImageData(0, 0, clip.width, clip.height).data;
+        })
+      );
+      if (closed === undefined || open === undefined) throw new Error("Missing fold screenshots");
+      let changed = 0;
+      let outsideGlyph = 0;
+      let insideGlyph = 0;
+      let intoWords = 0;
+      let rightmost: number | null = null;
+      for (let row = 0; row < clip.height; row++) {
+        for (let column = 0; column < clip.width; column++) {
+          const i = 4 * (row * clip.width + column);
+          if (closed[i] === open[i] && closed[i + 1] === open[i + 1] && closed[i + 2] === open[i + 2])
+            continue;
+          const x = clip.x + column + 0.5;
+          const y = clip.y + row + 0.5;
+          changed++;
+          if (Math.abs(x - center.x) >= 8 || Math.abs(y - center.y) >= 8) outsideGlyph++;
+          else insideGlyph++;
+          if (x >= words) intoWords++;
+          if (rightmost === null || x > rightmost) rightmost = x;
+        }
+      }
+      return { changed, outsideGlyph, insideGlyph, intoWords, rightmost, center, words };
+    },
+    {
+      captures: [closed.toString("base64"), open.toString("base64")],
+      center,
+      clip,
+      words,
+    }
+  );
+}
+
+test("outline folded marks paint their cues outside the glyph without touching the words", async ({
+  page,
+}, info) => {
+  test.setTimeout(60_000);
+  for (const scheme of SCHEMES) {
+    for (const width of WIDTHS) {
+      await openRows(page, width, scheme);
+      const bullet = await foldPaint(page, "bullet");
+      expect.soft(bullet.changed, `${scheme}/${width}: positive bullet cue`).toBeGreaterThan(0);
+      expect.soft(bullet.outsideGlyph, `${scheme}/${width}: 15 px bullet halo fits`).toBe(0);
+      for (const [id] of TYPED_MARKS) {
+        const typed = await foldPaint(page, id);
+        const label = `${scheme}/${width}/${id}`;
+        await info.attach(`fold-paint-${scheme}-${width}-${id}`, {
+          body: JSON.stringify({ bullet, typed }),
+          contentType: "application/json",
+        });
+        expect
+          .soft(typed.outsideGlyph, `${label}: outside-glyph cue`)
+          .toBeGreaterThanOrEqual(Math.ceil(bullet.changed / 2));
+        expect.soft(typed.insideGlyph, `${label}: glyph paint unchanged`).toBe(0);
+        expect.soft(typed.intoWords, `${label}: paint stops before words`).toBe(0);
+        if (typed.rightmost !== null)
+          expect.soft(typed.rightmost - typed.center.x, `${label}: 4 px halo`).toBe(11.5);
+      }
+    }
+  }
+});
+
 test("the row keeps its words and first action still when its status changes", async ({ page }) => {
   test.setTimeout(60_000);
   for (const scheme of SCHEMES) {
