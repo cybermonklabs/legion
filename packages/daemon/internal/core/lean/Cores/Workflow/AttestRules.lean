@@ -3,7 +3,7 @@ import Cores.Workflow.RoundRules
 /-!
 # The inputs a report attests, read from doc.go
 
-doc.go rule 14c (lines 494-509) states which code refuses a report over the inputs its step attests, in order. This
+doc.go rule 14c (lines 530-568) states which code refuses a report over the inputs its step attests, in order. This
 module states that order from those words (`attestCode`) and proves the copy's `attestationOf` refuses with the code it
 gives (`attestationOf_code`), so the attestation cases of `valid_report_advances` read the rule rather than the copy.
 -/
@@ -12,7 +12,7 @@ namespace Workflow.AttestRules
 
 open RoundRules (ite_t ite_f bind_id)
 
-/-- doc.go lines 495-496: `r` fails the inputs it attests where its Verdict is fail, or where it is the reviewer's
+/-- doc.go lines 540-541: `r` fails the inputs it attests where its Verdict is fail, or where it is the reviewer's
 and names failed tasks or its row requested changes. -/
 def Fails (row : Row) (r : Report) : Prop :=
   r.verdict = VerdictFail ∨
@@ -20,7 +20,7 @@ def Fails (row : Row) (r : Report) : Prop :=
 
 instance (row : Row) (r : Report) : Decidable (Fails row r) := by unfold Fails; infer_instance
 
-/-- doc.go line 497: each failed task named is an input, and none is named twice. -/
+/-- doc.go line 542: each failed task named is an input, and none is named twice. -/
 def Distinct (inputs failed : List String) : Prop := (∀ id ∈ failed, id ∈ inputs) ∧ failed.Nodup
 
 instance (inputs failed : List String) : Decidable (Distinct inputs failed) := by
@@ -40,17 +40,20 @@ def FailedHolds (inputs : List String) (row : Row) (r : Report) : Prop :=
 instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHolds inputs row r) := by
   unfold FailedHolds; infer_instance
 
-/-- doc.go lines 552-556, ATTESTATION_STALE_READ: `r.Read` read a head, and of another task, place, entry (`entry`'s,
-the run's), attempt, head or inputs. -/
-def StaleRead (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
+/-- doc.go rule 14c's ATTESTATION_STALE_READ: `r.Read` read a head, and of another task, place or entry than `entry`'s,
+the run's, which the route reads; or `r`'s own entry, the one its claim serves, stands for no entry of `entry`
+(`entryStale`: both above 0, as rule 8 requires, `r`'s not that run's entry, and not one below it that no run of another
+step raised); or the read is of another attempt, head or inputs. -/
+def StaleRead (runs : List Run) (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
   r.read.head ≠ "" ∧
-    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨
+    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨ entryStale runs entry r = true ∨
       r.read.attempt ≠ t.joinAttempt ∨ r.read.head ≠ r.commit ∨ r.read.inputs ≠ expected)
 
-instance (t : Task) (entry : Run) (r : Report) (expected : List Input) : Decidable (StaleRead t entry r expected) := by
+instance (runs : List Run) (t : Task) (entry : Run) (r : Report) (expected : List Input) :
+    Decidable (StaleRead runs t entry r expected) := by
   unfold StaleRead; infer_instance
 
-/-- doc.go lines 506-507 for the input `i`: `r.Commit` is no head, or is not `i`'s head, is not `T`'s join holding it,
+/-- doc.go lines 564-565 for the input `i`: `r.Commit` is no head, or is not `i`'s head, is not `T`'s join holding it,
 and no read proves it. An empty Commit names no head. -/
 def OldAt (t : Task) (r : Report) (i : Input) : Prop :=
   r.commit = "" ∨
@@ -58,7 +61,7 @@ def OldAt (t : Task) (r : Report) (i : Input) : Prop :=
 
 instance (t : Task) (r : Report) (i : Input) : Decidable (OldAt t r i) := by unfold OldAt; infer_instance
 
-/-- doc.go lines 498-501, the refusals of the failed tasks `r` names against the inputs its step attests, in order;
+/-- doc.go lines 543-547, the refusals of the failed tasks `r` names against the inputs its step attests, in order;
 "" where none refuses. -/
 def namedCode (inputs : List String) (row : Row) (r : Report) : String :=
   if inputs = [] ∧ r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED"
@@ -67,7 +70,7 @@ def namedCode (inputs : List String) (row : Row) (r : Report) : String :=
   else if Fails row r ∧ r.failedTasks = [] ∧ 2 ≤ inputs.length then "FAILED_TASKS_REQUIRED"
   else ""
 
-/-- doc.go line 496, the tasks a report that refuses nothing over its named tasks fails: the tasks it names, or the one
+/-- doc.go lines 542-543, the tasks a report that refuses nothing over its named tasks fails: the tasks it names, or the one
 input of a failure that names none; none otherwise. -/
 def Names (inputs : List String) (row : Row) (r : Report) : List String :=
   if r.failedTasks ≠ [] then r.failedTasks
@@ -100,7 +103,7 @@ instance (pr : PullRequest) (r : Report) : Decidable (Settled pr r) := by unfold
 private def reportCompletionInputs (s : State) (t : Task) (row : Row) (r : Report) : List Input × Bool :=
   completionInputs s t t.«at» (decide (Fails row r))
 
-/-- doc.go lines 494-507, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
+/-- doc.go lines 530-568, the code rule 14c refuses `r` with, "" where it refuses nothing: `r` reports on `T` at the
 row `row` and the run `entry`, `current` where `r` is of `T`'s current step, `late` where it is a late review.
 
 Of the two codes FAILED_INPUTS_ON_MAIN, the first is LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes
@@ -127,7 +130,7 @@ def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (cu
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (reportCompletionInputs s t row r).2 = false then "ATTESTATION_INPUT_RUNNING"
-  else if StaleRead t entry r (reportCompletionInputs s t row r).1 then "ATTESTATION_STALE_READ"
+  else if StaleRead s.runs t entry r (reportCompletionInputs s t row r).1 then "ATTESTATION_STALE_READ"
   else if ∃ i ∈ (reportCompletionInputs s t row r).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
   else ""
 
@@ -356,7 +359,7 @@ theorem report_rule {task : String} {inputs : List String} {row : Row} {r : Repo
       rintro (hf | ⟨hFl, -⟩)
       · exact hf
       · exact fun hF => hR ⟨hFl, hF⟩
-/-- Where the copy's `attestationReport` refuses nothing, the failed tasks it settles on are the tasks doc.go line 496
+/-- Where the copy's `attestationReport` refuses nothing, the failed tasks it settles on are the tasks doc.go lines 542-543
 says the report names (`Names`). -/
 theorem report_names {task : String} {inputs : List String} {row : Row} {r : Report} {fails : Bool}
     {f : List String} {c w : String}
@@ -524,11 +527,11 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]
   rw [ite_f (show ¬ ((!ready) = true) by simpa using hRd), ite_f hRd]
   have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» || r.read.entry != entry.entry ||
-      r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
-      r.read.inputs != expected)) = true ↔ StaleRead t entry r expected := by
+      entryStale s.runs entry r || r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
+      r.read.inputs != expected)) = true ↔ StaleRead s.runs t entry r expected := by
     unfold StaleRead
     simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, or_assoc]
-  by_cases hSt : StaleRead t entry r expected
+  by_cases hSt : StaleRead s.runs t entry r expected
   · rw [ite_t (hS.mpr hSt), ite_t hSt]
   rw [ite_f (fun h => hSt (hS.mp h)), ite_f hSt]
   split

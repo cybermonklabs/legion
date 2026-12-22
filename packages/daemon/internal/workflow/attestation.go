@@ -652,6 +652,12 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
+// containsAttestationHeads is the engine's own copy of the attestation-head fence, read only through
+// mergeAttested, at the gate of a move into a merge, and it reads every task. The workflow core
+// alone scopes the fence to a task that implements or merges (core/workflow
+// containsAttestationHeads). The core settles each issue a fact writes at the end of that fact
+// (SettleFact): it makes done a task this copy held back, and moves on the task that merges where
+// this gate left it waiting. So this copy can only delay a task to the end of its fact.
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
 	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
 		if task.JoinedHead != head && task.JoinedInputs[key] != head {

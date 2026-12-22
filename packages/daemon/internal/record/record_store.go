@@ -625,6 +625,15 @@ type Store interface {
 	// claim store's IssueRunsElsewhere reads the same column the same way), so the caller
 	// converts. The read is through claims_issue, on (issue, project).
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
+	// SuspendedClaims is every claim of the project on an issue that is suspended by source, in
+	// token order: its token, issue and role. It is what the boot reads the claims the project
+	// release stopped by (workflow's booted, its start of every such claim), whatever their role
+	// and wherever their issue stands, since the release lists them nowhere the boot reads.
+	//
+	// project is the claim project token (claim.ProjectToken), as ProjectClaims takes it. A claim
+	// on no issue — the project's own controller — is left out, since it stands in no tree and
+	// its own keeper resumes it.
+	SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
@@ -975,6 +984,8 @@ type Store interface {
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
+	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 	// OpenPersonRequests is, of keys, each issue that holds an open request of a person (a defect
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.
@@ -1006,12 +1017,13 @@ type Store interface {
 	// plan task whose return carries the defects (workflow's carryReturn) and "" for every other
 	// carry, written over whatever an earlier carry left, so no carry keeps an earlier one's task.
 	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error
-	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
-	// change that carried it merged, so it holds the close no more.
+	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error)
+	// A merge receipt alone is not containment evidence for an unmerged-head reason.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// CloseDefectsByPerson ends, as closed by a person (DefectClosedByPerson) at at, each open
-	// defect of issue that a done whose person is person (empty for a session's done the workflow
-	// takes as a person's move) ends: a request of a person only where person is the one it names,
+	// CloseDefectsByPerson accepts an empty person on the ordinary open-defect path, but
+	// retirement of a carried head pending proof requires a Dispatch user.
+	// It closes open defects and, for a named person, carried heads still awaiting proof, at at.
+	// A person's request is ended only where person is the one it names,
 	// or any person where it names none, and every other defect whoever closed. A person's done
 	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
 	// the defects it ended, in order, and the rows it left open, oldest first: each open request of
@@ -1614,7 +1626,9 @@ type Store interface {
 	// is what a claim's record of the rows it has taken a task from rests on. A row a lane holds
 	// now is not touched, including one it takes while the call waits on its row lock, and the
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
-	// other.
+	// other. A row taken out of another claim, of any generation, whose claim the project release
+	// stopped leaves that claim its start in its place (ReleaseStoppedStart), at the generation a
+	// start of its role serves now (Issue.GenerationOf).
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
@@ -1731,6 +1745,11 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// HoldOutbox returns row id to the outbox unrun while leaseToken holds it, a lease an enqueue
+	// marked queued again included: due again at nextAt with lastErr as its last error and its
+	// lease cleared, and its attempts as they were, since nothing of the row was tried. A stale
+	// lease's hold is a no-op.
+	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)

@@ -2014,7 +2014,7 @@ func (g *stepGen) report() workflow.Report {
 	}
 	step := t.Line[place-1]
 	rep := workflow.Report{Key: g.key(), Claim: g.claimAt(&t, place), Role: step.Role, Task: t.ID, Generation: s.Generation,
-		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0}
+		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0, Place: place}
 	if i, ok := genLatest(s.Runs, t.ID, place, step.Role); ok {
 		rep.Claim, rep.Entry = s.Runs[i].Claim, s.Runs[i].Entry
 	}
@@ -2086,7 +2086,7 @@ func (g *stepGen) leftReport() (workflow.Report, bool) {
 	t, _ := genTask(s.Tasks, u.Task)
 	step := t.Line[u.Place-1]
 	rep := workflow.Report{Key: g.key(), Claim: u.Claim, Role: u.Role, Task: u.Task, Generation: s.Generation, Serving: s.Generation,
-		Entry: u.Entry, Commit: g.head(), Summary: "left behind"}
+		Entry: u.Entry, Commit: g.head(), Summary: "left behind", Place: u.Place}
 	if step.Phase == workflow.Testing || step.Phase == workflow.StepPhase {
 		rep.Verdict = workflow.VerdictPass
 	}
@@ -2250,7 +2250,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 			rep.ReturnTo = -1 - r.Int64N(2)
 		}
 	case 12:
-		rep.Task, rep.OwnClaim = "", r.IntN(2) == 0
+		rep.Task, rep.OwnClaim, rep.Place = "", r.IntN(2) == 0, 0
 		if r.IntN(2) == 0 {
 			rep.Claim = ""
 		}
@@ -3488,6 +3488,16 @@ func stepCases() []stepCase {
 	failA.Task, failA.Commit, failA.FailedTasks = "c", "c1", []string{"a"}
 	failA.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
 		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
+	// The restore path: c's tester run is the boot's open of a run a restore left uncounted, entry 0,
+	// while the claim serves entry 1 and the route's read names the run's entry 0. Rule 8 compares
+	// entry 0 with nothing, and so does rule 14c; the pass is taken.
+	runZero := caseAttesting()
+	runZero.Runs = slices.Clone(runZero.Runs)
+	runZero.Runs[2].Entry = 0
+	passRunZero := caseReport("c-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	passRunZero.Task, passRunZero.Commit = "c", "c1"
+	passRunZero.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 0, Attempt: 1, Head: "c1",
+		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
 
 	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
@@ -3714,6 +3724,19 @@ func stepCases() []stepCase {
 					!owed.MovedBack || s.Tasks[0].State != workflow.TaskRunning || s.Tasks[2].Wait != workflow.WaitAttestation || len(s.Told) != 1 {
 					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
 						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
+				}
+			},
+		},
+		{
+			name:   "attest_pass_against_a_run_of_entry_0",
+			start:  runZero,
+			events: []workflow.Event{workflow.NewReport(200, passRunZero)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if slices.ContainsFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectRefuse }) {
+					t.Fatalf("the pass against a run of entry 0 answered %+v; want it taken", effects[0])
+				}
+				if c := states[0].Tasks[2]; c.State != workflow.TaskPassed && c.State != workflow.TaskDone {
+					t.Fatalf("the pass left c %s; want it passed", c.State)
 				}
 			},
 		},
@@ -4914,7 +4937,45 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
-	return append(cases, pullRequestOwnRowCases()...)
+	cases = append(cases, pullRequestOwnRowCases()...)
+	return append(cases, []stepCase{
+		{
+			// The copy's Witnesses/SiblingTesters.sD_finishes: w and v done, t passed with the read of its own head
+			// standing for the inputs the loader gives it, v's attestation head among them, its head holding no
+			// attestation key for v's pass of w: a tester's fence holds no sibling's head, so the settle makes t done.
+			name:   "sibling_testers_sheet_state",
+			start:  siblingTestersSheet(siblingTester),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State != workflow.TaskDone {
+					t.Fatalf("the settle left t %s; want it done: a tester holds no sibling's head", x.State)
+				}
+			},
+		},
+		{
+			// The control, Faults/SiblingHeadsWait.implCase: t implements, which keeps the fence, so it is not done.
+			name:   "sibling_testers_implementer_keeps_fence",
+			start:  siblingTestersSheet(siblingImplementer),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State == workflow.TaskDone {
+					t.Fatalf("the settle made t done; a task that implements keeps the fence")
+				}
+			},
+		},
+		{
+			// t implements and is then reviewed, and stands at its review step: the scope reads every step of its
+			// line, so the fence keeps it and it is not done.
+			name:   "sibling_testers_reviewed_implementer_keeps_fence",
+			start:  siblingTestersSheet(siblingReviewedImplementer),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State == workflow.TaskDone {
+					t.Fatalf("the settle made t done; a task that implements and is reviewed keeps the fence")
+				}
+			},
+		},
+	}...)
 }
 
 func settleFixpointImpl() workflow.LineStep {
@@ -5085,6 +5146,51 @@ func pullRequestOwnRowCases() []stepCase {
 					a.Wait, effects[0])
 			}
 		}})
+}
+
+// The third task of siblingTestersSheet: a tester, a task that implements, or one that implements and is then
+// reviewed.
+const (
+	siblingTester = iota
+	siblingImplementer
+	siblingReviewedImplementer
+)
+
+// siblingTestersSheet is the copy's Witnesses/SiblingTesters.sD, or Faults/SiblingHeadsWait.implCase for an
+// implementer: w implements and is done at hw; v tests w, does not read t, and is done; t passed at h, the read of
+// its own head standing for the inputs the loader gives it (record.StoredPlan.ReadInputs: its join's inputs and v's
+// attestation of w at r), its join holding no attestation:w:v:1. A reviewed implementer stands at its review step,
+// after its implementation.
+func siblingTestersSheet(kind int) workflow.State {
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
+	tester := workflow.Task{ID: "t", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskPassed,
+		Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
+		JoinedInputs:      []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
+		ReadCompared:      []workflow.Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}},
+		ReadComparedKnown: true}
+	switch kind {
+	case siblingImplementer:
+		tester.Line = []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+			Implements: true}}
+	case siblingReviewedImplementer:
+		tester.Line = []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+			Implements: true}, {Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "r"}}
+		tester.At = 2
+	}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "w", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+				Implements: true}}, At: 1, State: workflow.TaskDone, PassedHead: "hw", JoinedHead: "hw",
+				JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}}},
+			{ID: "v", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskDone, Needs: []string{"w"},
+				PassedHead: "hv", JoinedHead: "hv",
+				JoinedInputs: []workflow.Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
+			tester,
+		},
+		Evidence: []workflow.Attestation{
+			{Task: "w", Attester: "t", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "rt", Verdict: workflow.VerdictPass},
+			{Task: "w", Attester: "v", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "r", Verdict: workflow.VerdictPass}},
+	}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only

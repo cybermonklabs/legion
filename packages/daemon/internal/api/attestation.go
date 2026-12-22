@@ -33,10 +33,11 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
 // a failed read is refused, so no completion can silently turn an outage into a passing proof.
-// The read is of the entry of role's run where the task stands (roleEntry), the run the workflow
-// core holds it to, never the entry the claim serves: a claim still on the entry before, whose
-// completion at the recorded head the core takes, would otherwise send a read no core accepts
-// (INFRA-9239).
+// The read is of the entry of the run the workflow core holds it to, never the entry the claim
+// serves: a claim still on the entry before, whose completion at the recorded head the core takes,
+// would otherwise send a read no core accepts (INFRA-9239). That run is the completion's own where
+// it is the step's, whatever its start raised (readEntry), else role's run where the task stands
+// (roleEntry).
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
@@ -83,7 +84,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
 		return nil, false
 	}
-	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
+	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run, place.Position), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {
@@ -122,6 +123,17 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		}
 	}
 	return proof, true
+}
+
+// readEntry is the entry an ancestry read names: the entry of the position's own run where that run
+// is the step's at place, since the core reads the report against it, whatever its start raised (a
+// run a restore left uncounted raised none, record.RunEntry); else the entry of run, role's run
+// where the task stands (roleEntry).
+func (p completionPosition) readEntry(run record.Run, place int) int64 {
+	if own := p.run.Ref.Place(); own.Task == p.task && own.Kind == record.PlaceStep && own.Place == place {
+		return p.run.Entry.Entry
+	}
+	return run.Entry.Entry
 }
 
 // attestationWaitingMessage is why a completion of task, whose step waits, is refused: a task held
