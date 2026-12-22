@@ -4,11 +4,12 @@ body: |-
     state field and effect of the merged core: the review round's, the technical read's, the tree's,
     the attestation's, the merger's and the held implementation's facts, each through the engine's
     own writes and reads (`internal/workflow`'s `core_doors.go`). A move the core makes into a
-    step enters it through the engine's own move (`EnterStep`: arrive and startMove), so the
-    status, the merge forward, the sign-off mark, the retro beside the merge, the news and the take
-    of a merge already made stay the engine's one implementation; the core chooses the place and
-    names the end of the run left. An owed task's start waits until its move names that end, and
-    each start names the core's effect it carries out (`record.SuperviseRequest.OwedEffect`). The
+    step enters it through the engine's one move writer (`EnterStep`), which writes the status,
+    the news, the sign-off mark the core selected, the retro beside the merge the core opened and
+    the take of a merge already made, and then raises the entry the core judges the merge forward
+    of (`entry_applied`); the core chooses the place and names the end of the run left. An owed
+    task's start waits until its move names that end, and each start names the core's effect it
+    carries out (`record.SuperviseRequest.OwedEffect`). The
     core numbers entries as the engine does, from the highest entry each role holds over every
     generation. The step records a late report and the retro's rating write go through the engine,
     as do the close judge, the merge-state read, the wait on open children, messages, kept
