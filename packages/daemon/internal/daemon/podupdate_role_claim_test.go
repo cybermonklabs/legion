@@ -292,7 +292,7 @@ func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
 				t.Fatal(err)
 			}
 			declined, err := noReaderDecline(podUpdateIssue, claim.RoleImplementer, store.PodReleaseUpdateRound, rig.clock.Now(),
-				noReaderRead(podUpdateIssue, podUpdatePod), work)
+				noReaderRead(podUpdateIssue, podUpdatePod), work, false)
 			if err != nil {
 				t.Fatal(err)
 			}
