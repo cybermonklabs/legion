@@ -68,14 +68,13 @@ func TestAMergeQueueRemovalReachesTheMergerOfItsOwnTask(t *testing.T) {
 }
 
 // twoMerges is one row's issue: its key, the phase it was seeded in, a's and b's pull requests,
-// each as the stand-ins serve it and with the claim whose topic the row reads (a's worker on a's,
-// b's merger on b's), the branch each runs on, and the claim of b's implementer.
+// each as the stand-ins serve it, on the branch its task runs on, and with the claim whose topic
+// the row reads (a's worker on a's, b's merger on b's), and the claim of b's implementer.
 type twoMerges struct {
-	key              string
-	stands           phase.Phase
-	a, b             dequeueIssue
-	aBranch, bBranch string
-	bImplementer     claim.Token
+	key          string
+	stands       phase.Phase
+	a, b         dequeueIssue
+	bImplementer claim.Token
 }
 
 // seedTwoMerges records, before the boot, one issue standing in stands whose plan holds a and b,
@@ -151,18 +150,17 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 		}
 		for _, started := range []struct {
 			task   string
-			pull   dequeueIssue
+			pull   *dequeueIssue
 			place  record.TaskPlace
 			worker supervise.Claim
-			branch *string
-		}{{"a", c.a, aAt, aWorker, &c.aBranch}, {"b", c.b, bAt, bWorker, &c.bBranch}} {
+		}{{"a", &c.a, aAt, aWorker}, {"b", &c.b, bAt, bWorker}} {
 			id := storedTaskID(t, tx, r.records, key, 1, started.task)
 			branch, err := r.records.AssignTaskBranch(ctx, tx, id)
 			if err != nil {
 				return err
 			}
-			*started.branch = branch
-			pr := openPullRequest(started.pull)
+			started.pull.branch = branch
+			pr := openPullRequest(*started.pull)
 			pr.Branch = branch
 			if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
@@ -203,7 +201,7 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 // the workflow drops the removal rather than queueing its read.
 func (r *dequeueRig) publishBRemoval(t *testing.T, c twoMerges) int {
 	t.Helper()
-	reads := r.publishAs(t, r.cfg.Project+"-dequeued-"+c.key, c.b, c.b.head, map[string]string{"reason": "CI_FAILURE", "head_ref": c.bBranch})
+	reads := r.publishAs(t, r.cfg.Project+"-dequeued-"+c.key, c.b, c.b.head, map[string]string{"reason": "CI_FAILURE", "head_ref": c.b.branch})
 	r.await(t, "the workflow's judgement of the removal of b's pull request", func() bool {
 		return len(r.logged(t, dequeueReadQueued, c.key))+len(r.logged(t, dequeueReadDropped, c.key)) > 0
 	})
@@ -298,7 +296,7 @@ func (r *dequeueRig) removalWaitsForBsStart(t *testing.T, c twoMerges) {
 		t.Fatalf("while a's merge holds the merger, its topic was delivered %v and refused %d publishes, and the runtime resumed it %d times; want nothing until b's merger starts",
 			r.listener.accepted(c.b.topic), r.listener.refused(c.b.topic), len(resumesOf(r.rt, c.b.merger)))
 	}
-	r.publishAs(t, r.cfg.Project+"-merged-"+c.key+"-a", c.a, c.a.head, mergedKeysOn(c.aBranch, dequeueHead(7000+c.a.number)))
+	r.publishAs(t, r.cfg.Project+"-merged-"+c.key+"-a", c.a, c.a.head, mergedKeysOn(c.a.branch, dequeueHead(7000+c.a.number)))
 	if !testwait.Holds(testwait.Bounded(t, dequeueWait, time.Second), dequeuePoll, func() bool { return len(resumesOf(r.rt, c.b.merger)) >= 1 }) {
 		t.Fatalf("the merger %s was not woken for b's merger start once a's pull request merged", c.b.merger)
 	}

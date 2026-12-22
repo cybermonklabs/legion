@@ -600,12 +600,14 @@ func (r *dequeueRig) registerWoken(t *testing.T, issue dequeueIssue) {
 	}
 }
 
-// dequeueIssue is one case's issue: its key, its pull request's number and the head the record
-// holds it at, and its merger's claim and that claim's role topic.
+// dequeueIssue is one case's issue: its key, its pull request's number, the head the record holds
+// it at and the branch it is on (the issue's own, claim.IssueBranch, where empty), and its merger's
+// claim and that claim's role topic.
 type dequeueIssue struct {
 	key    string
 	number int
 	head   string
+	branch string
 	merger claim.Token
 	topic  string
 }
