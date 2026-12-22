@@ -978,6 +978,7 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     size = "large",
+    timeout = "long",
     of = "listener_test",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 600,

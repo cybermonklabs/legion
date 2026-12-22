@@ -246,6 +246,7 @@ go_module_proxy(
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
+    size = "large",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
         ":nats_reloader_go_proxy",

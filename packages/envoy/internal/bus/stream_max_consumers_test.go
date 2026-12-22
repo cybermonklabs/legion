@@ -2,6 +2,8 @@ package bus
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -45,13 +47,18 @@ func deployStreamWithCap(t *testing.T, js nats.JetStreamContext, maxConsumers in
 func consumerCapFixture(t *testing.T) (string, nats.JetStreamContext) {
 	t.Helper()
 	uri := testnats.URL(t)
+	return uri, consumerCapContext(t, uri)
+}
+
+func consumerCapContext(t *testing.T, uri string) nats.JetStreamContext {
+	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return uri, js
+	return js
 }
 
 // The linked NATS server is the clustered hub's release. It caps a stream
@@ -146,5 +153,55 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		awaitKept(t, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
+	})
+}
+
+// The owning listener reconciles the stream before its session consumers check the server
+// floor. On 2.10 an unset cap is unlimited, and a change to an existing cap is refused.
+func TestTheLegacyServerKeepsAnUnsetCapAndRefusesARaise(t *testing.T) {
+	t.Parallel()
+	env := WithEnvironment(testnats.SeedOnly(""))
+	t.Run("start and keeper leave an unlimited stream alone", func(t *testing.T) {
+		uri := testnats.StartLegacyRelease(t).URL
+		js := consumerCapContext(t, uri)
+		if cap := deployStreamWithCap(t, js, 0); cap != -1 {
+			t.Fatalf("the legacy server reports an unset cap as %d, want -1", cap)
+		}
+		logs := captureLogs()
+		client, err := ConnectOwningStream([]string{uri}, env, WithKeepInterval(testKeepInterval), WithLogger(logs.logger))
+		if err != nil {
+			t.Fatalf("start owning an unlimited stream: %v", err)
+		}
+		t.Cleanup(client.Close)
+		if cap := deployedStream(t, js).Config.MaxConsumers; cap != -1 {
+			t.Fatalf("the start changed the consumer cap to %d, want -1", cap)
+		}
+		heldFor(t, []*Client{client}, js, Stream, "the unlimited consumer cap", 1, func(info *nats.StreamInfo) bool {
+			return info.Config.MaxConsumers == -1
+		})
+		// A refused write leaves the cap unchanged too. Read the keeper's verdict after a
+		// complete pass, so a pass that sent an invalid update cannot satisfy the cap check.
+		if refusals := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream"); len(refusals) != 0 {
+			t.Fatalf("the keeper tried to restore an unlimited stream: %v", refusals)
+		}
+	})
+
+	t.Run("start reports why the server refuses a positive cap raise", func(t *testing.T) {
+		uri := testnats.StartLegacyRelease(t).URL
+		js := consumerCapContext(t, uri)
+		const lowerCap = 1000
+		if cap := deployStreamWithCap(t, js, lowerCap); cap != lowerCap {
+			t.Fatalf("the deployed cap is %d, want %d", cap, lowerCap)
+		}
+		client, err := ConnectOwningStream([]string{uri}, env)
+		if err == nil {
+			client.Close()
+			t.Fatal("start raised a cap on a server that refuses the update")
+		}
+		for _, want := range []string{"max_consumers", strconv.Itoa(streamMaxConsumers), streamMaxConsumersFloor, maxConsumersRefusal} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the start's refusal %q does not name %q", err, want)
+			}
+		}
 	})
 }

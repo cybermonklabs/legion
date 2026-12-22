@@ -1,5 +1,3 @@
-//go:build natslive
-
 package testnats
 
 import (
@@ -36,9 +34,20 @@ var (
 // before its authorization service connects.
 func StartRelease(t testing.TB, config string, opts ReleaseOptions) *ReleaseServer {
 	t.Helper()
-	binary := os.Getenv("TESTNATS_SERVER_2_15_4")
+	return startRelease(t, "TESTNATS_SERVER_2_15_4", config, opts)
+}
+
+// StartLegacyRelease runs the pinned 2.10.29 server for compatibility tests.
+func StartLegacyRelease(t testing.TB) *ReleaseServer {
+	t.Helper()
+	return startRelease(t, "TESTNATS_SERVER_2_10_29", "", ReleaseOptions{})
+}
+
+func startRelease(t testing.TB, variable, config string, opts ReleaseOptions) *ReleaseServer {
+	t.Helper()
+	binary := os.Getenv(variable)
 	if binary == "" {
-		t.Fatal("TESTNATS_SERVER_2_15_4 must name the pinned nats-server")
+		t.Fatalf("%s must name the pinned nats-server", variable)
 	}
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "nats.conf")

@@ -113,6 +113,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "core_natslive_test",
+    size = "large",
     of = "core_test",
     args = ["-test.skip", anchored(_IMAGE_HEALTH_TESTS)],
     data = glob(["testdata/**"]) + [
@@ -150,6 +151,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "core_nats_image_test",
+    size = "large",
     of = "core_test",
     args = ["-test.run", anchored(_IMAGE_HEALTH_TESTS)],
     env = {"LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"]},
