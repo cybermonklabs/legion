@@ -16,13 +16,15 @@
 // to a parameter or to another table's column, with the constants it sets others to; matched by
 // those constants alone; for an ON CONFLICT with no target, a conflict site naming each inserted
 // value, which the harness meets on every unique index the catalog names; and otherwise a
-// whole-table read. Each table no parsing text reads that a text that does not parse, or a part of
-// one the census could not read, mentions is a whole-table read the census could not classify. A
-// route's sites are its handler's and the layers'. A statement every text of which still reads a
-// table whose name the census could not read is read again by its function's parameters, each
-// call path apart, and by its parts that name a table (bodyStatements), and the census fails
-// naming each statement it then still cannot read, and each none of whose texts parses, that no
-// rebuild holds (unreadStatements).
+// whole-table read. Each schema table a text of a statement's reading that does not parse names
+// is a whole-table read the census could not classify (unparsedTexts), as is each table no parsing
+// text reads that a part of one the census could not read, or a statement's own text that does
+// not parse, mentions; and each schema table a name completed at run time can complete to is a
+// whole-table read (completions). A route's sites are its handler's and the layers'. A statement
+// a text of which still reads a table whose name the census could not read is read again by its
+// function's parameters, each call path and struct value apart, and by its parts
+// (bodyStatements), and the census fails naming each statement a text of whose last reading it
+// then still cannot read, that no rebuild holds (unreadStatements).
 package main
 
 import (
@@ -138,21 +140,30 @@ type census struct {
 // resolution is how the census read the tables of the statements at one position, so a reader can
 // hold the set it read against the code: by a rebuild, by the field rule (a struct field read as
 // each composite literal of its type gives it), by the parameter rule (a parameter read as each
-// text the calls of its function pass), by the part rule (each part that names a table read as
-// each text it takes alone, partTexts), or by the classifier alone; the tables its sites name;
-// and, by field (Type.field, or variable.field), by parameter (function(parameter)) and by part
-// ("part" and its source), the texts each rule read. A value read in its place by another
-// statement (inlined) has none.
+// text the calls of its function pass), by the part rule (each part of a text that reads a table
+// the census cannot name read as each text it takes alone, partTexts), by the completion rule (a
+// name a part completes read as each schema table it can complete to, completions), by the walk
+// rule (a walk start the closure cannot reach, which reads graph_tuples whole), by the unparsed
+// rule (texts that do not parse, each schema table they name held whole, unparsedTexts: how many,
+// and the parser's error on the first), or by the classifier alone; the tables its sites name;
+// and, by field (Type.field, or variable.field), by parameter (function(parameter)), by part
+// ("part" and its source) and by completed name ("completed" and the name, … where the part
+// stands), the texts each rule read. A field, parameter or part whose texts hold one the census
+// cannot read is no closed set: its texts are under unread, and its rule is not named. A value
+// read in its place by another statement (inlined) has none.
 type resolution struct {
-	Pos    string              `json:"pos"`
-	Rules  []string            `json:"rules"`
-	Tables []string            `json:"tables,omitempty"`
-	Texts  map[string][]string `json:"texts,omitempty"`
+	Pos           string              `json:"pos"`
+	Rules         []string            `json:"rules"`
+	Tables        []string            `json:"tables,omitempty"`
+	Texts         map[string][]string `json:"texts,omitempty"`
+	Unread        map[string][]string `json:"unread,omitempty"`
+	UnparsedTexts int                 `json:"unparsed_texts,omitempty"`
+	Unparsed      string              `json:"unparsed,omitempty"`
 }
 
 // resolutions is the resolution of each position stmts hold, each statement's sites as classified
 // names them, in position order.
-func resolutions(stmts []statement, classified map[statement][]site) []resolution {
+func resolutions(stmts []statement, classified map[statement][]site, columns map[string]map[string]bool) []resolution {
 	byPos := map[string]*resolution{}
 	for _, s := range stmts {
 		if s.inlined {
@@ -160,7 +171,7 @@ func resolutions(stmts []statement, classified map[statement][]site) []resolutio
 		}
 		res := byPos[s.pos]
 		if res == nil {
-			res = &resolution{Pos: s.pos, Texts: map[string][]string{}}
+			res = &resolution{Pos: s.pos, Texts: map[string][]string{}, Unread: map[string][]string{}}
 			byPos[s.pos] = res
 		}
 		read := map[string][]string{}
@@ -168,18 +179,25 @@ func resolutions(stmts []statement, classified map[statement][]site) []resolutio
 			fail(json.Unmarshal([]byte(s.read), &read))
 		}
 		for name, texts := range read {
-			rule := "field"
-			switch {
-			case strings.HasPrefix(name, "part "):
-				rule = "part"
-			case strings.HasSuffix(name, ")"):
-				rule = "parameter"
-			}
-			res.Rules = append(res.Rules, rule)
 			res.Texts[name] = slices.Compact(slices.Sorted(slices.Values(append(res.Texts[name], texts...))))
 		}
-		if rebuilds[s.pos].template != "" {
+		switch {
+		case s.walkUnreached:
+			res.Rules = append(res.Rules, "walk")
+		case rebuilds[s.pos].template != "":
 			res.Rules = append(res.Rules, "rebuild")
+		default:
+			for name, tables := range completions(s, columns) {
+				res.Rules = append(res.Rules, "completed")
+				res.Texts[name] = tables
+			}
+			if texts := s.unparsedTexts(); len(texts) > 0 {
+				res.Rules = append(res.Rules, "unparsed")
+				res.UnparsedTexts += len(texts)
+				if res.Unparsed == "" {
+					res.Unparsed = parserError(texts[0])
+				}
+			}
 		}
 		for _, st := range classified[s] {
 			res.Tables = append(res.Tables, st.Table)
@@ -187,6 +205,23 @@ func resolutions(stmts []statement, classified map[statement][]site) []resolutio
 	}
 	out := make([]resolution, 0, len(byPos))
 	for _, res := range byPos {
+		for name, texts := range res.Texts {
+			rule := "field"
+			switch {
+			case strings.HasPrefix(name, "completed "):
+				continue
+			case strings.HasPrefix(name, "part "):
+				rule = "part"
+			case strings.HasSuffix(name, ")"):
+				rule = "parameter"
+			}
+			if slices.ContainsFunc(texts, placeholder.MatchString) {
+				res.Unread[name] = texts
+				delete(res.Texts, name)
+				continue
+			}
+			res.Rules = append(res.Rules, rule)
+		}
 		if len(res.Rules) == 0 {
 			res.Rules = []string{"classifier"}
 		}
@@ -194,6 +229,9 @@ func resolutions(stmts []statement, classified map[statement][]site) []resolutio
 		res.Tables = slices.Compact(slices.Sorted(slices.Values(res.Tables)))
 		if len(res.Texts) == 0 {
 			res.Texts = nil
+		}
+		if len(res.Unread) == 0 {
+			res.Unread = nil
 		}
 		out = append(out, *res)
 	}
@@ -448,24 +486,17 @@ func unusedRebuilds(stmts []statement) error {
 }
 
 // unreadStatements is the error naming, by position, text and reason, each statement of stmts that
-// has no rebuild and reads a table whose name the census cannot read (readsUnreadTable), or none of
-// whose texts parses where a text names a table (namesTable), whatever tables they name: no site
-// can hold such a read, so the census fails rather than hold it short. nil where there is none.
+// has no rebuild and of whose last reading a text reads a table whose name the census cannot read
+// (readsUnreadTable), whatever tables the others name: no site can hold such a read, so the census
+// fails rather than hold it short. A text that does not parse holds the tables it names whole
+// instead (unparsedTexts). nil where there is none.
 func unreadStatements(stmts []statement) error {
 	var unread []string
 	for _, s := range stmts {
-		if s.inlined || s.walkUnreached || rebuilds[s.pos].template != "" {
+		if s.inlined || s.walkUnreached || rebuilds[s.pos].template != "" || !readsUnreadTable(s) {
 			continue
 		}
-		why := ""
-		switch {
-		case s.parsed == "" && s.namesTable:
-			why = "no text of it parses: " + parseError(s)
-		case readsUnreadTable(s):
-			why = s.why
-		default:
-			continue
-		}
+		why := s.why
 		line := s.pos + ": " + strings.Join(strings.Fields(s.text), " ")
 		if why != "" {
 			line += "\n\t" + why
@@ -482,24 +513,46 @@ func unreadStatements(stmts []statement) error {
 
 // statement is one SQL string expression: its position, its text as render reads it (which a
 // rebuild's template matches), its variants as the renderer reads it, the texts it can take, of
-// those the ones that parse, and its own texts, its variants read with every module call left
-// unread (renderScope.ownText), each joined by variantSep. inlined marks a value assigned to a
-// local variable that another statement of the function renders in its place; walkUnreached, a
-// call that passes a part_of walk a start the closure cannot reach, its text the call's. read is
-// each field and parameter its variants read by a closed set, with that set's texts, as JSON;
-// why is why a table of it is left unread (whyUnread); and namesTable is whether a text of it
-// names a table where a table is named (renderer.namesTable).
+// those the ones that parse, its own texts, its variants read with every module call left unread
+// (renderScope.ownText), and the texts of its last reading, the wider one's where the census read
+// it again and each part rule text in place of the texts that rule read again (reading), each
+// joined by variantSep. inlined marks a value assigned to a local variable that another statement
+// of the function renders in its place; walkUnreached, a call that passes a part_of walk a start
+// the closure cannot reach, its text the call's. read is each field, parameter and part its
+// variants read, with the texts each gives, as JSON; and why is why a table of it is left unread
+// (whyUnread).
 type statement struct {
 	pos           string
 	text          string
 	variants      string
 	parsed        string
 	own           string
+	reading       string
 	inlined       bool
 	walkUnreached bool
 	read          string
 	why           string
-	namesTable    bool
+}
+
+// unparsedTexts is each text of s's last reading (readingTexts) that does not parse but a format
+// string, whose call sends its result in its place: the census cannot classify its reads, so it
+// holds each schema table the text names whole (classify), records it (resolutions) and counts it.
+func (s statement) unparsedTexts() []string {
+	if s.inlined || s.walkUnreached {
+		return nil
+	}
+	parsed := strings.Split(s.parsed, variantSep)
+	return slices.DeleteFunc(s.readingTexts(), func(t string) bool {
+		return slices.Contains(parsed, t) || formatVerb.MatchString(t)
+	})
+}
+
+// parserError is the parser's error on text, its unread parts stood in for (unreadParts).
+func parserError(text string) string {
+	if _, err := parseJSON(unreadParts(text, false)); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 const variantSep = "\x1e"
@@ -526,8 +579,16 @@ func main() {
 	moduleTypes := routegraph.ModuleTypes(prog)
 	globals := renderGlobals(modulePkgs)
 	structs, varStructs := moduleStructs(modulePkgs)
+	var opened []string
+	for tn, src := range structs {
+		if strings.HasPrefix(src.takenBy, "the instance of ") {
+			opened = append(opened, tn.Pkg().Name()+"."+tn.Name()+" by "+strings.TrimPrefix(src.takenBy, "the instance of "))
+		}
+	}
+	slices.Sort(opened)
+	fmt.Fprintf(os.Stderr, "struct types a generic instance opens first: %d: %s\n", len(opened), strings.Join(opened, "; "))
 	calls, escapes := moduleCalls(modulePkgs)
-	rend := &renderer{globals: globals, globalExprs: moduleGlobals(modulePkgs), funcs: moduleFuncs(modulePkgs), structs: structs, varStructs: varStructs, calls: calls, escapes: escapes, tables: columns}
+	rend := &renderer{globals: globals, globalExprs: moduleGlobals(modulePkgs), funcs: moduleFuncs(modulePkgs), structs: structs, varStructs: varStructs, calls: calls, escapes: escapes}
 	rend.walks = rend.walkStartParams()
 	routes := routegraph.Routes(prog, apiPkg)
 	handlers := map[*ssa.Function]bool{}
@@ -622,7 +683,7 @@ func main() {
 	stmts := slices.Collect(maps.Keys(classified))
 	fail(unusedRebuilds(stmts))
 	fail(unreadStatements(stmts))
-	c.Statements = resolutions(stmts, classified)
+	c.Statements = resolutions(stmts, classified, columns)
 	// Sites are listed in siteID order, not walk order, so the file's bytes depend only on what the
 	// census found.
 	order := make([]int, len(c.Sites))
@@ -659,6 +720,14 @@ func main() {
 		fail(w.Flush())
 		fail(f.Close())
 	}
+	unparsed, at := 0, []string{}
+	for _, res := range c.Statements {
+		if res.UnparsedTexts > 0 {
+			unparsed += res.UnparsedTexts
+			at = append(at, fmt.Sprintf("%s: %d texts, %s", res.Pos, res.UnparsedTexts, res.Unparsed))
+		}
+	}
+	fmt.Fprintf(os.Stderr, "texts that do not parse, each schema table they name held whole: %d at %d positions\n\t%s\n", unparsed, len(at), strings.Join(at, "\n\t"))
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
 }
 
@@ -795,19 +864,20 @@ func render(info *types.Info, e ast.Expr, globals map[types.Object]string) strin
 }
 
 // renderer reads a string expression as each text it can take: render's reading, and besides each
-// local variable of the enclosing function as each value its assignments give it (a value, alone
-// and with what += appends to it, or the result a call of several gives it), each module global
-// as each text its initializer can take (global), each field of a struct value as each composite
-// literal it can be gives it (field, literalsOf), and each call of a module function as each value
-// its return statements give, its parameters bound to the call's arguments, but for opaque's. A
-// part it cannot read, or one of more than maxVariants texts, is render's reading of it. walks is,
-// by module function, its parameter that is a part_of walk's start (walkStartParams); structs and
-// varStructs are moduleStructs', calls and escapes moduleCalls'; position names a position as the
-// census does. choices caches structChoices by body, bound paramTexts by function and siteBound
-// its call paths kept apart (bindParams), binding holds each function being bound, and unbound is
-// why each parameter paramTexts leaves out is left out; trace, while a statement is read, is each
-// field (fieldName) and parameter it reads by a closed set, with that set's texts; tables is the
-// schema's columns by table, which namesTable reads.
+// local variable of the enclosing function, and a parameter a call binds that the body assigns, as
+// each value its assignments give it (a value, alone and with what += appends to it, or the result
+// a call of several gives it), each module global as each text its initializer can take (global),
+// each field of a struct value as each composite literal it can be gives it (field, literalsOf),
+// and each call of a module function as each value its return statements give, its parameters
+// bound to the call's arguments, but for opaque's. A part it cannot read, or one of more than
+// maxVariants texts, is render's reading of it. walks is, by module function, its parameter that
+// is a part_of walk's start (walkStartParams); structs and varStructs are moduleStructs', calls and
+// escapes moduleCalls'; position names a position as the census does. choices caches
+// structChoices by body, bound paramTexts by function and siteBound its call paths kept apart
+// (bindParams), reassigns reassigned by body and parameter, binding holds each function being
+// bound, and unbound is why each parameter paramTexts leaves out is left out; trace, while a
+// statement is read, is each field (fieldName) and parameter it reads by a closed set, with that
+// set's texts.
 type renderer struct {
 	globals     map[types.Object]string
 	globalExprs map[types.Object]globalSource
@@ -824,19 +894,19 @@ type renderer struct {
 	bound       map[boundKey]map[types.Object][]string
 	siteBound   map[boundKey][]map[types.Object][]string
 	binding     map[boundKey]bool
+	reassigns   map[reassignKey]bool
 	unbound     map[unboundKey]string
 	trace       map[string][]string
-	tables      map[string]map[string]bool
 }
 
 // structSource is every composite literal of one module struct type that names a field, each read
 // in the function it is written in; the fields that hold another value somewhere, each by the
 // first position that gives it one: a statement that assigns it or takes its address, or, for
-// every field (""), a literal that names its fields by position; the first call that a value of
-// the type goes to by reference, or comes from, where the census cannot follow it (taken, the
-// function it calls takenBy, and why takenWhy), which can give every field another value; and
-// whether some value of the type holds every field's zero value (zero): a literal that names none,
-// a variable declared without a value, or new's.
+// every field (""), a literal that names its fields by position; the first call or generic
+// instance that a value of the type goes to by reference, or comes from, where the census cannot
+// follow it (taken, takenBy naming the call or the instance, and why takenWhy), which can give
+// every field another value; and whether some value of the type holds every field's zero value
+// (zero): a literal that names none, a variable declared without a value, or new's.
 type structSource struct {
 	lits     []structLiteral
 	open     map[string]token.Pos
@@ -874,6 +944,7 @@ func moduleStructs(pkgs []*packages.Package) (map[*types.TypeName]*structSource,
 		return structs[tn]
 	}
 	external := externalFuncValues(pkgs)
+	escapes := typeParamEscapes(pkgs, external)
 	for _, p := range pkgs {
 		info := p.TypesInfo
 		open := func(tn *types.TypeName, field string, at token.Pos) {
@@ -959,7 +1030,7 @@ func moduleStructs(pkgs []*packages.Package) (map[*types.TypeName]*structSource,
 						take := func(by, why string) func(*types.TypeName) {
 							return func(tn *types.TypeName) {
 								if s := source(tn); !s.taken.IsValid() {
-									s.taken, s.takenBy, s.takenWhy = v.Pos(), by, why
+									s.taken, s.takenBy, s.takenWhy = v.Pos(), "the call of "+by, why
 								}
 							}
 						}
@@ -976,6 +1047,23 @@ func moduleStructs(pkgs []*packages.Package) (map[*types.TypeName]*structSource,
 									structsReached(info.TypeOf(arg), false, map[types.Type]bool{}, take(name, "which takes it as "+p.String()+" and so can hand it to any call"))
 								}
 							}
+						}
+					case *ast.Ident:
+						generic, params, ok := instanceOf(info, v)
+						if !ok {
+							return true
+						}
+						args := info.Instances[v].TypeArgs
+						for i := range min(params.Len(), args.Len()) {
+							e, ok := escapes[params.At(i)]
+							if !ok {
+								continue
+							}
+							structsReached(args.At(i), e.ref, map[types.Type]bool{}, func(tn *types.TypeName) {
+								if s := source(tn); !s.taken.IsValid() {
+									s.taken, s.takenBy, s.takenWhy = v.Pos(), "the instance of "+generic, "which hands its type parameter "+params.At(i).Obj().Name()+" to "+e.why
+								}
+							})
 						}
 					case *ast.AssignStmt:
 						for _, lhs := range v.Lhs {
@@ -998,9 +1086,10 @@ func moduleStructs(pkgs []*packages.Package) (map[*types.TypeName]*structSource,
 
 // carriers are the standard-library packages whose functions hold, hand back, order, compare or
 // print the values they are given and write no field of one, as their documentation states; fmt
-// is one too but for its Scan functions, which write through the pointers they are given.
+// is one too but for its Scan functions, which write through the pointers they are given. errors
+// is none, since errors.As sets its target.
 var carriers = map[string]bool{
-	"bytes": true, "cmp": true, "context": true, "errors": true, "iter": true, "log": true, "log/slog": true,
+	"bytes": true, "cmp": true, "context": true, "iter": true, "log": true, "log/slog": true,
 	"maps": true, "slices": true, "sort": true, "strconv": true, "strings": true, "sync": true,
 	"sync/atomic": true, "time": true,
 }
@@ -1126,9 +1215,14 @@ func paramType(sig *types.Signature, index int, spread bool) types.Type {
 	return nil
 }
 
-// isEmptyInterface reports whether t is an interface with no method, such as any: a value a call
-// takes as one is handled by its dynamic type, so the call can hand it to any other.
+// isEmptyInterface reports whether t is an interface with no method, such as any, but not a type
+// parameter: a value a call takes as one is handled by its dynamic type, so the call can hand it to
+// any other. A value a type parameter takes is read by the instances of the generic code
+// (typeParamEscapes).
 func isEmptyInterface(t types.Type) bool {
+	if _, ok := t.(*types.TypeParam); ok {
+		return false
+	}
 	i, ok := t.Underlying().(*types.Interface)
 	return ok && i.Empty()
 }
@@ -1137,6 +1231,16 @@ func isEmptyInterface(t types.Type) bool {
 // pointer, a slice, a map or a channel, or t itself where ref is true, and the field types of each
 // struct it reaches so.
 func structsReached(t types.Type, ref bool, seen map[types.Type]bool, visit func(*types.TypeName)) {
+	typesReached(t, ref, seen, func(t types.Type, ref bool) {
+		if tn := namedStruct(t); tn != nil && ref {
+			visit(tn)
+		}
+	})
+}
+
+// typesReached calls visit with each named type and type parameter t reaches, and whether by
+// reference, as structsReached reads them.
+func typesReached(t types.Type, ref bool, seen map[types.Type]bool, visit func(types.Type, bool)) {
 	if t == nil || seen[t] {
 		return
 	}
@@ -1144,31 +1248,159 @@ func structsReached(t types.Type, ref bool, seen map[types.Type]bool, visit func
 	switch t := t.(type) {
 	case *types.Tuple:
 		for i := range t.Len() {
-			structsReached(t.At(i).Type(), ref, seen, visit)
+			typesReached(t.At(i).Type(), ref, seen, visit)
 		}
 	case *types.Pointer:
-		structsReached(t.Elem(), true, seen, visit)
+		typesReached(t.Elem(), true, seen, visit)
 	case *types.Slice:
-		structsReached(t.Elem(), true, seen, visit)
+		typesReached(t.Elem(), true, seen, visit)
 	case *types.Map:
-		structsReached(t.Key(), true, seen, visit)
-		structsReached(t.Elem(), true, seen, visit)
+		typesReached(t.Key(), true, seen, visit)
+		typesReached(t.Elem(), true, seen, visit)
 	case *types.Chan:
-		structsReached(t.Elem(), true, seen, visit)
+		typesReached(t.Elem(), true, seen, visit)
 	case *types.Array:
-		structsReached(t.Elem(), ref, seen, visit)
+		typesReached(t.Elem(), ref, seen, visit)
 	case *types.Alias:
-		structsReached(types.Unalias(t), ref, seen, visit)
+		typesReached(types.Unalias(t), ref, seen, visit)
+	case *types.TypeParam:
+		visit(t, ref)
 	case *types.Named:
-		if tn := namedStruct(t); tn != nil && ref {
-			visit(tn)
-		}
-		structsReached(t.Underlying(), ref, seen, visit)
+		visit(t, ref)
+		typesReached(t.Underlying(), ref, seen, visit)
 	case *types.Struct:
 		for i := range t.NumFields() {
-			structsReached(t.Field(i).Type(), ref, seen, visit)
+			typesReached(t.Field(i).Type(), ref, seen, visit)
 		}
 	}
+}
+
+// paramEscape is how a value of a type parameter reaches a call whose body the census does not
+// read: ref where it does so by reference whatever type an instance gives the parameter (a pointer
+// to the value, say), else only where that type is itself a reference; why names the way.
+type paramEscape struct {
+	ref bool
+	why string
+}
+
+// typeParamEscapes is, by type parameter of a generic function or type of the module, how a value
+// of it reaches a call whose body the census does not read, or a module function that takes it as
+// an empty interface, as moduleStructs reads those calls: in the generic code itself, or through an
+// instance of other generic code it makes with the parameter. A method's receiver type parameter
+// stands for its type's.
+func typeParamEscapes(pkgs []*packages.Package, external []*types.Signature) map[*types.TypeParam]paramEscape {
+	recv := map[*types.TypeParam]*types.TypeParam{}
+	for _, p := range pkgs {
+		for _, f := range p.Syntax {
+			for _, decl := range f.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Recv == nil {
+					continue
+				}
+				fn, ok := p.TypesInfo.Defs[fd.Name].(*types.Func)
+				if !ok {
+					continue
+				}
+				sig := fn.Type().(*types.Signature)
+				t := types.Unalias(sig.Recv().Type())
+				if ptr, ok := t.(*types.Pointer); ok {
+					t = types.Unalias(ptr.Elem())
+				}
+				named, ok := t.(*types.Named)
+				if !ok {
+					continue
+				}
+				for i := range sig.RecvTypeParams().Len() {
+					recv[sig.RecvTypeParams().At(i)] = named.Origin().TypeParams().At(i)
+				}
+			}
+		}
+	}
+	key := func(tp *types.TypeParam) *types.TypeParam {
+		if of, ok := recv[tp]; ok {
+			return of
+		}
+		return tp
+	}
+	out := map[*types.TypeParam]paramEscape{}
+	for changed := true; changed; {
+		changed = false
+		reach := func(t types.Type, ref bool, why string) {
+			typesReached(t, ref, map[types.Type]bool{}, func(t types.Type, ref bool) {
+				tp, ok := t.(*types.TypeParam)
+				if !ok {
+					return
+				}
+				tp = key(tp)
+				e, held := out[tp]
+				if held && (e.ref || !ref) {
+					return
+				}
+				if !held {
+					e.why = why
+				}
+				e.ref = e.ref || ref
+				out[tp] = e
+				changed = true
+			})
+		}
+		for _, p := range pkgs {
+			info := p.TypesInfo
+			for _, f := range p.Syntax {
+				ast.Inspect(f, func(n ast.Node) bool {
+					switch v := n.(type) {
+					case *ast.CallExpr:
+						name, kind := calleeReading(info, v, external)
+						switch kind {
+						case calleeUnread:
+							why := "the call of " + name + ", whose body the census does not read"
+							for _, arg := range v.Args {
+								reach(info.TypeOf(arg), false, why)
+							}
+							reach(info.TypeOf(v), true, why)
+						case calleeModule:
+							sig, _ := info.TypeOf(v.Fun).Underlying().(*types.Signature)
+							for i, arg := range v.Args {
+								if p := paramType(sig, i, v.Ellipsis.IsValid()); p != nil && isEmptyInterface(p) {
+									reach(info.TypeOf(arg), false, "the call of "+name+", which takes it as "+p.String()+" and so can hand it to any call")
+								}
+							}
+						}
+					case *ast.Ident:
+						generic, params, ok := instanceOf(info, v)
+						if !ok {
+							return true
+						}
+						args := info.Instances[v].TypeArgs
+						for i := range min(params.Len(), args.Len()) {
+							if e, ok := out[key(params.At(i))]; ok {
+								reach(args.At(i), e.ref, "the instance of "+generic+", which hands its type parameter "+params.At(i).Obj().Name()+" to "+e.why)
+							}
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+	return out
+}
+
+// instanceOf is the name and the type parameters of the generic function or type id makes an
+// instance of, and false where id makes none.
+func instanceOf(info *types.Info, id *ast.Ident) (string, *types.TypeParamList, bool) {
+	if _, ok := info.Instances[id]; !ok {
+		return "", nil, false
+	}
+	switch obj := info.Uses[id].(type) {
+	case *types.Func:
+		return obj.Origin().FullName(), obj.Origin().Type().(*types.Signature).TypeParams(), true
+	case *types.TypeName:
+		if named, ok := types.Unalias(obj.Type()).(*types.Named); ok && obj.Pkg() != nil {
+			return obj.Pkg().Path() + "." + obj.Name(), named.Origin().TypeParams(), true
+		}
+	}
+	return "", nil, false
 }
 
 // namedStruct is the module struct type t is, or points to; nil for any other type.
@@ -1415,8 +1647,9 @@ func (r *renderer) literalTexts(lit *ast.FuncLit, info *types.Info, body ast.Nod
 // out, saying why in r.unbound, where whole says why none can be read, or a call passes a text the
 // census cannot read (a runtime value, or a parameter of a caller more than depth calls up), passes
 // it in a list, or the calls pass more than maxVariants texts. It also keeps, in r.siteBound, the
-// texts of each call path apart: each call, read once with each such keeping of its caller's, binds
-// its arguments together, so a statement read with each is read only with texts one path passes.
+// texts of each call path apart: each call, read once with each such keeping of its caller's and
+// each choice of the struct values its body reads (structChoices), binds its arguments together,
+// so a statement read with each is read only with texts one path and one value pass.
 func (r *renderer) bindParams(key boundKey, name string, info *types.Info, params *ast.FieldList, sites []callSite, whole string, depth int) map[types.Object][]string {
 	if bound, ok := r.bound[key]; ok {
 		return bound
@@ -1449,26 +1682,25 @@ func (r *renderer) bindParams(key boundKey, name string, info *types.Info, param
 		}
 		for _, env := range callers {
 			sc := renderScope{info: site.info, body: site.body, env: env, visiting: map[types.Object]bool{}}
-			path := map[types.Object][]string{}
-			for _, p := range strs {
-				if why[p.obj] != "" {
-					continue
+			for _, choice := range r.structChoices(sc) {
+				path := map[types.Object][]string{}
+				for _, p := range strs {
+					if why[p.obj] != "" {
+						continue
+					}
+					if p.index >= len(site.call.Args) || site.call.Ellipsis != token.NoPos {
+						why[p.obj] = "the call at " + r.at(site.call.Pos()) + " passes it in a list"
+						continue
+					}
+					given := r.alts(choice, site.call.Args[p.index])
+					if unread := slices.IndexFunc(given, opensTable); unread >= 0 {
+						why[p.obj] = fmt.Sprintf("the call at %s passes %q", r.at(site.call.Pos()), given[unread]) + r.callerWhy(site.in, given[unread], depth-1)
+						continue
+					}
+					path[p.obj] = slices.Compact(slices.Sorted(slices.Values(given)))
 				}
-				if p.index >= len(site.call.Args) || site.call.Ellipsis != token.NoPos {
-					why[p.obj] = "the call at " + r.at(site.call.Pos()) + " passes it in a list"
-					continue
-				}
-				var given []string
-				for _, choice := range r.structChoices(sc) {
-					given = append(given, r.alts(choice, site.call.Args[p.index])...)
-				}
-				if unread := slices.IndexFunc(given, opensTable); unread >= 0 {
-					why[p.obj] = fmt.Sprintf("the call at %s passes %q", r.at(site.call.Pos()), given[unread]) + r.callerWhy(site.in, given[unread], depth-1)
-					continue
-				}
-				path[p.obj] = slices.Compact(slices.Sorted(slices.Values(given)))
+				paths = append(paths, path)
 			}
-			paths = append(paths, path)
 		}
 	}
 	out := map[types.Object][]string{}
@@ -1750,10 +1982,15 @@ func (r *renderer) alts(sc renderScope, e ast.Expr) []string {
 			return []string{s}
 		}
 		if vals, ok := sc.env[obj]; ok {
+			if param, isVar := obj.(*types.Var); isVar && !sc.visiting[obj] && sc.body != nil && r.reassigned(sc, param) {
+				if given := r.assigned(sc, param, vals); given != nil {
+					return given
+				}
+			}
 			return vals
 		}
 		if local, ok := obj.(*types.Var); ok && !local.IsField() && local.Pkg() != nil && local.Parent() != local.Pkg().Scope() && !sc.visiting[obj] && sc.body != nil {
-			if vals := r.assigned(sc, local); vals != nil {
+			if vals := r.assigned(sc, local, nil); vals != nil {
 				return vals
 			}
 		}
@@ -1768,6 +2005,9 @@ func (r *renderer) alts(sc renderScope, e ast.Expr) []string {
 			return vals
 		}
 	case *ast.CallExpr:
+		if tv, ok := sc.info.Types[v.Fun]; ok && tv.IsType() && len(v.Args) == 1 && isString(tv.Type) && isString(sc.info.TypeOf(v.Args[0])) {
+			return r.alts(sc, v.Args[0])
+		}
 		if vals := r.call(sc, v); vals != nil {
 			return vals
 		}
@@ -1789,11 +2029,12 @@ func product(left, right []string) ([]string, bool) {
 	return out, true
 }
 
-// assigned is each value local takes in sc.body: each value an = or := or var gives it (an unset
-// var's ""), or the one result of a call that gives several, alone, with each value one +=
-// appends, and with every += in order; nil where any assignment is of a kind it cannot read
-// (several values from anything but one call, a range, an address taken) or it has no value.
-func (r *renderer) assigned(sc renderScope, local *types.Var) []string {
+// assigned is each value local takes in sc.body: given, a parameter's texts as its calls bind it,
+// and each value an = or := or var gives it (an unset var's ""), or the one result of a call that
+// gives several, alone, with each value one += appends, and with every += in order; nil where any
+// assignment is of a kind it cannot read (several values from anything but one call, a range, an
+// address taken) or it has no value.
+func (r *renderer) assigned(sc renderScope, local *types.Var, given []string) []string {
 	var bases, appends []ast.Expr
 	type callResult struct {
 		call  *ast.CallExpr
@@ -1859,12 +2100,12 @@ func (r *renderer) assigned(sc renderScope, local *types.Var) []string {
 		}
 		return true
 	})
-	if unreadable || len(bases) == 0 && len(results) == 0 && !empty {
+	if unreadable || len(bases) == 0 && len(results) == 0 && !empty && given == nil {
 		return nil
 	}
 	sc.visiting[local] = true
 	defer delete(sc.visiting, local)
-	var starts []string
+	starts := slices.Clone(given)
 	if empty {
 		starts = append(starts, "")
 	}
@@ -1903,6 +2144,37 @@ func (r *renderer) assigned(sc renderScope, local *types.Var) []string {
 		return nil
 	}
 	return out
+}
+
+// reassigned reports whether sc.body assigns param, a parameter its calls bind, so it is read as
+// a local variable is (assigned), with the texts they bind as its first value.
+func (r *renderer) reassigned(sc renderScope, param *types.Var) bool {
+	key := reassignKey{sc.body, param}
+	if held, ok := r.reassigns[key]; ok {
+		return held
+	}
+	held := false
+	ast.Inspect(sc.body, func(n ast.Node) bool {
+		if s, ok := n.(*ast.AssignStmt); ok {
+			for _, lhs := range s.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && sc.info.ObjectOf(id) == param {
+					held = true
+				}
+			}
+		}
+		return !held
+	})
+	if r.reassigns == nil {
+		r.reassigns = map[reassignKey]bool{}
+	}
+	r.reassigns[key] = held
+	return held
+}
+
+// reassignKey is a parameter and the body reassigned reads it in.
+type reassignKey struct {
+	body  ast.Node
+	param *types.Var
 }
 
 // field is each text sel, a field of a struct value, holds in the composite literals the value can
@@ -2578,7 +2850,8 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 		}
 		parse()
 		pos := rel(e.Pos())
-		wide := rebuilds[pos].template == "" && readsUnreadTable(statement{text: text, variants: strings.Join(variants, variantSep), parsed: strings.Join(parsed, variantSep)})
+		reading := slices.Clone(variants)
+		wide := rebuilds[pos].template == "" && readsUnreadTable(statement{text: text, reading: strings.Join(reading, variantSep)})
 		if wide {
 			maxVariants = wideVariants
 			bound := b.bind()
@@ -2618,18 +2891,22 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 				}
 			}
 			r.trace = nil
+			if again != nil {
+				reading = slices.Compact(slices.Sorted(slices.Values(again)))
+			}
 			variants = slices.Compact(slices.Sorted(slices.Values(append(variants, again...))))
 			parse()
 		}
-		s := statement{pos: pos, text: text, variants: strings.Join(variants, variantSep), parsed: strings.Join(parsed, variantSep), own: strings.Join(own, variantSep)}
+		s := statement{pos: pos, text: text, variants: strings.Join(variants, variantSep), parsed: strings.Join(parsed, variantSep), own: strings.Join(own, variantSep), reading: strings.Join(reading, variantSep)}
 		if wide && readsUnreadTable(s) {
-			if parts := r.partTexts(renderScope{info: info, body: body, env: b.bind(), visiting: map[types.Object]bool{}}, e, s, read); parts != nil {
+			if parts, replaced := r.partTexts(renderScope{info: info, body: body, env: b.bind(), visiting: map[types.Object]bool{}}, e, s, read); parts != nil {
 				variants = slices.Compact(slices.Sorted(slices.Values(append(variants, parts...))))
+				reading = slices.DeleteFunc(reading, func(t string) bool { return slices.Contains(replaced, t) })
+				reading = slices.Compact(slices.Sorted(slices.Values(append(reading, parts...))))
 				parse()
-				s.variants, s.parsed = strings.Join(variants, variantSep), strings.Join(parsed, variantSep)
+				s.variants, s.parsed, s.reading = strings.Join(variants, variantSep), strings.Join(parsed, variantSep), strings.Join(reading, variantSep)
 			}
 		}
-		s.namesTable = r.namesTable(append([]string{text}, append(variants, own...)...))
 		if len(read) > 0 {
 			raw, err := json.Marshal(read)
 			fail(err)
@@ -2742,9 +3019,12 @@ type classifier struct {
 // (inlined), whose reads that statement's sites hold, though a rebuild at its position is held to
 // its text (drift); graph_tuples whole for a walk start the closure cannot reach (walkUnreached);
 // those of its rebuild where it has one (rebuilds); and otherwise the union of each parsing text's
-// (classifyTree) and, read whole and unclassified, each table that none of them reads and that one
-// of s's own texts (its calls left unread, as their callees' statements read their tables where
-// they are written) mentions where it does not parse, or in a ⟨part⟩ where it does.
+// (classifyTree), read whole and unclassified each schema table a text of its reading that does
+// not parse names (unparsedTexts), whatever a parsing text reads of it, each table a name
+// completed at run time can complete to, read whole (completions), and, read whole and
+// unclassified, each table that none of them reads and that one of s's own texts (its calls left
+// unread, as their callees' statements read their tables where they are written) mentions where it
+// does not parse, or in a ⟨part⟩ where it does.
 func classify(s statement, columns map[string]map[string]bool) []site {
 	if s.inlined {
 		if r, ok := rebuilds[s.pos]; ok {
@@ -2775,6 +3055,14 @@ func classify(s statement, columns map[string]map[string]bool) []site {
 			}
 		}
 	}
+	for _, text := range s.unparsedTexts() {
+		for _, m := range mentionedRE.FindAllStringSubmatch(strings.ToLower(text), -1) {
+			if t := m[1]; columns[t] != nil {
+				sited[t] = true
+				add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
+			}
+		}
+	}
 	for _, text := range append([]string{s.text}, strings.Split(s.own, variantSep)...) {
 		unread := text
 		if parsed[text] || parseText(text) != nil {
@@ -2784,6 +3072,47 @@ func classify(s statement, columns map[string]map[string]bool) []site {
 			if t := m[1]; columns[t] != nil && !sited[t] {
 				add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
 			}
+		}
+	}
+	for _, tables := range completions(s, columns) {
+		for _, t := range tables {
+			sited[t] = true
+			add(site{Table: t, Pos: s.pos, Rule: "whole"})
+		}
+	}
+	return out
+}
+
+// completedName is a name written where a table is named that a part the census cannot read
+// completes (its start, and the name characters after the part), or that ends a text, which the
+// code can complete when it writes the next.
+var completedName = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)(?:(⟨[^⟩]*⟩)([a-z0-9_]*)|$)`)
+
+// completions is, by "completed" and each name completed at run time in a text of s (completedName),
+// with … where the run-time part stands, the schema tables it can complete to: those whose names
+// start with its start and end with what follows the part. A name that ends a text is one only
+// where it is no schema table and no common table expression the text defines, since a text that
+// ends a complete name is read as that name.
+func completions(s statement, columns map[string]map[string]bool) map[string][]string {
+	out := map[string][]string{}
+	texts := append([]string{s.text}, strings.Split(s.variants, variantSep)...)
+	texts = append(texts, strings.Split(s.own, variantSep)...)
+	for _, text := range slices.Compact(slices.Sorted(slices.Values(texts))) {
+		for _, m := range completedName.FindAllStringSubmatch(text, -1) {
+			start, part, end := strings.ToLower(m[1]), m[2], strings.ToLower(m[3])
+			if part == "" {
+				defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(start) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
+				if columns[start] != nil || defines.MatchString(text) {
+					continue
+				}
+			}
+			name := "completed " + start + "…" + end
+			for t := range columns {
+				if strings.HasPrefix(t, start) && strings.HasSuffix(t, end) && len(t) >= len(start)+len(end) {
+					out[name] = append(out[name], t)
+				}
+			}
+			out[name] = slices.Compact(slices.Sorted(slices.Values(out[name])))
 		}
 	}
 	return out
@@ -2870,6 +3199,8 @@ func unreadParts(text string, fragment bool) string {
 		first := strings.TrimSpace(text[:loc[0]]) == ""
 		defines := cteDefAfter.MatchString(after) || selectAfter.MatchString(after)
 		switch {
+		case quoted(text[:loc[0]]):
+			stand = name
 		case suffixAfter.MatchString(after):
 			stand = name
 		case strings.HasSuffix(before, ".") || strings.HasPrefix(after, "."):
@@ -2884,7 +3215,7 @@ func unreadParts(text string, fragment bool) string {
 			endedCTEBefore.MatchString(before) && (selectAfter.MatchString(after) || fragment && rest == ""),
 			first && fragment && defines:
 			stand = cte
-		case caseBefore.MatchString(before) && armsEndAfter.MatchString(after):
+		case armsEndAfter.MatchString(after) && (caseBefore.MatchString(before) || caseOperandBefore(text[:loc[0]])):
 			stand = " when null then null "
 		case namedBefore.MatchString(before):
 			stand = name
@@ -2908,6 +3239,55 @@ func unreadParts(text string, fragment bool) string {
 	}
 	b.WriteString(text[last:])
 	return b.String()
+}
+
+// caseOperandBefore reports whether before ends in the operand of a simple CASE, where its WHEN
+// arms stand next: read back over the operand, at its own depth of parentheses and past each CASE
+// it holds, the CASE comes before any WHEN, THEN, ELSE or clause.
+func caseOperandBefore(before string) bool {
+	s := strings.ToLower(placeholder.ReplaceAllString(before, " "))
+	depth, nested := 0, 0
+	for i := len(s) - 1; i >= 0; i-- {
+		switch c := s[i]; {
+		case c == '\'':
+			open := strings.LastIndexByte(s[:i], '\'')
+			if open < 0 {
+				return false
+			}
+			i = open
+		case c == ')':
+			depth++
+		case c == '(':
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case isWordByte(c):
+			start := i
+			for start > 0 && isWordByte(s[start-1]) {
+				start--
+			}
+			word := s[start : i+1]
+			i = start
+			if depth > 0 {
+				continue
+			}
+			switch word {
+			case "end":
+				nested++
+			case "case":
+				if nested == 0 {
+					return true
+				}
+				nested--
+			case "when", "then", "else", "select", "from", "where", "on":
+				if nested == 0 {
+					return false
+				}
+			}
+		}
+	}
+	return false
 }
 
 // appended reports whether an unread part that follows before is appended to a finished operand,
@@ -2953,59 +3333,91 @@ func unreadTableParts(text string) []string {
 	return out
 }
 
-// partTexts is s read by the part rule, where no text of s that the renderer reads within
-// wideVariants names each table it reads: each text of s that reads a table the census cannot name
-// (readTexts), with each such part, an expression of e, as each text the part takes alone, every
-// part read from the same struct choice (structChoices), and every other part as that text holds
-// it. read records each part's texts by "part" and its source. nil where a part is no expression
-// of e, or past wideVariants texts.
-func (r *renderer) partTexts(sc renderScope, e ast.Expr, s statement, read map[string][]string) []string {
-	bases := slices.DeleteFunc(s.readTexts(), func(t string) bool { return len(unreadTableParts(t)) == 0 })
-	var parts []string
+// partTexts is s read by the part rule, where a text of s's last reading (readingTexts) reads a
+// table the census cannot name: each such text (replaced) with each such part that is an
+// expression of e as each text the part takes alone, every part read from the same struct choice
+// (structChoices), and every other part as that text holds it, again for each part those texts
+// then hold where a table is named (a part after a table part that takes ""), up to partRounds
+// times; and each text that names a table, or a part where one is named, of each that each other
+// part of those texts that is an expression of e takes alone, so the tables a part such as a join
+// names are read too. A part that is no expression of e stays unread. read records each part's
+// texts by "part" and its source, an other part's that name a table. nil past wideVariants texts
+// of either kind.
+func (r *renderer) partTexts(sc renderScope, e ast.Expr, s statement, read map[string][]string) (texts, replaced []string) {
+	bases := slices.DeleteFunc(s.readingTexts(), func(t string) bool { return len(unreadTableParts(t)) == 0 })
+	var parts, others []string
 	for _, t := range bases {
 		parts = append(parts, unreadTableParts(t)...)
-	}
-	parts = slices.Compact(slices.Sorted(slices.Values(parts)))
-	exprs := make([]ast.Expr, len(parts))
-	for i, part := range parts {
-		if exprs[i] = partExpr(e, part); exprs[i] == nil {
-			return nil
+		for _, m := range placeholder.FindAllString(t, -1) {
+			others = append(others, strings.TrimSuffix(strings.TrimPrefix(m, "⟨"), "⟩"))
 		}
 	}
+	others = slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(others))), func(o string) bool {
+		return slices.Contains(parts, o) || partExpr(e, o) == nil
+	})
 	var out []string
-	seen := map[string]bool{}
+	extra := map[string]bool{}
 	for _, choice := range r.structChoices(sc) {
-		givens := make([][]string, len(parts))
-		for i, part := range parts {
-			givens[i] = slices.Compact(slices.Sorted(slices.Values(r.alts(choice, exprs[i]))))
-			read["part "+part] = slices.Compact(slices.Sorted(slices.Values(append(read["part "+part], givens[i]...))))
-		}
-		key := fmt.Sprintf("%q", givens)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		texts := bases
-		for i, part := range parts {
-			placeholder := "⟨" + part + "⟩"
-			var next []string
-			for _, t := range texts {
-				if !strings.Contains(t, placeholder) {
-					next = append(next, t)
+		for _, other := range others {
+			for _, t := range r.alts(choice, partExpr(e, other)) {
+				if !mentionedRE.MatchString(strings.ToLower(t)) && len(unreadTableParts(t)) == 0 {
 					continue
 				}
-				for _, g := range givens[i] {
-					next = append(next, strings.ReplaceAll(t, placeholder, g))
+				extra[t] = true
+				read["part "+other] = append(read["part "+other], t)
+			}
+			read["part "+other] = slices.Compact(slices.Sorted(slices.Values(read["part "+other])))
+			if len(read["part "+other]) == 0 {
+				delete(read, "part "+other)
+			}
+		}
+		if len(extra) > wideVariants {
+			return nil, nil
+		}
+		texts := bases
+		done := map[string]bool{}
+		for range partRounds {
+			var round []string
+			for _, t := range texts {
+				round = append(round, slices.DeleteFunc(unreadTableParts(t), func(p string) bool { return done[p] })...)
+			}
+			if len(round) == 0 {
+				break
+			}
+			for _, part := range slices.Compact(slices.Sorted(slices.Values(round))) {
+				done[part] = true
+				x := partExpr(e, part)
+				if x == nil {
+					continue
+				}
+				given := slices.Compact(slices.Sorted(slices.Values(r.alts(choice, x))))
+				read["part "+part] = slices.Compact(slices.Sorted(slices.Values(append(read["part "+part], given...))))
+				placeholder := "⟨" + part + "⟩"
+				var next []string
+				for _, t := range texts {
+					if !strings.Contains(t, placeholder) {
+						next = append(next, t)
+						continue
+					}
+					for _, g := range given {
+						next = append(next, strings.ReplaceAll(t, placeholder, g))
+					}
+				}
+				if texts = slices.Compact(slices.Sorted(slices.Values(next))); len(texts) > wideVariants {
+					return nil, nil
 				}
 			}
-			texts = next
 		}
 		if out = slices.Compact(slices.Sorted(slices.Values(append(out, texts...)))); len(out) > wideVariants {
-			return nil
+			return nil, nil
 		}
 	}
-	return out
+	return slices.Compact(slices.Sorted(slices.Values(append(out, slices.Collect(maps.Keys(extra))...)))), bases
 }
+
+// partRounds is how many times the part rule reads again the parts its own texts hold where a
+// table is named.
+const partRounds = 3
 
 // partExpr is the expression of e whose source is part, the first one Inspect reaches; nil where
 // none is.
@@ -3021,13 +3433,9 @@ func partExpr(e ast.Expr, part string) ast.Expr {
 }
 
 // whyUnread is why each part of e, the statement s of fn's body, that names a table the census
-// cannot read is left unread (partWhy): the parts its read texts other than its own text hold, or
-// its own text's where it has no other.
+// cannot read is left unread (partWhy): the parts the texts of its last reading hold.
 func (r *renderer) whyUnread(info *types.Info, b binder, body ast.Node, e ast.Expr, s statement) string {
-	read := slices.DeleteFunc(s.readTexts(), func(t string) bool { return t == s.text })
-	if len(read) == 0 {
-		read = []string{s.text}
-	}
+	read := s.readingTexts()
 	parts := map[string]bool{}
 	for _, t := range read {
 		for _, part := range unreadTableParts(t) {
@@ -3135,7 +3543,7 @@ func (r *renderer) fieldWhy(info *types.Info, sel *ast.SelectorExpr) string {
 			return fmt.Sprintf("field %s: a literal of %s at %s names its fields by position", name, tn.Name(), r.at(at))
 		}
 		if src.taken.IsValid() {
-			return fmt.Sprintf("field %s: a value of %s goes by reference to, or comes from, the call of %s at %s, %s, so the literals of %s are not all its values", name, tn.Name(), src.takenBy, r.at(src.taken), src.takenWhy, tn.Name())
+			return fmt.Sprintf("field %s: a value of %s goes by reference to, or comes from, %s at %s, %s, so the literals of %s are not all its values", name, tn.Name(), src.takenBy, r.at(src.taken), src.takenWhy, tn.Name())
 		}
 	}
 	named := src != nil && slices.ContainsFunc(src.lits, func(l structLiteral) bool {
@@ -3176,35 +3584,17 @@ func (r *renderer) fieldWhy(info *types.Info, sel *ast.SelectorExpr) string {
 	return fmt.Sprintf("field %s is read while one of its own values is being read", name)
 }
 
-// readsUnreadTable reports whether every text the census reads s in (readTexts) reads a table whose
+// readsUnreadTable reports whether a text of s's last reading (readingTexts) reads a table whose
 // name the census could not read, so its sites cannot name every table it reads; unreadStatements
 // fails the census naming each such statement that has no rebuild.
 func readsUnreadTable(s statement) bool {
-	return !slices.ContainsFunc(s.readTexts(), func(t string) bool { return len(unreadTableParts(t)) == 0 })
+	return slices.ContainsFunc(s.readingTexts(), func(t string) bool { return len(unreadTableParts(t)) > 0 })
 }
 
-// namesTable reports whether a text of texts names a table where a table is named (after FROM,
-// JOIN, INTO or UPDATE): one of r.tables, the schema, or any name where r.tables is nil, or a part
-// the census cannot read; a format string names none, since the call that formats it sends its
-// result in its place.
-func (r *renderer) namesTable(texts []string) bool {
-	return slices.ContainsFunc(texts, func(t string) bool {
-		if formatVerb.MatchString(t) {
-			return false
-		}
-		if len(unreadTableParts(t)) > 0 {
-			return true
-		}
-		return slices.ContainsFunc(mentionedRE.FindAllStringSubmatch(strings.ToLower(t), -1), func(m []string) bool {
-			return r.tables == nil || r.tables[m[1]] != nil
-		})
-	})
-}
-
-// readTexts is the texts of s the census reads its tables in: those that parse; where none does,
-// a fragment's, each text the renderer reads it as; or its own text where it has none.
-func (s statement) readTexts() []string {
-	for _, texts := range []string{s.parsed, s.variants} {
+// readingTexts is the texts of s's last reading (reading), its variants where it has none, or its
+// own text where it has neither.
+func (s statement) readingTexts() []string {
+	for _, texts := range []string{s.reading, s.variants} {
 		if texts != "" {
 			return strings.Split(texts, variantSep)
 		}
@@ -3520,6 +3910,9 @@ func sqlConst(v any) (string, bool) {
 		switch k {
 		case "sval":
 			s, _ := m["sval"].(string)
+			if standsUnread(s) {
+				return "", false
+			}
 			return s, true
 		case "ival":
 			n, _ := m["ival"].(float64)
@@ -3533,6 +3926,74 @@ func sqlConst(v any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// standsUnread reports whether a literal holds a part the census cannot read (unreadParts): it
+// names no value B writes, so it is neither a constant a site filters by nor a JSON member it keys.
+func standsUnread(literal string) bool {
+	return strings.Contains(literal, "census_unread_")
+}
+
+// quoted reports whether a part that follows before stands inside a quoted literal: before, outside
+// the parts the census could not read, leaves a single-quoted string open, read past each closed
+// one (the backslash escapes of a string written E'...' among them), double-quoted name,
+// dollar-quoted string and comment.
+func quoted(before string) bool {
+	s := placeholder.ReplaceAllString(before, "")
+	for i := 0; i < len(s); i++ {
+		rest := s[i:]
+		switch {
+		case s[i] == '\'':
+			escapes := i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isWordByte(s[i-2]))
+			j := i + 1
+			for ; j < len(s) && s[j] != '\''; j++ {
+				if escapes && s[j] == '\\' {
+					j++
+				}
+			}
+			if j >= len(s) {
+				return true
+			}
+			i = j
+		case s[i] == '"':
+			end := strings.IndexByte(rest[1:], '"')
+			if end < 0 {
+				return false
+			}
+			i += end + 1
+		case strings.HasPrefix(rest, "--"):
+			end := strings.IndexByte(rest, '\n')
+			if end < 0 {
+				return false
+			}
+			i += end
+		case strings.HasPrefix(rest, "/*"):
+			end := strings.Index(rest[2:], "*/")
+			if end < 0 {
+				return false
+			}
+			i += end + 3
+		case s[i] == '$' && (i == 0 || !isWordByte(s[i-1])):
+			tag := dollarTag.FindString(rest)
+			if tag == "" {
+				continue
+			}
+			end := strings.Index(rest[len(tag):], tag)
+			if end < 0 {
+				return false
+			}
+			i += len(tag) + end + len(tag) - 1
+		}
+	}
+	return false
+}
+
+// dollarTag opens or closes a dollar-quoted string: $$ or $tag$.
+var dollarTag = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
+
+// isWordByte reports whether b can be part of a SQL name.
+func isWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 func (c *classifier) withClause(body map[string]any, sc *scope) {
@@ -3720,7 +4181,7 @@ func (c *classifier) column(v any, sc *scope) []colRef {
 				member, _ = sv["sval"].(string)
 			}
 		}
-		if member == "" {
+		if member == "" || standsUnread(member) {
 			return nil
 		}
 		kind, body, ok = node(unwrap(body["lexpr"]))
