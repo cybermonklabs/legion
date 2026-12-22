@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -68,11 +67,9 @@ type rejoinedReviewer struct {
 	failed intake.HandoffComplete
 }
 
-// review is a maintainer's review of C's pull request at head, of state, with GitHub's review id.
-func (r rejoinedReviewer) review(id int64, head, state, body string) intake.PullRequestReview {
+func (r rejoinedReviewer) reviewRequests(head string) intake.PullRequestReviewRequests {
 	pr := r.f.pulls["c"]
-	return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: id, SubmittedAt: stepClock.Add(time.Duration(id) * time.Minute),
-		State: state, CommitID: head, HeadSHA: head, Author: "maintainer", AuthorCanWrite: true, Body: body}
+	return intake.PullRequestReviewRequests{Repo: pr.Repo, Number: pr.Number, HeadSHA: head}
 }
 
 // The correction must queue a new join; it cannot reuse the snapshot the reviewer failed.
@@ -154,7 +151,7 @@ func TestJoinWaitMoveAGitHubApprovalAfterRejoiningDoesNotPassTheReview(t *testin
 			if before.State != record.TaskRunning || before.Place != stepPlace(1) || before.StepWait != record.StepWaitNone || before.JoinedHead != tc.joined {
 				t.Fatalf("C after its join = %+v, want an active reviewer at %s with no wait", before, tc.joined)
 			}
-			r.apply("approval", r.review(3, tc.joined, "approved", "Looks good."))
+			r.apply("approval", r.reviewRequests(tc.joined))
 			after := tasksOf(t, f.pool, f.engine, key)
 			if c := after["c"]; c.State != before.State || c.Place != before.Place || c.StepWait != before.StepWait ||
 				c.JoinAttempt != before.JoinAttempt || c.PassedHead != before.PassedHead || after["z"].State != record.TaskWaiting {
@@ -190,7 +187,7 @@ func TestJoinWaitMoveTheRejoinedReviewRequiresACompletionFromItsNewRun(t *testin
 		t.Fatalf("C after its join = %+v, want an active reviewer at %s", c, headOne)
 	}
 
-	r.apply("c-github-approval", joinWaitReviewersOwn(t, f.pool, f.engine, key, "c", f.pulls["c"], 2, "approved", headOne))
+	r.apply("c-github-approval", r.reviewRequests(headOne))
 	old := r.failed
 	old.HandoffRecord = "c-review-old-run"
 	missing := done

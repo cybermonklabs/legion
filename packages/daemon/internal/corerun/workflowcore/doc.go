@@ -24,12 +24,9 @@
 //     Save marks each new one (record.MarkMergerCompletion).
 //   - Evidence: task_attestations (PutAttestation per new row). Told: the attestation's marks of the
 //     issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
-//   - PullRequest, Linked, Implementer: for a report or a pull request event, the task's pull request
-//     as the engine's completion reads it, every review and merge-state field of it, its base, the
-//     newest deciding review it consumed and its approval (S3), its check line (Engine.HeadChecks),
-//     working copy (Engine.WorkingCopyArg) and review_on_github (Engine.CommentReviews); the open
-//     linked pull requests (Engine.LinkedPullRequests); Save writes each changed review record of
-//     either (Engine.PutPullRequestReview); the task's implementer (Engine.TaskWorker).
+//   - PullRequest, Linked, Implementer: the task's own and open linked pull requests, the
+//     evidence at their heads, and the task's implementer. Save writes review decisions
+//     through Engine.PutPullRequestReview.
 //   - OpenChildren (Engine.ChildrenOpen), Beneath (record.WorkBeneath), Resting
 //     (record.RestingRoots).
 //   - Tasks: plan_tasks and plan_steps of the issue's generation. A task's line is its steps, then

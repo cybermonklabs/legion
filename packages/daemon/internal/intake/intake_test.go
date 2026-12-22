@@ -576,7 +576,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "branch push",
 			subject: "notifications.github.sjawhar.legion.push.branch.legion/LEGION-208",
 			file:    "github/push.json",
-			want:    Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: "before-captured", After: "head-captured", Pusher: "author", Sender: "author"},
+			want:    Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: "before-captured", After: "head-captured", Sender: "author"},
 		},
 		{
 			name:    "base branch push",
@@ -695,8 +695,8 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode a push without sender: %v", err)
 	}
-	if p, ok := got.Fact.(Push); !ok || p.Sender != "" || p.Pusher != "author" {
-		t.Fatalf("push fact = %#v, want one with no sender and its pusher", got.Fact)
+	if p, ok := got.Fact.(Push); !ok || p.Sender != "" {
+		t.Fatalf("push fact = %#v, want one with no sender", got.Fact)
 	}
 }
 
@@ -1217,7 +1217,6 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 					Branch: issueBranch,
 					Before: field("before"),
 					After:  field("after"),
-					Pusher: field("pusher"),
 					Sender: field("sender"),
 				}
 				if got, ok := decoded.Fact.(Push); !ok || got != want {
@@ -2472,7 +2471,7 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 	asked = nil
 	for _, other := range []Fact{
 		DispatchIssue{Key: "LEGION-755", Seq: 1, Type: "issue.updated", Status: "triage", HandedOver: true},
-		PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer"},
+		PullRequestReviewRequests{Repo: "acme/widgets", Number: 42},
 	} {
 		if got, err := prepareArtifact(context.Background(), answering(&view, nil), other); err != nil || !reflect.DeepEqual(got, other) {
 			t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)

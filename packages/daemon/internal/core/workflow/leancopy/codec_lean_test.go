@@ -122,7 +122,7 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
 		Decision: g.reviewDecision(), Base: g.text(), SeenAt: core.Time(g.num()), SeenID: g.num(), Approval: g.approval(),
-		ResetWhy: g.text(), MergerTold: g.text(), CommentReviews: g.flag()}
+		ResetWhy: g.text(), MergerTold: g.text()}
 }
 
 func (g *codecGen) approval() workflow.Approval {
@@ -206,7 +206,7 @@ func (g *codecGen) lineStep() workflow.LineStep {
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		StepID: g.text(), MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()),
-		ReviewType: g.flag(), BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num(),
+		ReviewType: g.flag(), BeforeWait: g.flag(), PullRequest: g.num(),
 		LinkedPulls: codecList(g, func(g *codecGen) workflow.PullRead {
 			return workflow.PullRead{Repo: g.text(), Number: g.num(), Head: g.text()}
 		})}
@@ -275,13 +275,7 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 // pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest, Tells, Cause, Review and NewWork.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag(), Cause: g.text(),
-		Review: g.review(), NewWork: g.flag()}
-}
-
-func (g *codecGen) review() workflow.Review {
-	return workflow.Review{Repo: g.text(), Number: g.num(), ID: g.num(), State: g.text(), Head: g.text(), Base: g.text(),
-		Author: g.text(), CanWrite: g.flag(), ByApp: g.flag(), Claim: g.text(), Entry: g.num(),
-		Submitted: core.Time(g.num()), Body: g.text()}
+		NewWork: g.flag()}
 }
 
 func (g *codecGen) report() workflow.Report {
@@ -476,8 +470,6 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
 		{"Approval", codecRoundTrip(leancopy.KindApproval, (*codecGen).approval, leancopy.PutApproval,
 			leancopy.GetApproval, leancopy.MarkApproval)},
-		{"Review", codecRoundTrip(leancopy.KindReview, (*codecGen).review, leancopy.PutReview,
-			leancopy.GetReview, leancopy.MarkReview)},
 		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
 			leancopy.GetForward, leancopy.MarkForward)},
 		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,

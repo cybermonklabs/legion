@@ -20,13 +20,11 @@ import { staleGitLockNote } from "./git-lock";
  * file-backed role's report carries `head`, the 40-character lower-case commit the work it reports
  * was done against, and the daemon takes a completion of an earlier phase entry only at that head.
  * It is read from the report and never from the workspace, because a sibling role's push moves
- * `legion/<issue>@origin` under a worker whose evidence is older. A report that holds no `head`,
- * or one of another shape, sends no commit for the planner, the tester and the reviewer, whose
- * completion still goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier
- * phase entry, and `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once
- * a merge forward of the issue's pull request has landed, since a completion naming no commit says
- * nothing about a head. The implementer's report that names no readable head is refused naming
- * what to write, before the workspace is read.
+ * `legion/<issue>@origin` under a worker whose evidence is older. The pane does not substitute a
+ * workspace commit for a missing or invalid report head: the daemon requires a reviewed commit
+ * for a reviewer verdict (`VERDICT_COMMIT_REQUIRED`) and validates the built-in review report
+ * against it (`HANDOFF_REPORT_INVALID`). An implementer must give a readable report head before
+ * the pane reads the workspace.
  *
  * While the step stands in implementing, the phase the implementer works, its round is the
  * commit its working copy stands on, `@-`, so its report and its branch are held to that commit:

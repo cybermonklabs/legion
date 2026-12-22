@@ -38,9 +38,8 @@ func TestARerunsRequestForChangesThatReturnsTheTaskFromItsMergeEndsTheRetroBesid
 	}
 
 	r.at(2 * time.Hour)
-	mustTake(t, "a person's GitHub review", r.apply("github-changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		ID: 900001, State: "changes_requested", CommitID: headTwo, HeadSHA: headTwo, Author: "a-person", AuthorCanWrite: true,
-		SubmittedAt: r.engine.Now()}))
+	mustTake(t, "a person's GitHub review", r.apply("github-changes-requested", intake.PullRequestReviewRequests{
+		Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}))
 	assertWalksAt(t, r.pool, r.engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	report := mergeRerunCompletion(t, r.pool, r.engine, key, "a", 42, headTwo)
 	report.Verdict = "fail"

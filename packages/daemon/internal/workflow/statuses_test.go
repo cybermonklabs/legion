@@ -134,7 +134,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		seedMergeStateRound(t, pool, record.MergeStateBehind)
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: check, ID: 2}}), status(ci, "failure", 1)))
-		apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
+		apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo})
 		apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
 		if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got.Statuses, []record.CommitStatus{keptStatus(ci, "failure", 1, headOne)}) {
 			t.Fatalf("after the move the record keeps %+v, want %s failed at %s", got.Statuses, ci, headOne)

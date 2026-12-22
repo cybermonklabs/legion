@@ -323,11 +323,7 @@ test("a role of the deployment sends the commit the workspace stands on", async 
   }
 });
 
-test("a reviewer whose review moved its issue on sends its review report and the head it names", async () => {
-  // A request for changes moves the issue to implementing at once, an approval to its task's next
-  // step once the pull request is mergeable (accepting, in the default steps, which this test
-  // reads), and the reviewer completes after it: the daemon names reviewing, the phase of the
-  // reviewer's run, which it records that completion on.
+test("a reviewer whose issue moved on sends its review report and the head it names", async () => {
   for (const phase of ["implementing", "accepting"] as const) {
     const { jj, calls } = fakeJj();
     await expect(

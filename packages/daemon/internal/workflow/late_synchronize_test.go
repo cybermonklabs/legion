@@ -24,7 +24,7 @@ func namedSync(before, head, sender string, at time.Time) intake.Fact {
 
 // sentPush is a push by sender, the account the push's webhook names.
 func sentPush(before, after, sender string) intake.Fact {
-	push := pushedFromTo(before, after, sender).(intake.Push)
+	push := pushedFromTo(before, after)
 	push.Sender = sender
 	return push
 }

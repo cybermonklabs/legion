@@ -424,9 +424,8 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 			}
 
 			rig.now = rig.now.Add(time.Second)
-			mustSpend(t, "a person's GitHub review", applyFactsRaw(t, rig.pool, rig.engine)("r-review-on-github", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, ID: 2, SubmittedAt: stepClock.Add(2 * time.Second), State: "changes_requested",
-				CommitID: "head-r", HeadSHA: "head-r", Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review again.",
+			mustSpend(t, "a person's GitHub review", applyFactsRaw(t, rig.pool, rig.engine)("r-review-on-github", intake.PullRequestReviewRequests{
+				Repo: waitRepo, Number: 45, HeadSHA: "head-r",
 			}))
 			after := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			got := decided()

@@ -282,9 +282,8 @@ func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
 			})
 			r.clock.Advance(time.Second)
 			flow := engine.New(records, engine.Config{Project: rigProject, Clock: r.clock.Now}, slog.New(slog.DiscardHandler), workflowtest.Core)
-			result, err := intake.ApplyFact(t.Context(), r.facts, "github", "person-approves-42", intake.PullRequestReview{
-				Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: "c3", HeadSHA: "c3",
-				Author: "maintainer", AuthorCanWrite: true, SubmittedAt: r.clock.Now(),
+			result, err := intake.ApplyFact(t.Context(), r.facts, "github", "person-approves-42", intake.PullRequestReviewRequests{
+				Repo: "sjawhar/legion", Number: 42, HeadSHA: "c3",
 			}, flow)
 			if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
 				t.Fatalf("apply GitHub approval of PR #42: result %+v, error %v", result, err)

@@ -232,37 +232,29 @@ func approvedAtItsMerge(t *testing.T, key string) *retroRig {
 func TestAReviewAtTheMergeWithoutARoundChangesNothing(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	for _, state := range []string{"approved", "dismissed", "changes_requested", "commented"} {
-		t.Run(state, func(t *testing.T) {
-			t.Parallel()
-			r := approvedAtItsMerge(t, key)
-			before := taskOf(t, r.pool, r.engine, key)
-			pullBefore := recordedPR(t, r.pool, key)
-			decisionBefore := reviewerDecision(t, r.pool)
-			starts := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing))
-			runBefore := entryOf(t, r.pool, key, claim.RoleReviewer)
-			r.at(time.Hour)
-			if result := r.apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 999, State: state,
-				CommitID: headOne, HeadSHA: headOne, Author: "a-person", AuthorCanWrite: true, SubmittedAt: r.engine.Now()}); result.Refusal != nil {
-				t.Fatalf("the review was refused: %+v", result.Refusal)
-			}
-			pullAfter := recordedPR(t, r.pool, key)
-			if pullAfter.Approval == nil || *pullAfter.Approval != *pullBefore.Approval ||
-				pullAfter.ReviewSeen != pullBefore.ReviewSeen || !reflect.DeepEqual(reviewerDecision(t, r.pool), decisionBefore) {
-				t.Fatalf("%s changed the approval, review order or standing decision outside a review round", state)
-			}
-			task := taskOf(t, r.pool, r.engine, key)
-			if task.Place != before.Place || len(task.Reruns) != 0 {
-				t.Fatalf("task a after %s is at %+v with reruns %v, want it at its merge %+v with no rerun owed", state,
-					task.Place, task.Reruns, before.Place)
-			}
-			if got := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing)); got != starts {
-				t.Fatalf("%s left %d reviewer starts, want %d", state, got, starts)
-			}
-			if got := entryOf(t, r.pool, key, claim.RoleReviewer); got.Ref != runBefore.Ref || got.Mark != runBefore.Mark {
-				t.Fatalf("%s changed the reviewer's run from %+v to %+v", state, runBefore, got)
-			}
-		})
+	r := approvedAtItsMerge(t, key)
+	before := taskOf(t, r.pool, r.engine, key)
+	pullBefore := recordedPR(t, r.pool, key)
+	decisionBefore := reviewerDecision(t, r.pool)
+	starts := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing))
+	runBefore := entryOf(t, r.pool, key, claim.RoleReviewer)
+	r.at(time.Hour)
+	mustTake(t, "GitHub review", r.apply("review", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}))
+	pullAfter := recordedPR(t, r.pool, key)
+	if pullAfter.Approval == nil || *pullAfter.Approval != *pullBefore.Approval ||
+		pullAfter.ReviewSeen != pullBefore.ReviewSeen || !reflect.DeepEqual(reviewerDecision(t, r.pool), decisionBefore) {
+		t.Fatal("GitHub review changed the approval, review order or standing decision outside a review round")
+	}
+	task := taskOf(t, r.pool, r.engine, key)
+	if task.Place != before.Place || len(task.Reruns) != 0 {
+		t.Fatalf("task a after the GitHub review is at %+v with reruns %v, want its merge %+v with no rerun owed",
+			task.Place, task.Reruns, before.Place)
+	}
+	if got := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing)); got != starts {
+		t.Fatalf("the GitHub review left %d reviewer starts, want %d", got, starts)
+	}
+	if got := entryOf(t, r.pool, key, claim.RoleReviewer); got.Ref != runBefore.Ref || got.Mark != runBefore.Mark {
+		t.Fatalf("GitHub review changed the reviewer's run from %+v to %+v", runBefore, got)
 	}
 }
 

@@ -141,13 +141,7 @@ type githubReviews struct {
 	taken map[string][]githubReviewAnswer
 }
 
-// submittedReviewIDBase is the id below the first review githubReviews creates. GitHub's review ids
-// grow with time, and the engine orders two reviews submitted in the same second by id
-// (intake.PullRequestReview.Order, workflow's reviewFresh), as GitHub's submitted_at holds whole
-// seconds. The rigs number a person's review from its pull request's number (number*10 + its count,
-// as stepRecordsRig.publishReview does), so a review the daemon submits after it must take a
-// larger id; a base below those would order the reviewer's approval before the person's earlier
-// review of the same second, and the engine would take it as already seen.
+// Keep synthetic submission IDs above the IDs fixtures use for existing reviews.
 const submittedReviewIDBase = 1 << 40
 
 // githubReviewAnswer is a review as GitHub answers its create and its list.

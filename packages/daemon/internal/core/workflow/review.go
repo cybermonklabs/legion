@@ -141,6 +141,10 @@ type round struct {
 	other   int
 }
 
+func (r round) needsNewReview() bool {
+	return r.cause == stuckApprovedOtherCode || r.other > 0 && r.cause == stuckUndecided
+}
+
 type mergeOutcome int
 
 const (
@@ -179,7 +183,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 	if s.PullRequest.State == "" && standing(t) == StepPhase && completionApproves(row, row.Commit) {
 		r.outcome = roundApproved
 	}
-	if r.outcome == roundRejected || !worksLinks(t) {
+	if r.outcome == roundRejected || r.needsNewReview() || own != nil && codeOnItsWay(*own) || !worksLinks(t) {
 		return r
 	}
 	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
@@ -190,9 +194,10 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		}
 		next := pullRound(at, row, linkedRoundDecision(row, entry, pr), pr, false)
 		next.other = i + 1
-		switch {
-		case next.outcome == roundRejected:
+		if next.needsNewReview() && completionApproves(row, row.Commit) {
 			return next
+		}
+		switch {
 		case next.outcome == roundStuck && r.outcome != roundStuck,
 			next.outcome == roundOpen && r.outcome == roundApproved:
 			r = next
@@ -254,11 +259,7 @@ func reviewRerunDecisionCurrent(s State, t Task, row Row) bool {
 	return ok && row.Decision.Entry == run.Entry && rerunEntryRaised(s, t, row.Place, run)
 }
 
-// StuckReason is why the review round of task stands stuck in s at time at, the reason its
-// review-stuck notice told the owner (the round's reason, reviewRound), and "" where the task has no
-// round that stands stuck. It decides nothing: the engine's retry of a stuck round (S6's
-// RetryOrEscalate, no event of the core) tells the restarted reviewer why, so it submits the
-// decision rather than reviewing afresh, as the deleted engine's retry did.
+// StuckReason lets retries explain what the round still waits for.
 func StuckReason(s State, task string, at core.Time) string {
 	ti, ok := taskIndex(s.Tasks, task)
 	if !ok {
@@ -304,7 +305,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		}
 		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.Head, state: pr.MergeState, hold: outcome.hold(),
 			reason: stuckMergeStateWords(*pr, outcome)}
-	case !completed:
+	case !completed || codeOnItsWay(*pr):
 		return round{}
 	case !decided:
 		if !own {
@@ -331,10 +332,15 @@ func approvalStands(pr PullRequest, own bool, reviewed string) bool {
 	return reviewed != "" && (own && pr.Approval.Yes && reviewed == pr.Approval.Head || !own && reviewed == pr.Head) && !codeOnItsWay(pr)
 }
 
-// approvalSetAside says whether an approval of reviewed is set aside: it does not stand and no push
-// is on its way (doc.go line 725).
+// While a push's head has not arrived, the reviewer cannot read it yet.
 func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
 	return reviewed != "" && !approvalStands(pr, own, reviewed) && !codeOnItsWay(pr)
+}
+
+func decidedHeadStands(s State, t Task, d ReviewDecision) bool {
+	pr := s.PullRequest
+	return pr.State == "" || pr.Head == "" || !taskOwnsApproval(t, pr) || pr.Head == d.Head ||
+		d.State == DecisionApproved && pr.Approval.Yes && pr.Approval.Head == d.Head
 }
 
 func reviewStep(step LineStep) bool {
@@ -451,8 +457,11 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
-		if reviewFailureOnMain(st.s, t, row) {
-			st.tellRejection(t, row, r.other, by)
+		if failed, merged := mergedReviewFailures(st.s, t, row); merged {
+			if len(failed) == 0 {
+				failed = []string{t.ID}
+			}
+			st.tellReviewFailureOnMain(t, row, failed)
 			if by != byCompletion {
 				return
 			}
@@ -465,7 +474,12 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			return
 		}
 		if !st.rejectedAttestation(t, row) {
-			st.tellRejection(t, row, r.other, by)
+			if by != byCompletion && !implements(t) {
+				inputs := attestedInputs(st.s, t, row.Place)
+				if len(inputs) > 1 && len(failedInputs(st.s, t, row.Place, row.Decision.Entry)) == 0 {
+					st.tellClarification(t, row, inputs)
+				}
+			}
 			st.roundOpens(ti, by)
 			return
 		}
@@ -492,10 +506,27 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 		st.moveOnWithApproval(ti, carried, ended, worked, row.Decision.Head, st.s.PullRequest.Number)
 	case roundStuck:
 		st.tellStuck(t, row, r, by)
+		if r.needsNewReview() && completionApproves(row, row.Commit) {
+			st.restartReviewRound(ti, row, r.reason)
+			return
+		}
 		st.roundOpens(ti, by)
 	default:
 		st.roundOpens(ti, by)
 	}
+}
+
+func (st *stepping) restartReviewRound(ti int, row Row, reason string) {
+	t := st.s.Tasks[ti]
+	if pr := &st.s.PullRequest; taskOwnsApproval(t, *pr) && pr.Approval.Head == row.Decision.Head {
+		pr.Approval = Approval{}
+	}
+	if reviewRerun(t) {
+		st.oweRerun(ti)
+		return
+	}
+	_, step, _ := currentReviewStep(t)
+	st.rerunStart(t, step, claimOf(st.s, t, row.Place), reason)
 }
 
 // heldInput says whether an input the step of the task at index ti failed at its entry and join
@@ -561,15 +592,9 @@ func (st *stepping) tellStuck(t Task, row Row, r round, by string) {
 	}
 }
 
-// stuckRound is settleRound's round stuck other than on the merge state (doc.go): a review deferred
-// or owed a merge forward waits; else the owner hears the review is stuck, once for each head and
-// cause, by a mark on the decision it is stuck on (N2; INFRA-3570 spec v109, R27, "A stuck round"),
-// with the summary of the fact that caused it (by). The reviewer's own answer (byAnswer) tells each
-// time it leaves the round stuck, and no deferral or owed merge forward holds it back (the engine's
-// reviewersAnswer).
+// An outstanding merge-forward or merge-state read already explains why the round waits.
 func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
-	answered := by == byAnswer
-	if stuck := st.s.PullRequest; r.other == 0 && r.cause == stuckUndecided && stuck.State != "" && !answered {
+	if stuck := st.s.PullRequest; r.other == 0 && r.cause == stuckUndecided && stuck.State != "" {
 		if row.Decision.Deferred != (DeferredStuck{}) {
 			if deferredFor(row, stuck) {
 				return
@@ -586,12 +611,10 @@ func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
 	if r.other > 0 {
 		d = st.s.Linked[r.other-1].Decision
 	}
-	if !answered && slices.Contains(d.Stuck, word) {
+	if slices.Contains(d.Stuck, word) {
 		return
 	}
-	if !slices.Contains(d.Stuck, word) {
-		d.Stuck = append(slices.Clone(d.Stuck), word)
-	}
+	d.Stuck = append(slices.Clone(d.Stuck), word)
 	if r.other > 0 {
 		linked := slices.Clone(st.s.Linked)
 		linked[r.other-1].Decision = d
@@ -601,15 +624,14 @@ func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
 	topic := ""
-	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
+	if reviewer := reviewerClaim(st.s, t); !r.needsNewReview() && reviewer != "" && isIssueKey(st.s.Issue) {
 		topic = roleTopicPrefix + reviewer
 	}
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 		Summary: by, Why: r.reason, Topic: topic}})
 }
 
-// stuckWord is the word of a stuck round's cause and head in its told mark (N2; INFRA-3570 spec
-// v109, R27, "A stuck round": "Legion tells the owner once for each head and cause").
+// The notice is once per cause and head even when GitHub sends repeated observations.
 func stuckWord(r round) string {
 	cause := "merge-state"
 	switch r.cause {
@@ -789,40 +811,26 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	return true
 }
 
-// rejectedAttestation says whether a request for changes returns the work. A task whose own pull
-// request merged to main returns nothing: no step changes it except to close it, and its own pull
-// request alone decides that its work is on main, so no rejection returns it, a linked pull request's
-// included. A task that implements its own work, or a step that attests nothing, returns as any
-// other. Else the failure must name the inputs it failed — evidence of this entry and join attempt,
-// read at the head the decision was given at and of the input's passed head — or, where the step
-// attests one input alone and the decision read a head that input's work is at, that input is
-// recorded failed; where every input it fails is on main by its own pull request the failure is
-// main's (onMainFailure), and no fail is written. A completion that names no input of a step that
-// attests several is refused before the round (rule 14c), so no completion reaches the engine's ask
-// to name them, which only the review event sends. It writes only evidence; what a rejection that
-// returns nothing tells the reviewer is rejectionTell's.
+// A rejection cannot return an input using evidence from another read or an earlier join.
 func (st *stepping) rejectedAttestation(t Task, row Row) bool {
-	if onMain(t) {
-		return false
-	}
 	if implements(t) {
 		return true
 	}
-	inputs := attestedInputs(st.s, t, t.At)
+	inputs := attestedInputs(st.s, t, row.Place)
 	if len(inputs) == 0 {
 		return true
 	}
 	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	decided := decisionHeld(row.Decision)
-	if failed := failedInputs(st.s, t, t.At, entry.Entry); len(failed) > 0 && decided {
+	if failed := failedInputs(st.s, t, row.Place, entry.Entry); len(failed) > 0 && decided {
 		for _, id := range failed {
-			a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+			a, _ := evidenceOf(st.s.Evidence, id, t.ID, row.Place)
 			input, _ := taskOf(st.s.Tasks, id)
 			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
 				return false
 			}
 		}
-		return !onMainFailure(st.s, failed)
+		return true
 	}
 	if len(inputs) != 1 || !decided {
 		return false
@@ -832,88 +840,47 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if input.PassedHead == "" || !(head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, input.ID) == input.PassedHead) {
 		return false
 	}
-	if onMainFailure(st.s, []string{input.ID}) {
-		return false
-	}
-	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: entry.StepID,
+	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: row.Place, Entry: entry.Entry, StepID: entry.StepID,
 		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record})
 	return true
 }
 
-// rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
-// round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks it
-// names, and whether it tells at all: t's own pull request merged to main, or every task the
-// rejection fails is on main by its own pull request, tells that the failure is main's, naming those
-// tasks; a linked pull request's rejection where t's own row holds no decision tells that it names
-// no task. As the engine's rejectedAttestation did, where the reviewer's row holds a decision, no
-// input failed and the round reads other than exactly one input, it asks the reviewer to name the
-// failed inputs (ToldFailureClarification, naming the inputs the round reads). Anything else tells
-// nothing.
-func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
-	if onMain(t) {
-		return ToldFailureOnMain, []string{t.ID}, true
-	}
-	if implements(t) {
-		return "", nil, false
-	}
-	inputs := attestedInputs(s, t, t.At)
-	if len(inputs) == 0 {
-		return "", nil, false
-	}
-	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
-	decided := decisionHeld(row.Decision)
-	failed := failedInputs(s, t, t.At, entry.Entry)
-	switch {
-	case len(failed) > 0 && decided:
-		if onMainFailure(s, failed) {
-			return ToldFailureOnMain, failed, true
-		}
-		return "", nil, false
-	case !decided && other > 0:
-		return ToldLinkedUndecided, nil, true
-	case decided && len(inputs) != 1:
-		return ToldFailureClarification, inputs, true
-	case len(inputs) == 1 && decided && onMainFailure(s, inputs):
-		return ToldFailureOnMain, inputs, true
-	}
-	return "", nil, false
+const NoticeReviewFailureOnMain = "review-failure-on-main"
+
+type ReviewFailure struct {
+	Pull        PullRead
+	FailedTasks []string
 }
 
-func (st *stepping) tellRejection(t Task, row Row, other int, by string) {
-	kind, failed, tells := rejectionTell(st.s, t, row, other)
-	if !tells {
+func (st *stepping) tellReviewFailureOnMain(t Task, row Row, failed []string) {
+	pull, head := fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
+	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
+	told := Told{Kind: ToldFailureOnMain, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
+	if slices.Contains(st.s.Told, told) {
 		return
 	}
-	if kind == ToldFailureClarification {
-		if by != byCompletion {
-			st.tellClarification(t, row, failed)
-		}
+	st.s.Told = putTold(st.s.Told, told)
+	pr := PullRead{Repo: t.PullRepo, Number: t.PullNumber, Head: head}
+	if own := st.s.PullRequest; own.State != "" && taskOwnsApproval(t, own) {
+		pr.Repo, pr.Number = own.Repo, own.Number
+	}
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{
+		To: st.s.Owner, Kind: NoticeReviewFailureOnMain, Task: t.ID, Place: row.Place, Role: row.Role,
+		Why: architectReviewFailureWords(t.ID, pr, failed), ReviewFailure: &ReviewFailure{Pull: pr, FailedTasks: failed},
+	}})
+	reviewer := reviewerClaim(st.s, t)
+	if reviewer == "" || !isIssueKey(st.s.Issue) {
 		return
 	}
-	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
-		if kind == ToldLinkedUndecided {
-			return linkedUndecidedWords(pull, head, t.ID)
-		}
-		return failureOnMainWords(pull, head, t.ID, failed)
-	})
+	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: row.Role, Body: failureOnMainWords(pull, head, t.ID, failed)}})
 }
 
-// clarificationWords is the engine's words of the clarification it asked a reviewer for
-// (clarifyAttestationFailure at 3e5132c7, workflow/attestation.go:663-665): the review of task at head
-// requested changes, the round reads inputs, and no input returned.
+// A clarification names the missing inputs; it cannot change a completion already accepted.
 func clarificationWords(task, head string, inputs []string) string {
-	return fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. ", task, head, inputs) +
-		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " +
-		"No input returned because the failure identifies no tasks."
+	return fmt.Sprintf("Your review of task %s at head %s requested changes without identifying which implementation tasks failed. Nothing was sent back. The review covered %v.", task, head, inputs)
 }
 
-// tellClarification is the engine's clarifyAttestationFailure (3e5132c7,
-// workflow/attestation.go:649-667): it asks t's reviewer once to complete the review naming every
-// failed input of the round, which reads inputs (clarificationWords). Its told record is of kind
-// ToldFailureClarification, keyed on the issue, its generation, t, the entry of t's reviewer run, t's
-// join attempt and the head of the reviewer row's decision, and a second rejection with the same key
-// tells nothing. The prompt goes to the reviewer's claim, as the engine's cap prompt did (EffectTell),
-// where the issue's key is an issue key.
+// The reviewer can get the same clarification from several pull request observations.
 func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
 	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	told := Told{Kind: ToldFailureClarification, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry,
@@ -925,36 +892,6 @@ func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
 	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
 		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewer, Role: row.Role, Task: t.ID, Why: clarificationWords(t.ID, row.Decision.Head, inputs)}})
 	}
-}
-
-func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, words func(pull, head string) string) {
-	pull, head := rejectedPull(st.s, t, row, other)
-	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
-	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
-	st.s.Told = putTold(st.s.Told, told)
-	reviewer := reviewerClaim(st.s, t)
-	if reviewer == "" || !isIssueKey(st.s.Issue) {
-		return
-	}
-	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: row.Role, Body: words(pull, head)}})
-}
-
-// rejectedPull is the pull request a rejected round names and the head of the decision that rejected
-// it: the linked pull request at other (round.other, from 1), at its own decision's head, else at its
-// head; or, where other is 0, t's own, at the head of the reviewer row's decision.
-func rejectedPull(s State, t Task, row Row, other int) (string, string) {
-	if other > 0 {
-		pr := s.Linked[other-1]
-		head := pr.Decision.Head
-		if head == "" {
-			head = pr.Head
-		}
-		return prName(pr.Repo, pr.Number), head
-	}
-	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
 }
 
 // deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the
@@ -980,8 +917,7 @@ func withoutDeferred(row Row) Row {
 
 // An owed merge-forward ask already tells the reviewer and owner why the conflicting head is held.
 func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
-	if pr := st.s.PullRequest; r.other == 0 && by != byAnswer &&
-		reviewedConflictingHead(row, pr) && owedMergeForward(st.s, pr, Reviewing) {
+	if pr := st.s.PullRequest; r.other == 0 && reviewedConflictingHead(row, pr) && owedMergeForward(st.s, pr, Reviewing) {
 		return
 	}
 	d := row.Decision

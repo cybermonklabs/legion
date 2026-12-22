@@ -92,7 +92,7 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 	apply := applyFacts(t, pool, engine)
 
 	mustTake(t, "the push on b's branch", apply("push-b", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.b",
-		Before: "head-b", After: "b-moved", Pusher: "a-writer", Sender: "a-writer"}))
+		Before: "head-b", After: "b-moved", Sender: "a-writer"}))
 	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved"})
 	assertPushRecorded(t, pool, root.Key, 44, "b-moved")
 	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {
@@ -100,7 +100,7 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 	}
 
 	mustTake(t, "the push on c's branch", apply("push-c", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.c",
-		Before: "head-c", After: "c-moved", Pusher: "a-writer", Sender: "a-writer"}))
+		Before: "head-c", After: "c-moved", Sender: "a-writer"}))
 	assertBasesMovedByNumber(t, pool, map[int]string{42: "", 44: "", 45: "b-moved"})
 	assertPushRecorded(t, pool, root.Key, 45, "c-moved")
 	if want := []PullRequestKey{{Repo: "sjawhar/legion", Number: 45}}; !slices.Equal(asked, want) {

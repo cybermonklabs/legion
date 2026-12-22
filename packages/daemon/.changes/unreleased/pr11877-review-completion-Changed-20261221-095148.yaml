@@ -1,6 +1,26 @@
 kind: Changed
 body: |-
-    The reviewer completes a review with `approve` or `changes` at the commit it read. GitHub reviews publish findings or meet repository rules, but cannot pass the review step or return a task. Projects can set `review_on_github: comment`.
+    The reviewer completes a review with `approve` or `changes` at the commit it read.
+    Legion records the same verdict for each linked pull request the run received, at that
+    pull request's head at launch. The verdict does not cover commits pushed after launch.
+    GitHub reviews publish findings or meet repository rules. They do not pass the review step
+    or return a task. `submit_review` posts `request_changes` as `COMMENT`, in both modes.
+
+    On upgrade, a saved GitHub approval without an approving completion at that head cannot
+    pass the review. Legion reruns the review before the task can merge. When a configured
+    review step's verdict goes stale, Legion reruns it and holds the merge as it does for
+    the built-in reviewer. If a review fails work whose own pull request already merged to
+    `main` at that head, the daemon tells the architect directly and does not return the work.
+
+    `handoff_complete` refuses a missing or invalid review verdict (`REVIEWER_VERDICT_REQUIRED`),
+    a missing reviewed commit (`VERDICT_COMMIT_REQUIRED`), a verdict from another claim
+    (`VERDICT_CALLER_FORBIDDEN`), or `approve` or `changes` from a nonreview step
+    (`VERDICT_ROLE_FORBIDDEN`). The built-in review report must include a `head` and `decision`
+    matching the completion (`HANDOFF_REPORT_INVALID`). Legion also refuses a different verdict
+    for a round that already decided (`REVIEW_ALREADY_DECIDED`), a different pull request from
+    the one the run received (`REVIEW_PULL_REQUEST_MOVED`), and a verdict at a stale head
+    (`REVIEW_HEAD_MOVED`). In `review_on_github: comment`, `submit_review` refuses `approve`
+    (`REVIEW_APPROVAL_FORBIDDEN`).
 time: 2026-12-21T09:51:48Z
 custom:
     Issue: pr11877

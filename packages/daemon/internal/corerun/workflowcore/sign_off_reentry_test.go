@@ -84,7 +84,7 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 			if err != nil {
 				return err
 			}
-			return records.MarkSignedOff(ctx, tx, id, reentryAcceptance, at)
+			return records.MarkSignedOff(ctx, tx, id, reentryAcceptance, at, "")
 		})
 	}
 	signOff(earlier)
@@ -153,13 +153,13 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return records.MarkSignedOff(ctx, tx, id, acceptance, signedAt)
+		return records.MarkSignedOff(ctx, tx, id, acceptance, signedAt, "accepted-head")
 	})
 	marks := func() int {
 		t.Helper()
 		return r.count(`select count(*) from step_sign_offs where issue = $1 and task = $2 and kind = 'step' and place = 5`, issueKey, plan.DefaultTask)
 	}
-	signed := workflow.Row{Task: plan.DefaultTask, Place: 5, Role: workflow.Architect, Completed: ms(signedAt)}
+	signed := workflow.Row{Task: plan.DefaultTask, Place: 5, Role: workflow.Architect, Completed: ms(signedAt), Commit: "accepted-head"}
 	loaded := r.load(workflow.Event{})
 	if len(loaded.Tasks) != 1 || loaded.Tasks[0].At != 5 || loaded.Tasks[0].Line[4].Phase != workflow.Accepting ||
 		!slices.ContainsFunc(loaded.Rows, func(row workflow.Row) bool { return reflect.DeepEqual(row, signed) }) || marks() != 1 {
@@ -201,7 +201,7 @@ func TestTheLoaderGivesOneRowPerAcceptanceKey(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := records.MarkSignedOff(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, signedAt); err != nil {
+		if err := records.MarkSignedOff(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, signedAt, ""); err != nil {
 			return err
 		}
 		phases, err := records.Phases(ctx, tx, issueKey)

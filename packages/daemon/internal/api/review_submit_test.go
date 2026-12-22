@@ -195,7 +195,7 @@ func reviewHarness(t *testing.T, commentReviews bool, clock ...func() time.Time)
 	}
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), CommentReviews: commentReviews}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -454,25 +454,6 @@ func TestALegacyRequestForChangesPostsFindingsWithoutDecidingItsRound(t *testing
 	}
 }
 
-// A review the review App submitted whose Legion footer names the reviewer's session, its head
-// and its entry, with no record of the daemon's beside it, is nobody's: it decides no round,
-// whatever its footer says.
-func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
-	h, engine := newOwedHarness(t)
-	reviewer := inReview(t, h)
-	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
-
-	applyEntryFact(t, h, engine, "review-with-a-footer", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 77, SubmittedAt: time.Now(),
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
-
-	assertIssuePhase(t, h, phase.Reviewing)
-	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
-		t.Fatalf("the round holds %+v, want no decision from a review the daemon has no record of", decision)
-	}
-}
-
-// The pre-create list and receipt cover lost replies from both the daemon and GitHub.
 func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	t.Run("the daemon's reply lost", func(t *testing.T) {
 		h, _, github := newReviewHarness(t)
@@ -771,7 +752,6 @@ func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.
 	})
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "The side change reads well.",
 		"head": assignedSideHead, "pullRequest": map[string]any{"repo": "acme/widgets", "number": 77}}))
-	var recorded record.SubmittedReview
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		owned, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
 		if err != nil {
@@ -780,11 +760,9 @@ func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.
 		if owned == nil {
 			t.Fatal("the route posted no submission record")
 		}
-		recorded = *owned
 		return nil
 	})
-	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 77, ID: answer.ReviewID, SubmittedAt: recorded.SubmittedAt,
-		State: "approved", CommitID: assignedSideHead, HeadSHA: assignedSideHead, Author: owedReviewApp, Body: "The side change reads well."}
+	review := intake.PullRequestReviewRequests{Repo: "acme/widgets", Number: 77, HeadSHA: assignedSideHead}
 	now := time.Now().UTC()
 	stream := intake.StreamPoint{Created: now.Add(-time.Hour), Seq: 10}
 	ctx := intake.WithStreamPositionForTests(t.Context(), testProject, stream, now)
@@ -813,7 +791,7 @@ func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.
 	assertSubmittedWebhookDoesNothing(t, h, engine, review)
 }
 
-func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, review intake.PullRequestReview) {
+func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, review intake.PullRequestReviewRequests) {
 	t.Helper()
 	var before, after int
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&before); err != nil {
@@ -826,8 +804,7 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 		prior, err = records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
 		return err
 	})
-	review.Body = "A duplicate webhook must not replace the recorded decision."
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", fmt.Sprintf("duplicate-submitted-review-%d", review.ID), review, engine); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", "duplicate-submitted-review", review, engine); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&after); err != nil {
@@ -865,8 +842,7 @@ func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
 	if recorded == nil {
 		t.Fatal("no submitted review was recorded")
 	}
-	assertSubmittedWebhookDoesNothing(t, h, engine, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: answer.ReviewID,
-		SubmittedAt: recorded.SubmittedAt, State: "approved", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "Ship it."})
+	assertSubmittedWebhookDoesNothing(t, h, engine, intake.PullRequestReviewRequests{Repo: "acme/widgets", Number: 42, HeadSHA: headSHA})
 }
 
 func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {

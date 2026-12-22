@@ -261,7 +261,7 @@ func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	applyRefusingNothing(t, pool, engine, reviewCompletion(t, pool, "LEGION-208", headOne, "fail"))
 	assertPhase(t, pool, phase.Implementing)
 	applyRefusingNothing(t, pool, engine,
-		pushedFromTo(headOne, headTwo, "legion-implementer[bot]"),
+		pushedFromTo(headOne, headTwo),
 		intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo},
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Summary: "renamed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)

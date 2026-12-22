@@ -140,7 +140,7 @@ later phases fill in their own lines:
   the whole change, the way those instructions say.
 
 Legion's reviewer posts its findings as a GitHub comment review. It completes its review step
-with `approve` or `changes` and the head it read. `changes` sends the task back for fixes.
+with `approve` or `changes` and the head it read. `changes` sends unmerged work back for fixes.
 You can still give feedback on GitHub, but no GitHub review decides the Legion round. An approval
 that the repository requires is separate ([Review signalling](/legion/legion/concepts/#review-signalling)).
 A forward merge of `main` keeps the verdict and does not start another round.

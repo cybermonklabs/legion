@@ -1,0 +1,11 @@
+-- An accepted head cannot be reconstructed from the pull request after it moves.
+-- Sign-offs already in the database have no recorded head.
+--
+-- The way back runs with the daemon stopped. It prevents an older writer from leaving this
+-- column unchanged when it records a sign-off in a later generation.
+--
+-- begin;
+-- alter table if exists step_sign_offs drop column if exists signed_head;
+-- delete from schema_version where version = 20261222201734;
+-- commit;
+alter table step_sign_offs add column signed_head text not null default '';

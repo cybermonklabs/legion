@@ -155,17 +155,26 @@ func TestAReviewCompletionAtAConfirmedConflictRequestsOnlyANeededMerge(t *testin
 	pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, HeadChecks: record.HeadChecksConcluded}
 	rules := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
-		state string
-		want  record.ConflictWhy
+		name, state string
+		entry       int64
+		want        record.ConflictWhy
+		reviewed    bool
 	}{
-		{"approved", record.ConflictCheckNotGreen},
-		{"changes_requested", ""},
+		{name: "completion approves", state: "approved", entry: 1, want: record.ConflictCheckNotGreen, reviewed: true},
+		{name: "completion rejects", state: "changes_requested", entry: 1},
+		{name: "legacy approval has no entry", state: "approved"},
 	} {
-		t.Run(tc.state, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			reviewer := record.PhaseRow{HandoffRecord: "review", HandoffCommit: head,
-				Decision: &record.ReviewDecision{State: tc.state, Head: head, Entry: 1}}
+				Decision: &record.ReviewDecision{State: tc.state, Head: head, Entry: tc.entry}}
 			if got := ConflictNeedsMerge(phase.Reviewing, nil, false, phase.Order, &pr, &reviewer, rules, nil); got != tc.want {
-				t.Errorf("conflict with review completion %s = %q, want %q", tc.state, got, tc.want)
+				t.Errorf("ConflictNeedsMerge = %q, want %q", got, tc.want)
+			}
+			if got := ReviewedConflictingHead(&reviewer, &pr); got != tc.reviewed {
+				t.Errorf("ReviewedConflictingHead = %t, want %t", got, tc.reviewed)
+			}
+			if got := ConflictReadsHeadChecks(phase.Reviewing, nil, false, phase.Order, &reviewer, pr); got != tc.reviewed {
+				t.Errorf("ConflictReadsHeadChecks = %t, want %t", got, tc.reviewed)
 			}
 		})
 	}

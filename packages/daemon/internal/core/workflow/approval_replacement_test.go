@@ -308,9 +308,6 @@ func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t
 			t.Fatalf("#8's clean merge state left reruns %v, the approval yes %v and the merger's mark %q; want the rerun [4] still owed, the approval no and the merger held: the rerun passed on #7's review: %v",
 				a.Reruns, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, effectKinds(effects))
 		}
-		vote := abAppApproves(25, "h3", 3)
-		vote.Number, vote.Submitted = 8, 450
-		assertReviewChangesNothing(t, s, vote)
 		old := keyed(reviewerCompletion(VerdictPass), "replacement-old-review")
 		old.Entry, old.Commit = 2, "h3"
 		if wrong, effects := Step(s, NewReport(460, old)); wrong.PullRequest.Approval.Yes ||

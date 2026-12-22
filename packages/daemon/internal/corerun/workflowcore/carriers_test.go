@@ -226,23 +226,6 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	}
 }
 
-// A late review tells the worker of the input the report of the reviewer's row it carries.
-func TestALateReviewTellsTheReviewersReport(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
-	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`}
-	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4, HandoffCommit: "h4",
-		Summary: "two findings", HandoffRecord: "rec-review", HandoffVersion: 2, HandoffReport: `{"head":"h4"}`, HandoffSession: "ses-reviewer"})
-	r.carry("late", nil, workflow.Effect{Kind: workflow.EffectLateReview, Late: workflow.LateReview{Claim: "legion-legion-legion-208-implementer",
-		Role: "implementer", Task: "default", Reviewed: "default", Report: report}})
-	got := payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind())
-	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer ||
-		!strings.HasPrefix(got[0].Body, "Task default's rejected review now has its handoff report.") ||
-		!strings.Contains(got[0].Body, "Report: two findings") || !strings.Contains(got[0].Body, "review version 2") {
-		t.Fatalf("the issue's kept prompts = %+v, want the implementer told the reviewer's report", got)
-	}
-}
-
 // An owed task carries the move's reason into the task its start gives, and the return of a failed
 // input the attesting step's report as its reason; the start of each waits for the move's end. The
 // settle's last pass returns a task whose own head's read lacks an input, or that cannot be read

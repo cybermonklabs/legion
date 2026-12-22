@@ -8,7 +8,7 @@ import (
 )
 
 // The wait for verification blocks an ordinary round observation, not the recording of an
-// already-decided round's technical read. GitHub approval and rejection never decide a round.
+// already-decided round's technical read.
 func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -17,7 +17,7 @@ func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 		report  string
 		decided func(t *testing.T, s State, effects []Effect)
 	}{
-		{name: "changes requested", event: heldReview(31, DecisionChangesRequested), report: VerdictFail,
+		{name: "changes requested", report: VerdictFail,
 			decided: func(t *testing.T, s State, effects []Effect) {
 				if d := heldRow(s).Decision; d.State != DecisionChangesRequested || d.Head != "r1" {
 					t.Errorf("control: r's row holds the decision %+v, want the request for changes at r1", d)
@@ -31,7 +31,7 @@ func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 					t.Errorf("control: effects %v end no step failed, want r's run ended failed", effectKinds(effects))
 				}
 			}},
-		{name: "approved", event: heldReview(32, DecisionApproved), report: VerdictPass,
+		{name: "approved", report: VerdictPass,
 			decided: func(t *testing.T, s State, _ []Effect) {
 				if d := heldRow(s).Decision; d.State != DecisionApproved || d.Head != "r1" {
 					t.Errorf("control: r's row holds the decision %+v, want the approval at r1", d)
@@ -58,14 +58,10 @@ func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				start := heldReviewerState(wait)
-				event := tc.event
-				event.PullRequest = start.PullRequest
-				got, effects := Step(start, NewPullRequest(400, event))
+				var got State
+				var effects []Effect
 				if tc.report != "" {
-					if len(effects) != 0 || !reflect.DeepEqual(got, start) {
-						t.Fatalf("a GitHub review changed the state or emitted effects %v", effectKinds(effects))
-					}
-					got, effects = Step(got, NewReport(410, heldReviewerCompletion(tc.report)))
+					got, effects = Step(start, NewReport(410, heldReviewerCompletion(tc.report)))
 					if wait == "" {
 						if refusalOf(effects) != "" {
 							t.Fatalf("the reviewer completion was refused: %s", refusalOf(effects))
@@ -76,9 +72,14 @@ func TestARoundOfATaskWaitingForTheVerifyingDecidesNothing(t *testing.T) {
 					if code := refusalOf(effects); !strings.Contains(code, "ATTESTATION_WAITING") {
 						t.Fatalf("reviewer completion while held: %q, want ATTESTATION_WAITING", code)
 					}
-				} else if wait == "" {
-					tc.decided(t, got, effects)
-					return
+				} else {
+					event := tc.event
+					event.PullRequest = start.PullRequest
+					got, effects = Step(start, NewPullRequest(400, event))
+					if wait == "" {
+						tc.decided(t, got, effects)
+						return
+					}
 				}
 				if !reflect.DeepEqual(got.Tasks, start.Tasks) || !reflect.DeepEqual(got.Rows, start.Rows) ||
 					len(got.Evidence) != 0 || got.PullRequest.Approval != (Approval{}) {
@@ -163,12 +164,6 @@ func TestARejectionHoldingAnInputForTheVerifyingHoldsItsAttester(t *testing.T) {
 			}
 		})
 	}
-}
-
-// heldReview is a person's review of r's own pull request #45 at r1, as state says.
-func heldReview(id int64, state string) PullRequestEvent {
-	return PullRequestEvent{Task: "r", Cause: CauseReview, Review: Review{Repo: "o/r", Number: 45, ID: id, State: state,
-		Head: "r1", Author: "maintainer", CanWrite: true, Submitted: 350, Body: "x fails its review."}}
 }
 
 func heldReviewerCompletion(verdict string) Report {

@@ -119,9 +119,6 @@ func TestReviewCompletionAtAConfirmedConflict(t *testing.T) {
 			if tc.configure != nil {
 				tc.configure(&start)
 			}
-			oldVote := abAppApproves(21, "h2", 1)
-			oldVote.Repo, oldVote.Number = trRepo, 42
-			assertReviewChangesNothing(t, start, oldVote)
 			got, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
 			row := rowAt(got.Rows, "a", 4, Reviewer)
 			if got.Tasks[0].At != 4 || got.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) ||

@@ -95,8 +95,6 @@ type Config struct {
 	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
 	Deployment plan.Deployment
 	Clock      func() time.Time
-	// CommentReviews carries the project's GitHub posting mode to the workflow core.
-	CommentReviews bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories

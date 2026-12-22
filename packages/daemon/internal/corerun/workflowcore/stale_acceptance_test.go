@@ -26,7 +26,7 @@ func TestAcceptanceAtMergeRequiresAFreshSignOffAfterNewWork(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return record.NewStore().MarkSignedOff(ctx, tx, id, place, epoch.Add(-time.Hour))
+		return record.NewStore().MarkSignedOff(ctx, tx, id, place, epoch.Add(-time.Hour), "old-head")
 	})
 	before := r.load(workflow.NewSignOff(0, plan.DefaultTask))
 	if len(before.Tasks) != 1 || len(before.Tasks[0].Line) == 0 || before.Tasks[0].At < 1 ||

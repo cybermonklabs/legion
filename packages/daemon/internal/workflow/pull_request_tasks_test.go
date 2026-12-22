@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -209,7 +208,6 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 // under which the second subtest's issue stays in merging).
 func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	seed := func(t *testing.T, a, b planTask, standing phase.Phase) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -233,10 +231,9 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 			what string
 			fact intake.Fact
 		}{
-			{"a person's request for changes on #45", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 45, ID: 1, State: "changes_requested",
-				CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}},
+			{"a change of the review requests on #45", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 45, HeadSHA: "head-b"}},
 			{"a push to #45's head", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.b", Before: "head-b", After: "head-b2",
-				Pusher: "a-writer", Sender: "a-writer"}},
+				Sender: "a-writer"}},
 			{"the merge of #45", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}},
 		} {
 			mustTake(t, fact.what, apply(fact.what, fact.fact))

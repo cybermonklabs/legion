@@ -9,8 +9,8 @@ body: |-
   a `WAITING` line at the end of each turn; an architect declares none and ends its turn. The
   reviewer submits each review, with its inline findings, through `submit_review`, then completes,
   and writes no Legion footer. Its check that each handoff was written once goes, since the daemon
-  writes every record. An architect counts the review App's approval of a side pull request only
-  where `read_record` lists it in `submittedReviews` at that head.
+  writes every record. An architect reads `submittedReviews` for GitHub posting receipts and
+  reads the step's completion for its verdict.
 time: 2026-12-14T05:58:59Z
 custom:
     Issue: INFRA-3570

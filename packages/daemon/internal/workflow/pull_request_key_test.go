@@ -123,7 +123,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		},
 		{
 			name:  "a push of the branch",
-			facts: []intake.Fact{intake.Push{Repo: "sjawhar/legion", Branch: sharedBranch, Before: headOne, After: headTwo, Pusher: "a-writer", Sender: "a-writer"}},
+			facts: []intake.Fact{intake.Push{Repo: "sjawhar/legion", Branch: sharedBranch, Before: headOne, After: headTwo, Sender: "a-writer"}},
 			want: map[int]rowStands{
 				42: {state: record.PullRequestOpen, base: "main", head: headOne},
 				43: {state: record.PullRequestOpen, base: secondBase, head: headOne},

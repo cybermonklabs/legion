@@ -1,16 +1,133 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func TestAReplacementAtTheMergeDoesNotStrandTheTesterStart(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-208", "sjawhar/legion"
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	seedStepsPlan(t, r.pool, key, 1, "implementer", "tester", "reviewer")
+	r.runTo(t, key, phase.Reviewing)
+	approvesReviewOf(t, r.pool, r.engine, key)
+	issueStandsIn(t, r.pool, key, phase.Merging)
+	binding := issueOf(t, r.pool, r.engine, key).LiveSlotBinding()
+	if binding == nil || binding.PullRequest != 42 || binding.Head != headOne {
+		t.Fatalf("before replacing #42, binding = %+v; want the approval at %s", binding, headOne)
+	}
+	msEndMergeRun(t, r, key)
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update pull_requests set state = 'closed' where repo = $1 and number = 42`, repo)
+		return err
+	})
+	before := taskOf(t, r.pool, r.engine, key)
+	old := taskRoleRun(t, r.pool, r.engine, key, before.Task, claim.RoleTester)
+	r.at(time.Hour)
+	mustSpend(t, "#43 opened at a new head", r.apply("replacement-opened", intake.PullRequestOpened{
+		Repo: repo, Number: 43, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: headTwo, UpdatedAt: r.engine.Now(),
+	}))
+	after := taskOf(t, r.pool, r.engine, key)
+	if after.Place != before.Place || after.MergePull != 43 || len(after.Reruns) == 0 || after.Reruns[0] != 2 {
+		t.Fatalf("after replacing #42 with #43, task = %+v; want the same merge with the tester first in the rerun", after)
+	}
+	assertClaimableTesterRerun(t, r, key, old.Entry.Entry)
+}
+
+func TestAMergeRerunAfterAPlanRevisionDoesNotWaitForTheOldApprovalSlot(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := approvedAtItsMerge(t, key)
+	issue := issueOf(t, r.pool, r.engine, key)
+	if issue.LiveSlotBinding() == nil {
+		t.Fatal("the original plan reached its merge without an approval slot binding")
+	}
+	mustTake(t, "the owner stops task a", r.apply("stop", ownersStop(t, issue, "a")))
+	change := ownersPlan(t, key, issue.Generation, 3, givenTask(t, "Build the widget.", "implementer", "tester"))
+	change.Plan.ArtifactID = "plan-artifact"
+	mustTake(t, "the owner replaces task a's review step with testing", r.apply("version-3", change))
+	if got := taskOf(t, r.pool, r.engine, key); got.PlanVersion != 3 || got.Place != stepPlace(1) {
+		t.Fatalf("task after changing its plan = %+v; want version 3 at implementation", got)
+	}
+	r.walkTo(t, key, phase.Merging)
+	old := taskRoleRun(t, r.pool, r.engine, key, "a", claim.RoleTester)
+	moveHeadAtMerge(t, r)
+	assertClaimableTesterRerun(t, r, key, old.Entry.Entry)
+}
+
+func TestAMergeRerunAfterAReviewFailureOnMainDoesNotWaitForAnApprovalSlot(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	seedStepsPlan(t, r.pool, key, 1, "implementer", "tester", "reviewer")
+	r.runTo(t, key, phase.Reviewing)
+	linkDeploy(t, r.pool, r.apply, key, "", 2, "fix/deploy")
+	pr := recordedPR(t, r.pool, key)
+	pr.State = record.PullRequestMerged
+	seedPR(t, r.pool, pr)
+	report := reviewCompletion(t, r.pool, key, headOne, "fail")
+	report.Report = "The merged widget fails."
+	mustTake(t, "the reviewer reports a failure of merged work", r.apply("failed-on-main", report))
+	issueStandsIn(t, r.pool, key, phase.Merging)
+	old := taskRoleRun(t, r.pool, r.engine, key, "a", claim.RoleTester)
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return r.engine.store.SetTaskReruns(t.Context(), tx, key, 1, "a", []int64{2}, "the checks changed")
+	})
+	applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return r.engine.coreEvents.Settle(ctx, tx, key, "resume-stale-test")
+	})
+	assertClaimableTesterRerun(t, r, key, old.Entry.Entry)
+}
+
+func assertClaimableTesterRerun(t *testing.T, r *retroRig, key string, previousEntry int64) {
+	t.Helper()
+	issueStandsIn(t, r.pool, key, phase.Merging)
+	if binding := issueOf(t, r.pool, r.engine, key).LiveSlotBinding(); binding != nil {
+		t.Fatalf("issue still has a slot binding: %+v", binding)
+	}
+	for _, row := range rowsSince(t, r.pool, key, string(record.OutboxKindSupervise), 0) {
+		start := decodeSupervise(t, row)
+		if start.Op != "start" || start.Role != claim.RoleTester || start.Entry <= previousEntry {
+			continue
+		}
+		branches := issueOutboxOf(t, r.pool, key, string(record.OutboxKindIssueBranch))
+		seedRecord(t, r.pool, func(tx pgx.Tx) error {
+			// The test's pull request already supplies the branch that the outbox would create.
+			for _, branch := range branches {
+				if err := r.engine.store.FinishOutbox(t.Context(), tx, branch.id, ""); err != nil {
+					return err
+				}
+			}
+			// The engine fixture has no admission pass. Take back the slot as admission does.
+			if err := r.engine.store.ReleaseSlot(t.Context(), tx, key); err != nil {
+				return err
+			}
+			_, claimed, err := r.engine.store.ClaimRow(t.Context(), tx, row.id, row.nextAt, time.Minute)
+			if err != nil {
+				return err
+			}
+			if start.Phase != phase.Testing || start.NeedsSlot || !claimed {
+				t.Fatalf("tester rerun %d: phase=%s needsSlot=%t claimed=%t; want testing and claimable without a slot", row.id, start.Phase, start.NeedsSlot, claimed)
+			}
+			return nil
+		})
+		return
+	}
+	t.Fatalf("no tester start for an entry after %d", previousEntry)
+}
 
 func TestAReviewerRerunTakesTheNewPullRequestHead(t *testing.T) {
 	t.Parallel()

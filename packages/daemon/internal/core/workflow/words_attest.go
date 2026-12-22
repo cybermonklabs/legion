@@ -46,15 +46,15 @@ func ownOnMainWords(task string) string {
 
 func failureOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("Your review of %s at head %s recorded a failure in task %s's step. For tasks %v, the failure is main's. "+
-		"Nothing was sent back. Tell the architect what failed on main.", pull, head, task, failed)
+		"Nothing was sent back.", pull, head, task, failed)
 }
 
-// linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull
-// request pull at head requested changes and task's own pull request holds no decision of the round,
-// so the request names no task.
-func linkedUndecidedWords(pull, head, task string) string {
-	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and task %s's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. "+
-		"Review task %s's own pull request: approve it, or request changes there and name the tasks that fail.", pull, head, task, task, task)
+func architectReviewFailureWords(task string, pr PullRead, failed []string) string {
+	where := fmt.Sprintf("task %s", task)
+	if pr.Number != 0 {
+		where += fmt.Sprintf(" (pull request %s)", prName(pr.Repo, pr.Number))
+	}
+	return fmt.Sprintf("Review of %s at head %s failed. The work of tasks %v is already on main. Nothing was sent back.", where, pr.Head, failed)
 }
 
 // closedPullRequestWords is the words of the refusal of task's completion on a pull request closed

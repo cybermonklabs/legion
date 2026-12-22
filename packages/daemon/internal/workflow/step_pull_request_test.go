@@ -196,7 +196,7 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
 		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 		Mergeability: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown})
-	applyRefusingNothing(t, pool, engine, personApprovalAt(headOne, stepClock))
+	applyRefusingNothing(t, pool, engine, personApprovalAt(headOne))
 	if got := reviewerDecision(t, pool); got != nil {
 		t.Fatalf("GitHub approval recorded a decision: %+v", got)
 	}

@@ -2166,11 +2166,7 @@ test("pending without check_opened_at is refused before a record is read", async
   const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
   await expect(
     executePhaseOp(ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
-  ).rejects.toThrow(
-    new Error(
-      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a review step, send approve or changes. The tester and nonreview custom roles send pass or fail."
-    )
-  );
+  ).rejects.toThrow(/(?=.*\bhandoff_complete\b)(?=.*\bcheck_opened_at\b)(?=.*\blook_id\b)/s);
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
 });

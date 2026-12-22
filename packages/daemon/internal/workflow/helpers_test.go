@@ -81,22 +81,6 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-// Legacy review facts without an entry are a separate input from a completion.
-func reviewerSubmitted(head string) *record.SubmittedReview {
-	return submittedAt(reviewClaim, head, 0)
-}
-
-// submittedAt is the daemon's record of a review submitted at head for by while by served entry.
-func submittedAt(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
-}
-
-// Match the submitted GitHub review to the current run without giving it a completion.
-func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head string) *record.SubmittedReview {
-	t.Helper()
-	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
-}
-
 func reviewCompletion(t *testing.T, pool *pgxpool.Pool, key, head, verdict string) intake.HandoffComplete {
 	t.Helper()
 	run := entryOf(t, pool, key, claim.RoleReviewer)

@@ -230,7 +230,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.MarkSignedOff(ctx, tx, storedTaskID(t, tx, r.records, signed, 1, "default"),
-			record.TaskPlace{Kind: "step", Position: 5}, time.Now().UTC())
+			record.TaskPlace{Kind: "step", Position: 5}, time.Now().UTC(), "")
 	}); err != nil {
 		t.Fatalf("record a sign-off of %s: %v", signed, err)
 	}

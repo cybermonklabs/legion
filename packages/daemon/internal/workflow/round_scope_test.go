@@ -48,7 +48,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		mustSpend(t, "P's clean merge state", apply("clean-own", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
 			HeadSHA: headOne, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: linkedAt.Add(time.Minute)}))
-		mustSpend(t, "L2's COMMENT", apply("comment-linked", reviewerReview(second.Repo, second.Number, secondHead, "commented", 2)))
+		mustSpend(t, "L2's COMMENT", apply("comment-linked", reviewerReview(second.Repo, second.Number, secondHead)))
 		return pool, engine, apply, root
 	}
 	complete := func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {

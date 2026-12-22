@@ -146,6 +146,25 @@ func cReport(change func(*Report)) Report {
 	return r
 }
 
+func TestAConfiguredReviewApprovesAProvedRead(t *testing.T) {
+	t.Parallel()
+	start := mergingTask()
+	start.Tasks[0].Line[1] = LineStep{Phase: StepPhase, Role: "auditor", Claim: cAuditor, Type: TypeReview, Attests: true}
+	start.Runs[1].Role, start.Runs[1].Claim = "auditor", cAuditor
+	start.Tasks[0].PullHead, start.PullRequest.Head = "m2", "m2"
+	start.PullRequest.MergeState = MergeStateClean
+	report := mReport(true)
+	report.Role, report.Claim, report.Body = "auditor", cAuditor, ""
+	report.Commit, report.Read.Head = "m2", "m2"
+	next, effects := Step(start, NewReport(200, report))
+	got, ok := evidenceOf(next.Evidence, "m", "m", 2)
+	if code := refusalOf(effects); code != "" || next.Tasks[0].At != 3 || !ok ||
+		got.Verdict != VerdictPass || got.SourceHead != "m1" || got.ReadHead != "m2" {
+		t.Fatalf("configured review of its own proved read left task m at %d with evidence %+v and effects %v (refusal %q); want a pass of m1 at m2 and a move to place 3",
+			next.Tasks[0].At, next.Evidence, effectKinds(effects), code)
+	}
+}
+
 func cFail(r *Report) {
 	r.Key, r.Verdict, r.Summary, r.Body = "c-fail", VerdictFail, "tests fail", failBody
 }

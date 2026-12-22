@@ -905,45 +905,39 @@ func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scanRun(row) })
 }
 
-// MarkSignedOff records the obligation of task's acceptance place, in the sign-off's transaction,
-// with at, the moment of the fact that applies the sign-off on the engine's clock: the moment the
-// acceptance step's work, the sign-off, completed (SignOffsOf, step_sign_offs.signed_at). An
-// obligation needs no run: an earlier release may have counted no start of that acceptance. Its
-// own row keeps it without creating a run or changing any historical run. A sign-off the place
-// already holds of the same generation keeps its first moment, so a replay of the sign-off moves
-// no time; one of another generation takes at. It keeps its issue among the writes of ctx
-// (noteIssueWrite), so the fact that applies the sign-off settles the issue (workflow's
-// SettleFact), as every writer of an input of a run's end does.
-func (s *Postgres) MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error {
+// A sign-off can precede the creation of a run of the acceptance. A replay must not change
+// the time or the head the owner accepted.
+func (s *Postgres) MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time, head string) error {
 	if task.zero() {
 		return fmt.Errorf("mark a sign-off: %w", errNoTask)
 	}
-	if _, err := tx.Exec(ctx, `insert into step_sign_offs (issue, task, kind, place, generation, unproved, signed_at)
-		values ($1, $2, $3, $4, $5, null, $6)
+	if _, err := tx.Exec(ctx, `insert into step_sign_offs (issue, task, kind, place, generation, unproved, signed_at, signed_head)
+		values ($1, $2, $3, $4, $5, null, $6, $7)
 		on conflict (issue, task, kind, place) do update set generation = excluded.generation, unproved = null,
 			signed_at = case when step_sign_offs.generation = excluded.generation then step_sign_offs.signed_at
-				else excluded.signed_at end`,
-		task.issue, task.id, place.Kind, place.Position, int64(task.generation), at.UTC()); err != nil {
+				else excluded.signed_at end,
+			signed_head = case when step_sign_offs.generation = excluded.generation then step_sign_offs.signed_head
+				else excluded.signed_head end`,
+		task.issue, task.id, place.Kind, place.Position, int64(task.generation), at.UTC(), head); err != nil {
 		return fmt.Errorf("mark the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
 	}
 	noteIssueWrite(ctx, task.issue)
 	return nil
 }
 
-// SignOff is a sign-off issue's record holds (MarkSignedOff): the task and the acceptance place it
-// is of, the generation it was made at, and the moment it was made.
 type SignOff struct {
 	Task       string
 	Place      TaskPlace
 	Generation uint64
 	SignedAt   time.Time
+	Head       string
 }
 
 // SignOffsOf is each sign-off the record holds of issue, whatever its generation and whether a
 // backfill proved it (SignOffTaken.Unproved), in the order of task, kind and place: what the
 // workflow core's adapter reads as the owner's acceptance completed.
 func SignOffsOf(ctx context.Context, tx pgx.Tx, issue string) ([]SignOff, error) {
-	rows, err := tx.Query(ctx, `select task, kind, place, generation, signed_at from step_sign_offs
+	rows, err := tx.Query(ctx, `select task, kind, place, generation, signed_at, signed_head from step_sign_offs
 		where issue = $1 order by task, kind, place`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the sign-offs of %s: %w", issue, err)
@@ -953,7 +947,7 @@ func SignOffsOf(ctx context.Context, tx pgx.Tx, issue string) ([]SignOff, error)
 			signOff    SignOff
 			generation int64
 		)
-		err := row.Scan(&signOff.Task, &signOff.Place.Kind, &signOff.Place.Position, &generation, &signOff.SignedAt)
+		err := row.Scan(&signOff.Task, &signOff.Place.Kind, &signOff.Place.Position, &generation, &signOff.SignedAt, &signOff.Head)
 		signOff.Generation, signOff.SignedAt = uint64(generation), signOff.SignedAt.UTC()
 		return signOff, err
 	})

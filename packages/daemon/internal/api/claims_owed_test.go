@@ -395,7 +395,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
 		reviewer.owes(t, "the reviewing phase of LEGION-208")
-		reviewersOwnReview(t, h, engine, reviewer, time.Now())
+		applyEntryFact(t, h, engine, "review-requests-changed", intake.PullRequestReviewRequests{Repo: "acme/widgets", Number: 42, HeadSHA: headSHA})
 		assertIssuePhase(t, h, phase.Reviewing)
 		reviewer.owes(t, "the reviewing phase of LEGION-208")
 		changed := completionOf(t, reviewer, "review", headSHA, 1)
@@ -763,18 +763,6 @@ func movesBack(t *testing.T, h *harness, c liveClaim, to phase.Phase) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("the move back of %s to %s = %d: %s", c.token, to, recorder.Code, recorder.Body)
 	}
-}
-
-// reviewersOwnReview is reviewer's own review of #42 at headSHA asking for changes, submitted at
-// submitted through the review App, as the review submission route applies it: with the daemon's
-// record of it, naming the reviewer's claim and session, the head it was posted at and the entry
-// of its round.
-func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, submitted time.Time) {
-	t.Helper()
-	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 1, SubmittedAt: submitted,
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.",
-		Submitted: &record.SubmittedReview{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Head: headSHA, Event: record.ReviewRequestChanges,
-			Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer), ReviewID: 1, SubmittedAt: submitted}})
 }
 
 // mergeForwardAsked has the workflow confirm that #42's head conflicts with main, as the daemon

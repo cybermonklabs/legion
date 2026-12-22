@@ -99,6 +99,22 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
 				back := rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the evidence does not cover the migration")
 				back.Task = "b"
+				before := keptOf(t, pool, engine, back.Task)
+				if result := applyFacts(t, pool, engine)("move-b-with-a-entry", back); !result.Unspent ||
+					result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "BACKWARD_STALE_ENTRY" {
+					t.Fatalf("moving b with a's entry = %+v (refusal %+v), want it refused as stale and unspent", result, result.Refusal)
+				}
+				if after := keptOf(t, pool, engine, back.Task); !reflect.DeepEqual(after, before) {
+					t.Fatalf("refusing the move changed b: before %+v, after %+v", before, after)
+				}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					var err error
+					back.Entry, err = engine.store.OpenStep(t.Context(), tx, back.Issue, back.Generation, back.Task)
+					return err
+				})
+				if back.Entry.Place.Task != back.Task {
+					t.Fatalf("the open step for b = %+v, want b's own entry", back.Entry)
+				}
 				return back
 			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "a sign-off", at: phase.Testing, a: aTesting, b: bAccepting,
@@ -159,7 +175,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact:  given(intake.PullRequestSynchronized{Repo: repo, Number: 45, Branch: branch, Before: "head-b", HeadSHA: "head-b2", UpdatedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a push", at: phase.Reviewing, a: aTesting, b: bReviewing,
-			fact:  given(intake.Push{Repo: repo, Branch: branch, Before: "head-b", After: "head-b2", Pusher: "a-writer", Sender: "a-writer"}),
+			fact:  given(intake.Push{Repo: repo, Branch: branch, Before: "head-b", After: "head-b2", Sender: "a-writer"}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a CI settlement", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact: given(intake.PullRequestChecks{Repo: repo, Number: 45, HeadSHA: "head-b",
@@ -172,15 +188,11 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 		{name: "a read of the merge state that failed", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact:  given(intake.PullRequestMergeStateUnread{Repo: repo, Number: 45, HeadSHA: "head-b"}),
 			state: record.TaskRunning, place: stepPlace(2)},
-		{name: "a count of the reviews requested", at: phase.Reviewing, a: aTesting, b: bReviewing,
+		{name: "a count of the reviews requested", at: phase.Reviewing, a: aReviewing, b: bReviewing,
 			fact:  given(intake.PullRequestReviewRequests{Repo: repo, Number: 45, HeadSHA: "head-b"}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "GitHub's draft flag", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact:  given(intake.PullRequestDraft{Repo: repo, Number: 45, HeadSHA: "head-b", Draft: true, UpdatedAt: at}),
-			state: record.TaskRunning, place: stepPlace(2)},
-		{name: "a GitHub review cannot move a task", at: phase.Reviewing, a: aReviewing, b: bReviewing,
-			fact: given(intake.PullRequestReview{Repo: repo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",
-				Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a reviewer completion", at: phase.Reviewing, a: aReviewing, b: bReviewing,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
@@ -245,9 +257,9 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertTask(t, tasks, "b", row.state, row.place)
-			if _, githubReview := fact.(intake.PullRequestReview); githubReview {
+			if _, refresh := fact.(intake.PullRequestReviewRequests); refresh {
 				if row := taskRoleRow(t, pool, engine, root.Key, "b", claim.RoleReviewer); row.Decision != nil || row.Completed() {
-					t.Fatalf("a GitHub review wrote a decision or a completion for b: %+v", row)
+					t.Fatalf("a review-request refresh wrote a decision or a completion for b: %+v", row)
 				}
 			}
 			if isJoin {

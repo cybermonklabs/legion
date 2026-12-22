@@ -1903,7 +1903,7 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 			asked := []string{}
 			engine := readingEngine(&asked)
 			applyRefusingNothing(t, pool, engine, intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208",
-				Before: conflictHead, After: headTwo, Pusher: "legion-implementer[bot]"})
+				Before: conflictHead, After: headTwo})
 			if len(asked) != 0 {
 				t.Fatalf("the push to the branch asked reads of %v in %s, want none: its synchronize is what moves the head", asked, tc.at)
 			}

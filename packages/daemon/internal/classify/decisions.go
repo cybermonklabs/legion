@@ -1510,7 +1510,7 @@ func ReviewedConflictingHead(reviewer *record.PhaseRow, pr *record.PullRequest) 
 		return false
 	}
 	d := reviewer.Decision
-	return d == nil || d.State == "" || d.State == "approved" && d.Head == pr.HeadSHA && d.Review == 0 && !d.Person
+	return d == nil || d.State == "" || d.State == "approved" && d.Head == pr.HeadSHA && d.Entry > 0 && d.Review == 0 && !d.Person
 }
 
 func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {

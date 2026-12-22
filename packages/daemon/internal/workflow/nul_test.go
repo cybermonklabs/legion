@@ -39,7 +39,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 		{"checks", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne,
 			CheckRuns: []record.AttemptRun{{Name: "unit\x00tests", ID: 1}}, Generation: 1, Snapshot: "settled\x00" + headOne,
 			Failing: []string{"unit\x00tests"}}},
-		{"push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "au\x00thor"}},
+		{"push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Sender: "au\x00thor"}},
 	} {
 		result, err := intake.ApplyFact(ctx, countedFixturePool(facts), "github", step.id, step.fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {

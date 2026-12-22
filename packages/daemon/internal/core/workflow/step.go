@@ -168,7 +168,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		if !ran || !entry.Given || r.Claim == "" || r.Claim != entry.Claim {
 			return st.refuse(403, "VERDICT_CALLER_FORBIDDEN", "only the claim of the running review step can report its verdict")
 		}
-		if entry.Entry == 0 || r.Entry != entry.Entry || rerun && !rerunEntryRaised(s, t, place, entry) {
+		if entry.Entry == 0 || r.Entry != entry.Entry || !rerunEntryRaised(s, t, place, entry) {
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")
 		}
 		if r.Commit == "" {
@@ -179,7 +179,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	decides := reviews && current
-	if d := row.Decision; decides && d.Entry == entry.Entry && completionDecided(row, d) {
+	if d := row.Decision; decides && d.Entry == entry.Entry && completionDecided(row, d) && decidedHeadStands(s, t, d) {
 		return st.refuse(409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords(d))
 	}
 	if r.ReturnTo > 0 {

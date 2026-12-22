@@ -96,13 +96,12 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	forwardMerge := mergeOfAnotherHead
 	forwardMerge.Commits = &intake.HeadCommits{From: headOne, To: headTwo}
 	mergeNamingNoHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Pusher: "author", Sender: "author"}
+	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Sender: "author"}
 	sha256Deletion := deletion
 	sha256Deletion.After = strings.Repeat("0", 64)
 	// pushFromHead is a push from headOne to headTwo, to a branch kept in place.
-	pushFromHead := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "author"}
-	// heldPush is pushFromHead as the push handler records it (classify.ApplyPushDropping): by its
-	// sender, and not the review App's, since the pusher is the author.
+	pushFromHead := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Sender: "author"}
+	// A kept push retains the sender as evidence for the head move.
 	heldPush := []record.ClassifiedPush{{SHA: headTwo, Before: headOne, Sender: "author"}}
 	// storedDeletion is the deletion of the branch from head as the push handler stored it before
 	// the deletion guard: a push like any other, from the head to no commit.

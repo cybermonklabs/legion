@@ -12,6 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+type ReviewFailureNotice struct {
+	Task        string   `json:"task"`
+	Repo        string   `json:"repo,omitempty"`
+	Number      int64    `json:"number,omitempty"`
+	Head        string   `json:"head"`
+	FailedTasks []string `json:"failed_tasks"`
+}
+
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
@@ -28,6 +36,8 @@ type Notice struct {
 	Reason     string         `json:"reason,omitempty"`
 	Topic      string         `json:"topic,omitempty"`
 	Obligation *ObligationRef `json:"obligation,omitempty"`
+
+	ReviewFailure *ReviewFailureNotice `json:"review_failure,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where

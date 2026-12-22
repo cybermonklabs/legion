@@ -306,7 +306,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	seedWaiting(t, pool, root, "A")
 
 	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/" + unrecorded,
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
+		Before: "1111111", After: "2222222", Sender: "someone"}, admission.engine)
 
 	if reads.live != 0 {
 		t.Errorf("the push read the project's live records %d times, want 0: a fact that writes no record judges no block", reads.live)

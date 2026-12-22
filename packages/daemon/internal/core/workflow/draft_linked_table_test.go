@@ -22,14 +22,9 @@ func TestALinkedDraftDoesNotHoldTheRoundAndAnOldVoteDoesNotDecideIt(t *testing.T
 			start := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) { s.Linked = tc.linked })
 			got, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
 			if tc.holds {
-				notices := 0
-				for _, effect := range effects {
-					if effect.Kind == EffectNotice && effect.Notice.Kind == NoticeReviewStuck {
-						notices++
-					}
-				}
-				if standing(got.Tasks[0]) != Reviewing || got.Linked[0].Decision.State != tc.linked[0].Decision.State || notices != 1 {
-					t.Errorf("reviewing with a ready unread link: task=%+v, link=%+v, effects=%v", got.Tasks[0], got.Linked[0], effectKinds(effects))
+				requireReviewRestart(t, got, effects)
+				if d := got.Linked[0].Decision; !reflect.DeepEqual(d, ReviewDecision{}) {
+					t.Errorf("the new run inherited a linked decision: %+v", d)
 				}
 				return
 			}
@@ -50,15 +45,13 @@ func TestTheReviewCompletionDecidesOnlyTheLinkedHeadsItRead(t *testing.T) {
 	for _, tc := range []struct {
 		name, head, verdict, decision, decidedHead string
 		reads                                      []PullRead
-		githubReview                               bool
 		want                                       Phase
 	}{
 		{name: "approve the read head", head: "l1", reads: read, verdict: VerdictPass, decision: DecisionApproved, decidedHead: "l1", want: Retro},
 		{name: "changes at the read head return the task", head: "l1", reads: read, verdict: VerdictFail, decision: DecisionChangesRequested, decidedHead: "l1", want: Implementing},
-		{name: "a moved head stays held", head: "l2", reads: read, verdict: VerdictPass, decision: DecisionApproved, decidedHead: "l1", want: Reviewing},
-		{name: "a GitHub approval cannot settle an unread link", head: "l1", reads: []PullRead{}, verdict: VerdictPass, githubReview: true, want: Reviewing},
-		{name: "an unrecorded snapshot holds every ready link", head: "l1", verdict: VerdictPass, want: Reviewing},
-		{name: "an empty snapshot holds a ready link", head: "l1", reads: []PullRead{}, verdict: VerdictPass, want: Reviewing},
+		{name: "a moved head starts another review", head: "l2", reads: read, verdict: VerdictPass, want: Reviewing},
+		{name: "an unrecorded snapshot starts another review", head: "l1", verdict: VerdictPass, want: Reviewing},
+		{name: "an empty snapshot starts another review when there is a link", head: "l1", reads: []PullRead{}, verdict: VerdictPass, want: Reviewing},
 		{name: "an empty snapshot with no ready link passes", reads: []PullRead{}, verdict: VerdictPass, want: Retro},
 		{name: "the same number and head in another repo do not count", head: "l1",
 			reads: []PullRead{{Repo: "acme/other", Number: 9, Head: "l1"}}, verdict: VerdictPass, want: Reviewing},
@@ -77,13 +70,11 @@ func TestTheReviewCompletionDecidesOnlyTheLinkedHeadsItRead(t *testing.T) {
 			if refused := refusalOf(effects); refused != "" {
 				t.Fatalf("reviewer completion was refused: %s", refused)
 			}
-			if tc.githubReview {
-				next, _ = Step(next, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: CauseReview,
-					Review: Review{Repo: repo, Number: 9, ID: 31, State: DecisionApproved, Head: tc.head, ByApp: true,
-						Claim: cReviewer, Entry: 1, Submitted: 150}}))
-			}
 			if got := standing(next.Tasks[0]); got != tc.want {
 				t.Errorf("phase after the review = %s, want %s", got, tc.want)
+			}
+			if tc.want == Reviewing {
+				requireReviewRestart(t, next, effects)
 			}
 			for _, pr := range next.Linked {
 				d := pr.Decision
@@ -92,5 +83,27 @@ func TestTheReviewCompletionDecidesOnlyTheLinkedHeadsItRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAReviewRoundRejectsOnlyFromItsCompletion(t *testing.T) {
+	t.Parallel()
+	s := reviewStepTask(2)
+	s.PullRequest = PullRequest{}
+	task := s.Tasks[0]
+	task.Line = append(task.Line, LineStep{Phase: Merging, Role: Merger})
+	s.Runs[1].LinkedPulls = []PullRead{{Repo: "o/r", Number: 9, Head: "l1"}}
+	s.Linked = []PullRequest{{
+		State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "l1",
+		Decision: ReviewDecision{State: DecisionChangesRequested, Entry: 1, Head: "l1", Body: "linked report"},
+	}}
+	row := Row{Task: task.ID, Place: task.At, Role: "auditor", Completed: 50, Commit: "h2", Verdict: VerdictFail,
+		Decision: ReviewDecision{State: DecisionChangesRequested, Entry: 1, Head: "h2", Body: "completion report"}}
+	if r := reviewRound(s, task, row, 100); r.outcome != roundRejected || r.other != 0 || r.body != "completion report" {
+		t.Errorf("rejected completion with no own pull request settled as %+v", r)
+	}
+	row.Verdict, row.Decision.State = VerdictPass, DecisionApproved
+	if r := reviewRound(s, task, row, 100); r.outcome != roundStuck || r.other != 1 || r.cause != stuckUndecided {
+		t.Errorf("approved completion with a mismatched linked verdict settled as %+v; want an undecided link", r)
 	}
 }

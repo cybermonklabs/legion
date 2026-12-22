@@ -648,7 +648,7 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 }
 
 // These processed-event sources keep notices from being sent again after the core reloads.
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldStaleAcceptance}
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldStaleAcceptance}
 
 // The generation is part of each notice key so a new run can send its own notices.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {
@@ -792,12 +792,7 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
 }
 
-// signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds
-// of issue, complete at issue's generation, as the core reads it. The acceptance's work is the
-// owner's sign-off, which writes no phases row the core reads, so its row stands completed at the
-// moment the sign-off was made (record.SignOff.SignedAt) and holds nothing else, as the empty row
-// the core reads for that place before the sign-off holds nothing. A sign-off of another
-// generation, or of a place that is no acceptance on its task's line, is no row.
+// A sign-off can wait for an attestation before the task moves; the run's end may not exist yet.
 func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []workflow.Row {
 	var rows []workflow.Row
 	for _, signOff := range signOffs {
@@ -806,7 +801,7 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
 			continue
 		}
-		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt)})
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt), Commit: signOff.Head})
 	}
 	return rows
 }
@@ -942,8 +937,8 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		RaisedAt:   raisedAt(run), PullRequest: pull, LinkedPulls: linkedPullReads(run)}, true
+		BeforeWait:  issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		PullRequest: pull, LinkedPulls: linkedPullReads(run)}, true
 }
 
 func linkedPullReads(run record.Run) []workflow.PullRead {
@@ -962,16 +957,6 @@ func linkedPullReads(run record.Run) []workflow.PullRead {
 		linked = append(linked, workflow.PullRead{Repo: read.Repo, Number: int64(read.Number), Head: read.Head})
 	}
 	return linked
-}
-
-// raisedAt is when run's entry was raised: its start moment where its start raised an entry
-// (record.RunEntry: "The run's start moment is when the entry was raised"), 0 where it raised none
-// or the record holds no moment.
-func raisedAt(run record.Run) core.Time {
-	if run.Entry.Entry == 0 {
-		return 0
-	}
-	return TimeOf(run.StartedAt)
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -1017,13 +1002,7 @@ func (c Core) mergePullOf(ctx context.Context, tx pgx.Tx, own record.PullRequest
 	return nil
 }
 
-// pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
-// branch, the working copy a task names for it, whether it merged into another issue's branch, its
-// merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, the review decision it holds of its own, the project's
-// review_on_github, and since S3 its base, the newest deciding review it consumed
-// (record.PullRequest.ReviewSeen) and its approval, with why it last reset and the merger's mark
-// (R13 v117).
+// The pull request carries the last GitHub read and the verdict recorded at its head.
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
@@ -1031,7 +1010,7 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
-		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID, CommentReviews: c.flow.CommentReviews()}
+		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID}
 	read.Approval, read.ResetWhy, read.MergerTold = approvalOf(pr.Approval)
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})

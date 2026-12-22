@@ -258,12 +258,6 @@ func rCases() []rCase {
 		want:    rView{Effects: []Effect{roundAnswered(5, "a", 2)}},
 		control: "the changes completion closes the old episode as answered after returning the task",
 	}, {
-		name:    "g_control_a_github_comment_leaves_the_obligation_alone",
-		start:   approvedWithPush,
-		event:   abReview(approvedWithPush, abPerson(31, "commented", "h2")),
-		want:    rView{Round: 1},
-		control: "a GitHub comment leaves the existing round running and emits no obligation effect",
-	}, {
 		name:    "h_the_attestations_rejoin_moots_the_open_round",
 		task:    "d",
 		start:   rGap(1, ReviewDecision{}),

@@ -19,35 +19,9 @@ func endsFailed(effects []Effect) bool {
 	return slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step.Result == ResultFailed })
 }
 
-func TestALinkedGitHubReviewAtAnOldHeadChangesNothing(t *testing.T) {
-	t.Parallel()
-	start := with(atReviewing("", ""), func(s *State) {
-		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l2", Repo: "acme/lib", Number: 3, SeenAt: 125, SeenID: 20}}
-	})
-	next, effects := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: CauseReview,
-		Review: Review{Repo: "acme/lib", Number: 3, ID: 21, State: DecisionApproved, Head: "l1", ByApp: true, Claim: cReviewer,
-			Entry: 1, Submitted: 150}}))
-	if !reflect.DeepEqual(next, start) || len(effects) != 0 {
-		t.Fatalf("the linked GitHub review changed the state or emitted effects: linked=%+v, effects=%v", next.Linked, effectKinds(effects))
-	}
-}
-
 func mergedAtMerge() State {
 	return with(abAtMerge(abYes("h2")), func(s *State) {
 		s.Tasks[0].PullState = PullRequestMerged
-	})
-}
-
-func TestAGitHubRejectionOfWorkOnMainChangesNothing(t *testing.T) {
-	t.Parallel()
-	review := abPerson(31, DecisionChangesRequested, "h2")
-	t.Run("no standing round", func(t *testing.T) {
-		assertReviewChangesNothing(t, mergedAtMerge(), review)
-	})
-	t.Run("reviewer rerun still stands", func(t *testing.T) {
-		start := abRerunOwed()
-		start.Tasks[0].PullState = PullRequestMerged
-		assertReviewChangesNothing(t, start, review)
 	})
 }
 
@@ -55,36 +29,73 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 	t.Parallel()
 	fail := reviewerCompletion(VerdictFail)
 	fail.Key, fail.Entry = "reviewer-rerun", 2
-	for _, onMain := range []bool{false, true} {
-		start := with(abRerunOwed(), func(s *State) {
-			s.Tasks[0].PullState = PullRequestOpen
-			s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
-			if onMain {
-				s.PullRequest.State = PullRequestMerged
-				s.Tasks[0].PullState = PullRequestMerged
+	for _, tc := range []struct {
+		name     string
+		state    string
+		head     string
+		onBranch bool
+		intoBase bool
+		wantKeep bool
+	}{
+		{name: "open", state: PullRequestOpen, head: "h2"},
+		{name: "open but head on the base branch", state: PullRequestOpen, head: "h2", onBranch: true},
+		{name: "merged into another issue", state: PullRequestMerged, head: "h2", intoBase: true, wantKeep: true},
+		{name: "own pull request merged", state: PullRequestMerged, head: "h2", wantKeep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := with(abRerunOwed(), func(s *State) {
+				task := &s.Tasks[0]
+				task.PullState, task.PullHead, task.PullMergedIntoIssueBase = tc.state, tc.head, tc.intoBase
+				task.PullRepo, task.PullNumber = "o/r", 7
+				task.PassedHead, task.PassedHeadOnMain = tc.head, tc.onBranch
+				s.PullRequest.State = tc.state
+			})
+			next, effects := Step(start, NewReport(400, fail))
+			task := next.Tasks[0]
+			if tc.wantKeep {
+				toldReviewer := slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectRoleMessage && e.Message.To == cReviewer && e.Message.Role == Reviewer
+				})
+				toldOwner := slices.ContainsFunc(effects, func(e Effect) bool {
+					n := e.Notice
+					return e.Kind == EffectNotice && n.Kind == NoticeReviewFailureOnMain && n.To == start.Owner &&
+						n.Task == "a" && n.Place == 4 && n.Role == Reviewer && n.ReviewFailure != nil &&
+						n.ReviewFailure.Pull == (PullRead{Repo: "o/r", Number: 7, Head: "h2"}) &&
+						slices.Equal(n.ReviewFailure.FailedTasks, []string{"a"})
+				})
+				tookMerge := slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectTakeMerge && e.Step.Task == "a" && e.Step.Place == 6 &&
+						e.Merge == (PullRequestKey{Repo: "o/r", Number: 7})
+				})
+				wantState := TaskVerifying
+				wantEffects := []EffectKind{EffectNotice, EffectRoleMessage, EffectEndStep, EffectTakeMerge}
+				if tc.intoBase {
+					wantState, wantEffects = TaskRunning, wantEffects[:3]
+				}
+				if task.At != 6 || task.State != wantState || task.Pass != 0 || len(task.Reruns) != 0 ||
+					!slices.Equal(effectKinds(effects), wantEffects) ||
+					effects[2].Step.Place != 4 || effects[2].Step.Result != ResultFailed || effects[2].Step.Entry != 2 ||
+					effects[2].Step.ReturnedTo != 0 || !toldOwner || !toldReviewer || tookMerge == tc.intoBase {
+					t.Errorf("failed review of merged work: task=%+v, effects=%+v; want notice to the owner and reviewer, a failed rerun without return, and effects %v",
+						task, effects, wantEffects)
+				}
+			} else if task.At != 2 || task.State != TaskRunning || !endsFailed(effects) {
+				t.Errorf("control: failed review of unmerged work: task=%+v, effects=%v; want return to implementation and a failed run",
+					task, effectKinds(effects))
 			}
 		})
-		next, effects := Step(start, NewReport(400, fail))
-		task := next.Tasks[0]
-		if onMain {
-			toldReviewer := slices.ContainsFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectRoleMessage && e.Message.To == cReviewer && e.Message.Role == Reviewer
-			})
-			tookMerge := slices.ContainsFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectTakeMerge && e.Step.Task == "a" && e.Step.Place == 6 &&
-					e.Merge == (PullRequestKey{Repo: "o/r", Number: 7})
-			})
-			if task.At != 6 || task.State != TaskVerifying || task.Pass != 0 || len(task.Reruns) != 0 ||
-				!slices.Equal(effectKinds(effects), []EffectKind{EffectRoleMessage, EffectEndStep, EffectTakeMerge}) ||
-				effects[1].Step.Place != 4 || effects[1].Step.Result != ResultFailed || effects[1].Step.Entry != 2 ||
-				effects[1].Step.ReturnedTo != 0 || !toldReviewer || !tookMerge {
-				t.Errorf("failed review of work on main: task=%+v, effects=%+v; want notice to the reviewer, a failed rerun without return, and the take of o/r#7",
-					task, effects)
-			}
-		} else if task.At != 2 || task.State != TaskRunning || !endsFailed(effects) {
-			t.Errorf("control: failed review of unmerged work: task=%+v, effects=%v; want return to implementation and a failed run",
-				task, effectKinds(effects))
-		}
+	}
+}
+
+func TestAReviewFailureDoesNotUseAnInputsMergeAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	start := msIntegration(PullRequestMerged, ReviewDecision{}, nil)
+	start.Tasks[0].PullHead = "a2"
+	fail := msReviewerReport("c", "c1", "review-old-input", VerdictFail)
+	next, effects := Step(start, NewReport(200, fail))
+	if input := next.Tasks[0]; input.State != TaskRunning || input.Pass != 1 || !endsFailed(effects) {
+		t.Fatalf("input still %s at pass %d and effects %v; want it returned when the review failed a1 and its pull request merged at a2",
+			input.State, input.Pass, effectKinds(effects))
 	}
 }
 

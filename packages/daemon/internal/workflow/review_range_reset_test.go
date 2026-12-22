@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +126,7 @@ func TestAReviewCompletionAfterReadmissionMustNameThePromotedEntry(t *testing.T)
 	}
 }
 
-// Neither GitHub's clock nor a footer naming a superseded run can restore cleared review history.
+// A GitHub review cannot restore review history erased by readmission.
 func TestAGitHubReviewAfterReadmissionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewedChild(t)
@@ -149,22 +148,10 @@ func TestAGitHubReviewAfterReadmissionMovesNoCommit(t *testing.T) {
 		t.Fatalf("the promotion gave entry %d task %q, want entry %d and no reviewed commit",
 			promoted.Entry.Entry, promoted.Entry.Task, oldEntry.Entry.Entry+1)
 	}
-	for _, tc := range []struct {
-		id, entry int64
-		at        time.Time
-		state     string
-	}{
-		{2, oldEntry.Entry.Entry, entered.Add(4 * time.Hour), "approved"},
-		{3, promoted.Entry.Entry, time.Time{}, "changes_requested"},
-		{4, 0, time.Time{}, "changes_requested"},
-	} {
-		review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.id, State: tc.state,
-			CommitID: headOne, Author: testReviewApp, Submitted: submittedAt(promoted.Claim, headOne, tc.entry), SubmittedAt: tc.at}
-		mustTake(t, "GitHub review after readmission", apply(fmt.Sprintf("github-review-%d", tc.id), review))
-		assertPhase(t, pool, phase.Reviewing)
-		if row := reviewerRow(t, pool); row.Decision != nil || row.ReviewedHead != "" || row.Completed() {
-			t.Fatalf("GitHub review %d restored cleared review state: %+v", tc.id, row)
-		}
+	mustTake(t, "GitHub review after readmission", apply("github-review", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}))
+	assertPhase(t, pool, phase.Reviewing)
+	if row := reviewerRow(t, pool); row.Decision != nil || row.ReviewedHead != "" || row.Completed() {
+		t.Fatalf("GitHub review restored cleared review state: %+v", row)
 	}
 	move(t, pool, engine, key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 	backToReviewing(t, pool, engine, 3)

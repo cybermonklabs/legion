@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -72,28 +71,27 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	}
 }
 
-func TestAStuckRoundNamesTheCompletionVerdictInBothGitHubModes(t *testing.T) {
+func TestTheRoundDistinguishesAMissingVerdictFromAStaleApproval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		row   Row
-		cause stuckCause
+		name    string
+		row     Row
+		cause   stuckCause
+		restart bool
 	}{
-		{"a legacy completion with no decision", Row{Commit: "h1", Completed: 50}, stuckUndecided},
+		{"a legacy completion with no decision", Row{Commit: "h1", Completed: 50}, stuckUndecided, false},
 		{"a completion approving the earlier head", Row{Commit: "h1", Completed: 50, Verdict: VerdictPass,
-			Decision: ReviewDecision{State: DecisionApproved, Head: "h1", Entry: 1}}, stuckApprovedOtherCode},
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h1", Entry: 1}}, stuckApprovedOtherCode, true},
 		{"a legacy person's approval at the current head", Row{Commit: "h1", Completed: 50,
-			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}}, stuckUndecided},
+			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}}, stuckUndecided, false},
 	} {
-		for _, comment := range []bool{true, false} {
-			pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2", CommentReviews: comment}
-			r := pullRound(100, tc.row, tc.row.Decision, &pr, true)
-			if r.outcome != roundStuck || r.cause != tc.cause {
-				t.Fatalf("%s, comment reviews %t: the round is %+v, want it stuck with cause %d", tc.name, comment, r, tc.cause)
-			}
-			if !strings.Contains(r.reason, "approve or changes and commit h2 through handoff_complete") {
-				t.Errorf("%s, comment reviews %t: the notice does not name the verdict and head to report: %q", tc.name, comment, r.reason)
-			}
+		pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2"}
+		r := pullRound(100, tc.row, tc.row.Decision, &pr, true)
+		if r.outcome != roundStuck || r.cause != tc.cause {
+			t.Errorf("%s: the round is %+v, want it stuck with cause %d", tc.name, r, tc.cause)
+		}
+		if r.needsNewReview() != tc.restart {
+			t.Errorf("%s: needs a new run = %t, want %t", tc.name, r.needsNewReview(), tc.restart)
 		}
 	}
 }

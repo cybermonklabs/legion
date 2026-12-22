@@ -3,10 +3,8 @@ body: |-
     The workflow core now decides when a review advances a task, when to tell a reviewer why
     a round is stuck, and which steps to run again after the pull request changes. A pass
     survives at the approved commit and through forward merges of the default branch. A
-    different move runs the stale steps again while the task stays at its merge. A GitHub
-    review, dismissal or request for changes does not act when the task has no standing or
-    held review round. A review from the app that names an earlier run cannot decide the
-    next round. An uncomputed merge-state answer is read again within the existing limit. A
+    different move runs the stale steps again while the task stays at its merge.
+    An uncomputed merge-state answer is read again within the existing limit. A
     pull request that replaces a task's closed pull request at its merge holds no approval of
     its own: its review step runs again, with any stale steps, before its merger may merge it,
     and each stale step is told why it runs again.

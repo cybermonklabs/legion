@@ -140,8 +140,7 @@ type PhaseRow struct {
 	// phase ends.
 	Summary  string
 	Decision *ReviewDecision
-	// A carried hand-over keeps its rows, commits and history. Empty until the first review,
-	// and on every row written before the column existed.
+	// The reviewed head lets a returning claim review the changes since its last read.
 	ReviewedHead string
 	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
 	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
@@ -149,13 +148,7 @@ type PhaseRow struct {
 	// only its entering agent's newest record on the same task and role. A legacy ReviewedHead
 	// with no map stays uncredited unless stored review provenance establishes its owner and entry.
 	Reviews map[claim.Token]ReviewRead
-	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
-	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
-	// reviewersAnswer and answerSkew), and is read only for a completed round (Completed). It can
-	// be stale: a daemon older than migration 0026 writes a completion without it, and
-	// Store.ClearGeneration resets the row without it. Behind a completion an old daemon wrote,
-	// a stale time at worst makes a review read as the reviewer's answer: one extra review-stuck
-	// notice.
+	// CompletedAt is zero until the workflow applies the step's completion.
 	CompletedAt time.Time
 	// Entry is the number of the phase entry the architect's row is on: the architect runs no step,
 	// so its entry stays on its own row. A root architect's start of work it was not on raises it

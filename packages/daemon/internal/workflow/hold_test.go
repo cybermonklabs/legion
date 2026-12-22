@@ -660,8 +660,7 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 	// fourth, counted as the three before it were.
 	before := record.ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"reviewing-implementing": 3}}
 	raised := record.ReturnCounts{Pass: 5, BackwardMoves: map[string]int{"reviewing-implementing": 4}}
-	changesRequested := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne,
-		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
+	changesRequested := intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
 	// heldByFailure dates the hold at testEngine's fixed clock. A review recorded while held

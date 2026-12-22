@@ -45,26 +45,27 @@ The Inbox opens the request in its reading column: the spec as the version to ap
 
 After approval the daemon starts the issue's steps. On the default steps it starts the planner,
 then the implementer, which opens the pull request, then the tester and the reviewer. The issue's
-status follows: `in_progress`, `testing`, `needs_review`, then `retro` once the reviewer has
-approved and the architect has accepted.
+status follows: `in_progress`, `testing`, `needs_review`, then `retro` once the review step has
+passed and the architect has accepted.
 
 ![The issue after the phases ran: Retro in its header, and its activity newest first: the Legion daemon's status updates, the architect's acceptance, one update from the implementer, and alice's approval of the spec.](/legion/media/legion/status-events.png)
 
 ## 5. The pull request
 
 The pull request's body follows Legion's template: the outcome, why, the change, how it was
-proven, what is not proven, and after the merge the production check your project asks for. Legion's reviewer approves it
-as the review App. In Dispatch, the issue's Details, which the Details button on its header opens,
-links the pull request.
+proven, what is not proven, and after the merge the production check your project asks for.
+Legion's reviewer posts its findings on GitHub and sends the verdict separately to Legion with
+`handoff_complete`, naming the commit it reviewed.
+In Dispatch, open **Details** from the issue header to find the pull request.
 
 ![The issue header with its Details open, and the pull request Legion opened linked there as #42.](/legion/media/legion/pull-request.png)
 
 ## 6. The acceptance
 
-On the default steps, when the reviewer approves, the architect reads the evidence (the tester's
-handoff, each check of the issue with its latest result, the approval of the head) and accepts the
-change: it posts a comment on the issue, then signs off with the `legion` tool's `sign_off`, which
-starts the merger and the retro together, since the acceptance is the last of the default steps,
+On the default steps, when the reviewer completes with `approve`, the architect reads the tester's
+handoff, each check of the issue with its latest result, and the review verdict at the reviewed commit.
+To accept the change, it posts a comment on the issue, then signs off with the `legion` tool's `sign_off`.
+Acceptance is the last of the default steps, so sign-off starts the merger and the retro together
 and sets the issue's status to `retro`. A change that falls short goes back to an earlier step of
 its task instead. The implementer's retro runs beside the merge: it moves no work back and holds
 neither the merge nor the close. An issue whose run started before the retro moved beside the merge

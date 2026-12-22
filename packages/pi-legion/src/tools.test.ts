@@ -1994,13 +1994,16 @@ const STANDING = "c0de0000000000000000000000000000000000ff";
 /** A handoff report as a file-backed role gives it to handoff_complete: its body names the head the
  * phase's work was done against, which the completion sends as its commit, and the implementer's
  * is the tip it pushed. */
-const reportNaming = (head?: string) =>
+const reportNaming = (head?: string, decision?: "approved" | "changes_requested") =>
   JSON.stringify({
     schemaVersion: 1,
     issue: "LEGION-208",
     ...(head === undefined ? {} : { head }),
+    ...(decision === undefined ? {} : { decision }),
   });
 const REPORT = reportNaming(TIP);
+const APPROVED_REPORT = reportNaming(TIP, "approved");
+const CHANGES_REQUESTED_REPORT = reportNaming(TIP, "changes_requested");
 
 /** A jj whose workspace stands on `standing` and whose `legion/LEGION-208@origin`, whose tip is
  * `TIP`, carries that commit, unless `pushed` is false. An implementer pane that pushed its round
@@ -2526,7 +2529,9 @@ test("handoff_complete posts the report it is given and the head it names, with 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a review step, send approve or changes. The tester and nonreview custom roles send pass or fail.",
+      text: expect.stringMatching(
+        /(?=.*\bhandoff_complete\b)(?=.*\bcheck_opened_at\b)(?=.*\blook_id\b)/s
+      ),
     },
   ]);
   expect(calls).toHaveLength(before);
@@ -2574,12 +2579,11 @@ test("handoff_complete posts the report it is given and the head it names, with 
 });
 
 test("the planner, the tester and the reviewer post their report and the head it names, and read no workspace", async () => {
-  for (const [phase, role] of [
-    ["planning", "planner"],
-    ["testing", "tester"],
-    ["reviewing", "reviewer"],
+  for (const [phase, role, verdict, report] of [
+    ["planning", "planner", "", REPORT],
+    ["testing", "tester", "pass", REPORT],
+    ["reviewing", "reviewer", "approve", APPROVED_REPORT],
   ] as const) {
-    // The daemon names the phase of each role's run, the phase the issue stands in.
     const { calls, daemon } = recordingDaemon({
       state: stateAt(phase),
       completionPhases: { [roleToken("omp", "LEGION-208", role)]: phase },
@@ -2600,8 +2604,8 @@ test("the planner, the tester and the reviewer post their report and the head it
       {
         op: "handoff_complete",
         summary: "Done.",
-        report: REPORT,
-        ...(role === "tester" ? { verdict: "pass" } : {}),
+        report,
+        ...(verdict ? { verdict } : {}),
       },
       undefined,
       undefined,
@@ -2613,9 +2617,9 @@ test("the planner, the tester and the reviewer post their report and the head it
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict,
         commit: TIP,
-        report: REPORT,
+        report,
       },
     ]);
   }
@@ -2664,19 +2668,28 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
 
 test("a completion once the issue moved on posts the report it gives of the phase it left, and @- where that phase writes none", async () => {
   const reported = { commit: TIP, report: REPORT };
-  for (const [phase, completionPhase, role, issue, given, sent] of [
-    // A review ends its round on its own: a request for changes moves the issue to implementing at
-    // once, an approval to its task's next step (accepting, in the default steps) once the pull
-    // request is mergeable, and the reviewer completes after it. The daemon names the phase of the
-    // claim's run, the one it left.
-    ["implementing", "reviewing", "reviewer", "LEGION-208", REPORT, reported],
-    ["accepting", "reviewing", "reviewer", "LEGION-208", REPORT, reported],
-    ["reviewing", "testing", "tester", "LEGION-208", REPORT, reported],
-    // At merging the implementer's run is its retro, which writes no record; a sub-architect's run
-    // is its acceptance, which writes none either, so it posts @- in another role's file-backed
-    // phase as well.
-    ["merging", "retro", "implementer", "LEGION-208", undefined, { commit: STANDING }],
-    ["implementing", "accepting", "architect", "LEGION-209", undefined, { commit: STANDING }],
+  for (const [phase, completionPhase, role, issue, given, verdict, sent] of [
+    [
+      "implementing",
+      "reviewing",
+      "reviewer",
+      "LEGION-208",
+      CHANGES_REQUESTED_REPORT,
+      "changes",
+      { commit: TIP, report: CHANGES_REQUESTED_REPORT },
+    ],
+    [
+      "accepting",
+      "reviewing",
+      "reviewer",
+      "LEGION-208",
+      APPROVED_REPORT,
+      "approve",
+      { commit: TIP, report: APPROVED_REPORT },
+    ],
+    ["reviewing", "testing", "tester", "LEGION-208", REPORT, "pass", reported],
+    ["merging", "retro", "implementer", "LEGION-208", undefined, "", { commit: STANDING }],
+    ["implementing", "accepting", "architect", "LEGION-209", undefined, "", { commit: STANDING }],
   ] as const) {
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },
@@ -2697,7 +2710,7 @@ test("a completion once the issue moved on posts the report it gives of the phas
         op: "handoff_complete",
         summary: "Done.",
         ...(given === undefined ? {} : { report: given }),
-        ...(role === "tester" ? { verdict: "pass" } : {}),
+        ...(verdict ? { verdict } : {}),
       },
       undefined,
       undefined,
@@ -2709,7 +2722,7 @@ test("a completion once the issue moved on posts the report it gives of the phas
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict,
         ...sent,
       },
     ]);

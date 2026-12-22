@@ -416,7 +416,7 @@ func (f *mergesOfMainGate) signOff() {
 			return err
 		}
 		place, _ := s.walk.PlaceOf(phase.Accepting)
-		if err := f.engine.store.MarkSignedOff(ctx, tx, s.taskID, place, f.engine.now()); err != nil {
+		if err := f.engine.store.MarkSignedOff(ctx, tx, s.taskID, place, f.engine.now(), headOf(pr)); err != nil {
 			return err
 		}
 		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")

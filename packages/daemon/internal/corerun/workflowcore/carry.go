@@ -109,9 +109,6 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack, f.Owe.Reason, f.Notice.Why)
 	}},
-	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.lateReview(ctx, tx, subject, f.Late)
-	}},
 	workflow.EffectReadInputs: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.readInputs(ctx, tx, subject, f.Inputs)
 	}},
@@ -933,6 +930,10 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	}
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
 		Verdict: n.Verdict, Reason: n.Why, Topic: n.Topic}
+	if failed := n.ReviewFailure; failed != nil {
+		told.ReviewFailure = &record.ReviewFailureNotice{Task: n.Task, Repo: failed.Pull.Repo, Number: failed.Pull.Number,
+			Head: failed.Pull.Head, FailedTasks: failed.FailedTasks}
+	}
 	if told.Role == "" {
 		told.Role = on.line.role(n.Place)
 	}
@@ -970,30 +971,6 @@ func (c Core) acceptancePart(ctx context.Context, tx pgx.Tx, on owed) (string, e
 		return "", err
 	}
 	return c.flow.AcceptancePart(ctx, tx, on.issue, own)
-}
-
-// lateReview sends l's worker the report of the review whose request for changes returned its
-// input before the reviewer completed: the reviewer's row of that report, as the engine tells it
-// (Engine.AttestationReport).
-func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-	if err != nil {
-		return err
-	}
-	reviewed, ok := lineOf(linesOf(stored), l.Reviewed)
-	if !ok {
-		return fmt.Errorf("tell the late review of task %s of %s: the plan holds no such task", l.Reviewed, subject)
-	}
-	row, _, err := c.handoffOf(ctx, tx, owed{issue: issue, line: reviewed}, l.Report, 0)
-	if err != nil {
-		return err
-	}
-	return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(l.Role), Claim: claim.Token(l.Claim),
-		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
 }
 
 // readInputs queues the ancestry read of r's task's head its attestation waits for, unless an

@@ -515,7 +515,6 @@ export const PHASE_OP_SENTENCES = {
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
-    "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
@@ -664,7 +663,8 @@ export function legionToolDescription(host: {
     "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`, and is sent as that retro's report only when the daemon's record says your claim serves that retro: " +
     "it carries no `report` and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
-    "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, is too long, or names a review `head` different from `commit`), " +
+    "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), " +
+    "HANDOFF_REPORT_INVALID (the `report` is not one JSON object or is too long, or the built-in review report lacks a `head` matching `commit` or a `decision` matching the verdict), " +
     "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
     "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
     "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +

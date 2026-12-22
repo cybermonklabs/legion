@@ -45,12 +45,6 @@ func reviewerEntry(t *testing.T, pool *pgxpool.Pool) record.Run {
 
 var reviewTestedAt = time.Date(2026, 9, 23, 0, 0, 5, 0, time.UTC)
 
-func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at time.Time) intake.PullRequestReview {
-	t.Helper()
-	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: state, CommitID: head,
-		Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, head), SubmittedAt: at}
-}
-
 // backToReviewing takes LEGION-208 from implementing through testing into reviewing again, as the
 // implementer's and the tester's completions of round n do.
 func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int) {
@@ -114,29 +108,17 @@ func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state st
 }
 
 type undecidingReview struct {
-	name  string
-	state string
-	// recordedHead is the head its record names.
-	recordedHead string
-	// outsideReviewing puts the issue in testing before the review arrives.
+	name             string
+	head             string
 	outsideReviewing bool
 }
 
 func reviewsThatDecideNothing(head string) []undecidingReview {
 	return []undecidingReview{
-		{name: "a comment", state: "commented", recordedHead: head},
-		{name: "an approval of the current head", state: "approved", recordedHead: head},
-		{name: "a request for changes of the current head", state: "changes_requested", recordedHead: head},
-		{name: "a request for changes of an older head", state: "changes_requested", recordedHead: headEarlier},
-		{name: "a review outside reviewing", state: "approved", recordedHead: head, outsideReviewing: true},
+		{name: "a review of the current head", head: head},
+		{name: "a review of an older head", head: headEarlier},
+		{name: "a review outside reviewing", head: head, outsideReviewing: true},
 	}
-}
-
-func (u undecidingReview) review(t *testing.T, pool *pgxpool.Pool, id int64, head string, at time.Time) intake.PullRequestReview {
-	t.Helper()
-	review := reviewAt(t, pool, id, u.state, head, at)
-	review.Submitted = roundSubmitted(t, pool, reviewClaim, u.recordedHead)
-	return review
 }
 
 func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
@@ -149,7 +131,7 @@ func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 				standsIn(t, pool, phase.Testing, "testing")
 			}
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("review", tc.review(t, pool, 1, headOne, reviewTestedAt))
+			apply("review", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: tc.head})
 			row := reviewerRow(t, pool)
 			if row.Decision != nil && row.Decision.State != "" {
 				t.Fatalf("the reviewer's row holds the decision %+v, want none: the review decides nothing", row.Decision)
@@ -181,7 +163,7 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 			if tc.outsideReviewing {
 				standsIn(t, pool, phase.Testing, "testing")
 			}
-			apply("review", tc.review(t, pool, 2, headTwo, reviewTestedAt.Add(2*time.Hour)))
+			apply("review", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: tc.head})
 			row := reviewerRow(t, pool)
 			if row.Decision != nil && row.Decision.State != "" {
 				t.Fatalf("the reviewer's row holds the decision %+v, want none: the review decides nothing", row.Decision)
@@ -207,8 +189,7 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
 
-	apply("person-requests-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headTwo,
-		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)})
+	apply("person-requests-changes", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the person's request for changes the issue is in %s, want reviewing", got)
 	}
@@ -425,8 +406,7 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 func TestALaterRoundNamesTheCompletionCommitAndNotTheGitHubReviewCommit(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
-	review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headTwo,
-		Author: testReviewApp, Submitted: roundSubmitted(t, pool, reviewClaim, headOne)}
+	review := intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
 	mustTake(t, "GitHub review", apply("github-review", review))
 	assertPhase(t, pool, phase.Reviewing)
 	mustTake(t, "reviewer requests changes", apply("request-changes", reviewCompletion(t, pool, "LEGION-208", headOne, "fail")))

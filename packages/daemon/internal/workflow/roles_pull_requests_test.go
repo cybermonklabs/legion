@@ -30,10 +30,8 @@ func cleanMergeState(t *testing.T, pool *pgxpool.Pool, repo string, number int) 
 	}
 }
 
-func reviewerReview(repo string, number int, head, state string, id int64) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
-		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
-		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
+func reviewerReview(repo string, number int, head string) intake.PullRequestReviewRequests {
+	return intake.PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: head}
 }
 
 func resumeOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) string {
@@ -274,16 +272,16 @@ func decisionOf(t *testing.T, pool *pgxpool.Pool, repo string, number int, state
 // merge each whose review allows it (dispatch://INFRA-5910 D6, Verification v16 c-roles).
 func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	t.Parallel()
-	approveOwn := reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)
-	approveLinked := reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead, "approved", 2)
+	approveOwn := reviewerReview("sjawhar/legion", 42, headOne)
+	approveLinked := reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead)
 
-	for _, order := range [][]intake.PullRequestReview{{approveOwn, approveLinked}, {approveLinked, approveOwn}} {
+	for _, order := range [][]intake.PullRequestReviewRequests{{approveOwn, approveLinked}, {approveLinked, approveOwn}} {
 		first, second := order[0], order[1]
 		t.Run("each head has its own decision, approved first "+prName(first.Repo, first.Number), func(t *testing.T) {
 			t.Parallel()
 			pool, _, apply, root := reviewingWithLink(t)
 			recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
-			for _, review := range []intake.PullRequestReview{first, second} {
+			for _, review := range []intake.PullRequestReviewRequests{first, second} {
 				mustSpend(t, "the GitHub approval", apply(prName(review.Repo, review.Number), review))
 				stillOpen(t, pool, root.Key, phase.Reviewing, "the GitHub approval")
 				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the GitHub approval")
@@ -316,7 +314,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		{"its head's synchronize", intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
 			Before: reviewLinkedHead, HeadSHA: reviewLinkedHeadNext, Sender: "a-writer", UpdatedAt: linkedAt.Add(time.Hour)}},
 		{"a push to its branch", intake.Push{Repo: deployLink.Repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
-			Pusher: "a-writer", Sender: "a-writer"}},
+			Sender: "a-writer"}},
 	} {
 		t.Run("a push to the linked head takes back its decision, by "+moved.name, func(t *testing.T) {
 			t.Parallel()
@@ -378,15 +376,11 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		pool, _, apply, root := reviewingWithLink(t)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 43,
 			Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base", HeadSHA: "head-43", Failing: []string{}})
-		refused := func(repo string, number int, head string, id int64) intake.PullRequestReview {
-			return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: "approved", CommitID: head, Author: testReviewApp,
-				Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
-		}
-		mustSpend(t, "the refused review of sjawhar/legion#43", apply("refused-43", refused("sjawhar/legion", 43, "head-43", 5)))
+		mustSpend(t, "the review of sjawhar/legion#43", apply("review-43", reviewerReview("sjawhar/legion", 43, "head-43")))
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.ReviewDecision != nil {
 			t.Fatalf("after the refused review of sjawhar/legion#43, which the issue does not link, it is %+v, want no decision: no round judges it", pr)
 		}
-		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
+		mustSpend(t, "the review of "+linkedPR, apply("review-linked", reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead)))
 		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the out-of-date GitHub review")
 		stillOpen(t, pool, root.Key, phase.Reviewing, "GitHub reviews decide nothing")
 	})
@@ -424,17 +418,16 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 			mustSpend(t, "the linked pull request reaches the shared head", apply("shared-head", intake.PullRequestSynchronized{
 				Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy", Before: reviewLinkedHead,
 				HeadSHA: headOne, UpdatedAt: sharedAt}))
-			review := reviewerReview(deployLink.Repo, deployLink.Number, headOne, row.state, 3)
+			review := reviewerReview(deployLink.Repo, deployLink.Number, headOne)
 			if row.own {
 				mustSpend(t, "the task's own pull request is also linked", apply("own-also-linked",
 					linkEvent(t, pool, root.Key, "", 3, deployLink, intake.PullRequestLink{Repo: root.Repo, Number: 42})))
 				review.Repo, review.Number = root.Repo, 42
 			}
-			review.SubmittedAt = sharedAt.Add(time.Minute)
 			if row.draft {
 				mustSpend(t, "the origin becomes draft after the review was submitted", apply("origin-draft", intake.PullRequestDraft{
 					Repo: review.Repo, Number: review.Number, HeadSHA: headOne, Draft: true,
-					UpdatedAt: review.SubmittedAt.Add(time.Minute)}))
+					UpdatedAt: sharedAt.Add(2 * time.Minute)}))
 			}
 			origin := storedPullRequest(t, pool, review.Repo, review.Number)
 			if origin == nil || origin.HeadSHA != headOne || origin.Draft != row.draft {

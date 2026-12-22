@@ -1008,15 +1008,11 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 func TestGitHubReviewsDoNotDecideAStepThatWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		review intake.PullRequestReview
+		name string
+		head string
 	}{
-		{name: "the previous reviewer's request for changes", review: intake.PullRequestReview{
-			Repo: "sjawhar/legion", Number: 44, ID: 1, State: "changes_requested", CommitID: headOne,
-			Author: testReviewApp, Body: "Rename the widget.", SubmittedAt: stepClock.Add(-time.Minute)}},
-		{name: "a maintainer's approval", review: intake.PullRequestReview{
-			Repo: "sjawhar/legion", Number: 44, ID: 2, State: "approved", CommitID: "head-c",
-			Author: "a-writer", AuthorCanWrite: true, Body: "Looks good.", SubmittedAt: stepClock}},
+		{name: "the previous reviewer's request for changes", head: headOne},
+		{name: "a maintainer's approval", head: "head-c"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1047,12 +1043,8 @@ func TestGitHubReviewsDoNotDecideAStepThatWaitsForItsAgent(t *testing.T) {
 
 			taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
-			review := tc.review
-			if review.Author == testReviewApp {
-				review.Submitted = submittedAt(k, headOne, 1)
-			}
 			apply := applyFacts(t, pool, engine)
-			apply("review-in-the-wait", review)
+			apply("review-in-the-wait", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 44, HeadSHA: tc.head})
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
 			assertUndecided("during the wait", 1)
 			if seen := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() {
@@ -1114,9 +1106,7 @@ func TestAGitHubApprovalCannotStartAKeyedReviewersFirstRun(t *testing.T) {
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
 	assertRun("before the GitHub review", 0, "")
 	apply := applyFacts(t, pool, engine)
-	apply("review-in-the-wait", intake.PullRequestReview{Repo: "sjawhar/legion",
-		Number: 45, ID: 1, State: "approved", CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true,
-		Body: "Looks good.", SubmittedAt: stepClock.Add(time.Hour)})
+	apply("review-in-the-wait", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 45, HeadSHA: "head-b"})
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
 	assertRun("during the wait", 0, "")
 
@@ -1157,8 +1147,7 @@ func TestALateGitHubReviewDoesNotOverwriteAStoredReviewRevisionOrDecideTheNextRu
 			pr.ReviewSeen = record.ReviewOrder{ID: 1, SubmittedAt: raised}
 			seedPR(t, pool, pr)
 			reviewer := agentClaim(t, key, "r")
-			late := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 2, State: "changes_requested", CommitID: pr.HeadSHA,
-				Author: testReviewApp, Body: "Rename the widget.", Submitted: submittedAt(reviewer, pr.HeadSHA, tc.entry), SubmittedAt: raised.Add(time.Minute)}
+			late := intake.PullRequestReviewRequests{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2})
 			run := seedRunAt(t, pool, key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
 				record.RunEntry{Entry: 1, Task: "Review B at #44."}, raised, true)

@@ -146,7 +146,6 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 			}
 		}
 		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
 			intake.PullRequestReviewRequests{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
 		} {
 			if got := issueOf(t, pool, engine, fact); got != "" {

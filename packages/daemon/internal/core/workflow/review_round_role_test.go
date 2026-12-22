@@ -91,12 +91,18 @@ func TestConfiguredReviewDecidesTheLinkedHeadAtLaunch(t *testing.T) {
 	if code := refusalOf(effects); code != "" {
 		t.Fatalf("completion was refused: %s", code)
 	}
-	if d := next.Linked[0].Decision; d.State != DecisionApproved || d.Head != "l1" || d.Entry != 1 {
-		t.Errorf("linked decision = %+v; want approval of launch head l1 by entry 1, not current head l2", d)
+	if d := next.Linked[0].Decision; d.State != "" {
+		t.Errorf("the new configured review inherits a linked decision: %+v", d)
 	}
 	if place := next.Tasks[0].At; place != 2 {
 		t.Errorf("review moved to step %d despite the link's different head; want step 2", place)
 	}
+	for _, e := range effects {
+		if e.Kind == EffectOweTask && e.Owe.Role == "auditor" && e.Owe.Task == "d" && e.Owe.Place == 2 && e.Owe.Entry == 2 {
+			return
+		}
+	}
+	t.Errorf("the changed link did not start the auditor's entry 2: %v", effectKinds(effects))
 }
 
 func TestReviewSnapshotMatchesLinkedRepositoryIgnoringCase(t *testing.T) {

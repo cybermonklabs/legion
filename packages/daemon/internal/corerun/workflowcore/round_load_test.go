@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -107,7 +106,7 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 	}
 }
 
-func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
+func TestAnUnreadLinkedPullRequestStartsANewReviewInsteadOfTakingALegacyVote(t *testing.T) {
 	t.Parallel()
 	const repo, key = "sjawhar/legion", "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
 	const linkRejection = "fix only the linked pull request"
@@ -147,47 +146,19 @@ func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
 			}
 			applyReviewCompletion(r, key, fact)
 
-			const wantNotices = 1
-			var reason string
+			var notices []record.Notice
 			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
 				if notice.Kind == "review-stuck" {
-					reason = notice.Reason
+					notices = append(notices, notice)
 				}
 			}
-			if tc.own == nil {
-				roundEntry(t, r)
-				if !strings.Contains(reason, repo+"#43") || !strings.Contains(reason, "start a new review run") {
-					t.Fatalf("the linked-only round told the owner %q, want the unread linked pull request #43", reason)
-				}
-			} else {
-				// The round names the own pull request when both it and a link are stuck.
-				if !strings.Contains(reason, repo+"#42") || strings.Contains(reason, repo+"#43") {
-					t.Fatalf("the completed round's stuck notice = %q, want it to name only its own pull request #42", reason)
-				}
+			if len(notices) != 1 || !strings.Contains(notices[0].Reason, repo+"#43") || notices[0].Topic != "" {
+				t.Fatalf("the round's notices = %+v, want one naming unread link #43 with no request to the old reviewer", notices)
 			}
-			r.clock.Advance(time.Second)
-			// Exercise release of a stored hold, not the automatic resend after a lost worker.
-			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				records := record.NewStore()
-				issue, err := records.Issue(ctx, tx, issueKey)
-				if err != nil {
-					return err
-				}
-				issue.Hold = &record.Hold{From: phase.Reviewing}
-				_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Held)
-				return err
-			})
-			if starts := r.starts(); len(starts) != 0 {
-				t.Fatalf("starts before the architect's retry = %+v, want none", starts)
-			}
-			applyRoundLoadFact(r, "retry-reviewer", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.RetryDecision})
 			starts := r.starts()
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing ||
-				(reason != "" && !strings.Contains(starts[0].Task, reason)) || strings.Contains(starts[0].Task, linkRejection) {
-				t.Fatalf("retry starts = %+v, want one reviewer in reviewing with only its own stuck reason %q", starts, reason)
-			}
-			if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, issueKey); n != wantNotices {
-				t.Errorf("owner's review-stuck notices = %d, want %d; retry must send none", n, wantNotices)
+				starts[0].Entry <= fact.Entry || strings.Contains(starts[0].Task, linkRejection) {
+				t.Fatalf("starts = %+v, want one new review entry in reviewing that does not follow the legacy rejection", starts)
 			}
 		})
 	}

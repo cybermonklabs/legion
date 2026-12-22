@@ -403,26 +403,10 @@ const (
 // mid-phase worker goes through started too, by way of Engine.StartPromotedWorker (admit's
 // startMidPhaseMembers).
 //
-// A start whose issue keeps one of the cap's slots in the phase it starts is marked for it,
-// and the outbox holds such a row unclaimable while the issue holds no slot (store.go's
-// outboxInOrder). A start in accepting, retro or merging requires a live binding for that mark.
-// The cap counts the issues the daemon has started that keep a slot, each holding its row from
-// its start while it stands where the rule keeps one, except while it waits on another issue
-// (record.KeepsSlot, blockers.waitsOf), so a start claimable at once
-// would put a worker to work on an issue holding no slot — where the cap is full that is what
-// it would do — and a worker put to work on an issue the cap has not admitted is what a start
-// of a phase worker may never be. A transition's start, admission's start of a mid-phase member,
-// the boot's resume by rule, the silence repair and the cutover's one-time start of a merger the
-// `awaiting_merge` cutover left released (cutoverMergerRepair) all come through here, and all five
-// come through Engine.started, so each of them waits where the issue keeps a slot at the phase
-// it starts. The mark is this function's and not the caller's: it is the slot rule's reading
-// of the issue's record and the phase the start carries (record.SlotRule.KeepsSlotAt) — the
-// daemon's own here, and the engine's own for every start Engine.started writes (Config.SlotRule)
-// — never a decision of one request. StartOrOwe reads the issue in the caller's transaction;
-// Engine.started already has the record, including any binding the transition just wrote.
-// Every caller writes the phase on the record before it calls, so the payload's phase is the
-// phase the issue stands in. The row carries its task while it waits, so the delivery is made as
-// soon as the slot comes and the worker is up.
+// Admission counts an issue at its recorded standing, which need not match the phase of the
+// worker's task. A stale testing step can run again while the issue stays at its merge. If the
+// merge has no live approval binding, a start marked from the testing phase would wait for a
+// slot the admission line cannot give it.
 //
 // A start the rule leaves unmarked stands in no waiting line — Store.OwedStarts lists a marked
 // row alone, since that line is about slot-waiting — and it is coalesced like every other start
@@ -446,17 +430,8 @@ const (
 // behind that suspend, so the
 // worker comes back after the stop rather than before it).
 //
-// A start with no task or no phase is refused here, before the mark. The two guards that would
-// otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
-// and a phase of a marked row alone, and the outbox's phase fence holds a row that names a phase
-// alone (daemon's outbox, "serves a phase the issue has left"). While every start was marked,
-// validation refused such a row; an unmarked one would now reach a worker with no work and no
-// phase to fence it on. Every start the daemon writes here is built by Engine.started, which
-// writes the phase the issue stands in and a task its caller composed, so the refusal rejects no
-// start the daemon writes today. The task and the phase are also what tells a phase worker's
-// start from the issue's other supervise starts, which is how Store.EnqueueStart finds the one
-// row an issue holds for a wait (record's pendingPhaseStart), so a start written without them
-// would stand beside that row rather than in its place.
+// The outbox uses the task and phase to distinguish a phase worker's start from other
+// supervise requests, including starts that do not wait for admission.
 //
 // The row is written through Store.EnqueueStart, the one statement that takes out the start the
 // issue already owes the same task and writes this one in its place: a start of a run with plan
@@ -507,17 +482,18 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // The starts that are not are written through here all the same, so they take the slot mark, the
 // one statement that writes a start and the refusal of a start with no task or no phase from the
 // one implementation rather than from a second start path that would have to keep in step with
-// this one. rule is the slot rule whose reading of the issue and phase marks the start
-// (record.SlotRule.KeepsSlotAt): the engine's own for every start it writes (Engine.started,
-// Config.SlotRule), so an engine under a rule that keeps a slot in another phase writes the start
-// of that phase waiting for one, and the daemon's own for the exported StartOrOwe its tests call.
+// It uses the engine's slot rule in production and the main rule in the exported test entry point.
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue record.Issue, payload record.SuperviseRequest,
 	at time.Time, move movement, stored *record.StoredPlan,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue.Key)
 	}
-	payload.NeedsSlot = rule.KeepsSlotAt(issue, payload.Phase)
+	slotPhase := payload.Phase
+	if record.StandsAt(issue) == phase.Merging && !record.PastReviewSlotPhase(slotPhase) {
+		slotPhase = phase.Merging
+	}
+	payload.NeedsSlot = rule.KeepsSlotAt(issue, slotPhase)
 	row, err := startRowOnPlan(ctx, tx, store, issue.Key, payload, at, stored)
 	if err != nil {
 		return err

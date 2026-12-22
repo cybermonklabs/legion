@@ -1223,9 +1223,7 @@ func TestAModernReviewCompletionRequiresAReviewVerdict(t *testing.T) {
 		t.Run(verdict, func(t *testing.T) {
 			req := HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Verdict: verdict,
 				Commit: headSHA, Report: reviewer.report("review", 1)}
-			answer := h.request(http.MethodPost, "/legion/v1/handoff/complete", req,
-				http.Header{pluginContractHeader: {fmt.Sprint(entryNumber(reviewerCompletionVerdictContract) - 1)}})
-			refused(t, answer, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
+			refused(t, h.complete(req), http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
 			assertNoReviewCompletion(t, h, facts)
 		})
 	}

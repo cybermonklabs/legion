@@ -1,8 +1,8 @@
 // Package workflow is the pure step that applies a phase worker's report to its issue: the one
-// completion call (handoff_complete) a worker of a step sends, with its report, once the daemon has
-// written the report's Dispatch handoff record. Step decides whether the report is taken, refused or
-// already recorded, which phases row it completes, where its task moves, and which task is owed to
-// which claim. It reads no clock, database, network or random source and starts no goroutine; the
+// completion call (handoff_complete) a worker of a step sends with its report. The daemon judges
+// a record-backed report before writing its Dispatch handoff. Step decides whether to take or
+// refuse the report, which row it completes, where the task moves and which claim it owes work to.
+// It reads no clock, database, network or random source and starts no goroutine; the
 // runner (internal/corerun, through this core's adapter, internal/corerun/workflowcore) builds
 // State, applies one Event, commits the next State with the effects in one transaction, and carries
 // the effects out.
@@ -345,10 +345,6 @@
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
-//   - late_review: Late carries the report of a review whose request for changes returned its
-//     inputs before the reviewer completed, to the worker of each input it failed: that input's
-//     Claim, Role and Task, the Reviewed task, the Report the row now holds, and the review's head
-//     and body.
 //   - read_attestations: Inputs asks the ancestry read of a passed task's head, which its
 //     attestation waits for: the Task, its join Attempt, and the Position and Entry of its step's
 //     latest run.
@@ -389,8 +385,8 @@
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a round stuck on a merge state messages the reviewer, then tells the owner); then
 // end_step; then rate_retro; then read_merge_state; then the answer to the
-// caller, where there is one. A report that is not current emits, after its closes, its judge_close,
-// then its report_step, and a late review its late_review effects. On an attesting plan the merge's
+// caller, where there is one. A report that is not current emits its report_step after its closes.
+// On an attesting plan the merge's
 // gate tells input heads and asks reads before the moots of the move it gates, a return of the inputs
 // tells their failed heads before it enters them and an input's round after the input's owe, and
 // the settle of the attestations emits its effects last (a step that answers the caller settles
@@ -472,8 +468,9 @@
 //
 //  1. No rule: Step reads no applied key. The runner answers a report whose key it spent before
 //     the step (corerun's Result.Repeat), and the loader keeps Applied empty (workflowcore's Load).
-//  2. No rule: the route refuses a handoff record Dispatch did not take, or holds under the key
-//     with another report, before the fact, so no fact carries one.
+//  2. Before taking a record-backed report, the route refuses a changed retry with
+//     HANDOFF_RETRY_CHANGED, or invalid report text with HANDOFF_REPORT_INVALID. A built-in
+//     reviewer's report must name the same head and decision as the completion.
 //  3. r.Serving is 0, the claim serves no run, and r.Task names a task, T in this rule: where r.Role
 //     is the merger, newest is the receipt of r.Claim at r.Commit of the highest Generation, then the
 //     highest Entry, and another role's is none. Where newest is of s.Generation and T stands at
@@ -520,13 +517,18 @@
 //     10a. The resolved row's task and place name an acceptance: refuse 409 ACCEPTANCE_IS_SIGN_OFF;
 //     spent. This includes a row resolved through the highest-entry run (ReportSiteOf).
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
-//  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
-//     meets a stopped step.
+//  12. A review role (the reviewer, a review step on the line, or a run kept as review) reports
+//     only from the claim of its given run: otherwise refuse 403 VERDICT_CALLER_FORBIDDEN. The
+//     report must name that run's current raised entry: otherwise refuse 409 HANDOFF_STALE_ENTRY.
+//     No commit refuses 400 VERDICT_COMMIT_REQUIRED; no pass or fail verdict refuses 400
+//     REVIEWER_VERDICT_REQUIRED. A current review with a completion-backed decision of this
+//     entry refuses 409 REVIEW_ALREADY_DECIDED while its head stands, including an approval
+//     carried through a forward merge of main. These refusals are unspent.
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
 //     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
 //     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
-//  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
-//     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
+//  14. Read the merge-forward fence, the review's pull request and head, then the inputs of T that
+//     the step attests. The inputs are attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
 //     last implementing place, since a step before it reads no implementation of T yet; else each
 //     task that implements whose work T reads, through each need that implements nothing.
@@ -539,15 +541,13 @@
 //     is neither the role asked nor the architect nor an implementer): then to wait for the merge
 //     to land, or, where T's worker of r.Role is also its worker of the role asked, to make that
 //     merge itself.
-//     b. r is a late review where it is the first report of the reviewer's run whose request for
-//     changes already returned T's inputs: current, Attests, T implements nothing, entry is the
-//     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that
-//     place, not completed, and its Decision is changes_requested at the Head r.Commit, which is
-//     named.
-//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's work
-//     is on main (onMain) and r would send T back (at testing or step a fail verdict; at reviewing a
-//     row that requested changes), whether or not Attests and whatever inputs it names: no step
-//     changes a task whose work is on main except to close it; and HANDOFF_NO_PULL_REQUEST where T
+//     b. A current review whose run names a different pull request refuses 409
+//     REVIEW_PULL_REQUEST_MOVED. A review rerun at a bound merge must name the bound pull request.
+//     Where the pull request's head is known, a verdict at a different head, or at an open
+//     pull request with a push still on its way, refuses 409 REVIEW_HEAD_MOVED. These refusals
+//     are unspent. Otherwise the verdict sets the row's decision at r.Commit and entry.Entry.
+//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where
+//     a step other than review would send T back after its work reached main; and HANDOFF_NO_PULL_REQUEST where T
 //     stands at implementing and its own pull request can change no more and does not hold
 //     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
 //     the reason and, for a merge, name the merged head and the route that works: after a merge into
@@ -558,19 +558,16 @@
 //     held (rule 17) until a pull request at the commit it reports moves T on.
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
 //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
-//     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
+//     is fail, or a review completion names failed tasks.
 //     failed is r.FailedTasks, each a distinct input, and the one input of a failure that names
 //     none. Refusals, each 409 and unspent, in this order: FAILED_TASKS_UNEXPECTED (failed tasks
 //     named where the step attests none), FAILED_TASKS_NEED_FAILURE (a pass names failed tasks),
 //     FAILED_TASK_INVALID (a failed task is no distinct input), FAILED_TASKS_REQUIRED (a failure of
 //     several inputs names none), FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
 //     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
-//     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and every task it
-//     names is on main, a task that implements and is failed by its own tester or reviewer
-//     included, so no return can take that work back and the failure is main's; a late review is
-//     not refused);
-//     then nothing is attested, and nothing more refused, where the step reads no input and does
-//     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
+//     FAILED_INPUTS_ON_MAIN (a step other than review fails only tasks whose work is on main).
+//     A review failure of such work is recorded and returns none of it. Then no input is attested,
+//     and nothing more refused, where the step reads no input and does not implement; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
 //     ATTESTATION_STALE_READ (r.Read is of another task, place, entry than entry's, attempt, head
 //     or inputs, r.Entry being rule 8's alone; the inputs of a task that implements are its
@@ -584,8 +581,9 @@
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
 //     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
-//  17. Taken: before row is written, found is the review round of T as r found it, and row's
-//     history credits a head it holds from before the history (Reviews, below). Applied gains
+//  17. Taken: row's history credits a head it holds from before the history (Reviews, below).
+//     A current review records the read head and the decisions at the given linked heads. It
+//     sets or clears the approval of its task's own pull request at r.Commit. Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
@@ -595,20 +593,15 @@
 //     report at verifying while MergerOwed clears MergerOwed, Receipts gains (r.Claim, r.Commit,
 //     s.Generation, entry's Entry), and judge_close follows; a report of a run a move already ended
 //     writes that run's step record (report_step: entry's Task and Place, Role, row's Claim, entry's
-//     Entry, row's Record) where row names a Record; nothing moves. A late review (14b) sends the
-//     review's report to the worker of the last implementing step of each input its evidence of r's
-//     entry failed whose own pull request did not merge to main (late_review; an input on main by
-//     its own pull request was never returned), then writes the
-//     reviewer's run's step record (report_step, as a report of an ended run's) where row names a
-//     Record; nothing moves. Otherwise, current, by phase(T):
+//     Entry, row's Record) where row names a Record; nothing moves. Otherwise, current, by phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
 //     implementing moves on where PullRequest lets an implementation move (open, or merged other
 //     than into another issue's branch) or is merged into another issue's branch (a merged one at
 //     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
 //     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
 //     request event moves it on;
-//     testing and step move on at pass and return at fail;
-//     reviewing settles the round (below);
+//     testing and a non-review custom step move on at pass and return at fail;
+//     reviewing and a custom review step settle the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
 //     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
@@ -932,15 +925,18 @@
 // For the task whose line holds the merge, or the sole task of an issue with no plan rows,
 // each open, non-draft linked pull request also takes part. The completion records its
 // verdict for the links it read at their launch heads, not at heads the daemon observed later.
-// A missing launch snapshot or an empty one credits no link: an open, non-draft link still
-// holds the round. A GitHub review decides nothing.
+// A missing snapshot credits no link. A GitHub review decides nothing.
 //
-// A rejection returns the work where it can; otherwise any stuck member, the own pull request
-// first, makes the round stuck. An open member keeps it open, and otherwise the round is approved.
+// A rejection returns the work where it can; otherwise a missing or stale read takes priority over
+// GitHub's merge state. An open member keeps the round open; otherwise the round is approved.
 // An approval of a link stands only at its recorded head with no code on the way. The own pull
 // request can carry its approval through a forward merge of main. A closed own pull request
 // remains open in the round, and a merged one with standing approval passes. An open pull
 // request with standing approval waits until its merge state permits the round to finish.
+// When new work sets aside a completed approval, or an open linked pull request was not read at
+// its current head, the daemon tells the owner and raises a new review entry without moving the
+// task. It waits for a push's head to arrive before restarting the review. The old entry cannot
+// decide the new round.
 //
 // The merge state at time t: clean, unstable or has_hooks end the round; unread, a first
 // conflicting read of the head, or no Checks wait quietly; other than blocked or unknown is told.
@@ -952,8 +948,8 @@
 //
 // Settled by the reviewer's completion: rejected returns the work with the round's reason and
 // the completion's requested return target, and approved moves on, each
-// only where what the round attests lets it (below), else nothing moves, and a rejection that
-// returns nothing tells the reviewer once where it says so (below); stuck on a merge state,
+// only where what the round attests lets it (below). A failure of merged work tells the owner and
+// the reviewer; stuck on a merge state,
 // unless the decision it is stuck on (the row's, or the linked pull request's) was told the same
 // finding at that head, role_message to the reviewer's claim where the issue's key is an issue
 // key, the decision marked told (ToldHead, ToldState, Told gains the finding), and notice
@@ -962,35 +958,25 @@
 // Record and Version), where the row completed with no decision at a conflicting head whose merge
 // forward is owed, or where found was stuck the same way at the same head; a Deferred of anything
 // else is dropped first, with the decision where it held no State and no Refused; else notice
-// (review-stuck) to Owner, with the reviewer's role topic where the issue's key is an issue key.
-// Open moves nothing.
-// Every settle of the round that moves nothing (a rejection that returns nothing, an approval its
-// attestation does not let move, a stuck round whether told or not, an open round) then asks for the
-// round's obligation (round) where T runs, its step waits for nothing and Owed holds no task of T,
-// with the words "task T's review round at place P has answered nothing: …".
-// A move on or a return asks for none.
+// (review-stuck) to Owner. The notice includes the reviewer's topic only if the round does not
+// require a new entry.
+// A completion that leaves an unanswered round opens its obligation where the task is running,
+// waits for nothing, has no owed start and does not wait on GitHub's merge state.
 //
 // An approval moves on only after it attests the inputs of the review step, including when that
 // step runs again at a merge. The approval names a head, the task waits for nothing, no evidence
 // of this entry and join attempt failed the input, and the input passed at a head the approval
 // read: its own head, the head the join took for it, or an ancestry read of this entry and attempt.
 // Each input is then recorded passed, attested by the completion's handoff record.
-// A request for changes returns nothing where T's own pull request merged to main: no step
-// changes T except to close it. Otherwise a task
-// that implements its own work returns as any other; a step that attests
-// nothing returns; else a request for changes returns the work only once it names what failed:
-// evidence of this entry and attempt, read at the decision's head and of the input's passed head;
-// or, where the step attests one input alone and the decision's head is that input's work, that
-// input is recorded failed. Where every input it so fails is on main by its own pull request, the
-// failure is main's and nothing returns, no fail written. A completion that fails several inputs
-// and names none is refused before the round.
-// A rejection that returns nothing tells T's reviewer, by role_message to the reviewer's claim where
-// the issue's key is an issue key, once for each key (Told gains the mark either way; the key is the
-// issue, Generation, T, the entry of T's reviewer run, T's JoinAttempt, the pull request and the
-// head; the pull request is the linked one that rejected the round, at its decision's head, else its
-// head, or T's own, named "task T's pull request", at the row's decision's head):
-// "attestation-failure-on-main" where T's work is on main (the failure names T), or
-// where every failed input is already on main by its own pull request.
+// A request for changes returns the task that implements its work, or the work of each input it
+// failed. Evidence must be of this entry and join attempt, read at the decision's head and of the
+// input's passed head. A completion that fails several inputs and names none is refused before
+// the round. A failure of a task whose own pull request merged at the failed head remains a
+// failure, but returns no merged work. If every failed task has merged at its failed head, the
+// review's task goes on without returning work.
+// The review-failure-on-main notice tells the owner and a role message tells the reviewer once
+// for the task's generation, entry, join attempt, pull request and reviewed head. The notice
+// names the review's task, its pull request, the reviewed head and the failed tasks.
 //
 // An accepted reviewer report clears the task's episode before settling and closes the prior
 // episode as answered after all other effects. If the task instead stops running free at review,

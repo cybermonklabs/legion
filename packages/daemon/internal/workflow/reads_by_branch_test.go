@@ -87,7 +87,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				pool, engine, asked := rig(t, tc.linked)
 				mustSpend(t, "the push of the branch", applyFacts(t, pool, engine)("push", intake.Push{
-					Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Pusher: "a-writer", Sender: "a-writer"}))
+					Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Sender: "a-writer"}))
 				if !slices.Equal(*asked, tc.want) {
 					t.Errorf("the push of %s asked the merge-state reads %v; want %v", sharedBranch, *asked, tc.want)
 				}

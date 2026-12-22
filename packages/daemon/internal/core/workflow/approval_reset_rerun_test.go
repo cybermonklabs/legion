@@ -46,6 +46,36 @@ func rrSpent(s State, key string) bool {
 	return slices.ContainsFunc(s.Applied, func(a Applied) bool { return a.Key == key })
 }
 
+func TestAConfiguredReviewRerunsAndHoldsTheMergerAfterNewWork(t *testing.T) {
+	t.Parallel()
+	start := with(abAtMerge(abYes("h2")), func(s *State) {
+		s.Tasks[0].Line = []LineStep{
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+			{Phase: StepPhase, Type: TypeReview, Role: "auditor", Claim: "auditor-claim"},
+			{Phase: Testing, Role: Tester, Claim: cTester},
+			{Phase: Merging, Role: Merger, Claim: cMerger},
+		}
+		s.Tasks[0].At = 3
+		s.Runs = []Run{run(3, Tester, cTester, 1)}
+		s.Rows = []Row{s.Rows[3]}
+		s.Rows[0].Place, s.Rows[0].Role = 2, "auditor"
+	})
+	next, _ := rrStep(t, start, abChange(abGitHub("h3"), "synchronize", true))
+	report := testerPass()
+	report.Commit = "h3"
+	next, effects := rrStep(t, next, NewReport(400, report))
+	if task := next.Tasks[0]; task.At != 4 || !slices.Equal(task.Reruns, []int64{2, 3}) || rrOwed(effects, "auditor", 2) == 0 {
+		t.Errorf("after merge entry: task at %d, reruns %v, effects %v; want merge at 4 owing the auditor at 2 before the tester at 3",
+			task.At, task.Reruns, effectKinds(effects))
+	}
+	if next.PullRequest.MergerTold != "hold@h3" || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectRoleMessage && e.Message.To == cMerger && e.Message.Role == Merger
+	}) {
+		t.Errorf("after merge entry: merger mark %q, effects %v; want a hold at h3 sent to the merger",
+			next.PullRequest.MergerTold, effectKinds(effects))
+	}
+}
+
 func TestANewCommitWhileTheReviewerRerunsOwesTheTesterFirst(t *testing.T) {
 	t.Parallel()
 	s, effects := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
@@ -54,7 +84,6 @@ func TestANewCommitWhileTheReviewerRerunsOwesTheTesterFirst(t *testing.T) {
 		t.Fatalf("the tester's rerun pass owed no reviewer's start at place 4: %v", effectKinds(effects))
 	}
 	s, _ = rrStep(t, s, NewDelivered(260, owe))
-	assertReviewChangesNothing(t, s, abPerson(23, DecisionApproved, "h3"))
 	s, effects = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", true))
 	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || rrOwed(effects, Tester, 3) == 0 {
 		t.Fatalf("after the reset the reruns are %v and the tester's start at place 3 owed %v; want reruns [3 4] and that start owed: %v",
@@ -80,7 +109,6 @@ func TestANewCommitDuringARerunSupersedesTheRunOfTheOldCommit(t *testing.T) {
 		t.Fatalf("the first new commit: approval %+v, effects %v; want approval reset and tester at place 3 owed", s.PullRequest.Approval, effectKinds(effects))
 	}
 	s, _ = rrStep(t, s, NewDelivered(260, owe))
-	assertReviewChangesNothing(t, s, abPerson(23, DecisionApproved, "h3"))
 	s, effects = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", true))
 	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || rrOwed(effects, Tester, 3) == 0 {
 		t.Fatalf("after the second new commit the reruns are %v and the tester's start at place 3 owed again %v; want reruns [3 4] and that start owed: %v",
@@ -103,7 +131,6 @@ func TestAMergeOfMainKeepsTheDeliveredReviewRerun(t *testing.T) {
 		t.Fatalf("the tester's rerun pass owed no reviewer's start at place 4: %v", effectKinds(effects))
 	}
 	s, _ = rrStep(t, s, NewDelivered(260, owe))
-	assertReviewChangesNothing(t, s, abPerson(23, ReviewDismissed, "h3"))
 	s, effects = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", false))
 	entry, ok := entryRun(s.Runs, "a", 4, Reviewer)
 	if !ok || entry.Entry != 2 || !slices.Equal(s.Tasks[0].Reruns, []int64{4}) || rrOwed(effects, Reviewer, 4) != 0 ||
@@ -118,7 +145,7 @@ func TestAMergeOfMainKeepsTheDeliveredReviewRerun(t *testing.T) {
 	}
 }
 
-func TestAGitHubDismissalDoesNotReplaceAnUndeliveredReviewRerun(t *testing.T) {
+func TestAnUndeliveredReviewRerunIsOwedOrHeldForItsReviewer(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "start owed"
@@ -139,8 +166,6 @@ func TestAGitHubDismissalDoesNotReplaceAnUndeliveredReviewRerun(t *testing.T) {
 			} else if rrOwed(effects, Reviewer, 4) == 0 || len(rrOwedAt(s, Reviewer, 4)) != 1 {
 				t.Fatalf("the tester's rerun did not owe the reviewer one start at place 4: %v", effectKinds(effects))
 			}
-			assertReviewChangesNothing(t, s, abPerson(23, DecisionApproved, "h3"))
-			assertReviewChangesNothing(t, s, abPerson(23, ReviewDismissed, "h3"))
 		})
 	}
 }
@@ -288,17 +313,16 @@ func TestAResetBeforeTheMergeRunsItsStaleStepsAgainThere(t *testing.T) {
 			t.Fatalf("the entry told the merger %q, want once to hold: %q", told, abReadsNo(abWhyNewWork))
 		}
 	})
-	t.Run("control: a GitHub dismissal does not undo a completion", func(t *testing.T) {
+	t.Run("control: an approving completion does not owe stale steps", func(t *testing.T) {
 		t.Parallel()
 		start := reviewing(ReviewDecision{}, abGitHub("h2"))
 		s, _ := rrStep(t, start, NewReport(200, reviewerCompletion(VerdictPass)))
 		if s.Tasks[0].At != 5 || s.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) {
 			t.Fatalf("the completion left task a at %d with approval %+v; want retro and approval at h2", s.Tasks[0].At, s.PullRequest.Approval)
 		}
-		assertReviewChangesNothing(t, s, abPerson(99, ReviewDismissed, "h2"))
 		s, effects := rrStep(t, s, retroAt("h2"))
 		if a := s.Tasks[0]; a.At != 6 || len(a.Reruns) != 0 || rrOwed(effects, Tester, 3) != 0 || !s.PullRequest.Approval.Yes {
-			t.Fatalf("after dismissal and retro: task at %d owes %v with approval %+v, effects %v; want merge, no rerun and approval kept",
+			t.Fatalf("after the approving completion and retro: task at %d owes %v with approval %+v, effects %v; want merge, no rerun and approval kept",
 				a.At, a.Reruns, s.PullRequest.Approval, effectKinds(effects))
 		}
 	})

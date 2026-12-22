@@ -379,12 +379,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		reviewRun = &completing
 	}
 	deploymentRole := claim.IsDeploymentRole(role)
-	reviewType := plan.Type(reviewRun.Kept.Type)
-	if reviewType == "" && deploymentRole {
-		step, _ := record.StepAt(position.steps, reviewRun.Ref.Place().TaskPlace())
-		reviewType = step.Type
-	}
-	review := role == claim.RoleReviewer || deploymentRole && role != "acceptance" && reviewType == plan.TypeReview
+	review := intake.AcceptsReviewVerdict(role, reviewRun, position.steps)
 	hasReviewRun := reviewRun.Ref.Kind() != ""
 	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
 	verdict := req.Verdict

@@ -72,7 +72,7 @@ Each test boots the whole daemon through `run`, the function `legion start` call
 R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
 In the released-child case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not released;
 the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until its release.
-The close-echo, testing-echo, late-echo, reopen, four restart, three held-listing and two retry-after-close cases instead seed C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
+The close-echo, testing-echo, late-echo, reopen, four restart, three held-listing and two retry-after-close cases instead seed C at `merging`, with its merger's phase row, an open pull request into `main`, and its slot.
 Each drives GitHub's merge from that phase to `verifying`, rather than assuming a merge moves a still-planning child there.
 Facts enter only as production's do:
 C's moves as `notifications.dispatch.issue.…` envelopes on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of C's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;

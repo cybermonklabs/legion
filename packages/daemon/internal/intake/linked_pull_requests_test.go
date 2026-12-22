@@ -225,7 +225,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				fields: with(linked, map[string]string{"repo": "Acme/Deploy", "head_repo": "Acme/Deploy"}),
 				want:   PullRequestClosed{Repo: "acme/deploy", Number: 6990, HeadSHA: "head-captured", UpdatedAt: updatedAt}},
 			{name: "a push of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, nil),
-				want: Push{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: "head-captured", Pusher: "author", Sender: "author"}},
+				want: Push{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: "head-captured", Sender: "author"}},
 			// A deletion names no head, and the branch may be the base of another pull request, so
 			// it is the base push every other branch's deletion is.
 			{name: "the deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": strings.Repeat("0", 40)}),
@@ -514,8 +514,8 @@ func TestAPushOfARenamedLinksHeadCarriesTheRepositoryGitHubPushedTo(t *testing.T
 	links.setRepository("acme/deploy-legacy", 7001, "acme/deploy", "fix/renamed")
 	for _, want := range []Push{
 		{Repo: "acme/deploy-legacy", Branch: "fix/renamed", BaseRepo: "acme/deploy", Before: "before-captured", After: "head-captured",
-			Pusher: "author", Sender: "author"},
-		{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: "head-captured", Pusher: "author", Sender: "author"},
+			Sender: "author"},
+		{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: "head-captured", Sender: "author"},
 	} {
 		decoded, err := decodeMessage("notifications.github.acme.deploy.push.x", "ACME", linkedRepositories, links,
 			githubEvent(t, "push.json", "pushed", map[string]string{"repo": "acme/deploy", "ref": "refs/heads/" + want.Branch}), nil)

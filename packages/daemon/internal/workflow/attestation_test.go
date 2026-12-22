@@ -2262,51 +2262,32 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 // A stored join must not turn a GitHub review into a return or a failure notice.
 func TestAGitHubReviewOfMergedInputsDoesNotDecideAStoredJoin(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name           string
-		byApp, comment bool
-		author         string
-	}{
-		{name: "writer under comment reviews", author: "maintainer", comment: true},
-		{name: "App under approve mode", author: testReviewApp, byApp: true},
-		{name: "App under comment reviews", author: testReviewApp, byApp: true, comment: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newAttestationFixture(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
-					state: record.TaskRunning, place: stepPlace(1)})
-			f.engine.cfg.CommentReviews = tc.comment
-			merged := f.pulls["a"]
-			merged.State = record.PullRequestMerged
-			seedPR(t, f.pool, merged)
-			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			pr := f.pulls["c"]
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-				CommitID: "head-c", HeadSHA: "head-c", Author: tc.author, AuthorCanWrite: !tc.byApp, Body: "A fails."}
-			if tc.byApp {
-				run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
-				rejection.Submitted = submittedAt(run.Claim, "head-c", run.Entry.Entry)
-			}
-			mustTake(t, "the GitHub review of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
-			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-				return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-			})
-			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
-				t.Fatalf("A after the joined rejection = %+v, want it passed and not returned", a)
-			}
-			if c := tasks["c"]; c.Place != before.Place || c.StepWait != before.StepWait || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != before.Counts.Pass {
-				t.Fatalf("C after the joined rejection = %+v, want no attestation wait and no join again", c)
-			}
-			if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer); row.Decision != nil || row.Completed() {
-				t.Fatalf("GitHub review changed the joined reviewer's row: %+v", row)
-			}
-			if messages := attestationMessages(t, f.pool, f.issue.Key); len(messages) != 0 {
-				t.Fatalf("GitHub review of merged work sent %+v, want no failure notice", messages)
-			}
-		})
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
+			state: record.TaskRunning, place: stepPlace(1)})
+	merged := f.pulls["a"]
+	merged.State = record.PullRequestMerged
+	seedPR(t, f.pool, merged)
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	pr := f.pulls["c"]
+	rejection := intake.PullRequestReviewRequests{Repo: pr.Repo, Number: pr.Number, HeadSHA: "head-c"}
+	mustTake(t, "the GitHub review of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
+	})
+	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+		t.Fatalf("A after the joined rejection = %+v, want it passed and not returned", a)
+	}
+	if c := tasks["c"]; c.Place != before.Place || c.StepWait != before.StepWait || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != before.Counts.Pass {
+		t.Fatalf("C after the joined rejection = %+v, want no attestation wait and no join again", c)
+	}
+	if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer); row.Decision != nil || row.Completed() {
+		t.Fatalf("GitHub review changed the joined reviewer's row: %+v", row)
+	}
+	if messages := attestationMessages(t, f.pool, f.issue.Key); len(messages) != 0 {
+		t.Fatalf("GitHub review of merged work sent %+v, want no failure notice", messages)
 	}
 }
 

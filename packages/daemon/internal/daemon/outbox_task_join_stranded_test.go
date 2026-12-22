@@ -64,7 +64,7 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 			t.Fatalf("apply %s = %+v (refusal %+v), want it taken", id, result, result.Refusal)
 		}
 	}
-	apply("pushed-join", intake.Push{Repo: "acme/widgets", Branch: joinBranchOfD, Before: folded, After: stacked, Pusher: "a-person"})
+	apply("pushed-join", intake.Push{Repo: "acme/widgets", Branch: joinBranchOfD, Before: folded, After: stacked})
 	apply("merged-70", intake.PullRequestMerged{Repo: "acme/widgets", Number: 70, HeadSHA: "head-70", MergeSHA: stacked,
 		Base: joinBranchOfD, MergedAt: time.Now().UTC()})
 	logStackedMergeOf(t, rig, other.Key, 70)

@@ -3,7 +3,6 @@ package workflow
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -11,9 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func personApprovalAt(head string, submitted time.Time) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: head, HeadSHA: head,
-		Author: "a-writer", AuthorCanWrite: true, Body: "Approved on a maintainer account.", SubmittedAt: submitted}
+func personApprovalAt(head string) intake.PullRequestReviewRequests {
+	return intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: head}
 }
 
 func TestAPersonsApprovalDoesNotDecideAnOpenOrMergedPullRequestsRound(t *testing.T) {
@@ -31,7 +29,7 @@ func TestAPersonsApprovalDoesNotDecideAnOpenOrMergedPullRequestsRound(t *testing
 			pool := migratedPool(t)
 			seedReview(t, pool, "green")
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			mustTake(t, "a person's approval", apply("person-approval", personApprovalAt(headOne, reviewTestedAt)))
+			mustTake(t, "a person's approval", apply("person-approval", personApprovalAt(headOne)))
 			assertPhase(t, pool, phase.Reviewing)
 			mustTake(t, "merge state", apply("clean", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
 				HeadSHA: headOne, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
@@ -56,10 +54,10 @@ func TestAPersonsApprovalCannotSubstituteForTheReviewersCommit(t *testing.T) {
 	seedReview(t, pool, "green")
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	mustTake(t, "push", apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208",
-		Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"}))
+		Before: headOne, After: headTwo}))
 	mustTake(t, "new head", apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: headTwo, Before: headOne}))
-	mustTake(t, "a person's approval", apply("person-approval", personApprovalAt(headTwo, reviewTestedAt)))
+	mustTake(t, "a person's approval", apply("person-approval", personApprovalAt(headTwo)))
 	mustTake(t, "merge state", apply("clean", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
 		HeadSHA: headTwo, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
 	for _, tc := range []struct{ id, commit, code string }{
@@ -89,7 +87,7 @@ func TestAPersonsApprovalAfterCompletionCannotReplaceTheMergeState(t *testing.T)
 	if before == nil || before.State != "approved" || before.Head != headOne || before.Person {
 		t.Fatalf("reviewer's decision = %+v, want its completion's approval", before)
 	}
-	mustTake(t, "person's approval", apply("person", personApprovalAt(headOne, reviewTestedAt)))
+	mustTake(t, "person's approval", apply("person", personApprovalAt(headOne)))
 	assertPhase(t, pool, phase.Reviewing)
 	if got := reviewerDecision(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("person's GitHub review changed the decision from %+v to %+v", before, got)

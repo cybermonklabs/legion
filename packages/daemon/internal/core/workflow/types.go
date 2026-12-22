@@ -177,11 +177,6 @@ type PullRequest struct {
 	// runs again are told. MergerTold is the merger's mark, `<status>@<head>` (A8).
 	ResetWhy   string
 	MergerTold string
-	// CommentReviews is the project's `review_on_github: comment` (the engine's
-	// Config.CommentReviews), which the loader gives every pull request: no review of the review
-	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
-	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
-	CommentReviews bool
 }
 
 type Task struct {
@@ -302,10 +297,6 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
-	// RaisedAt is S3's: when the run's entry was raised, runner time; 0 where the record holds none.
-	// A person's review submitted more than ten seconds before it is of an earlier run (R27, "A
-	// review of an earlier run").
-	RaisedAt core.Time
 	// PullRequest is the number the run names, or zero when it names no pull request.
 	PullRequest int64
 	// Nil means no launch snapshot was recorded; empty means the run read no linked pull request.
@@ -606,45 +597,15 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
-// applied after its handler's write of the record. Whether the pull request is the task's own is
-// the core's judgement, from State.PullRequest (State.OwnsPullRequest). S3 widens it to "a pull
-// request of task T changed as the round reads it": Cause names the fact ("" for the implementing
-// gate's own event; CauseReview carries Review; any other word is a change of the pull request the
-// event carries, which names the notice it causes). NewWork (INFRA-3570 spec v117, R13; the owner's
-// answer to D7): the head the event carries holds a new commit that is no merge of main (a rebase and
-// a force-push with new commits are such commits); a merge commit with main among its parents is a
-// merge of main, extra edits included, and the engine reads which from the commits' parents, with no
-// comparison.
+// A pull request event crosses into the core after its handler records the observation.
+// An empty cause notifies the implementing gate. NewWork distinguishes a change to the
+// task's code from a merge of main, even if the merge includes edits.
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
 	Cause       string
-	Review      Review
 	NewWork     bool
-}
-
-// Review is one review event of a pull request, as the engine decodes it and decides nothing of it
-// (LEGION's Q5; the copy's Review): the pull request, GitHub's review id, its state (approved,
-// changes_requested, commented or dismissed), the head it was given at (the head the daemon posted
-// it at for the review App, GitHub's commit_id for a person), the base, its author, whether that
-// author has write access, whether the review App wrote it, the claim and entry the daemon's
-// submission record names (none for a person's), GitHub's submission time and its body.
-type Review struct {
-	Repo      string
-	Number    int64
-	ID        int64
-	State     string
-	Head      string
-	Base      string
-	Author    string
-	CanWrite  bool
-	ByApp     bool
-	Claim     string
-	Entry     int64
-	Submitted core.Time
-	Body      string
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -676,13 +637,8 @@ const EffectJudgeClose EffectKind = "judge_close"
 const EffectReadMergeState EffectKind = "read_merge_state"
 const EffectBindApproval EffectKind = "bind_approval"
 
-// The causes of a widened pull_request event the round reads by name (S3): a review event, a
-// merge-state read, a failed merge-state read, a change of the draft flag alone and a push to the
-// branch. Only the review round reads the last four: where no round stands they change nothing, so
-// at implementing none is the gate's event (roundEvent, roundOnly). Any other cause is a change of
-// the pull request, which names the notice it causes.
+// These causes change nothing at the implementing gate or where no review round stands.
 const (
-	CauseReview           = "review"
 	CauseMergeState       = "merge_state"
 	CauseMergeStateUnread = "merge_state_unread"
 	CauseDraft            = "draft"
@@ -692,11 +648,6 @@ const (
 // HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict
 // whose head checks concluded ends a deferred technical read).
 const HeadChecksConcluded = "concluded"
-
-// answerSkew bounds the clocks of a person's review and of the run it answers, in milliseconds: a
-// review submitted more than this before its run's entry was raised is of an earlier run (S3; R27,
-// "A review of an earlier run").
-const answerSkew core.Time = 10000
 
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
@@ -727,7 +678,6 @@ type Effect struct {
 	Read      PullRequestKey
 	Merge     PullRequestKey
 	Tell      Tell
-	Late      LateReview
 	Inputs    ReadInputs
 	Join      Join
 	AgentWait AgentWaitIdentity
@@ -831,16 +781,17 @@ const (
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
 // the Phase it left, and that step's Summary and Verdict, as the engine's move notice does.
 type Notice struct {
-	To      string
-	Kind    string
-	Task    string
-	Place   int64
-	Why     string
-	Role    string
-	Phase   Phase
-	Summary string
-	Verdict string
-	Topic   string
+	To            string
+	Kind          string
+	Task          string
+	Place         int64
+	Why           string
+	Role          string
+	Phase         Phase
+	Summary       string
+	Verdict       string
+	Topic         string
+	ReviewFailure *ReviewFailure `json:",omitempty"`
 }
 
 // Refusal is a refused event's answer: its HTTP status, code and words. Unspent says the request's

@@ -9,14 +9,20 @@ func TestARecordedReviewFailureOnMainSendsAnInformationalNotice(t *testing.T) {
 	t.Parallel()
 	start := atReviewing("", "")
 	start.Rows[3] = completedReviewRow(VerdictFail, DecisionChangesRequested)
-	start.Tasks[0].PullState = PullRequestMerged
+	start.Tasks[0].PullState, start.Tasks[0].PullHead = PullRequestMerged, start.PullRequest.Head
 	start.PullRequest.State = PullRequestMerged
 	fact := NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: "synchronize"})
 	next, effects := Step(start, fact)
-	if got := effectKinds(effects); !slices.Equal(got, []EffectKind{EffectRoleMessage}) {
-		t.Fatalf("recorded review failure on main sent %v, want only an informational role message", got)
+	if got := effectKinds(effects); !slices.Equal(got, []EffectKind{EffectNotice, EffectRoleMessage}) {
+		t.Fatalf("recorded review failure on main sent %v, want a notice to the owner and a message to the reviewer", got)
 	}
-	if m := effects[0].Message; m.To != cReviewer || m.Role != Reviewer {
+	n := effects[0].Notice
+	if n.Kind != NoticeReviewFailureOnMain || n.To != start.Owner || n.Task != "a" || n.Place != 4 ||
+		n.ReviewFailure == nil || n.ReviewFailure.Pull != (PullRead{Repo: "o/r", Number: 7, Head: "h2"}) ||
+		!slices.Equal(n.ReviewFailure.FailedTasks, []string{"a"}) {
+		t.Errorf("owner notice = %+v; want notice of the failed review of o/r#7 at h2 for task a", n)
+	}
+	if m := effects[1].Message; m.To != cReviewer || m.Role != Reviewer {
 		t.Errorf("notice addressed to claim %q role %q, want %q / %q", m.To, m.Role, cReviewer, Reviewer)
 	}
 	if want := (Told{Kind: ToldFailureOnMain, Key: "LEG-7:3:a:1:0:task a's pull request:h2"}); !slices.Contains(next.Told, want) {
@@ -32,13 +38,13 @@ func TestARecordedReviewFailureOnMainSendsAnInformationalNotice(t *testing.T) {
 
 func TestAReviewFailureOnMainDoesNotRejoinItsAttester(t *testing.T) {
 	t.Parallel()
-	start := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
+	start := msIntegration(PullRequestMerged, ReviewDecision{}, nil)
 	start.PullRequest.State = PullRequestMerged
-	start.Tasks[1].PullState = PullRequestMerged
+	start.Tasks[1].PullState, start.Tasks[1].PullHead = PullRequestMerged, "c1"
 	report := msReviewerReport("c", "c1", "failed-merged-review", VerdictFail)
 	report.FailedTasks = []string{"a"}
 	next, effects := Step(start, NewReport(300, report))
-	if a := taskIn(t, next, "a"); a.State != TaskPassed || a.Pass != 0 {
+	if a := taskIn(t, next, "a"); a.State == TaskRunning || a.Pass != 0 {
 		t.Errorf("input returned after a failure on main: %+v", a)
 	}
 	if c := taskIn(t, next, "c"); c.Wait != WaitAttestation || c.At != 1 || c.JoinAttempt != 1 || c.Pass != 0 {
@@ -48,8 +54,9 @@ func TestAReviewFailureOnMainDoesNotRejoinItsAttester(t *testing.T) {
 		row.Decision.State != DecisionChangesRequested {
 		t.Errorf("review row = %+v; want the completed failure at c1", row)
 	}
-	if len(next.Evidence) != 0 || slices.Contains(effectKinds(effects), EffectJoin) {
-		t.Errorf("failure on main changed attestation evidence or started a join: evidence=%+v, effects=%v", next.Evidence, effectKinds(effects))
+	if len(next.Evidence) != 1 || next.Evidence[0].Task != "a" || next.Evidence[0].Verdict != VerdictFail ||
+		slices.Contains(effectKinds(effects), EffectJoin) {
+		t.Errorf("the failure should be recorded for merged input a without a join: evidence=%+v, effects=%v", next.Evidence, effectKinds(effects))
 	}
 }
 

@@ -18,9 +18,8 @@ import (
 // pullRequestRead is what one read of an open pull request the record holds found
 // (readRecordedPullRequest): held, the record the read started from, the zero record where it read
 // nothing; updatedAt, GitHub's updated_at in its answer; recovered, each fact GitHub answered that
-// held did not hold; and computing, whether GitHub is still computing the merge of the head. The
-// daemon reads no reviews: a review reaches it as the review App's submission it records, or its
-// webhook.
+// held did not hold; and computing, whether GitHub is still computing the merge of the head.
+// GitHub review webhooks can prompt a merge-state read. The verdict comes from the step's completion.
 type pullRequestRead struct {
 	held      record.PullRequest
 	updatedAt time.Time

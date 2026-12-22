@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -175,8 +174,7 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 	t.Run("the review App's request for changes, not the reviewer's own", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
-		review := intake.PullRequestReview{Repo: j.pullX.Repo, Number: j.pullX.Number, ID: 1, SubmittedAt: stepClock.Add(time.Hour),
-			State: "changes_requested", CommitID: j.a1, HeadSHA: j.a1, Author: testReviewApp, Body: "A fails."}
+		review := intake.PullRequestReviewRequests{Repo: j.pullX.Repo, Number: j.pullX.Number, HeadSHA: j.a1}
 		mustTake(t, "GitHub review", j.apply("review-x", review))
 		after := tasksOf(t, j.f.pool, j.f.engine, j.key)
 		x := after["x"]

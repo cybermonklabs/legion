@@ -7,11 +7,7 @@ import (
 	"testing"
 )
 
-// "On main" is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is
-// open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
-// as every rule of merged work reads it. Each case runs with the fact and again without it, the
-// control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
-// Types.lean's passedHeadOnMain).
+// These cases vary the branch-ancestry fact without changing the task's own pull request.
 
 // onMainFact sets, or clears, the fact on each task of s named in ids.
 func onMainFact(s State, on bool, ids ...string) State {
@@ -66,14 +62,14 @@ func TestOnMainTable(t *testing.T) {
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
-		{name: "changes_completion_cannot_return_attested_work_on_main",
+		{name: "a_review_failure_uses_the_inputs_pull_request_not_branch_ancestry",
 			start: msIntegration(PullRequestOpen, ReviewDecision{}, nil),
 			on:    []string{"a"},
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
-			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1", msInputFailureOnMain,
-				"effect read_attestations", "effect end_step task=c result=failed returnedTo=0"},
+			want: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
+				"evidence a<-c fail",
+				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",

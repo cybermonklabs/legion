@@ -3,16 +3,33 @@
 - `late-completion.sh`
 
   a completion the `legion` tool sends after the issue moved on is answered for the phase the role left (dispatch://INFRA-3146), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, a `nats-server` of the run's own and the real Dispatch server this checkout builds, with real implementer, tester, reviewer, architect and merger panes under the real `legion worker-shim`, each answered by a model stand-in of the driver's own that calls the shipped `legion` tool.
-  The four phase workers use `omp --mode rpc` by default and Claude Code under `--claude`; the architect stays on real Oh My Pi in both modes:
-  the implementer completes implementing with its report at the commit the issue's shared jj workspace stands on, pushed to `legion/<issue>@origin`, the daemon writes that report as the implement record under the pane's session, and the issue moves to `testing`;
-  with the tester's commit, pushed nowhere, now the commit that workspace stands on, the finished implementer, given a second turn by `legion claims deliver`, calls `handoff_complete` again with the same report, the tool runs none of its push checks for the phase the implementer left and sends the head its report names, and the call is answered `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of a completion taken, in one request with no second record written, which the daemon's own line for each answer counts;
-  the tester completes testing with its report, the daemon writes the test record, and the issue moves to `reviewing`;
-  the finished tester, given a second turn the same way, calls `handoff_complete` again with the same report, and the call is answered `409 HANDOFF_ALREADY_RECORDED` in one request;
-  The reviewer calls `handoff_complete` with `approve` and its report at the reviewed head.
-  The completion writes the review record and moves the issue to `accepting`.
-  When `legion claims deliver` gives the finished reviewer another turn, the same completion is answered `409 HANDOFF_ALREADY_RECORDED` without writing a second review record.
-  and the architect signs off through its real tool, starting the merger, whose first completion is held until the merge moves the issue to `verifying`, then taken without a handoff record, clearing the owed mark and recording its actual run/entry receipt; a repeat is refused `409 HANDOFF_ALREADY_RECORDED`, and a completion at another commit after the merger's step ended is refused `409 HANDOFF_NOT_CURRENT_PHASE`.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`, and under `--claude` a Claude Code (`LEGION_TEST_CLAUDE`); no cluster, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode
+  The four phase workers use `omp --mode rpc` by default and Claude Code under `--claude`.
+  The architect stays on Oh My Pi in both modes.
+
+  1. The implementer completes at the head it pushed to `legion/<issue>@origin`.
+     The daemon writes the implement record under the pane's session and moves the issue to `testing`.
+
+  2. The tester's unpushed commit becomes the head of the shared working copy.
+     `legion claims deliver` gives the finished implementer another turn, and it repeats its completion.
+     The tool skips the push checks and sends the head from the report.
+     The daemon answers `409 HANDOFF_ALREADY_RECORDED` in one request and writes no second record.
+
+  3. The tester completes with its report.
+     The daemon writes the test record and moves the issue to `reviewing`.
+     On another turn, the same completion receives `409 HANDOFF_ALREADY_RECORDED` in one request.
+
+  4. The reviewer completes with `approve` and its report at the reviewed head.
+     The daemon writes the review record and moves the issue to `accepting`.
+     On another turn, the same completion receives `409 HANDOFF_ALREADY_RECORDED` without a second review record.
+
+  5. The architect signs off through its tool, starting the merger.
+     The merger calls `handoff_complete` after the merge moves the issue to `verifying`.
+     The daemon accepts it without a handoff record, clears the owed mark and saves the receipt for the merger's run and entry.
+     The same completion receives `409 HANDOFF_ALREADY_RECORDED`.
+     A completion at a different commit after the step ends receives `409 HANDOFF_NOT_CURRENT_PHASE`.
+
+  The default run needs Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`, but no cluster, GitHub or tmux.
+  The `--claude` run also needs Claude Code (`LEGION_TEST_CLAUDE`).
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

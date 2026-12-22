@@ -96,8 +96,7 @@ func TestALateLinkedGitHubRejectionDoesNotReturnAnImplementingTask(t *testing.T)
 			seeded.CompletedAt, seeded.HandoffCommit, seeded.Verdict = stepClock, "head-c", "pass"
 			seedPhase(t, f.pool, seeded)
 			before := tasksOf(t, f.pool, f.engine, key)["c"]
-			rejectLinked := intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number, State: "changes_requested",
-				CommitID: "head-6990", HeadSHA: "head-6990", Author: "maintainer", AuthorCanWrite: true, Body: "The deploy fails."}
+			rejectLinked := intake.PullRequestReviewRequests{Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: "head-6990"}
 			if row := storedPullRequest(t, f.pool, deployLink.Repo, deployLink.Number); row == nil || row.ReviewDecision != nil {
 				t.Fatalf("setup: want the linked pull request with no workflow decision, got %+v", row)
 			}

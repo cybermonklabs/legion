@@ -61,7 +61,7 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 		fact intake.Fact
 	}{
 		{name: "a push to a branch no issue records", fact: intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED",
-			Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}},
+			Before: "1111111", After: "2222222", Sender: "someone"}},
 		{name: "a push to a base no recorded pull request is on", fact: intake.BasePush{Repo: "acme/widgets", Branch: "main",
 			After: "3333333"}},
 	} {
@@ -105,7 +105,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-812",
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"},
+		Before: "1111111", After: "2222222", Sender: "someone"},
 		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if !pushRecorded(t, pool, "LEGION-812", "2222222") {

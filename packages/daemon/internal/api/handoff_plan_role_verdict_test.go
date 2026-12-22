@@ -156,10 +156,7 @@ func TestALegacyConfiguredReviewUsesReviewVerdicts(t *testing.T) {
 			}
 			req := HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "reviewed", Verdict: tc.verdict, Commit: headSHA}
 			if tc.decision == "" {
-				answer := h.request(http.MethodPost, "/legion/v1/handoff/complete", req, http.Header{
-					pluginContractHeader: {fmt.Sprint(entryNumber(reviewerCompletionVerdictContract) - 1)},
-				})
-				refused(t, answer, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
+				refused(t, h.complete(req), http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
 				if keys := completionKeys(t, h, key); len(keys) != 0 {
 					t.Fatalf("alias refusal spent completion keys %v; want none", keys)
 				}

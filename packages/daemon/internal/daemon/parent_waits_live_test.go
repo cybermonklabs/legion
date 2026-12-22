@@ -78,7 +78,7 @@ import (
 const (
 	parentWaitsBase       = "main"
 	parentWaitsHead       = "pw1"
-	parentWaitsChildHead  = "pw-child"
+	parentWaitsChildHead  = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
 	parentWaitsChildMerge = "pw-child-merge"
 )
 

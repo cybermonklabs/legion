@@ -177,7 +177,7 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 		"the root whose children merge before their architect's done")}
 	child := func(n int, scenario, check string) *heldMergeChild {
 		return &heldMergeChild{key: fmt.Sprintf("%s-%d", r.cfg.Project, n), number: r.number + n - 1,
-			head: "hmc-" + scenario + "-head", merge: "hmc-" + scenario + "-merge", check: check, seq: 1}
+			head: fmt.Sprintf("%040x", n), merge: "hmc-" + scenario + "-merge", check: check, seq: 1}
 	}
 	r.entry, r.closes, r.waits, r.echoes = child(2, "a", "c-entry"), child(3, "b", "c-passes"), child(4, "c", "c-no-pass"), child(5, "e", "c-echoes")
 	r.alone, r.running, r.refused = child(6, "d", ""), child(7, "f", ""), child(8, "g", "c-refused")

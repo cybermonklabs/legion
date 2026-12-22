@@ -45,10 +45,10 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		"parents": []map[string]string{{"sha": afterReviewHead}, {"sha": liveBaseSHA}},
 	}
 	also["/compare/"+afterReviewHead+"..."+afterMergeHead] = map[string]any{
-		"total_commits": 2, "commits": []any{map[string]string{"sha": liveBaseSHA}, merge},
+		"status": "ahead", "total_commits": 2, "commits": []any{map[string]string{"sha": liveBaseSHA}, merge},
 	}
 	also["/compare/"+conflictBase+"..."+afterMergeHead] = map[string]any{
-		"total_commits": 2, "commits": []any{map[string]string{"sha": afterReviewHead}, merge},
+		"status": "ahead", "total_commits": 2, "commits": []any{map[string]string{"sha": afterReviewHead}, merge},
 	}
 	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: also, reportEmptyChecks: true})
 	r.seedImplementing(afterReviewHead)

@@ -6,13 +6,17 @@ package api
 // refused 400 REVIEWER_VERDICT_REQUIRED, a verdict without commit 400 VERDICT_COMMIT_REQUIRED,
 // and a verdict from another claim 403 VERDICT_CALLER_FORBIDDEN. A registered plugin below this
 // entry may send pass for approve or fail for changes; either spelling uses the same receipt.
-// The first verdict an entry takes stands: an opposite verdict answers 409 REVIEW_ALREADY_DECIDED
-// without a Dispatch record, and an identical retry still answers HANDOFF_ALREADY_RECORDED. A
-// different pull request, including one named only after delivery, answers 409
+// The first verdict an entry takes stands. An identical retry answers HANDOFF_ALREADY_RECORDED.
+// An opposite verdict answers 409 REVIEW_ALREADY_DECIDED if the round still stands after the
+// first verdict. The daemon refuses it before writing to Dispatch if that verdict already stands
+// when it judges the request. If both verdicts pass judgment before either applies, the second
+// can leave a Dispatch handoff that no step references. The workflow does not advance twice.
+// A different pull request, including one named only after delivery, answers 409
 // REVIEW_PULL_REQUEST_MOVED. A stale head or an outstanding push on the reviewed pull request
-// answers 409 REVIEW_HEAD_MOVED before a Dispatch write. A built-in review report must name the
-// verdict's commit in head and its decision must be approved for approve or changes_requested
-// for changes. A missing or mismatched value answers 400 HANDOFF_REPORT_INVALID before any write.
+// answers 409 REVIEW_HEAD_MOVED. If the head moves after judgment and before apply, the refusal
+// can also leave an unreferenced Dispatch handoff. A built-in review report's head must match
+// commit. Its decision must be approved for approve or changes_requested for changes. A missing
+// or mismatched value answers 400 HANDOFF_REPORT_INVALID before any write.
 // An older run without a kept type reads the configured step's type for the same verdict rules.
 // A configured nonreview step sending approve or changes answers 400 VERDICT_ROLE_FORBIDDEN.
 // POST /legion/v1/reviews/submit refuses approve in comment mode with 403 REVIEW_APPROVAL_FORBIDDEN

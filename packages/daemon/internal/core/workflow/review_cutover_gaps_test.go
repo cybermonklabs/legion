@@ -16,7 +16,7 @@ func TestReviewFailureOnMainAdvancesWithoutReturningWork(t *testing.T) {
 		{
 			name: "built-in review of own work",
 			start: with(reviewing(ReviewDecision{}, pull(func(pr *PullRequest) { pr.State = PullRequestMerged })), func(s *State) {
-				s.Tasks[0].PullState = PullRequestMerged
+				s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, s.PullRequest.Head
 			}),
 			report: reviewerCompletion(VerdictFail), place: 5,
 		},
@@ -44,6 +44,7 @@ func TestReviewFailureOnMainAdvancesWithoutReturningWork(t *testing.T) {
 			name: "in-place review",
 			start: with(abRerunOwed(), func(s *State) {
 				s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = PullRequestMerged, "o/r", 7
+				s.Tasks[0].PullHead = s.PullRequest.Head
 				s.PullRequest.State = PullRequestMerged
 			}),
 			report: keyed(reviewerCompletion(VerdictFail), "review-rerun-on-main"), place: 6,

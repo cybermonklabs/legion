@@ -15,7 +15,6 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -917,10 +916,6 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return walk.Owner(issue, false), nil
 }
 
-func (e *Engine) CommentReviews() bool {
-	return e.cfg.CommentReviews
-}
-
 const (
 	byCompletion = "the reviewer's completion"
 	byPush       = "a push"
@@ -1061,18 +1056,24 @@ func (e *Engine) completedReviewPullRequests(ctx context.Context, tx pgx.Tx, fac
 	if err != nil || issue == nil {
 		return nil, err
 	}
+	var run record.Run
 	if fact.Role != claim.RoleReviewer {
 		if fact.Entry == 0 {
 			return nil, nil
 		}
-		run, found, err := e.store.RunOfEntry(ctx, tx, fact.Issue, fact.Generation, factClaim(*issue, fact.Role, fact.Claim), fact.Role, fact.Entry)
-		if err != nil || !found || plan.Type(run.Kept.Type) != plan.TypeReview {
+		var found bool
+		run, found, err = e.store.RunOfEntry(ctx, tx, fact.Issue, fact.Generation, factClaim(*issue, fact.Role, fact.Claim), fact.Role, fact.Entry)
+		if err != nil || !found || run.Kept.Type != "" && !intake.AcceptsReviewVerdict(fact.Role, &run, nil) {
 			return nil, err
 		}
 	}
 	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
 	if err != nil || !ok {
 		return nil, err
+	}
+	if fact.Role != claim.RoleReviewer && run.Kept.Type == "" &&
+		(s.plan == nil || !intake.AcceptsReviewVerdict(fact.Role, &run, s.plan.Steps[run.Ref.Place().Task])) {
+		return nil, nil
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {

@@ -173,41 +173,6 @@ func TestALegacyVoteDoesNotDecideTheCurrentReviewEntry(t *testing.T) {
 	}
 }
 
-func TestGitHubReviewsDoNotDecideOrResetTheRound(t *testing.T) {
-	t.Parallel()
-	start := reviewing(ReviewDecision{}, pull(nil))
-	completion := reviewerReport()
-	completion.Verdict = VerdictPass
-	passed, _ := Step(start, NewReport(200, completion))
-	if !passed.PullRequest.Approval.Yes || passed.Tasks[0].At == start.Tasks[0].At {
-		t.Fatal("control: the completion did not approve and leave the review step")
-	}
-	for _, tc := range []struct {
-		name  string
-		start State
-	}{
-		{"before completion", start},
-		{"after completion", passed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, state := range []string{DecisionApproved, DecisionChangesRequested, "commented", ReviewDismissed} {
-				for _, byApp := range []bool{false, true} {
-					rv := abPerson(21, state, "h2")
-					if byApp {
-						rv = abAppApproves(21, "h2", 1)
-						rv.State = state
-					}
-					next, effects := Step(tc.start, abReview(tc.start, rv))
-					if !reflect.DeepEqual(next, tc.start) || len(effects) != 0 {
-						t.Errorf("%s from app=%t changed the review at place %d: row = %+v, approval = %+v, effects = %v",
-							state, byApp, next.Tasks[0].At, next.Rows[3], next.PullRequest.Approval, effects)
-					}
-				}
-			}
-		})
-	}
-}
-
 func TestReviewCompletionCarriesOnlyAcrossMergeOfMain(t *testing.T) {
 	t.Parallel()
 	report := reviewerReport()
@@ -470,7 +435,7 @@ func TestReviewStuckNoticeIsToldAgainAfterReviewerRestart(t *testing.T) {
 	start := with(reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
 		pr.MergeState, pr.Checks = "behind", headChecksLine
 	})), func(s *State) {
-		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Decision: legacyMark}}
+		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true, Decision: legacyMark}}
 	})
 	ownerNotices := func(effects []Effect) []Notice {
 		var found []Notice
@@ -538,18 +503,21 @@ func reviewSequences() []sequence {
 	linkedUndecided := with(reviewing(approved("h2"), pull(nil)), func(s *State) {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9}}
 	})
-	linkedHeld := func(start State) State {
+	linkedRestarted := func(start State) State {
 		return with(completed(start, "reviewer", 200), func(s *State) {
-			s.Linked[0].Decision.Stuck = []string{"undecided@l1"}
-			s.Tasks[0].Round, s.LastEffect = 2, 2
+			s.Linked[0].Decision = ReviewDecision{}
+			s.Rows[3] = Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer}
+			s.PullRequest.Approval = Approval{}
+			s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
+			s.Owed = []Owed{{Effect: 2, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2}}
+			s.LastEffect = 3
 		})
 	}
-	linkedHold := []Effect{
-		{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-			Summary: byCompletion, Why: "the completed review did not decide head l1 of linked pull request o/r#9: start a new review run to read that head",
-			Topic: roleTopicPrefix + cReviewer}},
-		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: ObligationRound, Subject: RoundSubject(issueKey, "a"),
-			Episode: 2, Owner: owner, WorkLimit: core.StartBound}},
+	const linkReason = "the completed review did not decide head l1 of linked pull request o/r#9; the daemon needs a new review run at the current head"
+	linkedRestart := []Effect{
+		stuckNotice(1, linkReason, ""),
+		{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing, Entry: 2, Reason: linkReason}},
+		openStep(3, "LEG-7/a/4/reviewer/2", 2),
 	}
 	behind := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "behind", headChecksLine }))
 	blocked := func(change func(*PullRequest)) State {
@@ -581,11 +549,6 @@ func reviewSequences() []sequence {
 	conflicting := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
 		pr.ConflictingHead, pr.MergeState, pr.MergeForward = "h2", "", MergeForward{Head: "h2", Base: "main"}
 	}))
-	alreadyStuck := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) {
-		s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
-		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
-		s.PullRequest.MergeState = MergeStateBlocked
-	})
 	noPull := reviewing(ReviewDecision{}, PullRequest{})
 	firstRound := rounded(lastEffect(completed(noPull, "reviewer", 200), 1), "a", 1)
 	reviewFail := with(reviewStepTask(2), func(s *State) {
@@ -713,7 +676,7 @@ func reviewSequences() []sequence {
 			control: "the round returns a task based on a linked GitHub review",
 			start:   linkedRejects,
 			steps: []step{
-				{NewReport(200, report), linkedHeld(linkedRejects), linkedHold},
+				{NewReport(200, report), linkedRestarted(linkedRejects), linkedRestart},
 			},
 		},
 		{
@@ -725,11 +688,11 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "an unread open linked pull request holds an approved own round",
+			name:    "an unread open linked pull request starts a new review instead of passing",
 			control: "the own approval advances the task without a read of the linked pull request",
 			start:   linkedUndecided,
 			steps: []step{
-				{NewReport(200, report), linkedHeld(linkedUndecided), linkedHold},
+				{NewReport(200, report), linkedRestarted(linkedUndecided), linkedRestart},
 			},
 		},
 		{
@@ -828,14 +791,6 @@ func reviewSequences() []sequence {
 			start:   conflicting,
 			steps: []step{
 				{NewReport(200, report), completed(conflicting, "reviewer", 200), nil},
-			},
-		},
-		{
-			name:    "a late GitHub review changes neither an approving completion nor its wait",
-			control: "a raw GitHub review updates the completed decision",
-			start:   alreadyStuck,
-			steps: []step{
-				{abReview(alreadyStuck, abPerson(9, DecisionChangesRequested, "h2")), alreadyStuck, nil},
 			},
 		},
 		{

@@ -142,7 +142,7 @@ func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
 	if n := headReads(t, pool, "push-read"); n != 1 {
 		t.Fatalf("the read applied %d pushes it rebuilt from the branch's activity, want the one code..pushed", n)
 	}
-	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "pushed", implementerLogin))
+	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "pushed"))
 }
 
 // The read lists its records once, when it starts, and a webhook can move one before the read
@@ -591,17 +591,15 @@ func activityReadRuntime(pool *store.Pool, api string, log *slog.Logger) *workfl
 	return w
 }
 
-// webhookPush is the intake.Push the push webhook of legion/CAPTURE-1 from before to after carries
-// (intake's decodePush): its two commits and its pusher.
-func webhookPush(before, after, pusher string) intake.Push {
-	return intake.Push{Repo: "acme/widgets", Branch: "legion/CAPTURE-1", Before: before, After: after, Pusher: pusher}
+func webhookPush(before, after string) intake.Push {
+	return intake.Push{Repo: "acme/widgets", Branch: "legion/CAPTURE-1", Before: before, After: after}
 }
 
 func TestARecordedPushKeepsTheSenderWithoutAnAppVote(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Testing, "testing")
 	w := activityReadRuntime(pool, "", quietLogger())
-	push := webhookPush("code", "pushed", reviewAppLogin)
+	push := webhookPush("code", "pushed")
 	push.Sender = reviewAppLogin
 	if result, err := intake.ApplyFact(t.Context(), pool, "github", "push", push, w.handlers...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply push: %+v, %v", result, err)
@@ -644,8 +642,8 @@ func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 	if counts := github.reads.counts(); counts["/repos/acme/widgets/activity"] != 1 {
 		t.Fatalf("the read read %v, want the branch's activity once", counts)
 	}
-	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "red-tests", reviewAppLogin))
-	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("red-tests", "more-red-tests", reviewAppLogin))
+	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "red-tests"))
+	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("red-tests", "more-red-tests"))
 }
 
 // The implementer pushes onto the recorded head and the push webhook is lost with the synchronize,
@@ -667,7 +665,7 @@ func TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt(t *testing.T) {
 			if pr.HeadSHA != "rewritten" || pr.Run != nil || headReads(t, pool, "push-read") != 1 {
 				t.Fatalf("after the read head %q run %+v, want rewritten judged with the push the read rebuilt", pr.HeadSHA, pr.Run)
 			}
-			lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "rewritten", implementerLogin))
+			lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "rewritten"))
 		})
 	}
 }

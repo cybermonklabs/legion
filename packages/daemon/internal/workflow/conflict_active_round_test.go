@@ -242,11 +242,8 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 			}
 			if tc.comment {
 				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestReview{
-					Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, State: "commented",
-					CommitID: conflictHead, Author: testReviewApp, Body: "Follow-up on the conflict",
-					Submitted:   submittedAt(report.Claim, report.Commit, report.Entry),
-					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
+				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestReviewRequests{
+					Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, HeadSHA: conflictHead,
 				})
 				if got := reviewStuckNotices(t, pool); len(got) != 1 {
 					t.Errorf("review-stuck notices after the GitHub comment = %+v, want only the merge-state read's notice", got)

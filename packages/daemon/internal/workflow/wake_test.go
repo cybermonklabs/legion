@@ -644,7 +644,7 @@ func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
 		late  intake.PullRequestChecks
 	}{
 		{name: "a settlement of the head before a push", newer: func(t *testing.T, rig wakeRig) {
-			rig.apply("pushed", latePush("head1", "head2", "legion-implementer[bot]"))
+			rig.apply("pushed", latePush("head1", "head2"))
 			rig.apply("moved", lateSync("head2", wakeAt))
 			if pr := latePullRequest(t, rig.pool); pr.HeadSHA != "head2" {
 				t.Fatalf("after the push the pull request is at %s, want head2", pr.HeadSHA)

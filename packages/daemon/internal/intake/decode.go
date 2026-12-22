@@ -1760,9 +1760,8 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	if commitid.Zero(after) {
 		return nil, nil
 	}
-	pusher, _ := rawString(raw, "pusher")
 	sender, _ := rawString(raw, "sender")
-	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
+	push := Push{Repo: named, Branch: branch, Before: before, After: after, Sender: sender}
 	if named != repository.String() {
 		push.BaseRepo = repository.String()
 	}

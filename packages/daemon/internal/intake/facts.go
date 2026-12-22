@@ -1432,23 +1432,6 @@ type HeadCommits struct {
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReview is the old shape of a submitted review. It does not decide a round.
-type PullRequestReview struct {
-	Repo           string
-	Number         int
-	ID             int64
-	SubmittedAt    time.Time
-	State          string
-	CommitID       string
-	HeadSHA        string
-	Author         string
-	AuthorCanWrite bool
-	Body           string
-	Submitted      *record.SubmittedReview
-}
-
-func (PullRequestReview) namedIssue() (string, bool) { return "", false }
-
 // CheckRun is one latest-run identity in a checks settlement.
 type CheckRun = record.AttemptRun
 
@@ -2030,8 +2013,6 @@ type Push struct {
 	// fact.
 	Before string
 	After  string
-	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
-	Pusher string
 	// Sender is the login of the account that pushed (the webhook's sender), which a synchronize's
 	// sender names; empty from a listener that predates the field.
 	Sender string
@@ -2158,6 +2139,21 @@ type HandoffComplete struct {
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
+
+// AcceptsReviewVerdict uses the plan for runs that predate keeping the step's type.
+func AcceptsReviewVerdict(role claim.Role, run *record.Run, steps []record.PlanStep) bool {
+	if role == claim.RoleReviewer {
+		return true
+	}
+	if !claim.IsDeploymentRole(role) || role == "acceptance" {
+		return false
+	}
+	if run.Kept.Type != "" {
+		return plan.Type(run.Kept.Type) == plan.TypeReview
+	}
+	step, _ := record.StepAt(steps, run.Ref.Place().TaskPlace())
+	return step.Type == plan.TypeReview
+}
 
 // BackwardMove asks the workflow to return to an earlier phase. By, Generation and Entry are the
 // architect's request from accepting (Requester claim.RoleArchitect, api's phaseBackward): the

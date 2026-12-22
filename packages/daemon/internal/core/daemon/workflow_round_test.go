@@ -16,8 +16,8 @@ import (
 
 const wfRoundSubject = wfIssue + "/a/" + workflow.Reviewer + "/round"
 
-func wfRoundPull(mergeState string) workflow.PullRequest {
-	return workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "acme/app", Number: 7, MergeState: mergeState}
+func wfRoundPull() workflow.PullRequest {
+	return workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "acme/app", Number: 7, Task: "a", MergeState: workflow.MergeStateClean}
 }
 
 // wfRoundIssue is task a at its review, holding no round, its reviewer given entry 1.
@@ -28,7 +28,7 @@ func wfRoundIssue() workflow.State {
 		{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: wfClaim(workflow.Reviewer), Type: workflow.TypeReview},
 		{Phase: workflow.Merging, Role: workflow.Merger, Claim: wfClaim(workflow.Merger)},
 	}
-	return workflow.State{Issue: wfIssue, Tree: wfIssue, Generation: 3, Owner: wfOwner, PullRequest: wfRoundPull("clean"),
+	return workflow.State{Issue: wfIssue, Tree: wfIssue, Generation: 3, Owner: wfOwner,
 		Tasks: []workflow.Task{{ID: "a", Line: line, At: 2, State: workflow.TaskRunning}},
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer), Entry: 1, Given: true},
@@ -36,25 +36,16 @@ func wfRoundIssue() workflow.State {
 		}}
 }
 
-// wfReviewed is the reviewer's completion of entry 1 at h2 under key, with no decision, at at.
-func wfReviewed(at core.Time, key string) daemon.WorkflowEvent {
+func wfReviewed(at core.Time, key string, entry int64) daemon.WorkflowEvent {
 	return daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(at, workflow.Report{Key: key, Claim: wfClaim(workflow.Reviewer),
-		Role: workflow.Reviewer, Task: "a", Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Body: "{}",
-		Record: "rec-" + key, Version: 1, Session: "s"}))
-}
-
-// wfApproved is the review App's approval of h2 for the reviewer's entry 1, at at.
-func wfApproved(at core.Time) daemon.WorkflowEvent {
-	return daemon.WorkflowCoreEvent(wfIssue, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a",
-		PullRequest: wfRoundPull(""), Cause: workflow.CauseReview,
-		Review: workflow.Review{Repo: "acme/app", Number: 7, ID: 11, State: workflow.DecisionApproved, Head: "h2", ByApp: true,
-			Claim: wfClaim(workflow.Reviewer), Entry: 1, Submitted: 100}}))
+		Role: workflow.Reviewer, Task: "a", Generation: 3, Serving: 3, Entry: entry, Commit: "h2", Verdict: workflow.VerdictPass,
+		Body: `{"head":"h2"}`, Record: "rec-" + key, Version: 1, Session: "s"}))
 }
 
 // wfRoundOpened completes the review and verifies that its requested episode reached the table.
 func wfRoundOpened(l daemon.Limits, step wfStepFunc) (daemon.WorkflowState, daemon.ID, error) {
 	start := daemon.WorkflowState{Issues: []workflow.State{wfRoundIssue()}}
-	event := wfReviewed(200, "reviewer-1")
+	event := wfReviewed(200, "reviewer-1", 1)
 	_, answer := workflow.Step(start.Issues[0], event.Workflow)
 	at := slices.IndexFunc(answer, func(f workflow.Effect) bool {
 		return f.Kind == workflow.EffectOpen && f.Open.Kind == "round"
@@ -108,7 +99,8 @@ func wfRoundAnswered(step wfStepFunc) error {
 	if err != nil {
 		return err
 	}
-	s, out := step(l, s, wfReviewed(300, "reviewer-2"))
+	s.Issues[0].Runs[1].Entry = 2
+	s, out := step(l, s, wfReviewed(300, "reviewer-2", 2))
 	if _, held := wfFind(s.Table, ref); held {
 		return fmt.Errorf("the reviewer's next report left the round entry %+v open: effects %v", ref, wfKinds(out))
 	}
@@ -135,7 +127,8 @@ func wfRoundOutageAnswered(step wfStepFunc) error {
 		return fmt.Errorf("the first episode did not join an outage item")
 	}
 
-	s, out := step(l, s, wfReviewed(entry.OutagePoint+1, "reviewer-2"))
+	s.Issues[0].Runs[1].Entry = 2
+	s, out := step(l, s, wfReviewed(entry.OutagePoint+1, "reviewer-2", 2))
 	next := daemon.ID{Kind: "round", Subject: ref.Subject, Episode: s.Issues[0].Tasks[0].Round}
 	var got []daemon.TableEffectKind
 	for _, f := range out {
@@ -149,21 +142,33 @@ func wfRoundOutageAnswered(step wfStepFunc) error {
 	return nil
 }
 
-// wfRoundApproved: an approval of the head at 300 ends the round; the core moots its episode and the route ends the
-// entry by that moot; at its work point nobody is told.
+// A merge-state read can moot the round once the approving completion's head can move.
+// At the episode's old work point nobody is told.
 func wfRoundApproved(step wfStepFunc) error {
 	l := daemon.DefaultLimits()
 	s, ref, err := wfRoundOpened(l, step)
 	if err != nil {
 		return err
 	}
-	_, answer := workflow.Step(s.Issues[0], wfApproved(300).Workflow)
+	issue := &s.Issues[0]
+	i := slices.IndexFunc(issue.Rows, func(row workflow.Row) bool { return row.Role == workflow.Reviewer })
+	if i < 0 {
+		return fmt.Errorf("the completion did not write the reviewer row")
+	}
+	issue.Rows[i].Verdict = workflow.VerdictPass
+	issue.Rows[i].Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}
+	issue.PullRequest = wfRoundPull()
+	issue.PullRequest.Approval = workflow.Approval{Yes: true, Head: "h2"}
+	event := daemon.WorkflowCoreEvent(wfIssue, workflow.NewPullRequest(300, workflow.PullRequestEvent{
+		Task: "a", Cause: workflow.CauseMergeState, PullRequest: issue.PullRequest,
+	}))
+	_, answer := workflow.Step(*issue, event.Workflow)
 	if !slices.ContainsFunc(answer, func(f workflow.Effect) bool {
 		return f.Kind == workflow.EffectMoot && f.Moot.Kind == "round" && f.Moot.Subject == ref.Subject && f.Moot.Episode == ref.Episode
 	}) {
 		return fmt.Errorf("the case does not stand: the core mooted no round at the approval, %+v", answer)
 	}
-	s, out := step(l, s, wfApproved(300))
+	s, out := step(l, s, event)
 	if _, held := wfFind(s.Table, ref); held {
 		return fmt.Errorf("the approval left the round entry %+v open: effects %v", ref, wfKinds(out))
 	}

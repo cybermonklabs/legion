@@ -76,8 +76,7 @@ func TestABackfilledReviewCompletionKeepsItsLegacyTimeWithoutTakingTheGitHubComm
 			if row := reviewerRow(t, pool); !row.CompletedAt.Equal(want) || row.HandoffCommit != headOne || row.HandoffRecord != "review-1" {
 				t.Fatalf("reviewer row completed at %s with %s %q; want %s with %s review-1", row.CompletedAt, row.HandoffCommit, row.HandoffRecord, want, headOne)
 			}
-			apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, CommitID: headOne, State: "commented",
-				Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: raised.Add(5 * time.Second)})
+			apply("comment", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne})
 			if told := reviewStuckNotices(t, pool); len(told) != 1 || told[0].Summary != byCompletion {
 				t.Fatalf("the architect was told %+v, want only the completion's notice", told)
 			}

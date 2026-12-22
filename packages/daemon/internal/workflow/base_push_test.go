@@ -188,7 +188,7 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 	}
 
 	mustSpend(t, "the push onto main", apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "main", Before: read.HeadSHA, After: "main-2",
-		Pusher: "someone", Sender: "someone"}))
+		Sender: "someone"}))
 
 	if linked := storedPullRequest(t, pool, release.Repo, release.Number); !holdsPush(*linked, read.HeadSHA, "main-2") || linked.BaseMoved != "" {
 		t.Fatalf("after the push onto main sjawhar/legion#7000 holds the pushes %+v and its base moved to %q, want the push %s..main-2 held and its base, release/1.0, unmoved",
@@ -240,7 +240,7 @@ func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t 
 	}
 
 	mustSpend(t, "the push onto main", apply("push", intake.Push{Repo: legacy.Repo, Branch: "main", BaseRepo: "sjawhar/legion", Before: read.HeadSHA,
-		After: "main-2", Pusher: "someone", Sender: "someone"}))
+		After: "main-2", Sender: "someone"}))
 
 	if linked := storedPullRequest(t, pool, legacy.Repo, legacy.Number); !holdsPush(*linked, read.HeadSHA, "main-2") || linked.BaseMoved != "" {
 		t.Fatalf("after the push onto main sjawhar/legion-legacy#7000 holds the pushes %+v and its base moved to %q, want the push %s..main-2 held and its base, release/1.0, unmoved",

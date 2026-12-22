@@ -2,11 +2,12 @@
 
 - `review-range.sh`
 
-  a later review round is told the commit the review before it read, driven against the real Dispatch server this checkout builds and the whole daemon booted with `dispatch_url` at it, as `handoff-records.sh` drives them, with the reviewer's review submitted through the daemon's `POST /legion/v1/reviews/submit`, and the implementer's push and GitHub's synchronize as GitHub envelopes:
-  the reviewer's task of a first round ends with ` Last reviewed commit: none.`;
-  after the reviewer requests changes at head X, the implementer pushes a new head and the tester passes, the reviewer's task of the second round holds ` Last reviewed commit: X.`;
-  with that commit cleared from the reviewer's phases row between the rounds, the second round's task names `none`;
-  and a first round's review-App `REQUEST_CHANGES` the daemon holds no record of is set aside, leaving the issue in reviewing and no commit recorded.
+  The reviewer's next task names the commit from its previous completion.
+  The proof uses the real Dispatch server and the whole daemon, as `handoff-records.sh` does.
+  The first reviewer's task says ` Last reviewed commit: none.`.
+  The reviewer completes with `changes` at head X. After the implementer pushes a new head and the tester passes, the second review task says ` Last reviewed commit: X.`.
+  If the reviewed commit is cleared between the rounds, the second task says `none`. A GitHub review without a reviewer completion leaves the issue in reviewing and records no reviewed commit.
+  The driver sends the implementer's push and GitHub's synchronize as envelopes.
   No GitHub, no cluster
 
 ```sh
@@ -14,8 +15,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/review-range.sh     # → "review range e2e: PASS in <n>s", exit 0
 ```
 
-The live proof that a later review round is told the commit the review before it read:
-the task the daemon prompts the reviewer with in its second round holds ` Last reviewed commit: <sha>.`, the head the reviewer's own deciding review of the first round was submitted at, which the daemon keeps on the reviewer's phases row (`phases.reviewed_head`).
+The second review task ends with ` Last reviewed commit: <sha>.`.
+The daemon keeps that commit from the first review completion in the reviewer's `phases.reviewed_head` column.
 It runs where [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) runs, with the same inputs and refusals:
 `go`, `git`, `jj` 0.38 or later, `awk`, `bun` (after `bun install` at the checkout's root) and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
 The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
@@ -25,23 +26,21 @@ The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#libl
 The rig is `handoff-records.sh`'s (`startOnDispatch` and `seedIssues`, in `internal/daemon/handoff_records_live_test.go`):
 the real Dispatch server on a database of its own, a project of the run's own (`RR<6 hex>`) with `acme/widgets` as its default repository, the whole daemon booted through `run` with `dispatch_url` at that server, each completion carrying its report, which the daemon writes as the handoff under the session its claim registered, and each claim brought to ready over the daemon's worker stream as its pane's shim brings it.
 Three issues are seeded in `testing` on open pull requests whose heads are commit ids of 40 lowercase hexadecimal characters, each with its tester's launch for the boot to relaunch.
-The reviewer submits its review through `POST /legion/v1/reviews/submit` with a grant of its claim, as its `submit_review` does, before it completes.
-The daemon posts it as the review App to the stand-in at the head its record holds and records, in the same request, the review's id, the reviewer's claim, the session that claim registered, that head and the entry the claim served; the issue's state shows that record as `submittedReviews`, which the step reads back.
-That record, not the review's body, makes the review the reviewer's own (the workflow core's `reviewOn` in `internal/core/workflow/approval.go`), and only such a review recorded at the entry the reviewer's run stands at makes the daemon keep the head as the commit the reviewer read (`decideEach`, beside it); no time is compared.
-A review-App review the daemon holds no record of, as another Legion role posting under the same login would leave, is set aside and decides nothing, in the first round as in every later one.
+The reviewer first submits a request for changes through `POST /legion/v1/reviews/submit`, using its claim's grant.
+The daemon posts it as the review App and exposes the receipt as `submittedReviews`. The issue stays in `reviewing`.
+The reviewer then completes with its report, verdict `changes` and the commit it read.
+The completion sends the issue back to `implementing` and records the reviewed commit. A GitHub review alone does neither.
 Each check first holds that the task it reads is the reviewing task of its round:
 it says `Phase: reviewing.` and names the tester's handoff of that round by its version, so a check of an absence cannot pass on a task of another round.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `round-1-names-no-commit` | the relaunched tester, prompted to resume its phase, writes its `test` handoff and completes with `pass`; the reviewer the daemon starts registers | the issue in `reviewing`; the reviewer's task names test version 1 and ends with ` Last reviewed commit: none.`, the commit's label in it once |
-| `round-2-names-the-commit-of-round-1` | the reviewer's `REQUEST_CHANGES` at the first head, submitted through the daemon; the implementer's push of a second head and GitHub's synchronize; the implementer's `implement` handoff and its completion at that head; the tester's second `test` handoff and its `pass` | `implementing`, with `submittedReviews` naming the review under the reviewer's claim and session at the first head and `phases.reviewed_head` of the reviewer at the first head; the pull request at the second head; `testing`; then `reviewing`, with the reviewer's task naming test version 2 and holding ` Last reviewed commit: <first head>.` |
-| `control-no-record-no-commit` | the same first round and review on the second issue; `phases.reviewed_head` of its reviewer cleared in the daemon's database; the same second round | the first round's task ends with ` Last reviewed commit: none.`; the column holds the first head before the clear and reads empty after it; the second round's task names test version 2 and ends with ` Last reviewed commit: none.`, where the step before it, the same run with the clear left out, names the first head |
-| `other-session-records-no-commit` | the same first round on the third issue; a review-App `REQUEST_CHANGES` at the first head published as GitHub's webhook, which the daemon holds no record of | the first round's task ends with ` Last reviewed commit: none.`; the issue still in `reviewing`, the review set aside, with `phases.reviewed_head` of the reviewer empty, where `round-2-names-the-commit-of-round-1`, the same first round with the reviewer's submitted review, moves the issue to `implementing` with the column at the first head |
+| `round-2-names-the-commit-of-round-1` | the reviewer posts a request for changes and then completes with `changes` at the first head; the implementer pushes a second head and completes there; the tester passes | the issue moves to `implementing` only after the reviewer's completion. The GitHub submission has a receipt, and `phases.reviewed_head` holds the first head. The second review task names test version 2 and the first head. |
+| `control-no-record-no-commit` | the same first round and completion on a second issue; its reviewed commit is checked and cleared from the daemon's database before the second round | the second review task names test version 2 and ends with ` Last reviewed commit: none.` |
+| `other-session-records-no-commit` | a GitHub request for changes at the first head, without a reviewer completion | the issue stays in `reviewing` and `phases.reviewed_head` stays empty |
 
-The proof's controls: with `RoundSentence` in `internal/reviewround/reviewround.go` writing no sentence, `round-1-names-no-commit` fails, its task naming no ` Last reviewed commit: none.`.
-With the move of the reviewed commit taken out of `decideEach` in `internal/core/workflow/approval.go` and the step before it left out, `control-no-record-no-commit` fails before its clear, the column reading empty where it should hold the first head.
-With `reviewOn` in `internal/core/workflow/approval.go` taking a review-App review with no record as the reviewer's own, `other-session-records-no-commit` fails, the issue leaving `reviewing`.
+The clear is a control: the task names the first head when the stored commit is left in place, and names `none` when it is cleared. The driver checks the first head was stored before clearing it.
 What the proof stands in for:
 the broker is a native `nats-server`; GitHub is one REST stand-in (`reviewRangeGitHub`: each repository with default branch `main`, each issue's branch listing its one open pull request at the head the step last set, which the implementer's completion reads, and that pull request answering at that head on a base tip of its own, mergeable and clean, which the reviewer's launch reads its base from: `readReviewBase` in `internal/daemon/github_reads.go`);
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;

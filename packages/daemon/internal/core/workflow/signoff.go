@@ -47,13 +47,14 @@ func SignOffJudgement(s State, task string) (*Refusal, string) {
 	return nil, s.Tasks[ti].ID
 }
 
-// signedOffRow is the acceptance's row of t signed off at at: the row as s holds it, completed at
-// at where it holds no completion.
 func signedOffRow(s State, t Task, at core.Time) Row {
 	step, _ := stepAt(t, t.At)
 	row := rowAt(s.Rows, t.ID, t.At, step.Role)
 	if row.Completed == 0 {
-		row.Completed = at
+		row.Completed, row.Commit = at, t.PullHead
+		if pr := s.PullRequest; taskOwnsApproval(t, pr) && pr.Head != "" {
+			row.Commit = pr.Head
+		}
 	}
 	return row
 }

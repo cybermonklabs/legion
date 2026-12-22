@@ -75,9 +75,6 @@ func TestStepApprovalBool(t *testing.T) {
 			if !reflect.DeepEqual(c.start, given) {
 				t.Fatalf("Step changed the state it was given; this case catches: %s", c.control)
 			}
-			if c.event.PullRequest.Cause == CauseReview && (!reflect.DeepEqual(got, given) || len(effects) != 0) {
-				t.Errorf("a GitHub review changed the state or emitted effects: %v", effectKinds(effects))
-			}
 			abCheck(t, c, got, effects)
 		})
 	}
@@ -186,31 +183,6 @@ func TestAMergeWithoutAStoredApprovalCanStillProceed(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAGitHubRejectionCannotReturnWorkFromAStandingReview(t *testing.T) {
-	t.Parallel()
-	for _, canWrite := range []bool{true, false} {
-		before := reviewing(ReviewDecision{}, abGitHub("h2"))
-		review := abPerson(22, DecisionChangesRequested, "h2")
-		review.CanWrite = canWrite
-		assertReviewChangesNothing(t, before, review)
-	}
-}
-
-func TestALinkedDismissalDuringReviewChangesNothing(t *testing.T) {
-	t.Parallel()
-	own := ReviewDecision{State: DecisionApproved, Head: "h2", Person: true, Review: 20}
-	start := reviewing(own, abYes("h2"))
-	start.Linked = []PullRequest{
-		{Repo: "o/lib", Number: 8, Head: "h2", State: PullRequestOpen,
-			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true, Review: 21}},
-		{Repo: "o/lib", Number: 9, Head: "h2", State: PullRequestOpen,
-			Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true, Review: 22}},
-	}
-	review := abPerson(21, ReviewDismissed, "h2")
-	review.Repo, review.Number = "o/lib", 8
-	assertReviewChangesNothing(t, start, review)
 }
 
 func TestAForcePushToAnEarlierHeadCannotEndReview(t *testing.T) {
@@ -349,9 +321,6 @@ func TestAReviewCompletionOfAHeldOrLaterOwedRerunNamesTheRerunsOwnEntry(t *testi
 			for _, change := range c.changes {
 				start = with(start, change)
 			}
-			vote := abAppApproves(23, "h2", c.entry)
-			vote.Submitted = 400
-			assertReviewChangesNothing(t, start, vote)
 			report := reviewerCompletion(VerdictPass)
 			report.Entry = c.entry
 			got, effects := Step(start, NewReport(400, report))
@@ -419,9 +388,6 @@ func TestReviewRerunHeldAtItsMergeNeedsACurrentCompletion(t *testing.T) {
 			for _, change := range c.changes {
 				start = with(start, change)
 			}
-			vote := abAppApproves(23, "h2", c.entry)
-			vote.Submitted = 400
-			assertReviewChangesNothing(t, start, vote)
 			report := reviewerCompletion(VerdictPass)
 			report.Entry = c.entry
 			held, effects := Step(start, NewReport(400, report))
@@ -499,22 +465,8 @@ func abRerunOwed() State {
 	})
 }
 
-func abReview(s State, rv Review) Event {
-	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: s.PullRequest, Cause: CauseReview, Review: rv})
-}
-
 func abChange(pr PullRequest, cause string, newWork bool) Event {
 	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pr, Tells: true, Cause: cause, NewWork: newWork})
-}
-
-func abAppApproves(id int64, head string, entry int64) Review {
-	return Review{Repo: "o/r", Number: 7, ID: id, State: DecisionApproved, Head: head, Base: abBase,
-		Author: "legion-review[bot]", ByApp: true, Claim: cReviewer, Entry: entry, Submitted: 250}
-}
-
-func abPerson(id int64, state, head string) Review {
-	return Review{Repo: "o/r", Number: 7, ID: id, State: state, Head: head, Base: abBase, Author: "alice",
-		CanWrite: true, Submitted: 250, Body: "fix the error path"}
 }
 
 func abMerger(id core.EffectID, body string) Effect {
@@ -555,15 +507,6 @@ func abCases() []abCase {
 	pushed, back := abGitHub("h3"), abGitHub("h2")
 	review := reviewerCompletion(VerdictPass)
 	review.Key, review.Entry = "reviewer-rerun-h2", 2
-	appReview := abAppApproves(22, "h2", 2)
-	appReview.Submitted = 400
-	rerunHeld := abView{Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2", Reruns: []int64{4}}
-	appNoEntry, appEarlier := appReview, appReview
-	appNoEntry.Entry, appEarlier.Entry = 0, 1
-	replacement := with(atMerge, func(s *State) {
-		s.Tasks[0].PullRepo, s.Tasks[0].PullNumber, s.Tasks[0].MergePull = "o/r", 7, 6
-		s.Tasks[0].MergePullHead = "h2"
-	})
 	yes := Approval{Yes: true, Head: "h2"}
 	return []abCase{{
 		name:    "a_completion_approving_the_head_sets_yes",
@@ -571,30 +514,6 @@ func abCases() []abCase {
 		event:   NewReport(200, reviewerCompletion(VerdictPass)),
 		want:    abView{Approval: yes, Head: "h2", Base: abBase},
 		control: "a completion approving the task's head sets its approval to yes",
-	}, {
-		name:    "github_dismissal_does_not_reset_a_standing_round",
-		start:   atReviewApproved,
-		event:   abReview(atReviewApproved, abPerson(21, ReviewDismissed, "h2")),
-		want:    abView{Approval: yes, Head: "h2", Base: abBase},
-		control: "a dismissed GitHub review cannot reset the approval during the round",
-	}, {
-		name:    "github_dismissal_does_not_reset_at_merge",
-		start:   atMerge,
-		event:   abReview(atMerge, abPerson(21, ReviewDismissed, "h2")),
-		want:    abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2"},
-		control: "a dismissed GitHub review cannot reset the approval or schedule a rerun",
-	}, {
-		name:    "github_changes_requested_do_not_reset_a_standing_round",
-		start:   atReviewApproved,
-		event:   abReview(atReviewApproved, abPerson(22, DecisionChangesRequested, "h2")),
-		want:    abView{Approval: yes, Head: "h2", Base: abBase},
-		control: "a GitHub rejection cannot reset the approval during the round",
-	}, {
-		name:    "github_changes_requested_do_not_reset_at_merge",
-		start:   atMerge,
-		event:   abReview(atMerge, abPerson(22, DecisionChangesRequested, "h2")),
-		want:    abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2"},
-		control: "a GitHub rejection cannot reset the approval or return the task from its merge",
 	}, {
 		name:    "a_changes_completion_resets_a_standing_approval",
 		start:   newReview,
@@ -647,41 +566,11 @@ func abCases() []abCase {
 			Effects: []Effect{abMerger(5, abMerge("h2"))}},
 		control: "the reviewer's approving completion ends the last rerun before the merger is told to merge",
 	}, {
-		name:    "i2_a_github_approval_cannot_finish_a_rerun",
-		start:   rerun,
-		event:   abReview(rerun, abPerson(23, DecisionApproved, "h2")),
-		want:    rerunHeld,
-		control: "the same head on a GitHub approval cannot complete the rerun or release the merger",
-	}, {
 		name:  "i3_an_approval_does_not_allow_merge_with_a_rerun_owed",
 		start: approvalWithRerun,
 		event: abChange(abGitHub("h4"), "synchronize", false),
 		want: abView{Approval: yes, Head: "h4", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h4", Reruns: []int64{4},
 			Effects: []Effect{abMerger(4, "Do not merge pull request o/r#7 now: a step whose pass went stale runs again.")}},
 		control: "the base merge carries approval but the merger must still hold until the rerun passes",
-	}, {
-		name:    "i4_an_app_review_without_an_entry_cannot_finish_a_rerun",
-		start:   rerun,
-		event:   abReview(rerun, appNoEntry),
-		want:    rerunHeld,
-		control: "an App review without an entry cannot complete the rerun or release the merger",
-	}, {
-		name:    "i5_an_app_review_of_an_earlier_entry_cannot_finish_a_rerun",
-		start:   rerun,
-		event:   abReview(rerun, appEarlier),
-		want:    rerunHeld,
-		control: "an App review of the earlier entry cannot complete the rerun or release the merger",
-	}, {
-		name:    "i6_an_app_review_of_the_current_entry_cannot_finish_a_rerun",
-		start:   rerun,
-		event:   abReview(rerun, appReview),
-		want:    rerunHeld,
-		control: "only an approving completion of the current run releases the merger",
-	}, {
-		name:    "a_github_review_does_not_reset_a_replacement",
-		start:   replacement,
-		event:   abReview(replacement, appReview),
-		want:    abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2"},
-		control: "observing a GitHub review must not bind, reset or start stale steps on a replacement",
 	}}
 }

@@ -785,11 +785,8 @@ type Store interface {
 	// another agent's than the step's, the record it writes names no session (workflow's
 	// baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
-	// StartSubmittedReview, PutSubmittedReview, SubmittedReviewOf and SubmittedReviewsOf are the
-	// reviews the daemon submits for a role as the review App (SubmittedReview, submitted_reviews):
-	// the route records a submission before it asks GitHub and answers a retry from that row, the
-	// workflow writes GitHub's review id on it in the transaction that judges the review, and reads
-	// a review-App review's row to say whose it is.
+	// A submission receipt lets a retry recover a GitHub review after a lost reply.
+	// It is not a workflow decision. Only the completion can decide a review round.
 	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
 	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
@@ -1065,10 +1062,8 @@ type Store interface {
 	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
 	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
 	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
-	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
-	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
-	// keeps. Its generation comes from the stored task. The next start of the place clears it.
-	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
+	// MarkSignedOff keeps the first acceptance of the generation at the head the owner accepted.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time, head string) error
 	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
 	// It answers what the place held of task's generation, clearing an older obligation too.
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)

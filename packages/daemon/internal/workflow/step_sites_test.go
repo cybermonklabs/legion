@@ -685,9 +685,8 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				done := reviewCompletion(t, pool, "LEGION-208", headOne, tc.verdict)
 				done.HandoffRecord = report
 				review := func() {
-					mustTake(t, "the GitHub review", apply("review", intake.PullRequestReview{Repo: "sjawhar/legion",
-						Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp, Body: "the GitHub review",
-						Submitted: submittedAt(done.Claim, headOne, done.Entry)}))
+					mustTake(t, "the GitHub review", apply("review", intake.PullRequestReviewRequests{
+						Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}))
 				}
 				submit := func() {
 					mustTake(t, "reviewer completion", apply("reviewer-handoff", done))

@@ -30,7 +30,7 @@ func TestAGitHubFactFromAnotherRepositoryChangesNothing(t *testing.T) {
 			intake.PullRequestOpened{Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "other-head", UpdatedAt: updated, Reopened: true},
 			intake.PullRequestSynchronized{Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "other-head", UpdatedAt: updated},
 			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209", Before: "head", After: "other-head"},
-			intake.PullRequestReview{Repo: "acme/other", Number: 42, ID: 7, State: "approved", CommitID: "head", HeadSHA: "head", Author: testReviewApp, SubmittedAt: updated},
+			intake.PullRequestReviewRequests{Repo: "acme/other", Number: 42, HeadSHA: "head"},
 			intake.PullRequestChecks{Repo: "acme/other", Number: 42, HeadSHA: "head", Failing: []string{"unit"}, Cancelled: []string{}, Snapshot: "red", Generation: 9},
 			intake.PullRequestMergeability{Repo: "acme/other", Number: 42, Base: "main", Mergeable: record.MergeabilityConflicting},
 			intake.PullRequestMerged{Repo: "acme/other", Number: 42, MergeSHA: "merge"},
@@ -237,7 +237,7 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 		{
 			name: "a push of a commit",
 			fact: func(repo string) intake.Fact {
-				return intake.Push{Repo: repo, Branch: "legion/LEGION-209", Before: headOne, After: headTwo, Pusher: "author", Sender: "author"}
+				return intake.Push{Repo: repo, Branch: "legion/LEGION-209", Before: headOne, After: headTwo, Sender: "author"}
 			},
 			want: func(t *testing.T, after recordSnapshot) {
 				t.Helper()
@@ -340,9 +340,8 @@ func TestALegacyGitHubReviewChangesNothingAcrossARepositoryRename(t *testing.T) 
 			engine := renamedEngine(tc.renames)
 			var reads []PullRequestKey
 			engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
-			lateChangesNothing(t, pool, githubFacts(t, pool, engine), "legacy-review", intake.PullRequestReview{
-				Repo: tc.delivered, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-				Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
+			lateChangesNothing(t, pool, githubFacts(t, pool, engine), "review-requests", intake.PullRequestReviewRequests{
+				Repo: tc.delivered, Number: 42, HeadSHA: headOne})
 			if len(reads) != 0 {
 				t.Fatalf("legacy review asked for merge-state reads: %v", reads)
 			}

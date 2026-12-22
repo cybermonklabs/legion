@@ -131,17 +131,6 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 			if c.wantTester {
 				return
 			}
-			const vote = "pull_request_review:sjawhar/legion#44:501"
-			r.apply(vote, workflow.NewPullRequest(workflowcore.TimeOf(r.clock.Now()), workflow.PullRequestEvent{
-				Task: "default", PullRequest: next.PullRequest, Cause: workflow.CauseReview,
-				Review: workflow.Review{Repo: "sjawhar/legion", Number: 44, ID: 501, State: workflow.DecisionApproved, Head: c.head44, Base: "main",
-					Author: "maintainer", CanWrite: true, Submitted: workflowcore.TimeOf(r.clock.Now())},
-			}))
-			if afterVote := r.load(workflow.Event{}); afterVote.PullRequest.Approval.Yes ||
-				!slices.Equal(afterVote.Tasks[0].Reruns, []int64{reviewer}) {
-				t.Fatalf("a GitHub review changed the replacement's approval or reruns: %+v, %v",
-					afterVote.PullRequest.Approval, afterVote.Tasks[0].Reruns)
-			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				pr44, err := records.PullRequestByNumber(ctx, tx, "sjawhar/legion", 44)
 				if err != nil {

@@ -246,11 +246,16 @@ func mergedStandsDump(s State, effects []Effect) []string {
 		case EffectEndStep:
 			line = fmt.Sprintf("end_step task=%s result=%s returnedTo=%d", e.Step.Task, e.Step.Result, e.Step.ReturnedTo)
 		case EffectRoleMessage:
-			line = fmt.Sprintf("role_message to=%s body=%s", e.Message.To, e.Message.Body)
+			line = fmt.Sprintf("role_message to=%s role=%s", e.Message.To, e.Message.Role)
+		case EffectNotice:
+			line = string(e.Kind)
+			if n := e.Notice; n.Kind == NoticeReviewFailureOnMain && n.ReviewFailure != nil {
+				pull := n.ReviewFailure.Pull
+				line = fmt.Sprintf("notice kind=%s to=%s task=%s place=%d pull=%s#%d head=%s failed=%v",
+					n.Kind, n.To, n.Task, n.Place, pull.Repo, pull.Number, pull.Head, n.ReviewFailure.FailedTasks)
+			}
 		case EffectJoin:
 			line = fmt.Sprintf("join task=%s attempt=%d", e.Join.Task, e.Join.Attempt)
-		case EffectLateReview:
-			line = fmt.Sprintf("late_review to=%s task=%s", e.Late.Claim, e.Late.Task)
 		case EffectOpen:
 			line = string(e.Kind)
 			if e.Open.Kind == "round" {
@@ -307,7 +312,7 @@ const (
 	msBindX          = "effect bind_approval task=x head=x1 entry=1 pull=12"
 )
 
-const msInputFailureOnMain = "effect role_message to=v body=Your review of task c's pull request at head c1 recorded a failure in task c's step. For tasks [a], the failure is main's. Nothing was sent back. Tell the architect what failed on main."
+const msInputFailureOnMain = "effect notice kind=review-failure-on-main to=L-1/architect task=c place=1 pull=o/r#12 head=c1 failed=[a]"
 
 func TestMergedStandsTable(t *testing.T) {
 	t.Parallel()
@@ -370,7 +375,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
 				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1", msInputFailureOnMain,
-				"effect read_attestations", "effect end_step task=c result=failed returnedTo=0"}},
+				"effect role_message to=v role=reviewer", "effect read_attestations", "effect end_step task=c result=failed returnedTo=0"}},
 		{name: "row8_a_late_completion_cannot_attach_to_an_old_rejection",
 			start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
@@ -382,7 +387,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
 				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1", msInputFailureOnMain,
-				"effect read_attestations", "effect end_step task=c result=failed returnedTo=0"}},
+				"effect role_message to=v role=reviewer", "effect read_attestations", "effect end_step task=c result=failed returnedTo=0"}},
 		{name: "a_completion_answers_the_earlier_round_and_opens_another",
 			start: with(msIntegration(PullRequestMerged, ReviewDecision{}, nil), func(s *State) {
 				s.PullRequest = PullRequest{}
@@ -399,7 +404,7 @@ func TestMergedStandsTable(t *testing.T) {
 			}),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictPass)),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", msRoundC}},
+				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", "effect notice", "effect owe_task task=c place=1", "effect open"}},
 		{name: "control_a_completion_can_return_linked_work_not_yet_on_main",
 			start: readLinked(msIntegration(PullRequestOpen, ReviewDecision{}, linked)),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
@@ -417,7 +422,8 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictFail)),
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
 				"told attestation-failure-on-main L-7:3:m:1:0:task m's pull request:m1",
-				"effect role_message to=v body=Your review of task m's pull request at head m1 recorded a failure in task m's step. For tasks [m], the failure is main's. Nothing was sent back. Tell the architect what failed on main.",
+				"effect notice kind=review-failure-on-main to=L-1/architect task=m place=2 pull=o/r#12 head=m1 failed=[m]",
+				"effect role_message to=v role=reviewer",
 				"effect notice", "effect take_merge", "effect end_step task=m result=failed returnedTo=0"}},
 		{name: "site4_b2_control_open",
 			start: msImplementing(PullRequestOpen, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true),

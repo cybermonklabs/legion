@@ -54,7 +54,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	mark := func(generation uint64) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
+			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at, "head"))
 		})
 	}
 	takeRolledBack := func(what string, want SignOffTaken) {
@@ -129,14 +129,14 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(t.Context(), tx, records, issueFixture(other)))
 		task := runTask(t, tx, other, 3, "default")
-		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
+		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at, "head"))
 		if got, found, err := records.LatestRun(t.Context(), tx, other, acceptance.StepPlace("default")); err != nil || found {
 			t.Fatalf("the sign-off of a place with no run fabricated %+v (found %t), %v", got, found, err)
 		}
 		if taken, err := records.TakeSignOff(t.Context(), tx, task, acceptance); err != nil || taken != owed {
 			t.Fatalf("the sign-off of a place with no run = %+v, %v; want it owed", taken, err)
 		}
-		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
+		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at, "head"))
 		if starts := raise(tx, other, 3, at); starts != 1 {
 			t.Fatalf("the next start of that place = %d; want the count 1", starts)
 		}
@@ -147,12 +147,6 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	})
 }
 
-// A sign-off keeps the moment of the fact that made it (MarkSignedOff's at), which SignOffsOf reads
-// back with its task, place and generation. A replay of the sign-off at the same generation, at a
-// later moment, keeps the first moment, so the acceptance's completion does not move; a sign-off
-// of the next generation takes its own moment. The control for the replay is the next
-// generation's sign-off, whose later moment is read back, so the first check cannot pass because
-// the write never changes the moment at all.
 func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -161,10 +155,10 @@ func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(t.Context(), tx, records, issueFixture("LEGION-1")))
 	})
-	mark := func(generation uint64, at time.Time) {
+	mark := func(generation uint64, at time.Time, head string) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
+			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at, head))
 		})
 	}
 	read := func(what string, want SignOff) {
@@ -176,10 +170,10 @@ func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
 			}
 		})
 	}
-	mark(1, first)
-	read("the sign-off", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first})
-	mark(1, first.Add(time.Hour))
-	read("a replay of the sign-off an hour later", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first})
-	mark(2, first.Add(2*time.Hour))
-	read("the next generation's sign-off", SignOff{Task: "default", Place: acceptance, Generation: 2, SignedAt: first.Add(2 * time.Hour)})
+	mark(1, first, "first")
+	read("the sign-off", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first, Head: "first"})
+	mark(1, first.Add(time.Hour), "second")
+	read("a replay of the sign-off an hour later", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first, Head: "first"})
+	mark(2, first.Add(2*time.Hour), "third")
+	read("the next generation's sign-off", SignOff{Task: "default", Place: acceptance, Generation: 2, SignedAt: first.Add(2 * time.Hour), Head: "third"})
 }

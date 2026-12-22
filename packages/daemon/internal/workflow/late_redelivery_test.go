@@ -246,59 +246,8 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 			if seen := recordedPR(t, pool, key).ReviewSeen; seen.ID != 12 || !seen.SubmittedAt.Equal(lateApplied) {
 				t.Fatalf("review order before redelivery = %+v, want %+v", seen, pr.ReviewSeen)
 			}
-			lateChangesNothing(t, pool, githubFacts(t, pool, engine), "late-review", intake.PullRequestReview{
-				Repo: pr.Repo, Number: pr.Number, ID: 11, SubmittedAt: lateApplied.Add(-time.Hour),
-				State: "changes_requested", CommitID: headOne, HeadSHA: tc.deliveryHead, Author: testReviewApp,
-				Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
-		})
-	}
-}
-
-func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
-	t.Parallel()
-	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
-	before, after := raised.Add(-time.Hour), raised.Add(time.Hour)
-	app := func(state, body string, submitted *record.SubmittedReview, at time.Time) intake.PullRequestReview {
-		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: at, State: state, CommitID: headOne,
-			HeadSHA: headOne, Author: testReviewApp, Body: body, Submitted: submitted}
-	}
-	person := func(at time.Time) intake.PullRequestReview {
-		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: at, State: "changes_requested", CommitID: headOne,
-			Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"}
-	}
-	for _, tc := range []struct {
-		name   string
-		review intake.PullRequestReview
-	}{
-		{name: "a review-App approval whose record names the earlier entry",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
-		{name: "a person's changes request submitted before the entry was raised", review: person(before)},
-		{name: "a review-App changes request of the earlier entry whose record names another head",
-			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
-		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
-		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before)},
-		{name: "a person's changes request with no submission time", review: person(time.Time{})},
-		{name: "a person's changes request submitted after the raise", review: person(after)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			// Round 2's entry, raised on the reviewer's run when the issue came back into reviewing
-			// at the same head.
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
-			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
-				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			run := entryOf(t, pool, "LEGION-208", claim.RoleReviewer)
-			if run.Mark != record.RunOpen || run.Entry.Entry != 2 || !run.StartedAt.Equal(raised) {
-				t.Fatalf("the reviewer's standing run = %+v, want entry 2 raised at %s", run, raised)
-			}
-			lateChangesNothing(t, pool, apply, "late-review", tc.review)
-			if row := reviewerRow(t, pool); row.Decision != nil || row.Completed() {
-				t.Fatalf("round 2 after the raw review = %+v, want it undecided and incomplete", row)
-			}
+			lateChangesNothing(t, pool, githubFacts(t, pool, engine), "late-review", intake.PullRequestReviewRequests{
+				Repo: pr.Repo, Number: pr.Number, HeadSHA: tc.deliveryHead})
 		})
 	}
 }
@@ -398,11 +347,8 @@ func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	return *got
 }
 
-// latePush is the push of legion/LEGION-208 from before to after by pusher, as the push webhook
-// carries it and as the daemon's read rebuilds it from the branch's activity (the daemon's
-// lostPushes).
-func latePush(before, after, pusher string) intake.Push {
-	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: before, After: after, Pusher: pusher}
+func latePush(before, after string) intake.Push {
+	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: before, After: after}
 }
 
 // latePushDecidesNothing applies push as a late webhook under an event id of its own and fails t
@@ -433,14 +379,13 @@ func latePushDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string,
 // and the record keeps each as its move's push or a repeat of it.
 func TestALatePushAfterTheReadRebuiltItsChainDecidesNothing(t *testing.T) {
 	t.Parallel()
-	const implementer = "legion-implementer[bot]"
 	pr := redRecord(record.PullRequestOpen, "code", lateApplied.Add(-2*time.Hour))
 	pr.Moves = []record.Move{{Before: "base", SHA: "code"}}
 	pool := migratedPool(t)
 	seedLateIssue(t, pool, phase.Testing, "testing", pr)
 	apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	tests := latePush("code", "red-tests", testReviewApp)
-	more := latePush("red-tests", "more-red-tests", testReviewApp)
+	tests := latePush("code", "red-tests")
+	more := latePush("red-tests", "more-red-tests")
 	apply("push-read:code...red-tests", tests)
 	apply("push-read:red-tests...more-red-tests", more)
 	apply("head-read:more-red-tests", readHead("more-red-tests", lateApplied))
@@ -451,7 +396,7 @@ func TestALatePushAfterTheReadRebuiltItsChainDecidesNothing(t *testing.T) {
 		id   string
 		push intake.Push
 	}{
-		{"the push the chain began from", latePush("base", "code", implementer)},
+		{"the push the chain began from", latePush("base", "code")},
 		{"the red tests' webhook", tests},
 		{"the second push of red tests' webhook", more},
 	} {

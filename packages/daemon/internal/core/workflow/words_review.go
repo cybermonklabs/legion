@@ -8,8 +8,6 @@ import (
 const byCompletion = "the reviewer's completion"
 
 const (
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
 	byMergeState       = "GitHub's merge state for the head"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 	byDraft            = "GitHub's draft flag of the pull request"
@@ -74,13 +72,13 @@ func undecidedWords(pr PullRequest) string {
 }
 
 func linkedReadWords(pr PullRequest) string {
-	return fmt.Sprintf("the completed review did not decide head %s of linked pull request %s: start a new review run to read that head",
+	return fmt.Sprintf("the completed review did not decide head %s of linked pull request %s; the daemon needs a new review run at the current head",
 		pr.Head, prName(pr.Repo, pr.Number))
 }
 
 func setAsideWords(approved string, pr PullRequest) string {
-	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so %s",
-		approved, prName(pr.Repo, pr.Number), pr.Head, verdictEnds(pr.Head))
+	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s; the daemon needs a new review run at the current head",
+		approved, prName(pr.Repo, pr.Number), pr.Head)
 }
 
 func stuckRoleMessageWords(reason string) string {
