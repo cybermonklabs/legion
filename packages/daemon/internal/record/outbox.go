@@ -290,8 +290,7 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-// roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
-// topic (WaitsForRole).
+// roleWaitKinds lists the kinds that end if the listener refuses the role message itself.
 var roleWaitKinds = []OutboxKind{
 	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,

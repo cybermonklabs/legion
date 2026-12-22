@@ -88,6 +88,6 @@ func TestAnUnheldOperatorRoleDoesNotBlockOtherOutboxWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	if attempt != 2 || !next.After(clock) {
-		t.Fatalf("after 73 hours the operator row has attempt %d, next %s; want a second try and a later backoff", attempt, next, clock)
+		t.Fatalf("after 73 hours the operator row has attempt %d, next %s; want a second try after %s", attempt, next, clock)
 	}
 }

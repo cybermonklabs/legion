@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,13 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -282,22 +278,18 @@ func (o *faultRigOperator) check(boot func(*overrides), state faultRigState, iss
 
 func (o *faultRigOperator) probeSettledRestart(issue string, attempts int64) {
 	o.t.Helper()
-	const kind = "operator-proof-restart"
-	err := store.Transact(o.t.Context(), o.r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
-			Issue: issue, Kind: kind, Dedupe: kind + ":" + issue, OpenedAt: time.Now().UTC(),
-		}, false)
-		if err == nil && !fresh {
-			return errors.New("the settled-restart control did not write a fault")
-		}
-		return err
-	})
-	if err != nil {
+	const kind, reason = "operator-proof-restart", "An older fault can carry only its reason."
+	if _, err := o.r.st.Pool().Exec(o.t.Context(), `insert into operator_faults (project, issue, kind, dedupe, evidence, opened_at)
+		values ($1, $2, $3, $3 || ':' || $2, jsonb_build_object('reason', $4::text), now())`, o.r.cfg.Project, issue, kind, reason); err != nil {
 		o.t.Fatal(err)
 	}
 	testwait.WithinPolling(o.t, 2*time.Minute, time.Second, "a new fault crosses the restarted operator lane", func() bool {
 		for _, notice := range o.delivered() {
 			if notice.Kind == kind && notice.Issue == issue {
+				var got map[string]string
+				if err := json.Unmarshal(notice.Evidence, &got); err != nil || len(got) != 1 || got["reason"] != reason {
+					o.t.Fatalf("the old fault's evidence changed in delivery: %s (%v)", notice.Evidence, err)
+				}
 				return true
 			}
 		}

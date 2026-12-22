@@ -1941,7 +1941,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
 			if kind.WaitsForRole() != held[kind] {
-				t.Errorf("%s: WaitsForRole() = %t, and this test holds a row of it: %t; want a row for every kind that publishes to one role and for no other", kind, kind.WaitsForRole(), held[kind])
+				t.Errorf("%s: WaitsForRole() = %t, test has a row: %t; want one row for every kind that ends on a role message refusal", kind, kind.WaitsForRole(), held[kind])
 			}
 		}
 	}
