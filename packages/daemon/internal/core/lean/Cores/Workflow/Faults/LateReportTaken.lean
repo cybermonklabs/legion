@@ -59,7 +59,7 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
   intro s t row entry r current hown
-  unfold attestCode
+  unfold attestCode attestCodeAt
   repeat' split
   all_goals first
     | rfl
@@ -118,7 +118,7 @@ def lateState : State :=
 def lateReport : Report :=
   { (default : Report) with
     key := "rev-late", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
-    commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
+    commit := "c1", verdict := VerdictFail, summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
 /-- The control: the same state with the row completed, so the report is not late and the refusal still holds. -/
@@ -154,7 +154,8 @@ theorem controls :
       reviewerRun lateReport true true = "" ∧
     attestCodeOld { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
       reviewerRun lateReport true true = "" := by
-  decide +kernel
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /-- The rule 14c of 498990ec refuses the late report that main takes. -/
 theorem refutes : ¬ TakesLateReport attestCodeOld := by

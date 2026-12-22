@@ -835,8 +835,8 @@ theorem clearRound_tasks (st : Stepping) (ti : Nat) :
   · exact ⟨0, rfl⟩
 
 theorem clearRound_state (st : Stepping) (ti : Nat) :
-    (clearRound st ti).2 = { st with s.tasks := putTask st.s.tasks ti
-      { st.s.tasks.getD ti default with round := 0 } } := by
+    (clearRound st ti).2 =
+      { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } } := by
   rw [clearRound_snd]
   split
   · rename_i hz
@@ -1321,7 +1321,8 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     have hc' := Bool.eq_false_iff.mpr (show ¬ Case.current s r = true from hc)
     have hl' := Bool.eq_false_iff.mpr (show ¬ leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
       from hl)
-    simp [hc', hl'] at hPhase
+    rw [hc', hl'] at hPhase
+    contradiction
   by_cases hW : WritesAcceptance s r
   · have hw : writesAcceptance s (Case.task s r) (Case.row s r) = true := hW
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, hp, hPhase, hw]
@@ -1492,44 +1493,43 @@ evidence is of a later attempt or entry, so a pass is not always recorded (see t
 theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (approveAttestation st t row).2 ∧
     ((approveAttestation st t row).1 = false → (approveAttestation st t row).2 = st) ∧
-    (attestedInputs st.s t t.«at» = [] → approveAttestation st t row = (true, st)) := by
+    (attestedInputs st.s t (if reviewRerun t then row.place else t.«at») = [] →
+      approveAttestation st t row = (true, st)) := by
+  let inputs := attestedInputs st.s t (if reviewRerun t then row.place else t.«at»)
   unfold approveAttestation
   simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
-  split
-  · refine ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => ?_⟩
-    rename_i h1 h2
-    exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] : ((attestedInputs st.s t t.«at»).length == 0) = true) h1
-  · rename_i h1 h2
-    have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
-        EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
-          { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
-      intro l init h0
-      refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
-      rintro a st' ⟨he, hs⟩
-      refine ⟨he, ?_⟩
-      show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
-      rw [hs]
-      rfl
-    refine bind_forIn_opt (c := (false, st)) (init := (none, []))
-      (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (attestedInputs st.s t t.«at» = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
-    · intro id b hb
-      repeat' split
-      all_goals simp only [ForInStep.run]
-      all_goals first
-        | exact Or.inr rfl
-        | exact Or.inl rfl
-        | exact hb
-    · rintro p (hp | hp)
-      · simp only [hp]
-        refine ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by simp), fun he => ?_⟩
-        exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1
-      · simp only [hp]
-        exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
+  by_cases hlen : (inputs.length == 0) = true
+  · rw [if_pos hlen]
+    exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by decide), fun _ => rfl⟩
+  · rw [if_neg hlen]
+    have hne : inputs ≠ [] := fun h => hlen (by simp [h])
+    split
+    · exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => (hne h).elim⟩
+    · have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
+          EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
+            { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
+        intro l init h0
+        refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
+        rintro a st' ⟨he, hs⟩
+        refine ⟨he, ?_⟩
+        show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
+        rw [hs]
+        rfl
+      refine bind_forIn_opt (c := (false, st)) (init := (none, []))
+        (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
+          (inputs = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
+      · intro id b hb
+        repeat' split
+        all_goals simp only [ForInStep.run]
+        all_goals first
+          | exact Or.inr rfl
+          | exact Or.inl rfl
+          | exact hb
+      · rintro p (hp | hp)
+        · simp only [hp]
+          exact ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by decide), fun h => (hne h).elim⟩
+        · simp only [hp]
+          exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => (hne h).elim⟩
 
 /-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms approveAttestation_shape

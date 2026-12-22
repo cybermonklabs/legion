@@ -282,8 +282,7 @@ theorem rowAt_eq (rows : List Row) (task : String) (place : Int64) (role : Strin
 /-- `moveOn` ends a run whose result is unnamed as passed. -/
 theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord) (hw : w.result = "") :
     moveOn st ti c e { w with result := ResultPassed } = moveOn st ti c e w := by
-  unfold moveOn
-  simp [hw, ResultPassed]
+  simp only [moveOn, moveOnWithApproval, hw, ResultPassed, beq_self_eq_true, ↓reduceIte]
 
 /-- `applyOnMain` ends a run whose result is unnamed as passed, as `moveOn` does. -/
 theorem applyOnMain_passed (st : Stepping) (at' : Core.Time) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord)

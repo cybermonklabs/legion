@@ -2721,7 +2721,7 @@ theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : 
     {reason : String} :
     let held := { t with state := TaskAwaitingChildren }
     let step := (stepAt t t.«at»).1
-    let cause := heldCause n.phase n.role mb n.why
+    let cause := heldCause n.phase n.role mb n.why reason
     ∃ cs, awaitChildren st ti t mb c n reason =
       { s := { st.s with
           tasks := st.s.tasks.set ti held,

@@ -284,9 +284,9 @@ theorem closeOwed_tasks (st : Stepping) (m : Owed → Bool) (outcome : Core.Outc
     exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl
       (fun o p hp => by split <;> exact hp)
 
-theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    (mootAgentTask st task by_).s.tasks = st.s.tasks := by
-  unfold mootAgentTask
+theorem withdrawAgentWaits_tasks (st : Stepping) (m : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    (withdrawAgentWaits st m by_).s.tasks = st.s.tasks := by
+  unfold withdrawAgentWaits
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl ?_
   intro _ p hp
@@ -295,6 +295,80 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
   · split
     · exact hp
     · exact hp
+
+theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask st task by_).s.tasks = st.s.tasks :=
+  withdrawAgentWaits_tasks st _ by_
+
+theorem bindMergePull_frame (st : Stepping) (ti : Nat) :
+    Frame ti st.s.tasks (bindMergePull st ti).s.tasks := by
+  unfold bindMergePull
+  split
+  · exact Frame.refl _ _
+  · exact Frame.put rfl
+
+theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) :
+    (oweRerun st ti why).s.tasks = st.s.tasks := by
+  unfold oweRerun
+  split
+  · rfl
+  · split <;> rfl
+
+private theorem supersedeReruns_tasks (st : Stepping) (t : Task) :
+    (supersedeReruns st t).s.tasks = st.s.tasks := by
+  unfold supersedeReruns
+  simp only [Id.run_bind, Id.run_pure, withdrawAgentWaits_tasks]
+  apply forIn_inv _ _ _ (fun p : Stepping => p.s.tasks = st.s.tasks) rfl
+  intro place p hp
+  split
+  · exact (mootOwed_tasks _ _ _).trans hp
+  · exact hp
+
+private theorem rerunAgain_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (fresh : Bool) :
+    Frame ti st.s.tasks (rerunAgain st ti why stale fresh).s.tasks := by
+  unfold rerunAgain
+  simp only [ite_s_tasks, oweRerun_tasks, ite_self, supersedeReruns_tasks]
+  exact (bindMergePull_frame st ti).trans (Frame.put rfl)
+
+private theorem carryLegacyApproval_frame (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) :
+    Frame ti st.s.tasks (carryLegacyApproval st ti head discarded).s.tasks := by
+  unfold carryLegacyApproval
+  simp only [Id.run_pure, Id.run_bind, id_run]
+  repeat' split
+  all_goals first
+    | exact Frame.refl _ _
+    | exact rerunAgain_frame _ _ _ _ _
+    | unfold markApprovalRerunUnavailable; split <;> exact Frame.refl _ _
+
+theorem checkMergerApproval_frame (st : Stepping) (ti : Nat) :
+    Frame ti st.s.tasks (checkMergerApproval st ti).2.s.tasks := by
+  unfold checkMergerApproval discardUnbackedApproval
+  repeat' split
+  all_goals first | exact Frame.refl _ _ | exact carryLegacyApproval_frame _ _ _ _
+
+private theorem tellMergerApproval_tasks (st : Stepping) (ti : Nat) :
+    (tellMergerApproval st ti).s.tasks = st.s.tasks := by
+  unfold tellMergerApproval
+  simp only [Id.run_pure, Id.run_bind, id_run, emit_tasks, ite_s_tasks, ite_self]
+  repeat' split <;> rfl
+
+theorem tellMerger_frame (st : Stepping) (ti : Nat) :
+    Frame ti st.s.tasks (tellMerger st ti).s.tasks := by
+  unfold tellMerger
+  rw [tellMergerApproval_tasks]
+  exact checkMergerApproval_frame st ti
+
+private theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
+    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (afterEntry st t step).s.tasks := by
+  unfold afterEntry
+  split
+  · exact Frame.refl _ _
+  · simp only [ite_s_tasks, tellMergerApproval_tasks, ite_self]
+    generalize h : (if !t.reruns.isEmpty then oweRerun st (taskIndex st.s.tasks t.id).1
+      (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).rerunWhy else st) = s
+    have ht : s.s.tasks = st.s.tasks := by rw [← h, ite_s_tasks, oweRerun_tasks, ite_self]
+    rw [← ht]
+    simpa only [ht] using checkMergerApproval_frame s (taskIndex st.s.tasks t.id).1
 
 /-! ## The functions that write the task they enter -/
 
@@ -365,25 +439,83 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
     tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
+private theorem prepareDeferredApprovalRerun_frame (st : Stepping) (ti : Nat) (t : Task)
+    (hk : key t = key (st.s.tasks.getD ti default)) :
+    let out := prepareDeferredApprovalRerun st ti t
+    Frame ti st.s.tasks out.2.s.tasks ∧ key out.1 = key t := by
+  unfold prepareDeferredApprovalRerun
+  simp only [Id.run_pure, Id.run_bind, id_run, id_pure, id_bind]
+  repeat' split
+  all_goals first
+    | exact ⟨Frame.refl _ _, rfl⟩
+    | exact ⟨Frame.put hk, rfl⟩
+    | unfold markApprovalRerunUnavailable; split <;> exact ⟨Frame.refl _ _, rfl⟩
+
+private theorem preparedEntry_frame (st : Stepping) (ti : Nat) (t : Task) (step : LineStep) (claim : String)
+    (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (hi : (taskIndex st.s.tasks t.id).1 = ti) (hk : key t = key (st.s.tasks.getD ti default)) :
+    let out := if step.phase == Merging then prepareDeferredApprovalRerun st ti t else (t, st)
+    Frame ti st.s.tasks
+      (afterEntry (enterReady out.2 out.1 step claim mb c reason ended false default) out.1 step).s.tasks := by
+  intro out
+  have hp : Frame ti st.s.tasks out.2.s.tasks ∧ key out.1 = key t := by
+    unfold out
+    split
+    · exact prepareDeferredApprovalRerun_frame _ _ _ hk
+    · exact ⟨Frame.refl _ _, rfl⟩
+  have hid : out.1.id = t.id := congrArg Prod.fst hp.2
+  have hidx : (taskIndex out.2.s.tasks out.1.id).1 = ti := by rw [hid, hp.1.taskIndex, hi]
+  have he := enterReady_frame out.2 out.1 step claim mb c reason ended false default
+    (by rw [hidx]; exact hp.2.trans (hk.trans hp.1.2.2.symm))
+  have ha := afterEntry_frame (enterReady out.2 out.1 step claim mb c reason ended false default) out.1 step
+  rw [he.taskIndex, hidx] at ha
+  rw [hidx] at he
+  exact hp.1.trans (he.trans ha)
+
 /-- `enter` writes at most the task at its id's index, keeping its key. -/
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
-    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
-  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at h1
+  let ti := (taskIndex st.s.tasks t.id).1
+  let found := (taskIndex st.s.tasks t.id).2
+  let before := forgetRunningAgent st t.id
+  have hb : before.s.tasks = st.s.tasks := forgetRunningAgent_tasks _ _
+  let bound := if found then bindMergePull before ti else before
+  let entering := if found then bound.s.tasks.getD ti default else t
+  let pre := clearSignOff bound entering
+  have hBound : Frame ti st.s.tasks bound.s.tasks := by
+    unfold bound
+    rw [← hb]
+    split
+    · exact bindMergePull_frame _ _
+    · exact Frame.refl _ _
+  have hkey : key entering = key (st.s.tasks.getD ti default) := by
+    unfold entering
+    split
+    · exact hBound.2.2
+    · exact hk
+  have hid : entering.id = t.id := congrArg Prod.fst (hkey.trans hk.symm)
+  have hpre : Frame ti st.s.tasks pre.s.tasks := by
+    unfold pre
+    rw [clearSignOff_tasks]
+    exact hBound
+  have hipre : (taskIndex pre.s.tasks entering.id).1 = ti := by
+    rw [hid, hpre.taskIndex]
+  have h1 := holdsStart_frame pre entering mb c ended (reason := reason)
+    (by rw [hipre]; exact hkey.trans hpre.2.2.symm)
+  rw [hipre] at h1
   unfold enter
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, forgetRunningAgent_tasks]
+  generalize holdsStart pre entering mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
-  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
-  have hself := taskIndex_getD_self st2.s.tasks t.id
-  rw [hi] at hself
-  rw [hi]
+  have h2 := hpre.trans h1
+  have hi : taskIndex st2.s.tasks entering.id = taskIndex st.s.tasks t.id := by rw [hid, h2.taskIndex]
+  have hself := taskIndex_getD_self st2.s.tasks entering.id
+  rw [hi] at hself ⊢
   split
-  · rw [rememberHeldRetroAgent_tasks]; exact h1
-  · apply h1.trans
+  · rw [rememberHeldRetroAgent_tasks]; exact h2
+  · apply h2.trans
     split
     · apply Frame.of_eq
       simp only [tellEnded_tasks]
@@ -393,13 +525,6 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
           rw [hself]
           exact Frame.put rfl
-      · have := enterReady_frame st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
-          (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
-          mb c reason ended false default (by rw [hself])
-        rw [hself] at this
-        exact this
+      · exact preparedEntry_frame _ _ _ _ _ _ _ _ _ hself rfl
 
 end Workflow.Rows
