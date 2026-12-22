@@ -204,6 +204,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 			running = [][2]string{{`"done"`, `"in_progress"`}}
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			check := func(t *testing.T, pool *pgxpool.Pool, path string) {
 				t.Helper()
 				got := issue(t, pool, tc.key)

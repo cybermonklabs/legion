@@ -945,7 +945,10 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	for _, move := range pwMoves(t) {
-		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			pwHoldsMove(t, move)
+		})
 	}
 
 	// A move with an open merge-forward request counts the implementer's pass, but no
@@ -967,13 +970,17 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// each of the 15 paths into awaiting_children (pwPaths), under each of the three states of the
 	// merge forward its record holds (pwForwards), 45 cases in all (pwDropsForward).
 	t.Run("every move into awaiting_children tells the implementer of a merge forward it drops", func(t *testing.T) {
+		t.Parallel()
 		paths := pwPaths(t)
 		if len(paths) != 15 {
 			t.Fatalf("the paths into awaiting_children = %d, want the 15 there are", len(paths))
 		}
 		for _, path := range paths {
 			for _, forward := range pwForwards() {
-				t.Run(path.name+", "+forward.name, func(t *testing.T) { pwDropsForward(t, path, forward) })
+				t.Run(path.name+", "+forward.name, func(t *testing.T) {
+					t.Parallel()
+					pwDropsForward(t, path, forward)
+				})
 			}
 		}
 	})
