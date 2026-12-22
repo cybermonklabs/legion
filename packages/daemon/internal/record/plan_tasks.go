@@ -47,7 +47,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if assigned != "" {
 		return assigned, nil
 	}
-	readmitted, err := readmittedTaskBranches(ctx, tx, task.issue, task.generation)
+	readmitted, err := ReadmittedTaskBranches(ctx, tx, task.issue, task.generation)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
@@ -88,10 +88,10 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-// readmittedTaskBranches returns the refs tasks held in the preceding run, if they can continue
+// ReadmittedTaskBranches returns the refs tasks held in the preceding run, if they can continue
 // there. A legacy task holds legion/<KEY> with no branch written, as the one started task of its run
 // without one.
-func readmittedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]string, error) {
+func ReadmittedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]string, error) {
 	bare := claim.IssueBranch(issue)
 	rows, err := tx.Query(ctx, `select prior.task, coalesce(nullif(prior.branch, ''), $3)
 		from plan_tasks prior join issues i on i.key = prior.issue

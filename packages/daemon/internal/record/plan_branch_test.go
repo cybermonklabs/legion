@@ -158,23 +158,38 @@ func TestDefaultTakesItsOwnBranchBesideALegacyTask(t *testing.T) {
 }
 
 func TestTaskBranchPredictionDefersToStoredBranches(t *testing.T) {
-	issue := Issue{Key: planIssue, Repo: "acme/widgets"}
+	const issue = planIssue
 	plan := StoredPlan{Tasks: []PlanTask{
 		{Task: "legacy", Branch: "legion/LEGION-208", State: TaskRunning},
 		{Task: "numbered", Branch: "legion/LEGION-208.numbered.2", State: TaskRunning},
 		{Task: "default", State: TaskWaiting},
 		{Task: "waiting", State: TaskWaiting},
 	}}
+	for id, want := range map[string]string{
+		"legacy":   "legion/LEGION-208",
+		"numbered": "legion/LEGION-208.numbered.2",
+		"default":  "legion/LEGION-208.default",
+		"waiting":  "legion/LEGION-208.waiting",
+	} {
+		task, ok := plan.TaskOf(id)
+		if !ok {
+			t.Fatalf("the plan does not hold %s", id)
+		}
+		if got := plan.PredictedTaskBranch(issue, task, nil); got != want {
+			t.Errorf("predicted branch for %s = %q, want %q", id, got, want)
+		}
+	}
+
 	for branch, want := range map[string]string{
 		"legion/LEGION-208":            "legacy",
-		"legion/LEGION-208.default":    "default",
+		"legion/LEGION-208.default":    "",
 		"legion/LEGION-208.numbered.2": "numbered",
-		"legion/LEGION-208.waiting":    "waiting",
+		"legion/LEGION-208.waiting":    "",
 		"legion/LEGION-208.numbered":   "",
 		"legion/LEGION-208.join":       "",
 	} {
-		if got, ok := plan.TaskOfBranch(issue, issue.Repo, branch); got != want || ok != (want != "") {
-			t.Errorf("TaskOfBranch(%q) = (%q, %v), want (%q, %v)", branch, got, ok, want, want != "")
+		if got, ok := plan.AssignedTaskOfBranch(issue, branch); got != want || ok != (want != "") {
+			t.Errorf("AssignedTaskOfBranch(%q) = (%q, %v), want (%q, %v)", branch, got, ok, want, want != "")
 		}
 	}
 }
@@ -222,7 +237,7 @@ func TestMergeHistoryUsesTheMergingDefaultsAssignedBranch(t *testing.T) {
 // An earlier ref read cannot authorize a reset of the different ref selected at first start.
 func TestAReaddedDefaultVerifiesTheRefItsFirstStartChooses(t *testing.T) {
 	t.Parallel()
-	st, records := migratedStore(t), NewStore()
+	st := migratedStore(t)
 	ctx := t.Context()
 	inTx(t, st, func(tx pgx.Tx) {
 		const bare = "legion/LEGION-208"

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -67,7 +68,9 @@ func TestDefaultStartsBesideTheLegacyBranchAndKeepsItsRefAfterRestart(t *testing
 			t.Fatalf("register plan version 2 with an incumbent on %s: %d %s", bare, status, body)
 		}
 		var answer api.PlanRegisterResponse
-		decodeInto(t, "register plan version 2", body, &answer)
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("decode register_plan version 2 answer %q: %v", body, err)
+		}
 		if answer.Plan.Version != 2 {
 			t.Fatalf("register plan answered version %d, want 2", answer.Plan.Version)
 		}

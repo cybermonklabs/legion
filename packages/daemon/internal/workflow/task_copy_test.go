@@ -168,8 +168,12 @@ func TestPlanAddsDefaultBesideALegacyTaskOnTheBareBranch(t *testing.T) {
 			if stored.Version.Version != 2 {
 				t.Fatalf("stored version = %d, want 2", stored.Version.Version)
 			}
-			if owner, ok := stored.TaskOfBranch(root, root.Repo, "legion/LEGION-208.default"); !ok || owner != "default" {
-				t.Errorf("the plan predicts task %q (%v) on the suffixed branch, want default", owner, ok)
+			task, ok := stored.TaskOf("default")
+			if !ok {
+				t.Fatal("the plan does not hold default")
+			}
+			if got := stored.PredictedTaskBranch(root.Key, task, nil); got != "legion/LEGION-208.default" {
+				t.Errorf("predicted branch for default = %q, want legion/LEGION-208.default", got)
 			}
 			if tasks := tasksOf(t, pool, engine, root.Key); tasks["a"].Branch != tc.branch {
 				t.Errorf("task a's branch changed from %q to %q", tc.branch, tasks["a"].Branch)
@@ -234,10 +238,18 @@ func TestPlanAddsDefaultBesideAReadmittedTaskOnTheBareBranch(t *testing.T) {
 			if tc.readmitted {
 				wantDefault, wantA = bare+".default", bare
 			}
-			if owner, ok := stored.TaskOfBranch(root, root.Repo, wantDefault); !ok || owner != "default" {
-				t.Errorf("the plan predicts task %q (%v) on %s, want default", owner, ok, wantDefault)
-			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
+				readmitted, err := record.ReadmittedTaskBranches(t.Context(), tx, root.Key, root.Generation)
+				if err != nil {
+					return err
+				}
+				task, ok := stored.TaskOf("default")
+				if !ok {
+					t.Fatal("the plan does not hold default")
+				}
+				if got := stored.PredictedTaskBranch(root.Key, task, readmitted); got != wantDefault {
+					t.Errorf("predicted branch for default = %q, want %s", got, wantDefault)
+				}
 				records := record.NewStore()
 				for _, task := range tasks[:2] {
 					want := wantA

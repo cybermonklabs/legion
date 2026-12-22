@@ -128,7 +128,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("the plan holds %s in acme/widgets = %t and in acme/gadgets = %t, want the issue's repository alone, in any spelling",
 				branch, stored.HoldsBranch(issue, "ACME/widgets", branch), stored.HoldsBranch(issue, "acme/gadgets", branch))
 		}
-		if task, ok := stored.TaskOfBranch(issue, "acme/gadgets", branch); ok || task != "" {
+		if task, ok := stored.PullRequestTask(issue, "acme/gadgets", branch); ok || task != "" {
 			t.Fatalf("the task of %s in acme/gadgets = %q, %t; want none", branch, task, ok)
 		}
 

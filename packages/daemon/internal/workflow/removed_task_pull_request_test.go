@@ -230,12 +230,7 @@ func TestAnUnassignedTaskDoesNotClaimAnOldPullRequestOnItsPredictedBranch(t *tes
 // so neither z's pull request nor the issue's merge reads #42, and the open #42 alone is closed,
 // with the comment `Task a was removed from the plan.`.
 //
-// The fault it catches is a removed task's row on the issue's branch read as the pull request of a
-// task that waits, since a task with no branch of its own holds the issue's branch while no task's
-// row holds it (record.StoredPlan.TaskOfBranch), and so as the pull request of the issue's merge
-// where that task merges (its controls: closeRemovedPullRequests with the close but without the
-// delete, where z reads #42 in both rows; and a delete of the open row alone, where z reads the
-// closed #42).
+// This catches leaving a's pull request row behind or treating it as z's before z has a branch.
 func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

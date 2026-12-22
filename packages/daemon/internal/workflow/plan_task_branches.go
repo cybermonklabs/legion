@@ -130,6 +130,8 @@ func (e *Engine) checkReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.P
 }
 
 func rememberRemovedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string, prs []record.PullRequest) error {
+	var readmitted map[string]string
+	var readBranches bool
 	for _, id := range removed {
 		task, _ := stored.TaskOf(id)
 		branch, head := task.Branch, task.JoinedHead
@@ -138,7 +140,15 @@ func rememberRemovedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 		}
 		prBranch := branch
 		if prBranch == "" {
-			prBranch = stored.PredictedTaskBranch(fact.Issue, task)
+			if !readBranches {
+				var err error
+				readmitted, err = record.ReadmittedTaskBranches(ctx, tx, fact.Issue, fact.Generation)
+				if err != nil {
+					return fmt.Errorf("read the former task branches of %s at generation %d: %w", fact.Issue, fact.Generation, err)
+				}
+				readBranches = true
+			}
+			prBranch = stored.PredictedTaskBranch(fact.Issue, task, readmitted)
 		}
 		var pulls []int
 		for _, pr := range prs {

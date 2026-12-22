@@ -119,15 +119,7 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 				if answer.Code != http.StatusOK {
 					t.Fatalf("register without unkept work = %d %s, want 200", answer.Code, answer.Body)
 				}
-				var taken struct {
-					Plan struct {
-						Version int
-						Tasks   []struct {
-							ID             string
-							UnverifiedRefs []string
-						}
-					}
-				}
+				var taken PlanRegisterResponse
 				decodeInto(t, answer, &taken)
 				if taken.Plan.Version != 3 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" {
 					t.Fatalf("register answered %+v, want version 3 with task a", taken.Plan)

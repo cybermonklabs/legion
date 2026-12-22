@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -123,7 +124,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
 				Supervisor: sup, Project: "legion", DispatchProject: "LEGION", Grants: grants,
 				Pool: rig.pool, Record: rig.records, Handlers: rig.runner.handlers,
-				Dispatch: &board, Tokens: roleTokens{}, GitHubAPI: rig.runner.githubAPI, Log: quietLogger(),
+				Dispatch: &board, Tokens: bothApps("acme"), GitHubAPI: rig.runner.githubAPI, Log: quietLogger(),
 			}).Handler
 			grant := noticeGrant(t, ctx, sup, grants, issue, claim.RoleArchitect)
 			for _, version := range []int{1, 2, 3} {
@@ -139,16 +140,11 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 				if version == 3 && !strings.Contains(answer.Body.String(), `"unverifiedRefs":["`+branch+`"]`) {
 					t.Fatalf("register version 3 did not report %s as unverified: %s", branch, answer.Body)
 				}
-				if version == 2 {
-					if err := rig.execute(taskBranchQueuedRow(t, rig, record.OutboxKindTaskCopyRemove, "a")); err != nil {
-						t.Fatalf("finish removing the old checkout: %v", err)
-					}
-				}
 			}
 			if got := failedReads.Load(); got != 1 {
 				t.Fatalf("registration read %s during the outage %d times, want 1", branch, got)
 			}
-			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := intake.SerializeFacts(ctx, tx); err != nil {
 					return err
 				}
@@ -203,7 +199,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 					got, old, updates.Load(), closes.Load(), pullOpen.Load())
 			}
 			if notices := retentionNotices(); len(notices) != 0 {
-				t.Fatalf("unread ref sent notices before GitHub showed its history: %q", notices)
+				t.Fatalf("unread ref sent notices before GitHub showed its history: %+v", notices)
 			}
 
 			pullOpen.Store(false)
@@ -256,7 +252,7 @@ func (*readdPlanDocuments) PlanDocument(_ context.Context, artifact string, vers
 		if needs != "" {
 			attributes["needs"] = needs
 		}
-		return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Text: "Implement " + id, Attributes: attributes}
+		return dispatch.DocumentBlock{ID: id, Type: planwords.TaskBlockType, Text: "Implement " + id, Attributes: attributes}
 	}
 	doc := dispatch.DocumentVersion{ArtifactID: artifact, IssueKey: taskBranchIssue.Key, Version: version}
 	switch version {
