@@ -380,14 +380,16 @@ func TestAnAdmissionReadLostToAReplacedConnectionIsReadAgainOnceTheStoreMoved(t 
 	if client.Connection() == old {
 		t.Fatal("the client ran its reconnect hooks on the closed connection, want them run on its replacement")
 	}
-	select {
-	case err := <-admitted:
-		t.Fatalf("the admission answered %v while the store's move hook was held, want it waiting for the store to move", err)
-	default:
-	}
+	// An admission that does not wait for the move answers while the hook is held or just after its
+	// release, depending on which of its own dial and the client's recovery replaces the connection
+	// first, so its answer is checked first and the hold only for a nil answer.
+	answeredWhileHeld := len(admitted) > 0
 	letGo()
 	if err := testwait.Receive(t, "the admission of "+sessionID, admitted); err != nil {
 		t.Fatalf("the admission whose read was lost to a replaced connection answered %v, want nil once the store moved", err)
+	}
+	if answeredWhileHeld {
+		t.Fatal("the admission answered nil while the store's move hook was held, want it waiting for the store to move")
 	}
 }
 
