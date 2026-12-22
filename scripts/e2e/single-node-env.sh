@@ -8,6 +8,7 @@
 # its own scratch Dispatch and daemon; nothing here is shared with production or staging.
 #
 #   bash scripts/e2e/single-node-env.sh up STATE_DIR       # starts PostgreSQL, writes STATE_DIR/env.sh
+#   bash scripts/e2e/single-node-env.sh envoy-image STATE_DIR REV  # the listener image of commit REV
 #   bash scripts/e2e/single-node-env.sh compose STATE_DIR  # runs NATS and Envoy until stopped: a service
 #   . STATE_DIR/env.sh                                       # the exports a proof's script reads
 #   bash scripts/e2e/single-node-env.sh down STATE_DIR     # stops what up and compose started
@@ -19,6 +20,13 @@
 # commit and blob, and each service's image and digest), prints that line, and follows the
 # services' logs into STATE_DIR/compose/compose.log; a TERM or INT stops the services, keeping
 # their NATS volume.
+#
+# envoy-image builds the listener of commit REV of this checkout, as live-rig.sh builds a pinned one
+# (packages/envoy taken with `git archive`, CGO_ENABLED=0, its commit stamped), lays it over the
+# image production runs, in place of that image's /usr/local/bin/envoy-listener, tags the result
+# ghcr.io/cybermonklabs/legion/envoy:candidate-<12 hex> on this machine alone, and names that tag in
+# the compose file's ENVOY_IMAGE_TAG. The candidate daemon's wakes need its own listener: a
+# released listener may not carry the wake copies the candidate reads. Restart compose after it.
 #
 # STATE_DIR must exist (mktemp -d makes one) and is kept: down stops processes and removes nothing,
 # so the evidence under it stays. scripts/e2e/docs/single-node-env.md says what each export is.
@@ -32,11 +40,12 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-usage() { echo "usage: single-node-env.sh up|down|status STATE_DIR" >&2; exit 2; }
+usage() { echo "usage: single-node-env.sh up|compose|down|status STATE_DIR, or envoy-image STATE_DIR REV" >&2; exit 2; }
 fail() { echo "single-node-env: $*" >&2; exit 1; }
-[ "$#" -eq 2 ] || usage
+[ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ "$1" = envoy-image ]; } || usage
 action=$1
 state=$2
+rev=${3:-}
 [ -d "$state" ] || { echo "single-node-env: STATE_DIR $state is no directory (make one with mktemp -d)" >&2; exit 2; }
 state=$(cd "$state" && pwd)
 pg=$state/pg
@@ -198,6 +207,30 @@ down)
   fi
   exit "$status"
   ;;
+envoy-image)
+  [ -s "$state/compose/.env" ] || { echo "single-node-env: $state has no compose configuration; run up first" >&2; exit 2; }
+  sha=$(git -C "$root" rev-parse --verify "$rev^{commit}" 2>/dev/null) || { echo "single-node-env: $rev names no commit of this checkout" >&2; exit 2; }
+  src=$state/envoy-src/$sha
+  rm -rf -- "$src"
+  mkdir -p "$src"
+  git -C "$root" archive "$sha" packages/envoy | tar -x -C "$src" || fail "could not take packages/envoy of $sha"
+  (cd "$src/packages/envoy" && env -u GOWORK CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$sha" -o "$src/envoy-listener" ./cmd/listener) \
+    >"$state/compose/envoy-build.log" 2>&1 || fail "the listener of $sha did not build; see $state/compose/envoy-build.log"
+  base=ghcr.io/cybermonklabs/legion/envoy@${envoy_image_tag#*@}
+  tag=candidate-${sha:0:12}
+  printf 'FROM %s\nCOPY envoy-listener /usr/local/bin/envoy-listener\n' "$base" >"$src/Dockerfile"
+  docker build -q -t "ghcr.io/cybermonklabs/legion/envoy:$tag" "$src" >"$state/compose/envoy-image.txt" 2>&1 ||
+    fail "could not build the image of $sha's listener; see $state/compose/envoy-image.txt"
+  sed -i "s|^ENVOY_IMAGE_TAG=.*|ENVOY_IMAGE_TAG=$tag|" "$state/compose/.env"
+  {
+    printf 'listener of commit %s, built from packages/envoy of that commit, on %s\n' "$sha" "$base"
+    printf 'binary sha256 %s\n' "$(sha256sum "$src/envoy-listener" | awk '{print $1}')"
+    printf 'image ghcr.io/cybermonklabs/legion/envoy:%s, id %s (this machine alone)\n' "$tag" "$(docker image inspect -f '{{.Id}}' "ghcr.io/cybermonklabs/legion/envoy:$tag")"
+  } >"$state/compose/envoy-candidate.txt"
+  cat "$state/compose/envoy-candidate.txt"
+  echo "single-node-env: ENVOY_IMAGE_TAG is $tag; restart compose to run it"
+  ;;
 compose)
   [ -s "$state/compose/.env" ] || { echo "single-node-env: $state has no compose configuration; run up first" >&2; exit 2; }
   log=$state/compose/compose.log
@@ -215,6 +248,9 @@ compose)
       printf '%s: image %s, image id %s, repo digests %s\n' "$service" "$image" "$iid" \
         "$(docker image inspect -f '{{join .RepoDigests " "}}' "$iid" 2>/dev/null)"
     done
+    if grep -q '^ENVOY_IMAGE_TAG=candidate-' "$state/compose/.env" && [ -s "$state/compose/envoy-candidate.txt" ]; then
+      sed 's/^/listener build: /' "$state/compose/envoy-candidate.txt"
+    fi
   } >"$state/compose/images.txt"
   stop() {
     compose stop --timeout 40 >>"$log" 2>&1 || true

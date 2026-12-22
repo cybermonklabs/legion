@@ -218,6 +218,10 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	o.runtime, o.environ, o.getenv = freezeTmuxRuntime(r, environ, lookup, getenv, slog.New(r.daemon)), environ, getenv
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
 	r.note("the daemon runs the tmux runtime on its private server %s (TMUX_TMPDIR %s); the issue's working copy is %s", server.socket, server.dir, copyDir)
+	// Registered after the daemon, so it runs first at the end, while the panes and their
+	// transcripts still stand: whatever the run's outcome, the evidence keeps both agents'
+	// transcripts and what each pane last showed.
+	t.Cleanup(func() { keepFreezeAgentEvidence(t, r, server, implementer, tester) })
 
 	// The two agents, each in its turn, and each writer writing.
 	r.awaitReady(implementer)

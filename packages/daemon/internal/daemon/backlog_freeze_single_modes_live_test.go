@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -724,4 +725,44 @@ func (s freezeGitHubTokens) Token(ctx context.Context, role appauth.AppRole, own
 
 func (s freezeGitHubTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repos []string) (appauth.Lease, error) {
 	return s.Token(ctx, role, owner, repos)
+}
+
+// ---- evidence of the agents -----------------------------------------------------------------------
+
+// keepFreezeAgentEvidence keeps each claim's Oh My Pi transcript, as its record names it, and what
+// every pane of the daemon's tmux server last showed, in the evidence: a run whose agents did not
+// do their work shows what they did instead.
+func keepFreezeAgentEvidence(t *testing.T, r *rig, server *freezeTmux, tokens ...claim.Token) {
+	for _, token := range tokens {
+		recorded, found := firstMessageRecordedClaim(t, r, token)
+		if !found || recorded.SessionFile == "" {
+			continue
+		}
+		copyFreezeTranscript(t, r.evidence, string(token), recorded.SessionFile)
+	}
+	server.capture(t, filepath.Join(r.evidence, "panes"))
+}
+
+// capture writes what each pane of the server shows, its scroll-back included, to dir.
+func (s *freezeTmux) capture(t *testing.T, dir string) {
+	out, err := s.command("list-panes", "-a", "-F", "#{pane_id} #{window_name}")
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Logf("keep the panes' screens: %v", err)
+		return
+	}
+	for _, line := range strings.Split(out, "\n") {
+		id, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if id == "" {
+			continue
+		}
+		screen, err := s.command("capture-pane", "-p", "-J", "-S", "-5000", "-t", id)
+		if err != nil {
+			screen += "\n(capture-pane answered " + err.Error() + ")"
+		}
+		file := strings.NewReplacer("%", "", "/", "-", " ", "-").Replace(id + "-" + name)
+		writeProofFile(t, filepath.Join(dir, file+".screen.txt"), screen+"\n")
+	}
 }
