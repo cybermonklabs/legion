@@ -39,7 +39,6 @@ type bootReads struct {
 	planGuidance        []byte             // nil when the configuration names none
 	variantInstructions []variantInstructions
 	hookPrompts         map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts         []rolePrompt      // the words of each role of `roles`, in the file's order
 	tmux                tmuxReads         // runtime: tmux
 	sandbox             sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
@@ -65,16 +64,6 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-// rolePrompt is the prompt file of a role of `roles` as boot read it: the role and the file's words
-// (config.ReadRolePrompt). Boot writes one copy per entry under the state directory
-// (writeInstructionsCopies, config.RolePromptCopy), each launch reads the file again into that
-// copy (instructionsCopies.refresh), and a launch of the role reads the copy
-// (prompts.Composer.ComposeStep), never the operator's file.
-type rolePrompt struct {
-	role  config.Role
-	words []byte
-}
-
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
 // the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
 // the files they name, writing nothing: the project key's
@@ -88,10 +77,9 @@ type rolePrompt struct {
 // compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
 // instructions file, the owners' plan guidance file, every declared variant's instructions file,
-// the file of every hook that reads its words from one (`hooks[].prompt_file`), the prompt file of
-// every role of `roles` (`roles.<name>.prompt_file`), the Dispatch bearer's file, or under
-// dispatch_token_broker the transition token's file where the configuration names one, and the
-// runtime's own reads (readTmux, readSandbox).
+// the file of every hook that reads its words from one (`hooks[].prompt_file`), the Dispatch
+// bearer's file, or under dispatch_token_broker the transition token's file where the configuration
+// names one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
 // runtime, and host the steps readTmux asks this host about the pane user through
 // (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
@@ -184,17 +172,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.hookPrompts = map[string]string{}
 		}
 		r.hookPrompts[hook.Name] = words
-	}
-	// The prompt file of every role of `roles`, read and refused as a hook's is
-	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
-	// check` and `legion probe-boot` alike. Boot writes the words it read to the role's copy
-	// (writeInstructionsCopies), which each launch of the role reads.
-	for _, role := range cfg.Roles {
-		words, err := config.ReadRolePrompt(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{role: role, words: words})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments
@@ -455,7 +432,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	return r, nil
 }
 
-// roleOverlay is one Oh My Pi settings overlay a role of this deployment names in its
+// roleOverlay is one Oh My Pi settings overlay one of Legion's roles names in its
 // PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
 // (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
 // which <reader>: <why>`).
@@ -472,7 +449,7 @@ type roleOverlay struct {
 // in the experiments'.
 func roleOverlays(cfg config.Config) []roleOverlay {
 	var overlays []roleOverlay
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		for _, file := range cfg.RoleConfigFiles[role] {
 			overlays = append(overlays, roleOverlay{
 				KeyFile: config.KeyFile{Setting: "role_config_files." + string(role), Path: file},
