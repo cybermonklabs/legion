@@ -37,6 +37,12 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
+// The retro-held notice names the role of the task's retro, else of its last implementation step,
+// not the implementer by name: here "coder", on the line with a retro and on the line of the retro
+// beside the merge. The hold is a root resting on the issue's approval (Resting), the one
+// acceptance hold that still holds the retro and tells retro-held (holdsStart, holdRetro); #11517
+// made an issue beneath in the workflow and an open child wait in awaiting_children instead, which
+// tells no retro-held, so a case held by Beneath finds no notice to read.
 func TestRetroHeldNoticeNamesTheLastImplementationRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -48,7 +54,7 @@ func TestRetroHeldNoticeNamesTheLastImplementationRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-				s.Beneath = []string{"LEG-9"}
+				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
 				line := s.Tasks[0].Line
 				line[1].Role = "coder"
 				if tc.besideMerge {
