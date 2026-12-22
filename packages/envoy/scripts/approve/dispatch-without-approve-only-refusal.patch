@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
 +++ b/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
-@@ -2287,7 +2287,7 @@
+@@ -2282,7 +2282,7 @@
  	if !facts.resultsScope && credential.ResultsOnly {
  		return &apiError{code: apicode.ResultsOnlyToken, message: messages.results}
  	}

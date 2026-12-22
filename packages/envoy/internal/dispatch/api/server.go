@@ -2240,14 +2240,9 @@ type limitedTokenFacts struct {
 	delegationAdmitted                                          bool
 }
 
-// limitedTokenFactsOf is route's limitedTokenFacts, by the name the gate gives it: the route's own,
-// or GET /ws/live for the zero route, which only the live socket passes (liveSocketHandler).
+// limitedTokenFactsOf is the limitedTokenFacts of route, a row of the table, under its own name.
 func limitedTokenFactsOf(route *apiRoute) limitedTokenFacts {
-	name := liveSocketRoute
-	if route.Pattern != "" {
-		name = route.Method + " " + route.Pattern
-	}
-	return limitedTokenFactsNamed(name, route)
+	return limitedTokenFactsNamed(route.Method+" "+route.Pattern, route)
 }
 
 // limitedTokenFactsNamed is the limitedTokenFacts of route under name. A cut holds no answer on
