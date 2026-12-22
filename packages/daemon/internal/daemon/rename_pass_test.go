@@ -262,10 +262,29 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	if names := stored[p+"-2"]; names["pull_requests.repo"] != "" {
 		t.Errorf("%s's pull request = %v, want it deleted: %s-3's holds release/shared on %s", p+"-2", names, p, renameTo)
 	}
-	for _, key := range []string{p + "-1", p + "-2"} {
-		if got := stored[key]["pull_request_merges.repo"]; got != renameTo {
-			t.Errorf("%s's kept merge repository = %q, want %q", key, got, renameTo)
-		}
+	// LEGION-2 and LEGION-3 observed the same #7, and neither took it. Its one archive row
+	// follows the surviving live owner, LEGION-3.
+	rows, err := pool.Query(t.Context(), `select number, repo, issue from pull_request_merges
+		where issue = any($1) or (number in (7, 700) and lower(repo) in ($2, $3))
+		order by number, repo, issue`, []string{p + "-1", p + "-2", p + "-3"}, renameFrom, renameTo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type keptMerge struct {
+		number      int
+		repo, issue string
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptMerge, error) {
+		var m keptMerge
+		err := row.Scan(&m.number, &m.repo, &m.issue)
+		return m, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMerges := []keptMerge{{7, renameTo, p + "-3"}, {700, renameTo, p + "-1"}}
+	if !slices.Equal(got, wantMerges) {
+		t.Errorf("kept merges after the first boot = %+v, want %+v", got, wantMerges)
 	}
 	if names := storedRepositoryNames(t, pool, p+"-6"); len(names) != 7 || !namedAll(names, "acme/widgets") {
 		t.Errorf("%s's stored names = %v, want all seven left on acme/widgets", p+"-6", names)
