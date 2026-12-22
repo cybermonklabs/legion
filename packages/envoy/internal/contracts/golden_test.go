@@ -48,8 +48,8 @@ var githubEnvelopeGoldenFixtures = func() []githubGoldenFixture {
 	return fixtures
 }()
 
+//nolint:paralleltest // under -update it rewrites the goldens, which TestGithubTopicKindsHoldEveryTokenAfterTheRepository reads.
 func TestGithubEnvelopeGoldens(t *testing.T) {
-	// Not parallel: -update rewrites the shared goldens that other tests read.
 	written := map[string]bool{}
 	for _, fixture := range githubEnvelopeGoldenFixtures {
 		written[fixture.name+".json"] = true

@@ -114,8 +114,9 @@ func TestEverySlackMapperDecodesATypedEvent(t *testing.T) {
 func slackFixture(name string) string {
 	return filepath.Join("..", "..", "scripts", "fixtures", "slack", name+".json")
 }
+
+//nolint:paralleltest // -update rewrites the shared Slack goldens.
 func TestSlackEnvelopeGoldens(t *testing.T) {
-	// Not parallel: -update rewrites the shared Slack goldens.
 	for _, name := range []string{"event_callback", "url_verification"} {
 		t.Run(name, func(t *testing.T) {
 			raw, err := os.ReadFile(slackFixture(name))

@@ -37,7 +37,7 @@ func mapReviewComment(d githubDelivery) ([]Envelope, error) {
 	if e.Action == "edited" {
 		data["body_changed"] = strconv.FormatBool(bool(e.Changes.Body))
 	} else {
-		addCappedBody(data, c.Body)
+		addCappedBody(data, c.Body, maxEnvelopeBodyRunes)
 	}
 	mention := ""
 	if e.Action == "created" {

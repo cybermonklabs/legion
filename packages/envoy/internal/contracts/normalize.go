@@ -39,8 +39,11 @@ func mentionRight(body string, idx int) bool {
 func mentionWord(ch rune) bool {
 	return ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '@' || ch == '.'
 }
-func addCappedBody(data map[string]string, body string) {
-	capped, truncated := capBody(body)
+
+// addCappedBody stores body in data["body"], cut to its first maxRunes runes with no ellipsis, and
+// says so in body_truncated where it cut.
+func addCappedBody(data map[string]string, body string, maxRunes int) {
+	capped, truncated := capBody(body, maxRunes)
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
@@ -54,13 +57,19 @@ func markLegionFooter(data map[string]string, body string) {
 	}
 }
 
-// payloadJSON omits empty members and caps every copied string, even fields GitHub normally bounds.
+// payloadJSON omits empty members and caps every copied string, even fields GitHub normally bounds:
+// a body at maxEnvelopeBodyRunes, every other string at maxEnvelopeTextRunes (a body, which says it
+// was cut, caps itself first).
 func payloadJSON(data map[string]string) string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
 		} else {
-			data[key] = truncateWithEllipsis(value, maxEnvelopeTextRunes)
+			limit := maxEnvelopeTextRunes
+			if key == "body" {
+				limit = maxEnvelopeBodyRunes
+			}
+			data[key] = truncateWithEllipsis(value, limit)
 		}
 	}
 	out, _ := json.Marshal(data)
@@ -101,15 +110,27 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 }
 
 // maxEnvelopeTextRunes bounds every copied webhook field so the envelope fits NATS' payload cap.
-// Bodies are cut without ellipsis and carry body_truncated; other strings use an ellipsis.
+// Bodies are cut without ellipsis and carry body_truncated, a review's or a comment's at
+// maxEnvelopeBodyRunes and a pull request's or an issue's at this cap; other strings use an
+// ellipsis.
 const maxEnvelopeTextRunes = 2048
 
-func capBody(s string) (string, bool) {
+// maxEnvelopeBodyRunes caps a review's or a comment's body, which the facts of a pull request's
+// review rounds read whole from the bus. A rune takes at most 7 bytes there: payloadJSON writes
+// "<" as \u003c, and the envelope's own encoding escapes that backslash again. So a body at the cap
+// is at most 344,064 bytes, and a review's envelope holding it with every other text at
+// maxEnvelopeTextRunes stays under half the hub's 1 MiB max payload, the bound
+// TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold holds every envelope to; 48 Ki
+// is the largest such round size. A pull request's or an issue's body keeps maxEnvelopeTextRunes:
+// every event of the pull request carries it again (each push, label and edit).
+const maxEnvelopeBodyRunes = 48 << 10
+
+func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)
-	if len(runes) <= maxEnvelopeTextRunes {
+	if len(runes) <= maxRunes {
 		return s, false
 	}
-	return string(runes[:maxEnvelopeTextRunes]), true
+	return string(runes[:maxRunes]), true
 }
 func shortSHA(sha string) string {
 	runes := []rune(sha)

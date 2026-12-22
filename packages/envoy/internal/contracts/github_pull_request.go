@@ -33,7 +33,7 @@ func mapPullRequest(d githubDelivery) ([]Envelope, error) {
 	}
 	data := map[string]string{"kind": "pr", "action": e.Action, "repo": r.fullName(), "number": number, "title": p.Title, "url": p.HTMLURL, "head_sha": p.Head.SHA, "before": e.Before, "sender": e.Sender.Login, "head_ref": p.Head.Ref, "head_repo": p.Head.Repo.FullName, "base_ref": p.Base.Ref, "state": p.State, "draft": strconv.FormatBool(p.Draft), "stack_read": "true", "merged": strconv.FormatBool(p.Merged), "merge_commit_sha": p.MergeCommitSHA, "merged_at": p.MergedAt, "merged_by": p.MergedBy.Login, "updated_at": p.UpdatedAt, "reason": e.Reason}
 	GithubTextAuthor{Author: p.User.Login, AuthorAssociation: p.AuthorAssociation}.addTo(data)
-	addCappedBody(data, p.Body)
+	addCappedBody(data, p.Body, maxEnvelopeTextRunes)
 	if s := p.Stack; s != nil {
 		data["stack_number"] = s.Number.Text()
 		data["stack_base_ref"] = s.Base.Ref

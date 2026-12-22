@@ -211,7 +211,7 @@ func slackPayload(b *SlackBody, text string) string {
 		data["root_ts"] = e.Root.TS
 	}
 	if text != "" {
-		capped, truncated := capBody(text)
+		capped, truncated := capBody(text, maxEnvelopeTextRunes)
 		data["text"] = capped
 		if truncated {
 			data["body_truncated"] = "true"

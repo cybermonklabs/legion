@@ -34,7 +34,7 @@ func mapReview(d githubDelivery) ([]Envelope, error) {
 	data := map[string]string{"kind": "review", "action": e.Action, "repo": r.fullName(), "number": n, "title": p.Title, "parent_kind": "pr", "url": v.HTMLURL, "state": v.State, "review_id": v.ID.Whole(), "submitted_at": v.SubmittedAt, "commit_id": v.CommitID, "head_sha": p.Head.SHA}
 	GithubTextAuthor{Author: v.User.Login, AuthorAssociation: v.AuthorAssociation}.addTo(data)
 	markLegionFooter(data, v.Body)
-	addCappedBody(data, v.Body)
+	addCappedBody(data, v.Body, maxEnvelopeBodyRunes)
 	mention := ""
 	if e.Action == "submitted" {
 		mention = v.Body

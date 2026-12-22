@@ -19,6 +19,6 @@ func mapIssues(d githubDelivery) ([]Envelope, error) {
 	o, name := r.names()
 	data := map[string]string{"kind": "issue", "action": e.Action, "repo": r.fullName(), "number": n, "title": i.Title, "url": i.HTMLURL}
 	i.author().addTo(data)
-	addCappedBody(data, i.Body)
+	addCappedBody(data, i.Body, maxEnvelopeTextRunes)
 	return []Envelope{githubItem(d, resourceTopic(r, "issue", "issue", n), fmt.Sprintf("issue %s: %s/%s#%s %s", e.Action, o, name, n, first(i.Title, 90)), data)}, nil
 }
