@@ -193,19 +193,23 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
-// The real boot: a parent held before its retro for the child beneath it. The daemon stops and a
+// The real boot: a parent held before its retro for the child beneath it, whose claims a person's
+// backlog has queued with their sessions kept (parkHeldForChildren), since a boot's resume by rule
+// starts only a queued owner (workflow's queuedPhaseOwners): with the claims live, no boot would
+// start anything, held or not. The daemon stops, the backlog is cleared (clearBacklog), and a
 // second one boots on the same store: once its boot has applied its resume by rule, the parent has
-// no start queued and no launch, and its hold stands. The control puts the parent's task running
-// at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt):
-// a held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
-// resume by rule then starts the reviewer again. The same boot resumes no step of an issue parked
-// in Dispatch backlog, whose control clears the backlog before the second boot.
+// no start queued and no launch, and its hold stands. The control clears the hold too, and the
+// reviewer's decision, and puts the parent's task running at reviewing again before the second
+// boot, the issue standing in reviewing on it (seedIssueAt): a held parent's step is no running
+// step (record.Issue.Running), and a running one is. The boot's resume by rule then starts the
+// queued reviewer again. The same boot resumes no step of an issue parked in Dispatch backlog,
+// whose control clears the backlog before the second boot.
 func TestABootResumesNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-		parent := r.holdForChildren()
-		r.restartWith(func() {})
+		parent, _ := r.parkHeldForChildren()
+		r.restartWith(func() { r.clearBacklog(parent) })
 		r.waitBoots(2)
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			if launches := r.issueLaunches(parent); len(launches) != 0 {
@@ -220,22 +224,41 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 
 	t.Run("control: the hold cleared before the second boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-		parent := r.holdForChildren()
+		parent, reviewer := r.parkHeldForChildren()
 		r.restartWith(func() {
+			r.clearBacklog(parent)
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := r.records.Issue(ctx, tx, parent)
 				if err != nil || issue == nil {
 					return fmt.Errorf("read %s: %v (recorded %t)", parent, err, issue != nil)
 				}
 				issue.Hold = nil
-				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Reviewing)
-				return err
+				if _, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Reviewing); err != nil {
+					return err
+				}
+				// The reviewer's approval at the head would settle the round again at the boot's
+				// read of the pull request, and hold the parent again: the round is reopened as a
+				// reviewer's that has not reported.
+				rows, err := r.records.Phases(ctx, tx, parent)
+				if err != nil {
+					return err
+				}
+				for _, row := range rows {
+					if row.Role != claim.RoleReviewer {
+						continue
+					}
+					row.Decision, row.HandoffRecord, row.HandoffCommit, row.CompletedAt = nil, "", "", time.Time{}
+					if err := r.records.PutPhase(ctx, tx, row); err != nil {
+						return err
+					}
+				}
+				return nil
 			}); err != nil {
 				t.Fatalf("clear the hold of %s: %v", parent, err)
 			}
 		})
 		r.waitBoots(2)
-		r.awaitLaunch(r.tokenOf(parent, claim.RoleReviewer))
+		r.awaitLaunch(reviewer)
 		t.Logf("control: with the hold cleared, the second boot launched %s's reviewer: %v", parent, r.launchesOfRole(claim.RoleReviewer))
 	})
 
@@ -272,12 +295,7 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 	t.Run("control: the backlog cleared before the second boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		parked, tester := r.parkAtTesting()
-		r.restartWith(func() {
-			if _, err := r.st.Pool().Exec(context.Background(), `update issues set dispatch_status = status, backlog_at = null, backlog_stopped = false
-				where key = $1`, parked); err != nil {
-				t.Fatalf("clear the backlog of %s: %v", parked, err)
-			}
-		})
+		r.restartWith(func() { r.clearBacklog(parked) })
 		r.waitBoots(2)
 		r.awaitLaunch(tester.token)
 		t.Logf("control: with the backlog cleared, the second boot launched %s's tester: %v", parked, r.launchesOfRole(claim.RoleTester))
@@ -310,6 +328,44 @@ func (r *ownerStepsRig) parkAtTesting() (string, *stepClaimant) {
 		}
 	}
 	return r.key, tester
+}
+
+// parkHeldForChildren holds the walk's issue for its child (holdForChildren) and has a person move
+// it to backlog in Dispatch (personMoves). The backlog stop ends each role of the held parent, its
+// reviewer among them, each claim queued with its session kept, while the parent stays held. The
+// panes of those roles have stopped, so the walk forgets their claimants. It answers the parent's
+// key and its reviewer's claim.
+func (r *ownerStepsRig) parkHeldForChildren() (string, claim.Token) {
+	t := r.t
+	t.Helper()
+	parent := r.holdForChildren()
+	reviewer := r.tokenOf(parent, claim.RoleReviewer)
+	r.personMoves("backlog", "issue.updated")
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the backlog stop of "+parent+"'s reviewer", func() bool {
+		held := r.d.claim(reviewer)
+		row := recordOf(t, r.st.Pool(), r.records, parent)
+		return claimHeldIn(held, supervise.StateQueued, nil) && held.Session != "" && row.BacklogStopped && row.Phase == phase.Held
+	})
+	for token := range r.claims {
+		if claimHeldIn(r.d.claim(token), supervise.StateQueued, nil) {
+			delete(r.claims, token)
+		}
+	}
+	return parent, reviewer
+}
+
+// clearBacklog ends key's backlog stop while no daemon runs, as the record and Dispatch read once
+// it is over: a person writes the status the record holds in Dispatch, so the next boot's listing
+// reads no backlog of key and no move of its own, and the record's stop episode is gone.
+func (r *ownerStepsRig) clearBacklog(key string) {
+	t := r.t
+	t.Helper()
+	status := recordOf(t, r.st.Pool(), r.records, key).Status
+	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": status}, http.StatusOK, nil)
+	if _, err := r.st.Pool().Exec(context.Background(), `update issues set dispatch_status = status, backlog_at = null, backlog_stopped = false
+		where key = $1`, key); err != nil {
+		t.Fatalf("clear the backlog of %s: %v", key, err)
+	}
 }
 
 // holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
