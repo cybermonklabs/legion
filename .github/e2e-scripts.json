@@ -459,6 +459,18 @@
       "dispatch_only": true
     },
     {
+      "script": "missed-turn-end.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MISSED_TURN_END_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs jj for the predecessor's real workspace.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "first-message-pod-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
