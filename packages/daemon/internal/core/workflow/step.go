@@ -111,8 +111,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
 	// A report read against a run whose entry is below a start the core owes the task at that place
-	// and role is of a superseded run: the record holds no run of the owed start, whose start was
-	// refused for a role or model the deployment lost. It is refused, unspent.
+	// and role is of a superseded run: for example, a start can be refused for an unlisted model
+	// before it opens a run. The old report is refused, unspent.
 	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
 	}
@@ -193,7 +193,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 
 	before := reviewRound(s, t, row, at)
-	row.Reviews = reviewHistory(s, t, row, r.Role)
+	row.Reviews = reviewHistory(s, t, row)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
@@ -242,19 +242,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
-	switch stands {
-	case Planning, Retro:
+	switch {
+	case stands == Planning || stands == Retro:
 		st.moveOn(ti, carried, ended, worked)
-	case Implementing:
+	case implementationCompletion(t, stands, r.Verdict):
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+			st.tellPullRequestAtAnotherHead(t, stands, row, pr)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
-	case Testing, StepPhase:
+	case stands == Testing || stands == StepPhase:
 		if stands == StepPhase {
-			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
+			st.s.Rows = putRow(st.s.Rows, reviewedHead(row, entry, r))
 		}
 		switch r.Verdict {
 		case VerdictPass:
@@ -262,7 +262,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictFail:
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
-	case Reviewing:
+	case stands == Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
 	}
 	if stands == Retro && r.Rating != 0 {
@@ -631,6 +631,17 @@ func stepAt(t Task, place int64) (LineStep, bool) {
 		return LineStep{}, false
 	}
 	return t.Line[place-1], true
+}
+
+func implementationCompletion(t Task, stands Phase, verdict string) bool {
+	if stands == Implementing {
+		return true
+	}
+	if stands != StepPhase || verdict != VerdictPass {
+		return false
+	}
+	step, _ := stepAt(t, t.At)
+	return step.Implements
 }
 
 // stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt

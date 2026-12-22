@@ -25,3 +25,9 @@ func pullRequestAtAnotherHeadWords(issue, commit string, pr PullRequest, impleme
 		issue, commit, pr.Number, pr.Repo, pr.Branch, pr.Head, issue, roleTopicPrefix, implementer,
 		pr.Head, commit, pr.WorkingCopy, pr.WorkingCopy, jjrevset.OneOriginShell(pr.Branch), pr.Head, commit, pr.WorkingCopy, issue, issue, issue)
 }
+
+func stepPullRequestAtAnotherHeadWords(task string, row Row, pr PullRequest) string {
+	return fmt.Sprintf("Task %s stays at its %s step: %s completed at %s, but the daemon records its pull request #%d on %s open at %s. "+
+		"The task moves on when that pull request reaches %s.",
+		task, row.Role, row.Claim, row.Commit, pr.Number, pr.Repo, pr.Head, row.Commit)
+}

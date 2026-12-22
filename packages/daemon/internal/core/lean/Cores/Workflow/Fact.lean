@@ -237,9 +237,8 @@ theorem NoPlanTask.unstarted {t : Task} (h : NoPlanTask t) : Unstarted t := by
 re-entry, `workflow/engine_children.go:121-165`, opens its new generation the same way), as the next load reads it
 before the run's first step writes its plan (`FirstPlan`; citations at #10082's head 0d2156a2):
 - the generation is new (`:2311`) and holds no plan rows (`CarryPlan` runs for an orphan alone, `:2330-2334`): the
-  loader reads its one task (`NoPlanTask`, `load.go:90-100`), on a plan that does not attest and defines no role
-  (`load.go:84-85`), with no run of the generation (`UnreadRules.lean:13-16`) and no attestation of it
-  (`load.go:122-126`);
+  loader reads its one task (`NoPlanTask`, `load.go:90-100`), on a plan that does not attest, with no run of the
+  generation (`UnreadRules.lean:13-16`) and no attestation of it (`load.go:122-126`);
 - the issue stands at admitted (`:2293`), in the workflow (`record.InWorkflow`, `record/project.go:130-148`;
   `load.go:86`), its wait on its open children cleared (`:2284`) and no merger completion owed (`:2318`); admitted is
   at no step, so no running step is read (`record/record_running.go:113-116`);
@@ -251,7 +250,7 @@ before the run's first step writes its plan (`FirstPlan`; citations at #10082's 
 The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then `engineMove`). -/
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
-    s'.evidence = [] ∧ s'.attests = false ∧ s'.planRoles = [] ∧ s'.outOfWorkflow = false ∧
+    s'.evidence = [] ∧ s'.attests = false ∧ s'.outOfWorkflow = false ∧
     s'.childrenWait = default ∧ s'.mergerOwed = false ∧ s'.runningAgents = [] ∧
     WaitersReadAgain s s' ∧
     s'.issue = s.issue ∧ s'.owed = s.owed ∧ s'.openRuns = s.openRuns ∧ s'.entries = s.entries ∧
@@ -264,14 +263,14 @@ def ReadmittedFresh (s s' : State) : Prop :=
 `record/plan.go:1554-1556`: each task waiting, its runtime state cleared), or the project's default steps
 (`plan.go:166-183`, `defaultRows`). The loader reads each task running at place 0 waiting for nothing
 (`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,
-line and needs the plan's: it has not started. The plan's roles, and the rows and runs read along its lines, are the
-plan's; nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
+line and needs the plan's: it has not started. The rows and runs are read along the plan's lines; nothing else of the
+state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
 the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
 engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
 def FirstPlan (s s' : State) : Prop :=
   (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
-    s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs }
+    s' = { s with tasks := s'.tasks, rows := s'.rows, runs := s'.runs }
 
 /-- The line of a task that merges, as its run walks the retro beside the merge (`corerun/workflowcore/line.go:38-42`,
 `record/plan.go:731-741`): the steps, then the merge, the retro before the merge taken off. -/
@@ -585,10 +584,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   the loader reads (`corerun/workflowcore/load.go:110, 331-337`). -/
   | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
       HandoffCleared s id rows linked → EngineWrite s { s with rows, linked } [] []
-  /-- The stop of a ready task whose first step's role the deployment no longer defines (`stopLostRole`,
-  `workflow/engine_phase_start.go:454`, from `startReady`, `workflow/tasks.go:145-153`, at #10082's head 0d2156a2):
-  `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
-  which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
+  /-- This modelled write holds an unstarted task at its place and clears its wait. The resulting state does not
+  satisfy `NoHolds`. -/
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
   /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,

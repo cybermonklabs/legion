@@ -204,6 +204,14 @@ def stepCount (t : Task) : Int64 := Id.run do
     p := p + 1
   return n
 
+def lastImplementation (t : Task) : Int64 := Id.run do
+  let mut p := Int64.ofNat t.line.length
+  for step in t.line.reverse do
+    if step.implements then
+      return p
+    p := p - 1
+  return 0
+
 /-- Pick the first or last ordinary implementation step strictly before the failed step. -/
 def implementationBefore (t : Task) (last : Bool) : List LineStep → Int64 → Option Int64
   | [], _ => none

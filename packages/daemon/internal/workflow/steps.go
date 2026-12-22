@@ -834,7 +834,7 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
 // stops), and the handoff record handoff names when its role is the role whose step the move of
 // w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
-// a role the deployment or the plan defines, and elsewhere the role of from's phase. Its callers
+// a role the issue's plan defines, and elsewhere the role of from's phase. Its callers
 // name it for the step they found the issue in, on the walk as it stood before the move wrote it:
 // nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
 // a step, and a completion of no role names no report.

@@ -249,9 +249,6 @@ def reviewerClaim (s : State) (t : Task) : String :=
 def isLegionRole (role : String) : Bool :=
   role == Architect || role == Planner || role == Implementer || role == Tester || role == Reviewer || role == Merger
 
-def keepsOneCommit (s : State) (role : String) : Bool :=
-  !isLegionRole role && !s.planRoles.contains role
-
 def decisionHeld (d : ReviewDecision) : Bool :=
   d.state != "" || d.head != "" || d.body != "" || d.person || d.refused != "" || d.deferred != default ||
     d.toldHead != "" || d.toldState != "" || d.told.length != 0
@@ -275,9 +272,8 @@ def isIssueKey (key : String) : Bool := Id.run do
       return false
   return true
 
-def reviewHistory (s : State) (t : Task) (row : Row) (role : String) : List ReviewRead := Id.run do
-  if row.reviews.length != 0 || row.reviewedHead == "" || keepsOneCommit s role || isLegionRole row.role ||
-      !isStepPlace t row.place then
+def reviewHistory (s : State) (t : Task) (row : Row) : List ReviewRead := Id.run do
+  if row.reviews.length != 0 || row.reviewedHead == "" || isLegionRole row.role || !isStepPlace t row.place then
     return row.reviews
   let mut proven : Run := default
   let mut found := false
@@ -307,15 +303,15 @@ def enteredRow (s : State) (t : Task) (step : LineStep) : Row × Bool := Id.run 
                                   reviewedHead := found.reviewedHead, reviews := found.reviews }
   else
     row := { (default : Row) with task := t.id, place := t.«at», role := step.role }
-  if !isIssueKey s.issue || keepsOneCommit s step.role then
+  if !isIssueKey s.issue then
     return (row, kept)
-  row := { row with reviews := reviewHistory s t row step.role }
+  row := { row with reviews := reviewHistory s t row }
   if step.claim == "" || t.id == "" then
     return (row, kept || row.reviews.length != 0)
   let mut own : ReviewRead := default
   for other in s.rows do
     if other.task == t.id && other.role == step.role && other.place != t.«at» then
-      own := newestRead step.claim own (reviewHistory s t other step.role)
+      own := newestRead step.claim own (reviewHistory s t other)
   own := newestRead step.claim own row.reviews
   if own.head != "" && !row.reviews.contains own then
     row := { row with reviews := put row.reviews own fun x y => compare x.claim y.claim }

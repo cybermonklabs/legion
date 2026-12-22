@@ -292,22 +292,22 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return s, nil, err
 }
 
-// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts: the
-// phases row of the accepted step's role (acceptedRoleOn), or, where the acceptance is the task's
-// first step, a row of no role stamped with the issue alone, so the next step is told no report. A
-// line that holds no acceptance is an error, never a first step: the caller's task stands at
-// accepting, so such a line is a broken record.
+// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts at
+// the acceptance place its task stands at, the place the workflow core signs off (its signedOffRow
+// and acceptedReport read the task's own place): the phases row of the step before that place
+// (acceptedRoleOn), or, where the acceptance is the task's first step, a row of no role stamped
+// with the issue alone, so the next step is told no report. A task that stands at no acceptance is
+// an error: the caller's task stands at accepting, so such a walk is a broken record.
 func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
-	place, ok := w.PlaceOf(phase.Accepting)
+	place, ok := w.placeIn(phase.Accepting)
 	if !ok {
-		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v stands at no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
 		return record.PhaseRow{Issue: issue.Key}, nil
 	}
-	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return report, err
+	return e.phaseRowOn(ctx, tx, issue, w, accepted)
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
@@ -317,7 +317,7 @@ func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Iss
 // task's first step, as on the line of a task that implements nothing whose one step is the owner's
 // acceptance: the sign-off then accepts no step's report.
 func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
-	if place.Position < 2 {
+	if place.Kind != record.PlaceStep || place.Position < 2 || place.Position > len(w.Steps)+1 {
 		return "", false
 	}
 	return claim.Role(w.Steps[place.Position-2].Role), true

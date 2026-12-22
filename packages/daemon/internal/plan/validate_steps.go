@@ -76,17 +76,13 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			return fmt.Sprintf("task %s implements nothing and needs no task, so its reviewer step (step %d) has no pull request to review.", t.ID, reviewAt)
 		})
 	}
-	acceptanceSeen := false
 	for i, step := range t.Steps {
 		at := i + 1
+		// The owner's acceptance may stand before the implementation and more than once: each
+		// sign-off completes the acceptance place its task stands at (workflow's signOff), and the
+		// last one reads the final head.
 		if step.Role == "acceptance" && step.Key == "owner" {
-			if acceptanceSeen {
-				found.yet(readsBeforeImplementer, t.ID, func() string {
-					return fmt.Sprintf("step %d of task %s names a second acceptance step; this release records every sign-off of a task at its first acceptance step, so a later one would complete no step of its own.", at, t.ID)
-				})
-				continue
-			}
-			acceptanceSeen = true
+			continue
 		}
 		typ := defs[step.Role].Type
 		if at < lastImplementation && (typ == TypeTesting || typ == TypeReview) {
@@ -113,7 +109,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 // runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
 // the tester and the reviewer, which each read the head of the implementer's pull request and
 // report on it, so the two read one head and the task returns once for both. A join of the
-// implementer, the planner or acceptance, or of a role the deployment or the issue's plan defines,
+// implementer, the planner or acceptance, or of a role the issue's plan defines,
 // whatever its type, waits for a later release that says what such steps read and what their
 // return is.
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}

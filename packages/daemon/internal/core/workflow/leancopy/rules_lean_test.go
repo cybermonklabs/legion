@@ -1602,7 +1602,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_outOfWorkflow",
 	"Workflow.SettleDetermined.free_ownArchitect",
 	"Workflow.SettleDetermined.free_owner",
-	"Workflow.SettleDetermined.free_planRoles",
 	"Workflow.SettleDetermined.free_pullRequest",
 	"Workflow.SettleDetermined.free_receipts",
 	"Workflow.SettleDetermined.free_resting",
@@ -1724,10 +1723,6 @@ func TestLean_SettleDetermined_free_ownArchitect(t *testing.T) {
 
 func TestLean_SettleDetermined_free_owner(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_owner")
-}
-
-func TestLean_SettleDetermined_free_planRoles(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_planRoles")
 }
 
 func TestLean_SettleDetermined_free_pullRequest(t *testing.T) {
