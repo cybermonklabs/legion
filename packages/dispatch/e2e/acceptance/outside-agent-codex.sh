@@ -6,11 +6,13 @@
 # where P2 ran, on a runner on the public internet; outside-agent-acceptance.md, beside this file,
 # says what each row reads.
 #
-# It is written for bash 3.2 and later, as the public leg is, and sources outside-agent-lib.sh from
-# beside it. It installs one exact Codex release, @openai/codex@0.171.0, with npm into its own
-# scratch directory, checks npm's record of its integrity against the one this file pins, and runs
-# that binary; installs the plugin as the outside person does, from a local marketplace whose
-# plugin source is the npm release OUTSIDE_CODEX_ENVOY_VERSION names, into a CODEX_HOME of its own
+# It is written for bash 3.2 and later, as the public leg is, and sources outside-agent-lib.sh and
+# outside-agent-codex-install.sh from beside it. It installs one exact Codex release,
+# @openai/codex@0.171.0, with npm into its own scratch directory, checks npm's record of its
+# integrity against the one outside-agent-codex-install.sh pins (codex_install_pinned, the install
+# scripts/e2e/envoy-session-delivery.sh makes too), and runs that binary; installs the plugin as the
+# outside person does, from a local marketplace whose plugin source is the npm release
+# OUTSIDE_CODEX_ENVOY_VERSION names, into a CODEX_HOME of its own
 # (`codex plugin marketplace add`, `codex plugin add`); reads that release's provenance and checks
 # that the tree Codex installed is the attested tarball (C0); and runs the command the outside
 # person is told to run, `codex --no-daemon -m gpt-5.5 "<prompt>"`, in a tmux pane, as the public
@@ -89,25 +91,25 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-if [ ! -r "$here/outside-agent-lib.sh" ]; then
-  echo "UNKNOWN: outside-agent-lib.sh is not beside this file in $here"
-  exit 2
-fi
+for support in outside-agent-lib.sh outside-agent-codex-install.sh; do
+  if [ ! -r "$here/$support" ]; then
+    echo "UNKNOWN: $support is not beside this file in $here"
+    exit 2
+  fi
+done
 # shellcheck source=outside-agent-lib.sh
 . "$here/outside-agent-lib.sh"
+# shellcheck source=outside-agent-codex-install.sh
+. "$here/outside-agent-codex-install.sh"
 tab=$(printf '\t')
 newline='
 '
 allow_http=${OUTSIDE_ALLOW_HTTP:-}
 
-# The one Codex release this leg runs, and the model name it runs it with.
-readonly codex_version=0.171.0
+# The model name this leg runs Codex with. The release (codex_release) and the npm integrity of it
+# and of its Linux x64 binary package are outside-agent-codex-install.sh's, which the leg's install
+# holds npm's record to, so the run's Codex is those bytes and no other.
 readonly codex_model=gpt-5.5
-# The npm integrity of that release and of its Linux x64 binary package, as the registry names
-# them: npm checks each tarball it installs against the integrity it records, and the leg checks
-# that what it recorded is this, so the run's Codex is these bytes and no other.
-readonly codex_integrity=sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==
-readonly codex_linux_x64_integrity=sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==
 # The local marketplace's name, which names the plugin's data directory too.
 readonly market=outside-e2e
 # How long one run may take: the main run sleeps up to wait_calls times wait_seconds for the
@@ -174,7 +176,7 @@ readonly envoy_package=@sjawhar/codex-envoy
 # The workflow a release of the package must be built by, as its provenance names it.
 readonly release_repository=https://github.com/cybermonklabs/legion
 readonly release_workflow=.github/workflows/release.yaml
-ran="ran: @openai/codex@$codex_version, -m $codex_model on the stand-in model"
+ran="ran: @openai/codex@$codex_release, -m $codex_model on the stand-in model"
 
 # The answers to the interactive start's two first-run screens the outside person is told to give,
 # and the control runs that answer otherwise (OUTSIDE_CODEX_FIRST_START): "no-trust" leaves the
@@ -271,48 +273,31 @@ if [ -n "$problem" ]; then
 fi
 
 # --- Codex, pinned: one exact release from npm, its integrity and its binary package's checked
-# against the leg's own record of them before it runs. ---
+# against outside-agent-codex-install.sh's record of them before it runs. ---
 if ! tools_problem=$(real_tools "$work/tools" bun npm node git tmux); then
   all_unknown "$tools_problem"
   finish
 fi
 tools_path="$work/tools:$PATH"
 if [ -n "$(PATH=$tools_path tool_problem npm)" ]; then
-  all_unknown "npm not on PATH, so @openai/codex@$codex_version is not installed"
+  all_unknown "npm not on PATH, so @openai/codex@$codex_release is not installed"
   finish
 fi
-say "npm install @openai/codex@$codex_version"
-env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" npm install \
-  --prefix "$work/codex" --no-save --no-audit --no-fund --ignore-scripts --loglevel=error \
-  "@openai/codex@$codex_version" >"$work/npm.log" 2>&1 </dev/null
-installed=$?
-# What npm recorded of the two packages it checked the tarballs against (its hidden lockfile).
-recorded=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" bun -e '
-  const lock = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).packages ?? {};
-  console.log((lock["node_modules/@openai/codex"]?.integrity ?? "none") + " " +
-    (lock["node_modules/@openai/codex-linux-x64"]?.integrity ?? "none"));
-' "$work/codex/node_modules/.package-lock.json" 2>/dev/null </dev/null)
-if [ "$recorded" != "$codex_integrity $codex_linux_x64_integrity" ]; then
-  all_unknown "npm install @openai/codex@$codex_version exited $installed, and the integrity it recorded is not the pinned one (got ${recorded:-none}; want $codex_integrity $codex_linux_x64_integrity, the Linux x64 build): $(text_of "$work/npm.log")"
-  finish
-fi
-codex_bin=''
-# The native binary itself, not npm's node wrapper.
-for each in "$work"/codex/node_modules/@openai/codex-linux-x64/vendor/*/bin/codex; do
-  if [ -x "$each" ]; then
-    codex_bin=$each
-    break
+# codex_install_unknown REASON [LOG]: codex_install_pinned's failure, which no row can pass after:
+# every row reads UNKNOWN naming REASON and, where a log says why, that log's text (text_of), since
+# the log goes with the scratch directory; and the leg ends.
+codex_install_unknown() {
+  if [ -n "${2:-}" ]; then
+    all_unknown "$1: $(text_of "$2")"
+  else
+    all_unknown "$1"
   fi
-done
-if [ -z "$codex_bin" ]; then
-  all_unknown "npm install @openai/codex@$codex_version left no native codex binary: $(text_of "$work/npm.log")"
   finish
-fi
-version=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" "$codex_bin" --version 2>/dev/null </dev/null)
-if [ "$version" != "codex-cli $codex_version" ]; then
-  all_unknown "the Codex binary printed '$(cell "${version:0:80}")' for --version, not codex-cli $codex_version"
-  finish
-fi
+}
+say "npm install @openai/codex@$codex_release"
+# Its logs go in the scratch directory, which the leg removes, so each failure quotes its log's
+# text; npm's HOME is the one the leg's other npm and bun runs take.
+codex_install_pinned "$work/codex" "$work" codex_install_unknown "$tools_path" "$work/npm-home"
 
 # --- The local marketplace the plugin installs from: its source is the npm release (the outside
 # person's install), or, for a development run, a build of the checkout. ---
@@ -500,9 +485,9 @@ if [ "$source" = npm ]; then
     bun "$here/outside-agent-codex-provenance.ts" attestation "$envoy_package" "$envoy_version" "$work/release.tgz" \
     2>>"$work/provenance.log" </dev/null)
   integrity=$(json_field integrity "$release") || integrity='not read'
-  ran="ran: $version (@openai/codex@$codex_version), -m $codex_model on the stand-in model, $envoy_package@$plugin_version from npm (integrity $integrity), installed at $plugin_root"
+  ran="ran: $codex_reported (@openai/codex@$codex_release), -m $codex_model on the stand-in model, $envoy_package@$plugin_version from npm (integrity $integrity), installed at $plugin_root"
 else
-  ran="ran: $version (@openai/codex@$codex_version), -m $codex_model on the stand-in model, codex-envoy $plugin_version built from the checkout at ${checkout_commit:-a commit not read} (OUTSIDE_CODEX_ENVOY_SOURCE=checkout, a development run), installed at $plugin_root"
+  ran="ran: $codex_reported (@openai/codex@$codex_release), -m $codex_model on the stand-in model, codex-envoy $plugin_version built from the checkout at ${checkout_commit:-a commit not read} (OUTSIDE_CODEX_ENVOY_SOURCE=checkout, a development run), installed at $plugin_root"
 fi
 
 # --- C7's reading: the installed plugin's own `dispatch` entry, run from a terminal under P2's
