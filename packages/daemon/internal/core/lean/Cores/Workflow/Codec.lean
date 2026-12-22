@@ -564,13 +564,12 @@ instance : Wire WorkPoint where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequestEvent where
-  put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.own <| Wire.put x.tells rest
+  put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.tells rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (pullRequest, bs) ← Wire.get (α := PullRequest) bs
-    let (own, bs) ← Wire.get (α := Bool) bs
     let (tells, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, pullRequest, own, tells⟩, bs)
+    pure (⟨task, pullRequest, tells⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Event where
@@ -1017,8 +1016,7 @@ instance : Mark WorkPoint where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
 
 instance : Mark PullRequestEvent where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.own,
-    Mark.mark (p + 4) x.tells⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.tells⟩
 
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,

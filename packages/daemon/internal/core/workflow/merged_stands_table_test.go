@@ -483,7 +483,7 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_passed_open_moves_nothing", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"}},
-		// Its control: the same task still running its step moves on to its retro on the same event.
+		// The same event moves a running task to its retro.
 		{name: "site5_control_running_open", start: with(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), func(s *State) {
 			s.Tasks[0].State = TaskRunning
 		}),
