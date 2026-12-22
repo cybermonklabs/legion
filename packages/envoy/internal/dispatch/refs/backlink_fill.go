@@ -62,14 +62,16 @@ const (
 )
 
 // backlinkIssueLinksSQL is the number of rows in refs and block_refs that point at each issue that
-// has any (links), the order the fill and the sweep take the issues in, most first.
+// has any (links), the order the fill and the sweep take the issues in, most first. Each table's
+// rows are counted apart and the two counts added on their key, which is the count of the two
+// tables' rows together, so each count can read its table's index of targets (refs_to,
+// block_refs_to_source) in key order and count each key as its rows go by (backlinkFillSortedSQL).
 const backlinkIssueLinksSQL = `
 	with links (key, n) as (
-		select l.to_id, pg_catalog.count(*) from (
-			select r.to_id from public.refs r where r.to_kind = 'issue'
-			union all
-			select b.to_id from public.block_refs b where b.to_kind = 'issue'
-		) l (to_id) group by l.to_id
+		select coalesce(r.key, b.key), coalesce(r.n, 0) + coalesce(b.n, 0)
+		from (select to_id, pg_catalog.count(*) from public.refs where to_kind = 'issue' group by to_id) r (key, n)
+		full join (select to_id, pg_catalog.count(*) from public.block_refs where to_kind = 'issue' group by to_id) b (key, n)
+		on b.key = r.key
 	)`
 
 // backlinkFillRankSQL is the issues definition $1 holds no stored count of, the issues with the
@@ -204,9 +206,9 @@ type backlinkFillRound struct {
 // definition's passes slots for each of its counts, or all of them for a count of the stretch it
 // counts alone. Where the fill has ended it does nothing. Otherwise it records the fill's start
 // where no round did before, reads once the issues the definition holds no stored count of, in the
-// fill's order (backlinkFillRankSQL), makes their claim rows (makeClaims), and runs the passes over
-// them (fillPass) until each has taken every issue it can, then ends the fill where its own
-// snapshot finds no issue without a stored count (endFill).
+// fill's order (backlinkFillRankSQL), and runs the passes over them (fillPass), which make their
+// claim rows a chunk at a time as they reach them (fillClaims), until each has taken every issue it
+// can, then ends the fill where its own snapshot finds no issue without a stored count (endFill).
 // An issue whose claim another worker holds, or that the issue hold holds, is left for a later
 // round. The first pass to fail ends every pass, and the round answers its error.
 func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRound, error) {
@@ -229,9 +231,6 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	}
 	issues, err := w.fillRank(ctx)
 	if err != nil {
-		return round, err
-	}
-	if err := w.makeClaims(ctx, issues); err != nil {
 		return round, err
 	}
 	passCtx, stop := context.WithCancel(ctx)
@@ -274,9 +273,18 @@ type backlinkFillIssue struct {
 	alone bool
 }
 
+// backlinkFillSortedSQL keeps the fill's rank from hashing the rows it counts: each table's count
+// of backlinkIssueLinksSQL then reads its index of targets in key order and counts each key as its
+// rows go by, and the two counts are merged on the key. Over the 3,364,761 links into the 26,130
+// issues of a production-sized copy, the rank takes about 470 ms, against 920 ms where the
+// planner hashes block_refs' rows and 1,180 ms where it hashes both tables' rows at once (EXPLAIN
+// ANALYZE with jit off, as on production's database).
+const backlinkFillSortedSQL = `set local enable_hashagg = off`
+
 // fillRank reads the issues the definition holds no stored count of, in the fill's order
-// (backlinkFillRankSQL), with a serial plan (backlinkSerialSQL), and reaches backlinkFillRanked
-// in that transaction once it has read them.
+// (backlinkFillRankSQL), with a serial plan (backlinkSerialSQL) of sorted counts
+// (backlinkFillSortedSQL), and reaches backlinkFillRanked in that transaction once it has read
+// them.
 func (w *BacklinkWorker) fillRank(ctx context.Context) ([]backlinkFillIssue, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -285,6 +293,9 @@ func (w *BacklinkWorker) fillRank(ctx context.Context) ([]backlinkFillIssue, err
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return nil, fmt.Errorf("keep the rank of backlink count definition %s serial: %w", w.Definition, err)
+	}
+	if _, err := tx.Exec(ctx, backlinkFillSortedSQL); err != nil {
+		return nil, fmt.Errorf("keep the rank of backlink count definition %s to sorted counts: %w", w.Definition, err)
 	}
 	rows, err := tx.Query(ctx, backlinkFillRankSQL, w.Definition)
 	if err != nil {
@@ -304,14 +315,19 @@ func (w *BacklinkWorker) fillRank(ctx context.Context) ([]backlinkFillIssue, err
 	return issues, tx.Commit(ctx)
 }
 
+// backlinkFillClaimChunk is how many claim rows of a round's issues one statement makes
+// (fillClaims). Over the 26,130 issues of a production-sized copy, the rows of every issue are one
+// statement of 156 to 168 ms, which the round's start would run beside the reads a process serves
+// as it starts, and the rows of 256 issues one of 1.7 to 2.0 ms, an eightieth to a hundredth of it
+// (EXPLAIN ANALYZE). A pass waits for such a statement only at the end of a chunk, once in 256
+// issues taken, each by a count that takes longer than the statement.
+const backlinkFillClaimChunk = 256
+
 // makeClaims makes the claim row of each of issues where none exists, as makeClaim does for one,
-// in one statement, before any pass's snapshot, so each pass's claim finds its issue's row. It
-// inserts them in key order, so two processes' rounds that make rows of the same issues at once
-// take them in one order and neither waits on the other's in turn.
+// in one statement. It inserts them in key order, so two processes' rounds that make rows of the
+// same issues at once, in chunks whose bounds may differ, take them in one order and neither waits
+// on the other's in turn.
 func (w *BacklinkWorker) makeClaims(ctx context.Context, issues []backlinkFillIssue) error {
-	if len(issues) == 0 {
-		return nil
-	}
 	keys := make([]string, len(issues))
 	for i, issue := range issues {
 		keys[i] = issue.key
@@ -328,29 +344,59 @@ func (w *BacklinkWorker) makeClaims(ctx context.Context, issues []backlinkFillIs
 	return nil
 }
 
-// backlinkFillCursor is a round's issues in the fill's order, which its passes take one at a time.
+// fillClaims makes, for a pass about to begin its count transaction, the claim rows of the chunk of
+// cursor's issues that holds its next issue, where the round has not made them, and answers how many
+// of the issues, from the first, have their rows. A claim (claimBacklinkIssue) finds its issue's row
+// only where the row was committed before the transaction's snapshot, so the pass makes them before
+// it begins and takes no issue past them. A chunk is made once the round's passes have taken every
+// issue before it, so a pass waits for a chunk's statement only at the end of the one before it.
+func (w *BacklinkWorker) fillClaims(ctx context.Context, cursor *backlinkFillCursor) (int, error) {
+	cursor.claiming.Lock()
+	defer cursor.claiming.Unlock()
+	cursor.mu.Lock()
+	next := cursor.next
+	cursor.mu.Unlock()
+	if next < cursor.claimed || cursor.claimed == len(cursor.issues) {
+		return cursor.claimed, nil
+	}
+	end := min(cursor.claimed+backlinkFillClaimChunk, len(cursor.issues))
+	if err := w.makeClaims(ctx, cursor.issues[cursor.claimed:end]); err != nil {
+		return 0, err
+	}
+	cursor.claimed = end
+	return end, nil
+}
+
+// backlinkFillCursor is a round's issues in the fill's order, which its passes take one at a time,
+// each once its claim row is made (fillClaims).
 type backlinkFillCursor struct {
 	mu     sync.Mutex
 	issues []backlinkFillIssue
 	next   int
+
+	// claiming is held by the pass that reads or moves claimed, how many of issues, from the first,
+	// have the claim rows fillClaims made, each committed before claimed came to count it.
+	claiming sync.Mutex
+	claimed  int
 }
 
-// take answers the next issue, and false once every issue is taken.
-func (c *backlinkFillCursor) take() (string, bool) {
+// take answers the next issue where it is one of the first bound, and false otherwise.
+func (c *backlinkFillCursor) take(bound int) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.next == len(c.issues) {
+	if c.next >= bound {
 		return "", false
 	}
 	c.next++
 	return c.issues[c.next-1].key, true
 }
 
-// peek answers the next issue without taking it, and false once every issue is taken.
-func (c *backlinkFillCursor) peek() (backlinkFillIssue, bool) {
+// peek answers the next issue without taking it where it is one of the first bound, and false
+// otherwise.
+func (c *backlinkFillCursor) peek(bound int) (backlinkFillIssue, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.next == len(c.issues) {
+	if c.next >= bound {
 		return backlinkFillIssue{}, false
 	}
 	return c.issues[c.next], true
@@ -379,9 +425,9 @@ const (
 	// backlinkFillNoSlot found every slot held or the fill reserved by a count it makes alone, or,
 	// for an issue counted alone, the fill reserved by another such count, and took no issue.
 	backlinkFillNoSlot backlinkFillTry = iota
-	// backlinkFillSkipped took a slot and no issue it counted: none was left, or the one it took
-	// was held (HoldBacklinkIssues), stored, claimed by another worker, or refused at its claim by
-	// a later commit.
+	// backlinkFillSkipped took a slot and no issue it counted: none was left before the claim rows
+	// made ahead of its snapshot (fillClaims), or the one it took was held (HoldBacklinkIssues),
+	// stored, claimed by another worker, or refused at its claim by a later commit.
 	backlinkFillSkipped
 	// backlinkFillCounted counted the issue it took.
 	backlinkFillCounted
@@ -426,12 +472,14 @@ func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backli
 // reads that run beside them.
 const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 
-// fillCount is one count transaction of a fill pass, REPEATABLE READ: after it keeps its plans
-// serial (backlinkSerialSQL, which takes no snapshot), its first query, which takes its snapshot,
-// takes the fill's gate shared and a free slot of the definition's slots (backlinkFillSlotSQL);
-// or, where the cursor's next issue is of the stretch counted alone, it reserves the fill
-// (backlinkFillReserveSQL), skips that issue where the transaction's snapshot finds it stored, and
-// otherwise waits for the gate (backlinkFillGateSQL) and takes every slot
+// fillCount is one count transaction of a fill pass, REPEATABLE READ. Before it begins it makes the
+// claim rows of the chunk that holds the cursor's next issue where the round has not (fillClaims),
+// and it takes no issue past the rows made by then, so its claim finds its issue's row in its
+// snapshot. After it keeps its plans serial (backlinkSerialSQL, which takes no snapshot), its first
+// query, which takes its snapshot, takes the fill's gate shared and a free slot of the definition's
+// slots (backlinkFillSlotSQL); or, where the cursor's next issue is of the stretch counted alone, it
+// reserves the fill (backlinkFillReserveSQL), skips that issue where the transaction's snapshot
+// finds it stored, and otherwise waits for the gate (backlinkFillGateSQL) and takes every slot
 // (backlinkFillEverySlotSQL). So a pass whose round ranked an issue another process has counted
 // since holds back no count for it: that count held the reservation until its commit, so the
 // reservation's snapshot finds it stored. The issue stays the cursor's next until the pass holds
@@ -443,6 +491,10 @@ const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 // as any claim in an older snapshot is. A pass that reserved the fill for an issue another pass
 // then took and left unstored counts the next issue alone, whether or not it is of the stretch.
 func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backlinkFillCursor) (backlinkFillTry, error) {
+	claimed, err := w.fillClaims(ctx, cursor)
+	if err != nil {
+		return 0, err
+	}
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
@@ -451,7 +503,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return 0, fmt.Errorf("keep a fill pass of backlink count definition %s serial: %w", w.Definition, err)
 	}
-	if next, ok := cursor.peek(); ok && next.alone {
+	if next, ok := cursor.peek(claimed); ok && next.alone {
 		var reserved bool
 		if err := tx.QueryRow(ctx, backlinkFillReserveSQL, backlinkFillSlotNamespace, w.Definition).Scan(&reserved); err != nil {
 			return 0, fmt.Errorf("reserve the fill of backlink count definition %s: %w", w.Definition, err)
@@ -486,7 +538,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 			return 0, fmt.Errorf("take a fill slot of backlink count definition %s: %w", w.Definition, err)
 		}
 	}
-	issue, ok := cursor.take()
+	issue, ok := cursor.take(claimed)
 	if !ok || backlinkIssueHeld(issue) {
 		return backlinkFillSkipped, nil
 	}

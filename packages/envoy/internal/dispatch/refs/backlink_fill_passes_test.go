@@ -632,9 +632,6 @@ func TestAPassWaitingToCountAloneLeavesItsIssueNext(t *testing.T) {
 		err error
 	}
 	cursor := &backlinkFillCursor{issues: []backlinkFillIssue{{key: "ACME-7", alone: true}, {key: "ACME-3"}}}
-	if err := worker.makeClaims(ctx, cursor.issues); err != nil {
-		t.Fatalf("make the claim rows of the round's issues, as a round does before its passes: %v", err)
-	}
 	done := make(chan fillTry, 1)
 	go func() {
 		try, err := worker.fillCount(ctx, passes, cursor)
@@ -670,7 +667,7 @@ func TestAPassWaitingToCountAloneLeavesItsIssueNext(t *testing.T) {
 	if got := testwait.Receive(t, "the count of ACME-7 once the running count ended", done); got.err != nil || got.try != backlinkFillCounted {
 		t.Fatalf("once the running count ended, the pass for ACME-7 answered %v (%v), want it counted", got.try, got.err)
 	}
-	if issue, ok := cursor.take(); !ok || issue != "ACME-3" {
+	if issue, ok := cursor.take(len(cursor.issues)); !ok || issue != "ACME-3" {
 		t.Errorf("after the count of ACME-7 the round's next issue is %q (%t), want ACME-3", issue, ok)
 	}
 }
