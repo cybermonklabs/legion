@@ -18,7 +18,7 @@ import (
 
 const taskPullRequestPageMode = `<meta name="dispatch-create-task-pull-request" content="%s">`
 
-func taskPullRequestPageDist(t *testing.T) string {
+func schemaAdmissionPageDist(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><html><head></head><body></body></html>"), 0o600); err != nil {
@@ -50,7 +50,7 @@ func TestDefaultDeploymentAdmitsItsDocumentPage(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		WebDist: taskPullRequestPageDist(t),
+		WebDist: schemaAdmissionPageDist(t),
 	})
 	process.waitHealthy(t)
 	process.createProject(t, "ACME", "Acme")
