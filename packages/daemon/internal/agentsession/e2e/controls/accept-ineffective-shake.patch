@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/compact/runner.go
++++ b/packages/daemon/internal/agentsession/compact/runner.go
+@@ -36,6 +36,6 @@
+ 			} else {
+ 				a.TokensAfter = candidate.TokensAfter
+-				if in.Threshold <= 0 || a.TokensAfter <= headroom {
++				if method == Name(event.MethodShake) || in.Threshold <= 0 || a.TokensAfter <= headroom {
+ 					a.Outcome = "chosen"
+ 					return method, candidate, append(tried, a), true
+ 				}

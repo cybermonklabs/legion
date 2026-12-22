@@ -1,6 +1,5 @@
 // Package filetool runs the built-in file tools inside legion-toolwrap's held child,
 // so files are accessed as the tool user in the workspace.
-// It imports only the standard library to keep the tool supervisor small.
 package filetool
 
 import (
@@ -10,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 const (
@@ -28,16 +29,16 @@ const (
 func Check(name string, args json.RawMessage) error {
 	switch name {
 	case Read:
-		_, err := decode[readArgs](args)
+		_, err := toolargs.Decode[readArgs](args)
 		return err
 	case Write:
-		_, err := decode[writeArgs](args)
+		_, err := toolargs.Decode[writeArgs](args)
 		return err
 	case Edit:
-		_, err := decode[editArgs](args)
+		_, err := toolargs.Decode[editArgs](args)
 		return err
 	case ApplyPatch:
-		a, err := decode[patchArgs](args)
+		a, err := toolargs.Decode[patchArgs](args)
 		if err != nil {
 			return err
 		}
@@ -53,7 +54,7 @@ type readArgs struct {
 	Limit  int    `json:"limit"`
 }
 
-func (a readArgs) missing() string {
+func (a readArgs) Missing() string {
 	if a.Path == "" {
 		return "path"
 	}
@@ -65,7 +66,7 @@ type writeArgs struct {
 	Content *string `json:"content"`
 }
 
-func (a writeArgs) missing() string {
+func (a writeArgs) Missing() string {
 	switch {
 	case a.Path == "":
 		return "path"
@@ -82,7 +83,7 @@ type editArgs struct {
 	ReplaceAll bool    `json:"replace_all"`
 }
 
-func (a editArgs) missing() string {
+func (a editArgs) Missing() string {
 	switch {
 	case a.Path == "":
 		return "path"
@@ -98,26 +99,11 @@ type patchArgs struct {
 	Input string `json:"input"`
 }
 
-func (a patchArgs) missing() string {
+func (a patchArgs) Missing() string {
 	if a.Input == "" {
 		return "input"
 	}
 	return ""
-}
-
-type required interface{ missing() string }
-
-func decode[T required](args json.RawMessage) (T, error) {
-	var v T
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
-		return v, fmt.Errorf("the arguments do not fit the tool: %w", err)
-	}
-	if name := v.missing(); name != "" {
-		return v, fmt.Errorf("the arguments miss %s", name)
-	}
-	return v, nil
 }
 
 // Main reads the call's arguments on stdin inside the held child. It returns 0 for a
@@ -141,13 +127,13 @@ func Main(name string, stdin io.Reader, stdout io.Writer) int {
 func Run(name string, args json.RawMessage, out io.Writer) error {
 	switch name {
 	case Read:
-		a, err := decode[readArgs](args)
+		a, err := toolargs.Decode[readArgs](args)
 		if err != nil {
 			return err
 		}
 		return read(a, out)
 	case Write:
-		a, err := decode[writeArgs](args)
+		a, err := toolargs.Decode[writeArgs](args)
 		if err != nil {
 			return err
 		}
@@ -157,13 +143,13 @@ func Run(name string, args json.RawMessage, out io.Writer) error {
 		fmt.Fprintf(out, "wrote %d bytes to %s\n", len(*a.Content), a.Path)
 		return nil
 	case Edit:
-		a, err := decode[editArgs](args)
+		a, err := toolargs.Decode[editArgs](args)
 		if err != nil {
 			return err
 		}
 		return edit(a, out)
 	case ApplyPatch:
-		a, err := decode[patchArgs](args)
+		a, err := toolargs.Decode[patchArgs](args)
 		if err != nil {
 			return err
 		}
@@ -233,17 +219,13 @@ func read(a readArgs, out io.Writer) error {
 
 // writeFile replaces path's content, keeping an existing file's mode, and makes its directories.
 func writeFile(path string, content []byte) error {
-	mode := fs.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		if info.IsDir() {
-			return fmt.Errorf("%s is a directory", path)
-		}
-		mode = info.Mode().Perm()
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return fmt.Errorf("%s is a directory", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, content, mode)
+	return programfile.Write(path, os.O_TRUNC, 0o644, bytes.NewReader(content), programfile.RespectUmask)
 }
 
 func edit(a editArgs, out io.Writer) error {

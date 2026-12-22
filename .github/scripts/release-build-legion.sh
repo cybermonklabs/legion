@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # The release archives of the Go `legion`: one per target .github/go-release-targets.json lists,
-# each holding that target's static binaries, `legion` and `legion-toolwrap` beside it (the
-# supervisor a harness executor starts for each tool call, from the directory of its own
-# executable), and their THIRD_PARTY_NOTICES, packed into assets/legion-<os>-<arch>.tar.gz for the
-# publish job to upload.
+# each holding that target's static binary and its THIRD_PARTY_NOTICES, packed into
+# assets/legion-<os>-<arch>.tar.gz for the publish job to upload.
 #
 # This script is where the release says with which environment and command legion is built for a
 # target. Its modes answer those questions from the same functions its build runs, so a reader
@@ -29,19 +27,18 @@
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
-# list: `go list <go list flag>... ./cmd/legion ./cmd/legion-toolwrap` in packages/daemon, with the
-# environment the build gives <os>/<arch>: what that target's binaries are built from.
+# list: `go list <go list flag>... ./cmd/legion` in packages/daemon, with the environment the build
+# gives <os>/<arch>: what that target's binary is built from.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
 # go.work that target's build reads.
 # modules: `go list -m` in packages/daemon with that environment, the go.mod of each main module:
 # in workspace mode each module the go.work uses, whose require lines all feed the one version
 # selection the binary is built with, whether or not a package of it is linked.
 # link: the build's `go build` of ./cmd/legion for <os>/<arch>, with its environment, flags and -X
-# list, into /dev/null, with placeholder values, then its `go build` of ./cmd/legion-toolwrap, into
-# /dev/null too. It links as well as compiles, so an -X whose variable is not a string, which
-# compiles but the linker refuses, fails it as it would fail the release. The build and link run
-# the go build lines of go_build and toolwrap_build and take the -X list from release_ldflags, so a
-# flag or an -X variable the release gains reaches link too.
+# list, into /dev/null, with placeholder values. It links as well as compiles, so an -X whose
+# variable is not a string, which compiles but the linker refuses, fails it as it would fail the
+# release. The build and link run the one go build line of go_build and take the -X list from
+# release_ldflags, so a flag or an -X variable the release gains reaches link too.
 # The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
 # nothing. A mode the script does not know, a mode without a target, and `modules` or `link` with
 # more than its target exit 2 with the usage.
@@ -72,11 +69,6 @@ go_build() {
   for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
 
-# toolwrap_build <os>/<arch> <output>: legion-toolwrap, which links no -X variable.
-toolwrap_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -o "$2" ./cmd/legion-toolwrap
-}
-
 build() {
   local list target dir flags
   local -a each
@@ -91,9 +83,8 @@ build() {
     dir="legion-${target%/*}-${target#*/}"
     mkdir -p "out/$dir"
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
-    toolwrap_build "$target" "$GITHUB_WORKSPACE/out/$dir/legion-toolwrap"
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion ./cmd/legion-toolwrap)
+      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }
@@ -113,7 +104,7 @@ case $1 in
     mode=$1 target=$2
     shift 2
     if [ "$mode" = list ]; then
-      for_target "$target" go -C packages/daemon list "$@" ./cmd/legion ./cmd/legion-toolwrap
+      for_target "$target" go -C packages/daemon list "$@" ./cmd/legion
     elif [ "$mode" = env ]; then
       for_target "$target" go -C packages/daemon env "$@"
     elif [ "$mode" = modules ]; then
@@ -123,7 +114,6 @@ case $1 in
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
       go_build "$target" "$flags" /dev/null
-      toolwrap_build "$target" /dev/null
     fi
     ;;
   *) refuse "unknown mode $1" ;;

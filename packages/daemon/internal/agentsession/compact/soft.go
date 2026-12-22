@@ -18,7 +18,8 @@ func (soft) Available(Input) (bool, string) { return true, "" }
 
 func (m soft) Run(ctx context.Context, in Input) (Result, error) {
 	var res Result
-	items, err := reqctx.Soft(ctx, in.Source, in.CoversTo, func(ctx context.Context, req modelcall.Request) (string, error) {
+	items, err := reqctx.Soft(ctx, in.Source, in.CoversTo, in.SummaryInputTokens, func(ctx context.Context, req modelcall.Request) (string, error) {
+		req.OutputTokens = in.SummaryOutputTokens
 		summary, usage, err := in.Summarize(ctx, req)
 		res.Usage = &usage
 		return summary, err

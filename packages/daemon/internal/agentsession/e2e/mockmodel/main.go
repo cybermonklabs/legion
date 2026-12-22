@@ -86,7 +86,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	var model, prompt string
+	var model, prompt, requestFault string
 	var streaming, compact bool
 	var step int
 	if responses {
@@ -109,6 +109,15 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		prompt, step = req.promptAndStep()
 		model, streaming, compact = req.Model, req.Stream, req.Compaction.Type == "summarize"
+		if _, checksImages := m.scenario.ImageLimits[model]; checksImages {
+			requestFault = req.imageFault(m.scenario.ImageLimits)
+		}
+		if requestFault == "" {
+			requestFault = req.contextFault(m.scenario.ContextWindows[model])
+		}
+	}
+	if sid, ok := strings.CutPrefix(prompt, "e2e-resume: history-memory "); ok {
+		w.Header().Set("X-Legion-Mock-History-Session", sid)
 	}
 	a := m.scenario.answer(model, prompt, step, compact)
 	e := entry{
@@ -128,8 +137,10 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Do.DelayMS > 0 {
+		start := time.Now()
 		select {
 		case <-time.After(time.Duration(a.Do.DelayMS) * time.Millisecond):
+			e.Delay = time.Since(start)
 		case <-r.Context().Done():
 			e.Canceled = true
 			return
@@ -137,6 +148,21 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Context().Err() != nil {
 		e.Canceled = true
+		return
+	}
+	if a.Do.SSEFile == "" {
+		e.Calls = callNames(a.Do)
+	}
+	if limit := m.scenario.RequestBytes[model]; limit > 0 && len(body) > limit {
+		e.Fail = "provider request byte limit exceeded"
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"request_too_large","message":"provider request byte limit exceeded"}}`)
+		return
+	}
+	if requestFault != "" {
+		e.Fail = requestFault
+		invalidRequest(w, requestFault)
 		return
 	}
 	if a.Do.Fail != "" && a.Do.Fail != "cut" {
@@ -148,7 +174,6 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(a.Do.sse)
 		return
 	}
-	e.Calls = callNames(a.Do)
 	switch {
 	case responses:
 		responsesStream(w, model, len(body), a.Do, step)
@@ -235,6 +260,7 @@ type entry struct {
 	N            int             `json:"n"`
 	Received     time.Time       `json:"received"`
 	Answered     time.Time       `json:"answered"`
+	Delay        time.Duration   `json:"delay_ns,omitempty"`
 	Path         string          `json:"path"`
 	Model        string          `json:"model"`
 	Stream       bool            `json:"stream"`

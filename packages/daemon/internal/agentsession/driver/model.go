@@ -49,12 +49,14 @@ func (s *session) callModel(e core.CallModel) error {
 	var buildErrors []error
 	prepare := func() int {
 		buildErrors = buildErrors[:0]
-		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+		if cp := s.window.Checkpoint; cp == nil || cp.WindowHead == nil {
+			current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+		}
 		for _, route := range routes {
-			req, err := reqctx.Build(current, s.window, s.target(route))
+			req, err := reqctx.Build(current, s.window, requestTarget(route))
 			if err == nil {
 				prepared = req
-				return s.requestTokens(req, route.Model.Endpoint.Kind)
+				return s.requestTokens(req, route)
 			}
 			buildErrors = append(buildErrors, err)
 		}
@@ -104,7 +106,7 @@ func (s *session) callModel(e core.CallModel) error {
 			if firstBuilt < len(routes) && route.Route == routes[firstBuilt].Route {
 				return prepared, nil
 			}
-			req, err := reqctx.Build(current, window, s.target(route))
+			req, err := reqctx.Build(current, window, requestTarget(route))
 			if err != nil {
 				return modelcall.Request{}, err
 			}
@@ -136,7 +138,7 @@ func (s *session) callModel(e core.CallModel) error {
 	return nil
 }
 
-func (s *session) target(route modelcall.Route) reqctx.Target {
+func requestTarget(route modelcall.Route) reqctx.Target {
 	return reqctx.Target{
 		Provider: route.Provider, API: route.Model.Endpoint.Kind, Model: route.Model.ID, Vision: route.Entry.Vision,
 	}
@@ -173,6 +175,8 @@ func (s *session) modelFinished(r modelResult) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}
+	// A failed attempt the step retries is fed as no core event, so judge its spend here.
+	s.stopAtCostLimit()
 	if !retry || !s.stillCalling(e) {
 		return nil
 	}

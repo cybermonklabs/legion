@@ -198,8 +198,12 @@ type session struct {
 // records hold: it follows each running call, and each starting call whose toolwrap lives, to its
 // end, reports each exited one, and drops each starting record with no live toolwrap.
 func New(cfg Config) (*Executor, error) {
-	if runtime.GOOS != "linux" {
-		return nil, fmt.Errorf("executor: the harness executor runs on Linux only, not %s: it reads each process's start time from /proc", runtime.GOOS)
+	return newOnOS(&cfg, runtime.GOOS)
+}
+
+func newOnOS(cfg *Config, goos string) (*Executor, error) {
+	if goos != "linux" {
+		return nil, fmt.Errorf("executor: the harness executor runs on Linux only, not %s: it reads each process's start time from /proc", goos)
 	}
 	switch {
 	case cfg.ID == "", cfg.Dir == "", cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
@@ -245,7 +249,7 @@ func New(cfg Config) (*Executor, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Executor{
-		cfg: cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
+		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
 		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{},
 	}

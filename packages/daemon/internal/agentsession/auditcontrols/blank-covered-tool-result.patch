@@ -1,0 +1,6 @@
+diff --git a/packages/daemon/internal/agentsession/e2e/testdata/covered-events.txt b/packages/daemon/internal/agentsession/e2e/testdata/covered-events.txt
+--- a/packages/daemon/internal/agentsession/e2e/testdata/covered-events.txt
++++ b/packages/daemon/internal/agentsession/e2e/testdata/covered-events.txt
+@@ -1 +1 @@
+-preserve
++blank

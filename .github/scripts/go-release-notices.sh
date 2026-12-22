@@ -7,8 +7,7 @@
 # //.github/scripts:go_release_notices runs it, with the record of each binary it built
 # (families/release.bzl there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
 #
-# What it covers, per release target: `legion` and `legion-toolwrap`, which its archive holds beside
-# it (release.yaml's legion_build job), over
+# What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
 # (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
 # agent-secrets client, over .github/agent-secrets-client-targets.json; and every envoy-infra
@@ -21,15 +20,15 @@
 #
 # Writing notices loads packages without type-checking them, so the commands no other target
 # compiles for every release target are compiled too, by Bazel before the test starts: `legion` for
-# each of its targets, linked with the release's -X list, and `legion-toolwrap` beside it, the darwin
-# agent-secrets client, and every command of packages/envoy/infra/cmd for each envoy-infra target,
-# each with cgo off, as their release builds set CGO_ENABLED=0. A compile error on one platform, or
-# an -X the linker refuses, fails the pull request rather than the release after the merge. This
-# script fails when a target list names a binary that was not built, or a binary was built that no
-# list names, and when the go commands that release-build-legion.sh's link mode runs are not the ones
-# legion and legion-toolwrap were built as: CGO_ENABLED=0, the target's GOOS and GOARCH, and for
-# legion the -X list LEGION_RELEASE_LDFLAGS holds, which the target sets from the x_defs it links
-# legion with.
+# each of its targets, linked with the release's -X list, the darwin agent-secrets client, and every
+# command of packages/envoy/infra/cmd for each envoy-infra target, each with cgo off, as their release
+# builds set CGO_ENABLED=0. A compile error on one platform, or an -X the linker refuses, fails the
+# pull request rather than the release after the merge. This script fails when a target list names a
+# binary that was not built, or a binary was built that no list names, and when the go command that
+# release-build-legion.sh's link mode runs is not the one legion was built as: CGO_ENABLED=0, the
+# target's GOOS and GOARCH, and the -X list LEGION_RELEASE_LDFLAGS holds, which the target sets from
+# the x_defs it links legion with.
+#
 # Run from anywhere:
 #   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...
 set -euo pipefail
@@ -69,7 +68,7 @@ fi
 
 # The binaries the lists name, against the ones Bazel built.
 expected=()
-for target in "${legion[@]}"; do expected+=("legion_${target/\//_}" "legion-toolwrap_${target/\//_}"); done
+for target in "${legion[@]}"; do expected+=("legion_${target/\//_}"); done
 for target in $client_targets; do expected+=("cipher_${target/\//_}"); done
 for command in $infra_commands; do
   for target in $infra_targets; do expected+=("${command##*/}_${target/\//_}"); done
@@ -95,36 +94,31 @@ if [ -n "$missing$unlisted" ]; then
   exit 1
 fi
 
-# The go commands release-build-legion.sh's link mode runs for each legion target, read by running
+# The go command release-build-legion.sh's link mode runs for each legion target, read by running
 # the mode with a go of this script's own first on PATH, which records its environment and words, one
-# a line, after the calls before it, and builds nothing. They must be the builds of the binaries
-# Bazel linked for that target: legion's, then legion-toolwrap's.
+# a line, and builds nothing. Each must be the build of the binary Bazel linked for that target.
 [ -n "${LEGION_RELEASE_LDFLAGS:-}" ] ||
   fail "LEGION_RELEASE_LDFLAGS is unset or empty: set it to the -X list legion's release binaries are linked with"
 recorder=$(mktemp -d)
 trap 'rm -rf "$recorder"' EXIT
 cat > "$recorder/go" <<'GO'
 #!/usr/bin/env bash
-printf '%s\n' "CGO_ENABLED=${CGO_ENABLED-}" "GOOS=${GOOS-}" "GOARCH=${GOARCH-}" go "$@" >> "$GO_RECORD"
+printf '%s\n' "CGO_ENABLED=${CGO_ENABLED-}" "GOOS=${GOOS-}" "GOARCH=${GOARCH-}" go "$@" > "$GO_RECORD"
 GO
 chmod +x "$recorder/go"
 for target in "${legion[@]}"; do
-  : > "$recorder/command"
   GO_RECORD=$recorder/command PATH="$recorder:$PATH" .github/scripts/release-build-legion.sh link "$target"
   runs=$(<"$recorder/command")
   built_as=$(printf '%s\n' CGO_ENABLED=0 "GOOS=${target%/*}" "GOARCH=${target#*/}" go -C packages/daemon build \
-    -buildvcs=false -ldflags "$LEGION_RELEASE_LDFLAGS" -o /dev/null ./cmd/legion \
-    CGO_ENABLED=0 "GOOS=${target%/*}" "GOARCH=${target#*/}" go -C packages/daemon build \
-    -buildvcs=false -o /dev/null ./cmd/legion-toolwrap)
+    -buildvcs=false -ldflags "$LEGION_RELEASE_LDFLAGS" -o /dev/null ./cmd/legion)
   if [ "$runs" != "$built_as" ]; then
     {
-      echo "::error::go-release-notices.sh: release-build-legion.sh link $target runs go commands that" \
-        "legion_${target/\//_} and legion-toolwrap_${target/\//_} are not built as; change legion_release," \
-        "_LEGION_RELEASE_X_DEFS or the release targets in .github/scripts/families/release.bzl to build what" \
-        "the release builds"
+      echo "::error::go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
+        "legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
+        "release targets in .github/scripts/families/release.bzl to build what the release builds"
       echo "release-build-legion.sh link $target runs, one word a line:"
       sed 's/^/  /' <<<"$runs"
-      echo "legion_${target/\//_} and legion-toolwrap_${target/\//_} are built as:"
+      echo "legion_${target/\//_} is built as:"
       sed 's/^/  /' <<<"$built_as"
     } >&2
     exit 1
@@ -139,7 +133,7 @@ for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion ./cmd/legion-toolwrap
+    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )
 done
 for arch in $arches; do

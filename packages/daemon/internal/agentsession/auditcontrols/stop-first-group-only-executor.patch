@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -192,6 +192,7 @@
+ 	mu     sync.Mutex
+ 	loaded bool
+ 	newest int64
++	killed bool
+ }
+ 
+ // New opens the executor's directory, which no other executor may hold, and resumes the calls its
+@@ -679,6 +680,10 @@
+ 	if err := validCall(k.Call); err != nil {
+ 		return err
+ 	}
++	if s.killed {
++		return nil
++	}
++	s.killed = true
+ 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
+ 		return err
+ 	}

@@ -1,23 +1,23 @@
 package driver
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
 // requestTokens is the size, in input tokens, of the request the window builds next. The newest
 // metered model reply of the window says what its own request held, cache reads and writes
-// included, and an answered reply's output is sent back as history; what the window gained after
-// it is estimated from what a request carries of it: text at four characters a token, each image
-// by the API's own image rule, and no signature, encrypted payload or event a request does not
-// send. With no such reply in the window, the request is estimated whole the same way. The size
-// trigger and the routes' context windows both read this number.
-func (s *session) requestTokens(req modelcall.Request, kind agentloop.Kind) int {
+// included, and an answered reply's output is sent back as history. Events the reply's request
+// did not carry are estimated from their text and images, not signatures, encrypted payloads
+// or anything else absent from the request. With no such reply, estimate the rendered request.
+func (s *session) requestTokens(req modelcall.Request, route modelcall.Route) int {
+	sizing := imageEstimate{kind: route.Model.Endpoint.Kind, vision: route.Entry.Vision}
 	evs := s.window.Events
-	n, from := -1, 0
+	n, from, metered := -1, 0, -1
 	for i := len(evs) - 1; i >= 0 && n < 0; i-- {
 		if evs[i].Kind != event.KindModelReply {
 			continue
@@ -26,31 +26,55 @@ func (s *session) requestTokens(req modelcall.Request, kind agentloop.Kind) int 
 		if err != nil || !r.Usage.Metered {
 			continue
 		}
-		n, from = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1
+		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i
+		// Inputs can commit after the request was built but before its reply arrived.
+		for r.RequestSeq > 0 && from > 0 && evs[from-1].Seq > r.RequestSeq {
+			from--
+		}
 		if r.Fault == nil {
 			n += r.Usage.Output
 		}
 	}
 	if n < 0 {
-		return reqctx.EstimateTokens(req, kind)
+		return modelcall.RouteRequestTokens(req, route)
 	}
-	for _, ev := range evs[from:] {
-		n += eventTokens(ev, kind)
+	for i := from; i < len(evs); i++ {
+		if i != metered {
+			n += sizing.eventTokens(evs[i])
+		}
 	}
 	return n
 }
 
+type imageEstimate struct {
+	kind   agentloop.Kind
+	vision bool
+}
+
+func (s imageEstimate) imageTokens(data, mediaType string) int {
+	if !s.vision {
+		if mediaType == "" {
+			if url, ok := strings.CutPrefix(data, "data:"); ok {
+				mediaType, _, _ = strings.Cut(url, ";base64,")
+			}
+		}
+		return modelcall.NoVisionImageTokens(mediaType)
+	}
+	// Replay sends the image without the content item's detail hint.
+	return modelcall.ImageTokens(data, "", s.kind)
+}
+
 // eventTokens is what a request carries of one event: the items of an input or an answered reply,
 // and a tool's result.
-func eventTokens(ev event.Event, kind agentloop.Kind) int {
+func (s imageEstimate) eventTokens(ev event.Event) int {
 	switch ev.Kind {
 	case event.KindInput:
 		if in, err := event.Decode[event.Input](ev.Body); err == nil {
-			return itemTokens(in.Items, kind)
+			return s.itemTokens(in.Items)
 		}
 	case event.KindModelReply:
 		if r, err := event.Decode[event.ModelReply](ev.Body); err == nil && r.Fault == nil {
-			return itemTokens(r.Items, kind)
+			return s.itemTokens(r.Items)
 		}
 	case event.KindToolResult:
 		if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
@@ -58,9 +82,9 @@ func eventTokens(ev event.Event, kind agentloop.Kind) int {
 			for _, c := range r.Result.Content {
 				switch {
 				case c.Type == "image" && c.Data != "":
-					n += reqctx.ImageTokens(c.Data, kind)
+					n += s.imageTokens(c.Data, c.MimeType)
 				default:
-					n += reqctx.TextTokens(c.Text)
+					n += modelcall.TextTokens(c.Text)
 				}
 			}
 			return n
@@ -71,18 +95,15 @@ func eventTokens(ev event.Event, kind agentloop.Kind) int {
 
 // itemTokens is what a request carries of items: their text, call arguments and outputs, and
 // their images, with no signature or encrypted payload.
-func itemTokens(items []event.Item, kind agentloop.Kind) int {
+func (s imageEstimate) itemTokens(items []event.Item) int {
 	n := 0
 	for _, item := range items {
-		n += reqctx.TextTokens(item.Name) + reqctx.TextTokens(item.Arguments)
-		for _, parts := range []event.Parts{item.Content, item.Output, item.Summary} {
+		n += modelcall.TextTokens(item.Name) + modelcall.TextTokens(item.Arguments)
+		for _, parts := range [3]event.Parts{item.Content, item.Output, item.Summary} {
 			for _, p := range parts {
-				n += reqctx.TextTokens(p.Text) + reqctx.TextTokens(p.Refusal)
+				n += modelcall.TextTokens(p.Text) + modelcall.TextTokens(p.Refusal)
 				if p.ImageURL != "" {
-					n += reqctx.ImageTokens(p.ImageURL, kind)
-				}
-				if p.FileData != "" {
-					n += len(p.FileData) * 3 / 4 / 4
+					n += s.imageTokens(p.ImageURL, "")
 				}
 			}
 		}

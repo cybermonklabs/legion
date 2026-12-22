@@ -126,6 +126,12 @@ const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/model
 // more than the route's known context window.
 var ErrContextWindow = errors.New("the request is larger than this model's context window")
 
+// RouteRequestTokens estimates an assembled request after applying the route's image limits.
+func RouteRequestTokens(req Request, route Route) int {
+	req, _, _ = routeImages(req, route)
+	return RequestTokens(req, route.Model.Endpoint.Kind)
+}
+
 // Call tries routes in order until one answers. A reply's opaque items go only to the provider,
 // API kind and model that wrote them, so build renders each route's own request. inputTokens is
 // the caller's estimate of the input tokens (0 for unknown). If a route's known window is too
@@ -153,27 +159,42 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 	}
 	var out Outcome
 	for i, route := range routes {
+		var req Request
 		var buildErr error
 		if i < len(buildErrors) {
 			buildErr = buildErrors[i]
+		} else if ctx.Err() == nil {
+			req, buildErr = build(route)
 		}
-		window := route.Entry.ContextWindow
-		skip := buildErr == nil && window > 0 && inputTokens > window
 		var a Attempt
+		if buildErr != nil {
+			a = Attempt{Route: route, Err: fmt.Errorf("build the request: %w", buildErr)}
+			a.Code = code(ctx, a)
+		} else if err := ctx.Err(); err != nil {
+			a = Attempt{Route: route, Err: err, Code: event.CodeCancelled}
+		}
+		window, size := route.Entry.ContextWindow, inputTokens
+		var images int
+		var imagesChanged bool
+		if a.Err == nil {
+			req, images, imagesChanged = routeImages(req, route)
+		}
+		if window > 0 && a.Err == nil {
+			switch {
+			case imagesChanged && size > window:
+				// Omitting images can make an otherwise oversized request sendable.
+				size = RequestTokens(req, route.Model.Endpoint.Kind)
+			case i > 0 && images > 0:
+				// The fallback's image cost can raise the estimate, but not erase measured usage.
+				size = max(size, RequestTokens(req, route.Model.Endpoint.Kind))
+			}
+		}
+		skip := a.Err == nil && window > 0 && size > window
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
-				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, inputTokens, window)}
-		} else {
-			var req Request
-			if buildErr == nil {
-				req, buildErr = build(route)
-			}
-			if buildErr != nil {
-				a = Attempt{Route: route, Err: fmt.Errorf("build the request: %w", buildErr)}
-				a.Code = code(ctx, a)
-			} else {
-				a = c.attempt(ctx, tracer, call, route, req)
-			}
+				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
+		} else if a.Err == nil {
+			a = c.attempt(ctx, tracer, call, route, req)
 		}
 		out.Attempts = append(out.Attempts, a)
 		if record != nil {

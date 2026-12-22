@@ -14,6 +14,28 @@ import (
 	"github.com/grafana/ai-sdk/schema"
 )
 
+// rememberToolName checks a tool before adding it to the request's set of names.
+func rememberToolName(named map[string]bool, name, verb string) error {
+	switch {
+	case name == "":
+		return errors.New("agentloop: a tool has no name")
+	case named[name]:
+		return fmt.Errorf("agentloop: tool %s is %s twice", name, verb)
+	}
+	named[name] = true
+	return nil
+}
+
+// sdkTool converts an offered tool's description and input schema. A Run adds its callbacks;
+// a Call leaves them unset so the SDK returns tool calls unrun.
+func sdkTool(name, description string, raw json.RawMessage) (aisdk.Tool, error) {
+	input, err := schema.SchemaFromJSON(raw)
+	if err != nil {
+		return aisdk.Tool{}, fmt.Errorf("agentloop: tool %s's schema: %w", name, err)
+	}
+	return aisdk.Tool{Description: description, InputSchema: input}, nil
+}
+
 // toolSet is the run's tools as the SDK offers and runs them, and is nil for a run that
 // registers none. A schema the SDK refuses is a run the caller cannot make, and is reported
 // before any model call.
@@ -23,35 +45,26 @@ func (r *run) toolSet() (aisdk.ToolSet, error) {
 	}
 	set := make(aisdk.ToolSet, len(r.req.Tools))
 	for _, t := range r.req.Tools {
-		input, err := schema.SchemaFromJSON(t.Schema)
+		tool, err := sdkTool(t.Name, t.Description, t.Schema)
 		if err != nil {
-			return nil, fmt.Errorf("agentloop: tool %s's schema: %w", t.Name, err)
+			return nil, err
 		}
-		set[t.Name] = aisdk.Tool{
-			Description: t.Description,
-			InputSchema: input,
-			// Execute answers with the tool's output as a JSON string, which the SDK
-			// reads back as the result's text for the model, and with an error for a
-			// tool that refused: the SDK turns that error into error text for the
-			// model and a tool error part on the step, and the run goes on. A call
-			// of a tool the set does not hold the SDK answers the same way, which is
-			// why an unknown tool reaches the model as the same shape of result.
-			Execute: func(ctx context.Context, raw json.RawMessage, opts aisdk.ToolExecutionOptions) (json.RawMessage, error) {
-				output, isError := r.call(ctx, t, opts.ToolCallID, raw)
-				if isError {
-					return nil, errors.New(output)
-				}
-				return json.Marshal(output)
-			},
-			// OnInputAvailable takes the call's index and its place in the step's order.
-			// The SDK calls it in the stream's own goroutine, once per tool call of a
-			// step, in the order the model asked for them and before any of that step's
-			// tools run, so the calls are numbered and run in the model's order.
-			OnInputAvailable: func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
-				r.index(opts.ToolCallID)
-				r.order.announce(opts.ToolCallID)
-			},
+		// Execute answers with the tool's output as a JSON string, which the SDK reads back as
+		// the result's text for the model, and with an error for a tool that refused. The SDK
+		// answers a call of an unknown tool the same way.
+		tool.Execute = func(ctx context.Context, raw json.RawMessage, opts aisdk.ToolExecutionOptions) (json.RawMessage, error) {
+			output, isError := r.call(ctx, t, opts.ToolCallID, raw)
+			if isError {
+				return nil, errors.New(output)
+			}
+			return json.Marshal(output)
 		}
+		// The SDK announces calls in the model's order before it runs any of the step's tools.
+		tool.OnInputAvailable = func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
+			r.index(opts.ToolCallID)
+			r.order.announce(opts.ToolCallID)
+		}
+		set[t.Name] = tool
 	}
 	return set, nil
 }

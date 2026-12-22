@@ -147,6 +147,7 @@ type rig struct {
 	gatewayArgs       []string
 	driverArgs        []string
 	callerTokens      map[string]string
+	noAutoCompaction  bool
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -155,10 +156,21 @@ type rig struct {
 }
 
 func newRig(t *testing.T, m mode) *rig {
-	return newRigWithScenario(t, m, nil)
+	t.Helper()
+	return newRigWithFixtures(t, m, nil, nil)
 }
 
 func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
+	t.Helper()
+	return newRigWithFixtures(t, m, scenario, nil)
+}
+
+func newRigWithModel(t *testing.T, m mode, wrap func(string) string) *rig {
+	t.Helper()
+	return newRigWithFixtures(t, m, nil, wrap)
+}
+
+func newRigWithFixtures(t *testing.T, m mode, scenario func(*rig) string, wrap func(string) string) *rig {
 	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
@@ -180,7 +192,13 @@ func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
 	if scenario != nil {
 		scenarioPath = scenario(r)
 	}
-	r.model = startMockModel(t, r.dir, scenarioPath)
+	r.model = startMockModel(t, r.dir, scenarioPath, wrap == nil)
+	modelURL, modelSpec := r.model.url, "vision: true"
+	if wrap != nil {
+		modelURL = wrap(modelURL)
+		modelSpec += ", context_window: 100000000"
+		r.noAutoCompaction = true
+	}
 	token := r.file("model-token", "e2e\n")
 	r.modelsFile = r.file("models.yaml", fmt.Sprintf(`providers:
   mock:
@@ -189,9 +207,28 @@ func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
     token_file: %s
     account: e2e
     api_version: "2023-06-01"
+    models:
+      mock-model: {%s}
+      provider-count: {vision: true}
+      plain: {vision: false}
+      tight-plain: {vision: false, context_window: 600}
+      limited: {vision: true, image_limit: 1}
+      small-window: {context_window: 1024}
+      large-window: {vision: true, context_window: 8192}
+      tool-narrow: {vision: false, context_window: 300}
+      tool-compaction: {vision: true, context_window: 2400}
+      image-window: {vision: true, context_window: 500}
+  azure:
+    api: azure-anthropic
+    base_url: %s
+    token_file: %s
+    account: e2e
+    api_version: "2023-06-01"
+    models:
+      claude-byte-budget: {vision: true}
 roles:
   default: [mock/mock-model]
-`, r.model.url, token))
+`, modelURL, token, modelSpec, r.model.url, token))
 	r.agentsDir = r.mkdir("agents")
 	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
 	r.recordDir, err = os.MkdirTemp("/dev/shm", "legion-e2e-")
@@ -287,7 +324,12 @@ func (r *rig) startAll() {
 
 func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
-	model := append([]string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}, r.driverArgs...)
+	routes := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
+	model := routes[:len(routes):len(routes)]
+	if r.noAutoCompaction {
+		model = append(model, "--compact-at", "0")
+	}
+	model = append(model, r.driverArgs...)
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
@@ -295,7 +337,7 @@ func (r *rig) args(role string) []string {
 		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir, r.workDir)...), timing...)
 	case "gateway":
 		args := []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
-		return append(args, r.gatewayArgs...)
+		return append(append(args, r.gatewayArgs...), routes...)
 	case "driver":
 		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)

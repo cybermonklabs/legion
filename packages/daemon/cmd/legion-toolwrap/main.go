@@ -1,6 +1,7 @@
 // Command legion-toolwrap supervises one tool process of a harness executor (package toolwrap).
 // An executor starts it for every tool call, so it is a program of its own, small and quick to
 // start, rather than a command of `legion`.
+// To keep startup small, its harness dependencies are toolwrap, filetool and toolargs.
 package main
 
 import (

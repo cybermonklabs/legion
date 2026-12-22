@@ -26,7 +26,7 @@ func TestCheckpointFactsPreserveModelAndSpend(t *testing.T) {
 		{Method: event.MethodSoft, Outcome: "chosen", Usage: &event.Usage{Input: 10}},
 	}})
 	add(event.KindCheckpoint, event.Checkpoint{Usage: &event.Usage{Input: 4}, Attempts: []event.Attempt{
-		{Method: event.MethodSoft, Reason: "no summary", Usage: &event.Usage{Input: 1}},
+		{Method: event.MethodSoft, Outcome: "failed", Detail: "no summary", Usage: &event.Usage{Input: 1}},
 	}})
 	cp := event.Checkpoint{Turn: &f.turn, Totals: f.totals}
 	r := factsOf(cp, core.State{Turn: 1, Phase: core.Running})

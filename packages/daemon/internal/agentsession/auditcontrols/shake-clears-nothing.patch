@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/compact.go b/packages/daemon/internal/agentsession/reqctx/compact.go
+--- a/packages/daemon/internal/agentsession/reqctx/compact.go
++++ b/packages/daemon/internal/agentsession/reqctx/compact.go
+@@ -64,7 +64,7 @@
+ 	}
+ 	out := make([]event.Item, 0, len(items))
+ 	for _, item := range items {
+-		if item.Type == event.ItemFunctionCallOutput && outputSize(item) >= opts.MinBytes {
++		if false && item.Type == event.ItemFunctionCallOutput && outputSize(item) >= opts.MinBytes {
+ 			item.Output = event.Parts{{Type: "input_text", Text: placeholder(item)}}
+ 		}
+ 		out = append(out, item)

@@ -511,7 +511,9 @@ The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from s
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
 It runs the stage that `--stage` names, `exhaustive` or `inductive`, with `--jobs 1` and `MODELS_JAVA=1`; `job` refuses `--stage inductive` at a depth with no `inductive` bounds.
 A run with `--stage exhaustive` on a model with inductive holds also runs their inductive baseline (see [Quint search](#quint-search)).
-The Job requests the TLC workers' CPUs for `exhaustive` and one CPU for `inductive`, and the larger of the depth's TLC and inductive heaps, plus 2049 MiB, of memory.
+The Job requests the TLC workers' CPUs for `exhaustive` and one CPU for `inductive`.
+Its memory floor is the larger configured heap plus 2049 MiB. For `exhaustive`, memory is
+also at least the fit rule's peak at `--jobs 1` plus 1 GiB, rounded up to a whole MiB.
 `--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
 The Job provides no credentials and does not mount a service-account token.
 

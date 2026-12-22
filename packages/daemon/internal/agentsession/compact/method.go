@@ -38,6 +38,10 @@ type Input struct {
 	Models     modelcall.Caller
 	// Estimate renders a candidate with the new head and the uncovered tail for Model.
 	Estimate func(Name, Result) (int, error)
+
+	// The soft summary uses these budgets for the largest known window in the model fallback order.
+	SummaryInputTokens  int
+	SummaryOutputTokens int
 }
 
 type Result struct {

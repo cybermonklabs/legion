@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -46,7 +46,11 @@
+ 		return nil
+ 	case core.EndTurn:
+ 		model, usage := s.turnFacts(int(s.state.Turn))
+-		return s.write(event.KindTurnEnded, event.TurnEnded{Turn: int(s.state.Turn), Code: logCode(e.Code), Model: model,
++		code := logCode(e.Code)
++		if code == event.CodeContextOverflow {
++			code = event.CodeProviderError
++		}
++		return s.write(event.KindTurnEnded, event.TurnEnded{Turn: int(s.state.Turn), Code: code, Model: model,
+ 			Usage: usage, InputSeqs: seqs(e.Inputs), EndedBy: string(e.EndedBy)})
+ 	case core.Compact:
+ 		return s.compact(e)

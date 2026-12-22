@@ -272,7 +272,11 @@
         "packages/daemon/internal/agentsession/toolwrap",
         "packages/daemon/internal/core/agentsession"
       ],
-      "quint": { "main": "agentsession.qnt", "module": "agentsession", "tests": ["agentsession.qnt"] },
+      "quint": {
+        "main": "agentsession.qnt",
+        "module": "agentsession",
+        "tests": ["agentsession.qnt"]
+      },
       "properties": [
         { "name": "NoLostInput", "kind": "hold", "stage": "inductive" },
         { "name": "NoSecondStart", "kind": "hold", "stage": "inductive" },
@@ -283,6 +287,7 @@
         { "name": "NotStartedOnlyWithoutStart", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterNewerReconcile", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterCancel", "kind": "hold", "stage": "inductive" },
+        { "name": "EndsTurnAfterAllResults", "kind": "hold", "stage": "simulate" },
         { "name": "Agrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
         { "name": "duplicateAcknowledged", "kind": "witness" },
         { "name": "staleDriverActive", "kind": "witness" },
@@ -294,6 +299,18 @@
         { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
+        {
+          "name": "end-after-first-result",
+          "patch": "tests/models/agentsession/faults/end-after-first-result.patch",
+          "violates": "EndsTurnAfterAllResults",
+          "tests": ["endsTurnTwoResults"]
+        },
+        {
+          "name": "extra-model-call",
+          "patch": "tests/models/agentsession/faults/extra-model-call.patch",
+          "violates": "EndsTurnAfterAllResults",
+          "tests": ["endsTurnTwoResults"]
+        },
         {
           "name": "start-without-fenced-write",
           "patch": "tests/models/agentsession/faults/start-without-fenced-write.patch",
@@ -365,11 +382,27 @@
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40, "trace_module": "agentsessionSim" },
-          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": false }
+          "simulate": {
+            "seed": "0x51a7",
+            "samples": 10000,
+            "steps": 40,
+            "trace_module": "agentsessionSim"
+          },
+          "inductive": {
+            "invariant": "IndInv",
+            "module": "agentsessionInd",
+            "timeout": "4m",
+            "heap": "3G",
+            "faults": false
+          }
         },
         "deep": {
-          "simulate": { "samples": 10000, "steps": 60, "trace_module": "agentsessionSim", "timeout": "20m" },
+          "simulate": {
+            "samples": 10000,
+            "steps": 60,
+            "trace_module": "agentsessionSim",
+            "timeout": "20m"
+          },
           "exhaustive": {
             "module": "agentsessionTlc",
             "view": "ViewSym",
@@ -377,7 +410,13 @@
             "heap": "4G",
             "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
           },
-          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": true }
+          "inductive": {
+            "invariant": "IndInv",
+            "module": "agentsessionInd",
+            "timeout": "4m",
+            "heap": "3G",
+            "faults": true
+          }
         }
       },
       "inputs": []

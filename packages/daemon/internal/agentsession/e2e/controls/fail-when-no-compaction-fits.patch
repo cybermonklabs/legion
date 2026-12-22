@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/compact/runner.go
++++ b/packages/daemon/internal/agentsession/compact/runner.go
+@@ -51,7 +51,7 @@
+ 		tried = append(tried, a)
+ 	}
+-	if best < 0 || ctx.Err() != nil {
++	if best < 0 || res.TokensAfter > headroom || ctx.Err() != nil {
+ 		return "", Result{}, tried, false
+ 	}
+ 	tried[best].Outcome, tried[best].Detail = "chosen", "above headroom"
+ 	return name, res, tried, true

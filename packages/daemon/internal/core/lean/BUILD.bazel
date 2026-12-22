@@ -18,6 +18,11 @@ label_flag(
 
 cc_library(name = "no_link")
 
+exports_files(
+    ["entries/step-agentsession.json"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
 # What leancores reads to write modules.bzl: the Lean files and the entries, and the file, which
 # leancores_test holds to what leancores writes.
 filegroup(

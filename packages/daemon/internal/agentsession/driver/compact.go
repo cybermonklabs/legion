@@ -34,7 +34,7 @@ func (s *session) compact(e core.Compact) error {
 
 	st, f := s.at(e.CoversTo)
 	route := s.compactionRoute()
-	target := reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID, Provider: route.Provider, Vision: route.Entry.Vision}
+	target := requestTarget(route)
 	covered := s.window.Through(e.CoversTo)
 	tail := s.window.Events[len(covered.Events):]
 	head := s.newWindowHead()
@@ -72,14 +72,16 @@ func (s *session) compact(e core.Compact) error {
 		// Clear the trigger without losing headroom on a smaller fallback route.
 		threshold = fit
 	}
+	summaryInput, summaryOutput := s.summaryBudget()
 	in := compact.Input{
 		Session: s.id, CoversTo: e.CoversTo, Window: window, Source: covered, Readable: readable,
 		Model: route, Threshold: threshold, Notes: notes, NotesSeq: doc.Seq,
 		TurnInputs: coveredTurnInputs(s.state, e.CoversTo), Log: s.log(), Models: caller, Summarize: s.summarize,
+		SummaryInputTokens: summaryInput, SummaryOutputTokens: summaryOutput,
 		Estimate: func(name compact.Name, res compact.Result) (int, error) {
 			cp := event.Checkpoint{Method: event.Method(name), CoversToSeq: e.CoversTo,
 				WindowHead: &head, WindowItems: res.WindowItems, Provider: res.Provider, Frames: len(res.Frames)}
-			return estimateCompaction(cp, res, tail, target)
+			return estimateCompaction(cp, res, tail, route)
 		},
 	}
 	before := window
@@ -89,7 +91,7 @@ func (s *session) compact(e core.Compact) error {
 			return fmt.Errorf("build request before compaction: %w", err)
 		}
 	}
-	tokensBefore := reqctx.EstimateTokens(before, target.API)
+	tokensBefore := modelcall.RouteRequestTokens(before, route)
 	name, res, attempts, ok := s.d.compaction.Run(s.ctx(), in, order)
 	if err := s.ctx().Err(); err != nil {
 		return err
@@ -164,16 +166,32 @@ func coveredTurnInputs(state core.State, coversTo int64) []int64 {
 	return slices.Compact(seqs)
 }
 
-func estimateCompaction(cp event.Checkpoint, res compact.Result, tail []event.Event, target reqctx.Target) (int, error) {
+func estimateCompaction(cp event.Checkpoint, res compact.Result, tail []event.Event, route modelcall.Route) (int, error) {
 	candidate := reqctx.Window{Checkpoint: &cp, CheckpointRaw: res.Raw, Events: tail}
 	if err := candidate.SetFrames(res.Frames); err != nil {
 		return 0, err
 	}
-	req, err := reqctx.Build(*cp.WindowHead, candidate, target)
+	req, err := reqctx.Build(*cp.WindowHead, candidate, requestTarget(route))
 	if err != nil {
 		return 0, err
 	}
-	return reqctx.EstimateTokens(req, target.API), nil
+	return modelcall.RouteRequestTokens(req, route), nil
+}
+
+// summaryBudget reserves room for a reply in the largest known route's window.
+// Smaller routes that fit still get tried first.
+func (s *session) summaryBudget() (input, output int) {
+	var window int
+	for _, route := range s.routes {
+		window = max(window, route.Entry.ContextWindow)
+	}
+	output = s.d.cfg.OutputTokens
+	if window > 0 {
+		output = min(output, max(1, window/8))
+		// A tiny known window still has a bound; zero would allow an unbounded transcript.
+		input = max(1, window-output)
+	}
+	return input, output
 }
 
 // summarize keeps soft compaction on the definition's model fallback path.
@@ -181,8 +199,10 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	if s.setupErr != nil {
 		return "", event.Usage{}, s.setupErr
 	}
-	req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, 0, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+	req.Time = s.d.cfg.ModelTime
+	// Summary requests contain only text, so their estimate does not depend on the API kind.
+	size := modelcall.RequestTokens(req, "") + req.OutputTokens
+	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
 	var spent event.Usage
 	for _, a := range out.Attempts {
 		u := a.Result.Step.Usage

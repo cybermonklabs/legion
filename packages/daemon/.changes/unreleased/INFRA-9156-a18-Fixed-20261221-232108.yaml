@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  The harness rejects a prompt whose text and fixed prompt overhead exceed every configured
+  model window. It returns prompt_too_large before writing the input. The model request marks
+  images a route cannot send because it does not accept images or because their count, dimensions,
+  or total size exceed its limits. The session log keeps the originals. If a compaction method
+  leaves the window too large, the harness tries the next method; soft compaction sizes its
+  summary request to fit a model on the route. A stand-alone `legion harness gateway` now requires
+  `--agents-dir` (or `harness.agents_dir`). Give it the drivers' model table (`--models-file` or
+  `harness.models`) and skill directories (`--skills-dir` or `harness.skills_dirs`). Set `vision:
+  true` for each model that reads images; without it, the model receives a text marker instead.
+time: 2026-12-21T23:21:08Z
+custom:
+    Issue: INFRA-9156

@@ -82,6 +82,7 @@ type rig struct {
 	execCfg executor.Config
 	execDir string
 	model   *model
+	dsn     string
 	agents  map[string][]byte
 	// ws is the workspace of the rig's executor, for a session whose tools run there.
 	ws *event.WorkspaceRef
@@ -97,7 +98,8 @@ type rigOptions struct {
 func newRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	ctx := testwait.Context(t)
-	l, err := sessionlog.Open(ctx, testdb.Database(t, "legion_driver"), sessionlog.Config{Lease: opts.lease, Operators: opts.operators})
+	dsn := testdb.Database(t, "legion_driver")
+	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: opts.lease, Operators: opts.operators})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +110,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	if opts.poll == 0 {
 		opts.poll = 20 * time.Millisecond
 	}
-	r := &rig{t: t, log: l, execDir: t.TempDir(), model: &model{}, agents: map[string][]byte{},
+	r := &rig{t: t, log: l, execDir: t.TempDir(), model: &model{}, dsn: dsn, agents: map[string][]byte{},
 		ws: &event.WorkspaceRef{ExecutorID: "driver-test", Dir: t.TempDir()}}
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -155,12 +157,12 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 			}
 			return ex, nil
 		},
-		Agents: func(name string) ([]byte, error) {
+		Agents: func(name string) ([]byte, string, error) {
 			body, ok := r.agents[name]
 			if !ok {
-				return nil, fmt.Errorf("no agent %q", name)
+				return nil, "", fmt.Errorf("no agent %q", name)
 			}
-			return body, nil
+			return body, "/driver-test/" + name + ".md", nil
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},

@@ -1,0 +1,18 @@
+--- a/packages/daemon/internal/agentsession/modelcall/images.go
++++ b/packages/daemon/internal/agentsession/modelcall/images.go
+@@ -79,13 +79,13 @@
+ func (p *imagePolicy) omission(data string) string {
+ 	p.seen++
+ 	entry := p.route.Entry
+-	if !entry.Vision {
++	if false && !entry.Vision {
+ 		return noVisionReason
+ 	}
+ 	if p.providerCount > 0 && p.sent >= p.providerCount {
+ 		return "would exceed the provider's image count for one request"
+ 	}
+-	if entry.ImageLimit > 0 && p.sent >= entry.ImageLimit {
++	if false && entry.ImageLimit > 0 && p.sent >= entry.ImageLimit {
+ 		return "exceeds this model's image count limit"
+ 	}
+ 	if p.byteBudget > 0 && len(data) > p.byteBudget-p.sentBytes {
