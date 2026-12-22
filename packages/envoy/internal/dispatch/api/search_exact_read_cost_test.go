@@ -40,11 +40,14 @@ const (
 	exactReadCostQuery   = "wibbleflorp"
 )
 
-// exactReadTiming is one read's timed runs, with the status and degraded mark of each run.
+// exactReadTiming is one read's timed runs, with the status and degraded mark of each run, and the
+// server's CPU for one run where the test can read it (postgresCPU).
 type exactReadTiming struct {
 	name    string
 	took    []time.Duration
 	answers map[string]int
+	cpu     time.Duration
+	cpuRead bool
 }
 
 // percentile is the nearest-rank percentile p of the timed runs.
@@ -54,19 +57,65 @@ func (r exactReadTiming) percentile(p float64) time.Duration {
 	return sorted[min(at, len(sorted)-1)]
 }
 
+// postgresCPU is the CPU time of the server whose processes /proc shows this test, named postgres:
+// each one's own user and system time, and the time of its children it has reaped, so a parallel
+// worker that ended between two reads still counts, in the postmaster that started it. A
+// measurement Job's server runs in the test's own container, so the difference across a read's
+// timed runs is the server's CPU for them. It answers false where /proc shows no such process, as
+// for a server in another container.
+func postgresCPU() (time.Duration, bool) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0, false
+	}
+	var ticks int64
+	found := false
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		stat := string(raw)
+		open, close := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
+		if open < 0 || close < open || stat[open+1:close] != "postgres" {
+			continue
+		}
+		// After the command come the state (field 3) and on, so utime, stime, cutime and cstime,
+		// fields 14 to 17 of proc(5), are the 12th to the 15th here.
+		fields := strings.Fields(stat[close+1:])
+		if len(fields) < 15 {
+			continue
+		}
+		for _, field := range fields[11:15] {
+			value, err := strconv.ParseInt(field, 10, 64)
+			if err != nil {
+				continue
+			}
+			ticks += value
+		}
+		found = true
+	}
+	// Linux counts all four in USER_HZ, 100 a second.
+	return time.Duration(ticks) * 10 * time.Millisecond, found
+}
+
 // TestExactMeaningReadsCostOnASyntheticCorpus times the meaning reads that read exactly at
 // production's bound wherever a project holds few copies of a kind: the issue, ask and message arms
-// of a search at a past time and the related-item check's cross-project leg
+// of a search of the present and at a past time, and the related-item check's cross-project leg
 // (relatedOtherProjectsSQL), at production's counts times DISPATCH_EXACT_READ_COST_SCALE, on the
 // synthetic corpus TestAsOfMeaningCostOnASyntheticCorpus builds (buildAsOfSyntheticCorpus), whose
 // query shares no lexeme with the corpus, so a search's time is its meaning arms'. Each read is the
 // one the server makes, walking a project's partition above store.MeaningVectorExactWindows copies
 // of a kind. Each arm runs alone (its kind named), of every project and of the project with the
-// most issues, at the plan's two cuts (asOfCostCuts) and at the corpus's newest event; the leg runs
-// for a check of the project with the most issues and of the one with the fewest, for a reader of
-// every project. Each read runs once untimed, then DISPATCH_EXACT_READ_COST_RUNS times (default
-// 50), and the test prints each read's p50, p95, p99 and maximum, the statuses its runs answered,
-// and the corpus's sizes. Where DISPATCH_EXACT_READ_COST_EXPLAIN is above 0, it then explains the
+// most issues, at the present, at the plan's two cuts (asOfCostCuts) and at the corpus's newest
+// event; the leg runs for a check of the project with the most issues and of the one with the
+// fewest, for a reader of every project. Each read runs once untimed, then
+// DISPATCH_EXACT_READ_COST_RUNS times (default 50), and the test prints each read's p50, p95, p99
+// and maximum, the server's CPU for one run (postgresCPU), the statuses its runs answered, and the
+// corpus's sizes. Where DISPATCH_EXACT_READ_COST_EXPLAIN is above 0, it then explains the
 // newest-event message read of the largest project that many times under each plan cache mode
 // (explainExactRead). Where DISPATCH_EXACT_READ_COST_WALK is set, it measures those reads and the
 // same arms of a search of the present walked beside read exactly (measureWalkedReads).
@@ -137,14 +186,29 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 	measure := func(name string, read func() string) {
 		timing := exactReadTiming{name: name, answers: map[string]int{}}
 		read()
+		before, readBefore := postgresCPU()
 		for range runs {
 			at := time.Now()
 			answer := read()
 			timing.took = append(timing.took, time.Since(at))
 			timing.answers[answer]++
 		}
+		if after, readAfter := postgresCPU(); readBefore && readAfter {
+			timing.cpu, timing.cpuRead = (after-before)/time.Duration(runs), true
+		}
 		timings = append(timings, timing)
-		t.Logf("timed %s: p50 %v, p95 %v, p99 %v", name, timing.percentile(0.50), timing.percentile(0.95), timing.percentile(0.99))
+		t.Logf("timed %s: p50 %v, p95 %v, p99 %v, server CPU a run %v", name, timing.percentile(0.50), timing.percentile(0.95),
+			timing.percentile(0.99), timing.cpu)
+	}
+	searchRead := func(target string) func() string {
+		return func() string {
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, asOfCostReader)
+			if response.Code != http.StatusOK {
+				return strconv.Itoa(response.Code)
+			}
+			found := decodeBody[displaymodel.SearchResponse](t, response)
+			return fmt.Sprintf("200 degraded=%q", found.Degraded)
+		}
 	}
 	var armReads []walkedArmRead
 	armRead := func(name, target, kind, arm, project string) {
@@ -159,7 +223,9 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 				target += "&project=" + project
 				form = "project " + project
 			}
-			armRead(fmt.Sprintf("the %s arm of the present, %s", kind, form), target, kind, "meaning_"+kind, project)
+			name := fmt.Sprintf("the %s arm of the present, %s", kind, form)
+			armRead(name, target, kind, "meaning_"+kind, project)
+			measure(name, searchRead(target))
 		}
 	}
 	for _, cut := range cuts {
@@ -174,14 +240,7 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 				target = withAsOf(t, target, cut)
 				name := fmt.Sprintf("the %s arm at %s, %s", kind, cut, form)
 				armRead(name, target, kind, cutArmNames[kind], project)
-				measure(name, func() string {
-					response := dispatchRequest(t, handler, http.MethodGet, target, nil, asOfCostReader)
-					if response.Code != http.StatusOK {
-						return strconv.Itoa(response.Code)
-					}
-					found := decodeBody[displaymodel.SearchResponse](t, response)
-					return fmt.Sprintf("200 degraded=%q", found.Degraded)
-				})
+				measure(name, searchRead(target))
 			}
 		}
 	}
@@ -218,16 +277,20 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(writer, "read\truns\tp50\tp95\tp99\tmax\tanswers\n")
+	fmt.Fprintf(writer, "read\truns\tp50\tp95\tp99\tmax\tserver CPU a run\tanswers\n")
 	for _, timing := range timings {
 		answers := make([]string, 0, len(timing.answers))
 		for answer, count := range timing.answers {
 			answers = append(answers, fmt.Sprintf("%s x%d", answer, count))
 		}
 		slices.Sort(answers)
-		fmt.Fprintf(writer, "%s\t%d\t%v\t%v\t%v\t%v\t%s\n", timing.name, len(timing.took),
+		cpu := "unread"
+		if timing.cpuRead {
+			cpu = timing.cpu.Round(time.Millisecond).String()
+		}
+		fmt.Fprintf(writer, "%s\t%d\t%v\t%v\t%v\t%v\t%s\t%s\n", timing.name, len(timing.took),
 			timing.percentile(0.50).Round(time.Millisecond), timing.percentile(0.95).Round(time.Millisecond),
-			timing.percentile(0.99).Round(time.Millisecond), timing.percentile(1).Round(time.Millisecond), strings.Join(answers, ", "))
+			timing.percentile(0.99).Round(time.Millisecond), timing.percentile(1).Round(time.Millisecond), cpu, strings.Join(answers, ", "))
 	}
 	_ = writer.Flush()
 	t.Logf("scale %v, %d timed runs each, the largest project %s, the smallest %s:\n%s", scale, runs, largest, smallest, table.String())
