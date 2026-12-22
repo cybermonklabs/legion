@@ -20,8 +20,9 @@ import (
 // TestAWriteFromARoomBehindTheHeadReachesItsBrowserAfterTheUpdateItWasBuiltOn's does, so a room
 // that publishes it without the catch-up holds it pending. Each case serves its document from a
 // service of its own, with alice's browser in the room, and brings the room back to the head after
-// each publish, outside the timer. Each reports the publishes' percentiles in milliseconds and the
-// store reads the publish's catch-up made per publish.
+// each publish, outside the timer. Each reports the publishes' percentiles in milliseconds, the
+// store reads the publish's catch-up made per publish, and failed-rooms, the times the case's room
+// failed, which no percentile shows.
 func BenchmarkPublishCatchUp(b *testing.B) {
 	for _, room := range []struct {
 		name   string
@@ -65,8 +66,12 @@ func BenchmarkPublishCatchUp(b *testing.B) {
 					b.StartTimer()
 				}
 				b.StopTimer()
+				// The count is taken on the eviction a failure starts, on a goroutine of its own: once
+				// a failed room's eviction is done, its failure is counted.
+				_ = fixture.service.awaitRoomRecovery(context.Background(), fixture.artifactID)
 				reportLatencyPercentiles(b, latencies)
 				b.ReportMetric(float64(reads)/float64(b.N), "catch-up-reads/op")
+				b.ReportMetric(float64(fixture.failures.Load()), "failed-rooms")
 			})
 		}
 	}
@@ -79,6 +84,8 @@ type publishFixture struct {
 	artifactID string
 	// reads counts the store reads the room's catch-ups make (catchUps.afterRead).
 	reads atomic.Int64
+	// failures counts the failures of the document's room from its load on (beforeFailedEviction).
+	failures atomic.Int64
 }
 
 // newPublishFixture seeds the document newProcessPair seeds, loads its room and connects alice's
@@ -93,6 +100,7 @@ func newPublishFixture(b *testing.B, skip bool) *publishFixture {
 	fixture := &publishFixture{service: service, artifactID: artifactID}
 	service.skipPublishCatchUp = skip
 	service.catchUps.afterRead = func(string) { fixture.reads.Add(1) }
+	service.beforeFailedEviction = func(string) { fixture.failures.Add(1) }
 	service.afterPublishRefused = func(string) { b.Errorf("the room refused a publish, so its time is no publish's") }
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		b.Fatalf("load the room: %v", err)
