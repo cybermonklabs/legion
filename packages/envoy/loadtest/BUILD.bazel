@@ -186,6 +186,23 @@ go_test(
     ],
 )
 
+go_test(
+    name = "loadtest_seed_db_test",
+    srcs = [
+        "loopseed_db_test.go",
+        "replay_seed_db_test.go",
+        "seed_db_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
