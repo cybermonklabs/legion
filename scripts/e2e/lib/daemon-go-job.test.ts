@@ -1169,8 +1169,19 @@ test("the client refuses a NATS run before any bucket call where python3 has no 
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const python = Bun.which("python3");
-  if (!python) throw new Error("python3 is required");
+  // The fake delegates to the interpreter itself, read before bin shadows PATH: a version
+  // manager's shim (mise's) runs the next python3 on PATH, which is this fake once bin is ahead,
+  // and recurses.
+  const found = Bun.which("python3");
+  if (!found) throw new Error("python3 is required");
+  const resolved = Bun.spawnSync([found, "-c", "import sys; print(sys.executable)"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const python = resolved.stdout.toString().trim();
+  if (resolved.exitCode !== 0 || !python) {
+    throw new Error(`${found} names no interpreter: ${resolved.stderr.toString()}`);
+  }
   writeFileSync(
     join(bin, "python3"),
     `#!/bin/bash\n[ "$*" = "-c import yaml" ] && { echo "ModuleNotFoundError: No module named 'yaml'" >&2; exit 1; }\nexec ${JSON.stringify(python)} "$@"\n`,
