@@ -218,8 +218,9 @@ bucket again, and that its two list routes refuse, with no active-sessions sampl
 stand behind that copy (INFRA-261). `internal/testnats/cmd/refillrig` does the work a shell cannot
 do quickly: it seeds the session and interest buckets, through the listener's
 `POST /v1/interests/subscribe` and straight into the buckets, deletes and recreates a bucket,
-polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics` as fast as they answer, and judges
-each scenario from those polls beside the listener's own log lines.
+polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics` as fast as they answer, relays the
+listener's NATS connection in `reread` (`refillrig readhold`), and judges each scenario from those
+polls beside the listener's own log lines.
 
 ```bash
 packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
@@ -240,10 +241,24 @@ post-settle answer cannot pass.
 - `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
   holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
   directories, and the session bucket again with the very records it holds (only its creation time
-  changes). Each new bucket carries 100,000 delete markers among its records, so the read outlasts
-  many list answers. Every `old` and `both` row must be listed until the read's completed
-  `cache warm-up` line, a delivered row never goes back, and the list is exactly the bucket after
-  it.
+  changes). Each new bucket carries 100,000 delete markers among its records, which the read
+  streams past and no list answer carries. Every `old` and `both` row must be listed until the
+  read's completed `cache warm-up` line, a delivered row never goes back, and the list is exactly
+  the bucket after it. The listener reaches NATS through `refillrig readhold`, a relay that passes
+  every byte on unchanged but the frames it holds. Each phase arms the relay for the recreated
+  bucket before it continues the listener, and the relay holds the read's own watch (the consumer
+  that delivers the last value of each key) from the record at half the scan's first pending count
+  on, so the read cannot complete. The phase starts the recreated list's poll only once the
+  listener has continued, so none of its requests waits across the stop, and `refillrig release`
+  ends the hold once that poll holds a `200` that began at least 1 ms after the install line and
+  has ended: the read waits for that observation, never for a set time. A hold that reaches its
+  limit, 5 s (half the listener's 10 s scan idle bound), ends by itself and the phase is `INVALID`.
+  The judge also requires one hold of the read's own watch before its last record, a release after
+  the end of an answer it counts inside the read and before the completed line, no consumer of
+  that watch made again, and no lost NATS connection, second install line or timed-out scan
+  between the install line and the completed line; a phase that misses any of these is `INVALID`.
+  It prints how long after that answer's end (or the hold, when later) the release came. A phase
+  whose rig could not recreate its bucket or arm the relay ends the scenario.
 - `interrupt`: on a 21,000-record session bucket, stops NATS the moment the read of the new bucket
   begins (its `bucket was recreated; its cache is re-read` line), either with `SIGSTOP` until the
   scan times out (or the watcher ends) and then `SIGCONT`, or with `SIGKILL` and a restart
@@ -297,8 +312,9 @@ post-settle answer cannot pass.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
-a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass.
+a hold of a `reread` read that reached its limit, a scan that finished before the interruption, a
+read that began before the bucket was filled, a self-health tick inside the read of
+`recreate-live`), which is never a pass.
 `recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
 
@@ -516,6 +532,13 @@ passed. The GitHub stand serves git over HTTP for each bare repository under
 at write, redirects a job's log to S by its address for a token of `actions` at read, and answers
 every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by its SHA-256 alone.
 
+The `bound-github` check uses the App fixture `GITHUB_ROUTED_TEST`. It holds installations 7
+(`acme-org`) and 9 (`beta-org`). The separate `GITHUB_PUBLIC_TEST` fixture grants a stored
+token for `upstream/u`. A GitHub request cannot select that token by carrying the App's
+placeholder. The stand records each call at `AIRLOCK_GITHUB_CALLS_URL`. To simulate a lost
+comment response, POST to `AIRLOCK_GITHUB_DROP_URL`; the stand writes the comment but cuts
+the response.
+
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
@@ -528,7 +551,8 @@ work directories under `TMPDIR`, two brokers with the whole airlock block on one
 database, each taking its intermediate from the `ca` stand on the one clock file, the stand's
 policy given before the brokers start, the file of both roots, the profiles file in the kinds form
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
-the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
+the spec writes it and its two secrets tagged and bound, the two explicitly requested GitHub
+fixtures and their stand exports, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it as `//packages/envoy/scripts:dev_airlock_test` in the
@@ -616,7 +640,7 @@ head does not build (no pass), and last `check <id>: passed`, `check <id>: faile
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/airlock-check.sh k3
 ```
 
-`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15` or `k47`.
+`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15`, `k47` or `bound-github`.
 `--keep-stack` leaves the stack and the run's work directory up to look at a failure
 with, `--help` prints the usage, and a usage error exits 2. `k9` is a long run — ten
 minutes of connections and two stacks, about twenty-five minutes in all; `k47` builds
@@ -656,6 +680,12 @@ decision and the minter's lifetime bound out, started beside the stack's with it
 fronts pointed at them. It judges whether the command's environment holds the placeholder
 in `ANTHROPIC_ADMIN_TOKEN`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
+
+`bound-github` uses stock GitHub CLI 2.104.0, checked against its pinned archive digest.
+It points GitHub's names at the local stand with `DEV_AIRLOCK_PROXIED_GITHUB=1`. With one
+App slot placeholder, it checks REST reads under installations 7 and 9 and a GraphQL node ID
+under installation 9. It verifies that the separate stored token works only when explicitly
+presented and that requests with no repository or no matching App slot do not reach the stand.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule
@@ -765,7 +795,8 @@ It needs bash, curl, jq, go, python3, openssl, node and psql; `k2` and `k7` also
 script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come from
 `sjawhar/dotfiles`), `k6` and `k7` need `bun`,
 `wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
-and `k15` needs `lake` from the Lean toolchain the environment names. Each bound host
+and `k15` needs `lake` from the Lean toolchain the environment names; `bound-github` fetches its gh from
+github.com. Each bound host
 listens on one loopback address and port 443, so only one stack runs on a machine at a
 time.
 
@@ -1134,7 +1165,7 @@ An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
-The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
+The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
@@ -2059,6 +2090,10 @@ The copy stays in the Job.
 `corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
+It restores each table that `corpus-copy-tables.txt` lists.
+A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
+`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
+This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2127,9 +2162,17 @@ where no model can be called, and production's embedder does not answer a develo
   projects, how many items of each kind, and when they were read.
 - `load` migrates the empty database by starting the server once, writes the slice into it with
   production's keys, ids, block ids and read times, each block's text cut by its byte range of the
-  markdown's UTF-8, and then starts the server again and reads each item back through it. It also
-  takes the loaded documents out of the server's re-index queues and records each as indexed and
-  stated at its version: the server's block and references passes would otherwise cut each
+  markdown's UTF-8, and then starts the server again and reads each item back through it. The
+  slice goes in in one transaction, from the plan `card_questions.py load-plan` writes, a
+  statement or a document version a line. Where the database the binary migrated has the version
+  accessor (its function `artifact_version_text`), the binary's own `envoy-dispatch
+  load-card-corpus` writes the plan, each version through the accessor's writer (`versions.Insert`),
+  with a form row holding the schema version its text needs; a binary with no such command is
+  UNKNOWN there. Where it has none, as a database a build from before the accessor migrated has
+  none, `card_questions.py plan-sql` writes the plan as SQL with each version a whole row, the one
+  form such a build stores, so the harness still loads a corpus for such a build. It also takes the
+  loaded documents out of the server's re-index queues and records each as indexed and stated at
+  its version: the server's block and references passes would otherwise cut each
   document again from a tree the slice does not hold, give its unnamed blocks new ids and write
   production's as deleted. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves
@@ -2186,9 +2229,10 @@ fact asked and link the item that holds it, which must grade `answers`.
 `grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score`
 reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
 UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
-again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's SQL and the
-controls over stand-ins, its run record and steps line as a real server logged them
-(`fixtures/card-questions/server-log.txt`); CI runs it as `//packages/envoy/scripts:card_questions_test`.
+again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's plan, each
+branch of `load` and the controls over stand-ins, its run record and steps line as a real server
+logged them (`fixtures/card-questions/server-log.txt`); CI runs it as
+`//packages/envoy/scripts:card_questions_test`.
 
 ### The grading rule
 
@@ -2215,10 +2259,13 @@ test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs i
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
+explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
+the web app take the steps of that commit's own image build. The server does not: the image builds
+it untagged, as production runs it, and a two-build test starts the testhooks build, as every
+launcher of a server for a test does.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
@@ -2383,6 +2430,35 @@ A target that prepares a build reads the checkout: the runner resolves the decla
 runfile to the checkout and verifies that it is the git root, so such a target runs outside the
 sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
 history.
+
+## capture-stored-formats.sh
+
+Captures the `artifact_versions` rows that one Dispatch release stores, for the stored-format
+fixtures of `internal/dispatch/api/testdata/stored-formats/` (its `README.md` names each fixture's
+release, commit and command), which `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` reads.
+It builds the release's server alone from `git archive <tag>`, with the tag's own `go.mod` and
+`GOTOOLCHAIN=auto`, boots it on the empty database `CAPTURE_DATABASE_URL` names, signs in as that
+release's own local harness does, and drives it with `curl`: a project, an issue, a document, its
+replacement and a named version. Once the server has stopped it writes
+`select to_jsonb(v) - 'search' from artifact_versions v order by number` to `<out-dir>/rows.jsonl`.
+
+If another socket takes the server's port before it binds, the script starts it again on another
+port on the same database, up to five starts in all.
+Before sign-in or writes, readiness requires `GET /api/v1/projects` to reject a different bearer
+with 401 and accept the capture's fresh `DISPATCH_AGENT_TOKEN` with 200.
+The probes give `curl` their bearer headers on standard input, not in process arguments.
+An unauthenticated `/healthz` 200 alone cannot pass this check.
+Each start has a 600-second readiness deadline.
+Only an address-in-use bind error permits another start.
+
+```bash
+CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=disable' \
+  packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
+```
+
+It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. A capture of
+every release builds sixteen servers, which is heavy work: run it in a Kubernetes Job, not on a
+machine that runs other work.
 
 ## build-released-scalar-client.sh
 
