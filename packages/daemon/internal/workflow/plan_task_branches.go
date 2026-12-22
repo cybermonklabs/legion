@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -61,8 +62,10 @@ func heldTaskBranch(task, branch, holder string) plan.Refusal {
 const earlierTaskRemedy = "Preserve the earlier work: have an agent push refs/tags/legion-cancelled/<work-id>/<head> as an archival tag for a cancellation, or record a transfer to another task."
 
 type readdedTask struct {
-	refs   map[string]intake.PlanRefRead
-	notice string
+	refs       map[string]intake.PlanRefRead
+	branches   []string
+	earlier    record.RemovedPlanTask
+	repository string
 }
 
 func (e *Engine) readReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) error {
@@ -91,29 +94,17 @@ func (e *Engine) readReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.Pl
 		if earlier.Branch == "" {
 			earlier.Branch = branches[0]
 		}
-		var work []string
-		for _, step := range earlier.RunSteps {
-			work = append(work, "a run of step "+strconv.Itoa(step))
-		}
-		if earlier.Started {
-			work = append(work, "a started place")
-		}
-		pulls := earlier.PullRequests
 		for _, pr := range prs {
 			if pr.Task == task.Task || pr.Task == "" && (pr.Branch == earlier.Branch || pr.Branch == branches[0]) {
-				pulls = append(pulls, pr.Number)
+				earlier.PullRequests = append(earlier.PullRequests, pr.Number)
 			}
 		}
-		for _, branch := range branches {
-			pulls = append(pulls, fact.Readded[branch].OpenPulls...)
-		}
-		slices.Sort(pulls)
-		for _, number := range slices.Compact(pulls) {
-			work = append(work, "pull request #"+strconv.Itoa(number))
-		}
-		var reasons []string
-		if len(work) != 0 {
-			reasons = append(reasons, fmt.Sprintf("Its earlier work on %s includes %s.", earlier.Branch, strings.Join(work, ", ")))
+		repo := fact.Readded[branches[0]].Repository
+		if repo == "" {
+			repo = given.issue.GitHubRepo
+			if repo == "" {
+				repo = given.issue.Repo
+			}
 		}
 		refs := make(map[string]intake.PlanRefRead, len(branches))
 		for _, branch := range branches {
@@ -121,22 +112,59 @@ func (e *Engine) readReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.Pl
 			if !ok || read.Unread {
 				read.ReaddedRef = record.ReaddedRef{Unread: true}
 			} else if len(read.Unkept) != 0 {
-				reasons = append(reasons, fmt.Sprintf(
-					"%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s.",
-					branch, read.Head, strings.Join(read.Unkept, ", ")))
 				// The start is a proof that the observed tip may be replaced, not just the base we compared.
 				read.Start = ""
 			}
 			refs[branch] = read
 		}
-		readded := readdedTask{refs: refs}
-		if len(reasons) != 0 {
-			readded.notice = fmt.Sprintf("Plan version %d re-added task %s. %s %s",
-				fact.Plan.Version, task.Task, strings.Join(reasons, " "), earlierTaskRemedy)
-		}
-		given.readded[task.Task] = readded
+		given.readded[task.Task] = readdedTask{refs: refs, branches: branches, earlier: earlier, repository: repo}
 	}
 	return nil
+}
+
+func (e *Engine) noticeReaddedTask(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, task string, read readdedTask) error {
+	pulls := read.earlier.PullRequests
+	for _, branch := range read.branches {
+		pulls = append(pulls, read.refs[branch].OpenPulls...)
+	}
+	slices.Sort(pulls)
+	pulls, err := record.TakeTaskRefPullNotices(ctx, e.store, tx, fact.Issue, fact.Generation, read.repository, slices.Compact(pulls))
+	if err != nil {
+		return err
+	}
+	var work []string
+	for _, step := range read.earlier.RunSteps {
+		work = append(work, "a run of step "+strconv.Itoa(step))
+	}
+	if read.earlier.Started {
+		work = append(work, "a started place")
+	}
+	var open bool
+	for _, number := range pulls {
+		work = append(work, "pull request #"+strconv.Itoa(number))
+		open = open || slices.Contains(read.refs[read.branches[0]].OpenPulls, number)
+	}
+	var reasons []string
+	if len(work) != 0 {
+		reasons = append(reasons, fmt.Sprintf("Its earlier work on %s includes %s.", read.earlier.Branch, strings.Join(work, ", ")))
+	}
+	for _, branch := range read.branches {
+		ref := read.refs[branch]
+		if !ref.Unread && len(ref.Unkept) != 0 {
+			reasons = append(reasons, fmt.Sprintf(
+				"%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s.",
+				branch, ref.Head, strings.Join(ref.Unkept, ", ")))
+		}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	reason := fmt.Sprintf("Plan version %d re-added task %s. %s %s",
+		fact.Plan.Version, task, strings.Join(reasons, " "), earlierTaskRemedy)
+	if open {
+		reason += " Have an agent close the earlier open pull requests when the work is preserved."
+	}
+	return e.notice(ctx, tx, fact.Issue, record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
 func rememberRemovedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string, prs []record.PullRequest) error {

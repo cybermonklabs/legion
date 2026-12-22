@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -320,6 +321,24 @@ func RetireTaskRefPullRequests(ctx context.Context, tx pgx.Tx, issue, repo strin
 		select $1, $2, number, now(), true from (select distinct unnest($3::integer[]) as number) retired
 		on conflict (repo, number) do update set retired_task = true where not cleared_pull_requests.retired_task`, issue, repo, numbers)
 	return err
+}
+
+// TakeTaskRefPullNotices filters numbers in place. Enqueue the notice in the same transaction
+// so a failed enqueue does not mark a pull request as named.
+func TakeTaskRefPullNotices(ctx context.Context, s Store, tx pgx.Tx, issue string, generation uint64, repo string, numbers []int) ([]int, error) {
+	repo = strings.ToLower(repo)
+	fresh := numbers[:0]
+	for _, number := range numbers {
+		key := fmt.Sprintf("pull:%s:%d:%s:%d", issue, generation, repo, number)
+		take, err := s.MarkProcessed(ctx, tx, "task-ref-kept", key)
+		if err != nil {
+			return nil, err
+		}
+		if take {
+			fresh = append(fresh, number)
+		}
+	}
+	return fresh, nil
 }
 
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in

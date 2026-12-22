@@ -98,9 +98,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
-  When a plan re-adds a removed task, Legion tells the architect once about any earlier work or unkept commits it finds. An agent can archive a cancellation or record a transfer to another task.
-  If GitHub cannot verify the ref at registration, Legion takes the version but waits to prepare that task's branch until it can prove that the earlier work is kept. Other tasks go on.
-  Legion moves a verified ref only if the earlier work is kept and the tip still matches the registration read. Otherwise it tells the architect that the task starts on the ref as found.
+  When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits and names each earlier pull request only once per issue generation. An agent can archive a cancellation or record a transfer to another task.
+  If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
+  Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.
   If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
 

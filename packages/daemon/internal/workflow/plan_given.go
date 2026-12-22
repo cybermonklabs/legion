@@ -724,10 +724,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
 			return writtenVersion{}, err
 		}
-		if readded.notice != "" {
-			if err := e.notice(ctx, tx, fact.Issue, record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: readded.notice}); err != nil {
-				return writtenVersion{}, err
-			}
+		if err := e.noticeReaddedTask(ctx, tx, &fact, task.Task, readded); err != nil {
+			return writtenVersion{}, err
 		}
 	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {

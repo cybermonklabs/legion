@@ -424,16 +424,9 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 		}
 		return ghbranch.CreateAt(ctx, github, repo, branch, cp.Head, r.privateNameRules)
 	}
-	if join || source.readded {
+	if join || source.readded && !source.registered.Unread {
 		var merged []string
-		switch {
-		case source.registered.Unread && !join:
-			var err error
-			merged, err = r.unverifiedTaskRefMerges(ctx, github, repo, *issue, allocation, branch)
-			if err != nil {
-				return err
-			}
-		case source.readded && !join && source.registered.Head != "" && cp.Head != source.registered.Start:
+		if !join && source.registered.Head != "" && cp.Head != source.registered.Start {
 			// Advancing main after a squash does not make the original pull request head an ancestor.
 			pulls, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
 			if err != nil {
@@ -489,23 +482,21 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 				return err
 			}
 		}
+		opened, err := record.TakeTaskRefPullNotices(ctx, r.records, tx, issue.Key, issue.Generation, repo.String(), opened)
+		if err != nil {
+			return err
+		}
 		if len(opened) != 0 {
-			var err error
-			fresh, err = r.records.MarkProcessed(ctx, tx, taskRefKeptOpenPull, taskRefKey(allocation, branch)+" opened")
+			notice := record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+				"Pull requests from the earlier work are still open on %s: %s. Have an agent close them.", branch, taskRefPullNumbers(opened))}
+			queued, err := record.NewOutboxRow(issue.Key, notice, r.now().UTC())
 			if err != nil {
 				return err
 			}
-			if fresh {
-				notice := record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-					"Pull requests from the earlier work are still open on %s: %s. Have an agent close them.", branch, taskRefPullNumbers(opened))}
-				queued, err := record.NewOutboxRow(issue.Key, notice, r.now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := r.records.Enqueue(ctx, tx, queued); err != nil {
-					return err
-				}
+			if err := r.records.Enqueue(ctx, tx, queued); err != nil {
+				return err
 			}
+			fresh = true
 		}
 		return record.FinishTaskRefStart(ctx, tx, allocation, branch)
 	}); err != nil {
@@ -515,63 +506,6 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 		r.wake(issue.Key, record.OutboxKindNotice)
 	}
 	return nil
-}
-
-func (r *outbox) unverifiedTaskRefMerges(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, allocation int64, branch string) ([]string, error) {
-	pulls, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
-	if err != nil {
-		return nil, err
-	}
-	var open, retired []int
-	for _, pull := range pulls {
-		switch pull.State {
-		case "open":
-			open = append(open, pull.Number)
-		case "closed":
-			retired = append(retired, pull.Number)
-		default:
-			return nil, fmt.Errorf("read the pull requests on %s: pull request #%d has unknown state %q", branch, pull.Number, pull.State)
-		}
-	}
-	if len(open) != 0 {
-		numbers := taskRefPullNumbers(open)
-		// Its own mark, so the notice about unkept commits still goes once the pull request closes.
-		return nil, r.holdUnverifiedTaskRef(ctx, issue.Key, taskRefKey(allocation, branch)+" open-pull", branch,
-			fmt.Sprintf("earlier pull requests %s are still open on %s", numbers, branch),
-			fmt.Sprintf("Close %s. This lets the task start if Legion can verify that the earlier work is kept.", numbers))
-	}
-	if len(retired) != 0 {
-		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return record.RetireTaskRefPullRequests(ctx, tx, issue.Key, repo.String(), retired)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	return ghbranch.TaskMergedHeads(issue, pulls), nil
-}
-
-func (r *outbox) holdUnverifiedTaskRef(ctx context.Context, issue, mark, branch, reason, remedy string) error {
-	notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect,
-		Reason: "The re-added task cannot start: " + reason + ". " + remedy}
-	var fresh bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		fresh, err = r.records.MarkProcessed(ctx, tx, "task-ref-retention", mark)
-		if err != nil || !fresh {
-			return err
-		}
-		queued, err := record.NewOutboxRow(issue, notice, r.now().UTC())
-		if err != nil {
-			return err
-		}
-		return r.records.Enqueue(ctx, tx, queued)
-	}); err != nil {
-		return fmt.Errorf("queue notice about the earlier work on %s: %w", branch, err)
-	}
-	if fresh {
-		r.wake(issue, notice.OutboxKind())
-	}
-	return wait.New(reason)
 }
 
 const taskRefKeptOpenPull = "task-ref-kept-open-pull"
@@ -612,13 +546,14 @@ func (r *outbox) prepareRetiredTaskRef(ctx context.Context, github githubrest.Cl
 		if err != nil {
 			return nil, false, err
 		}
-		// The architect may close the pull request before this allocation finishes.
 		kept := keptTaskRef{tip: tip, earlierPulls: open, pullRepo: repo.String()}
-		if err := r.tellTaskRefKept(ctx, issue.Key, allocation, branch, kept); err != nil {
+		if err := r.tellTaskRefKept(ctx, issue, allocation, branch, kept); err != nil {
 			return nil, false, err
 		}
 		return retired, false, nil
 	}
+	// An architect may close the earlier pull request before a retry. The allocation must
+	// still keep the tip it accepted.
 	kept, err := store.ReadOnly(ctx, r.pool, "read whether an earlier pull request kept "+branch,
 		func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return r.records.Processed(ctx, tx, taskRefKeptOpenPull, taskRefKey(allocation, branch))
@@ -661,16 +596,8 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 	if err != nil || result.Outcome != ghbranch.Left {
 		return result, err
 	}
-	if source.registered.Unread {
-		reason := fmt.Sprintf("%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s", branch, result.Tip, strings.Join(unkept, ", "))
-		if comparisonErr != nil {
-			reason = fmt.Sprintf("Legion cannot show that %s at %s is kept: %v", branch, result.Tip, comparisonErr)
-		}
-		return result, r.holdUnverifiedTaskRef(ctx, issue.Key, taskRefKey(allocation, branch), branch, reason,
-			"Preserve the earlier work: push refs/tags/legion-cancelled/<work-id>/<head> as an archival tag for a cancellation, or record a transfer to another task.")
-	}
-	return result, r.tellTaskRefKept(ctx, issue.Key, allocation, branch, keptTaskRef{
-		tip: result.Tip, beforeKnown: source.readded, before: source.registered.Head, commits: unkept, comparisonErr: comparisonErr,
+	return result, r.tellTaskRefKept(ctx, &issue, allocation, branch, keptTaskRef{
+		tip: result.Tip, beforeKnown: start.BeforeKnown, before: source.registered.Head, commits: unkept, comparisonErr: comparisonErr,
 	})
 }
 
@@ -684,50 +611,56 @@ type keptTaskRef struct {
 	pullRepo      string
 }
 
-func (r *outbox) tellTaskRefKept(ctx context.Context, issue string, allocation int64, branch string, kept keptTaskRef) error {
-	reason := fmt.Sprintf("The new task is starting on %s at %s without resetting that ref.", branch, kept.tip)
-	switch {
-	case len(kept.earlierPulls) != 0:
-		reason += " Have an agent close the earlier work's pull requests: " + taskRefPullNumbers(kept.earlierPulls) + ". Legion does not close them."
-	case kept.beforeKnown && kept.before == "":
-		reason += " The ref did not exist at registration."
-	case kept.beforeKnown && kept.tip != kept.before:
-		reason += fmt.Sprintf(" The ref pointed to %s at registration.", kept.before)
-	case len(kept.commits) != 0:
-		reason += " It keeps these commits: " + strings.Join(kept.commits, ", ") + "."
-	default:
-		reason += " GitHub did not show a complete list of commits that would be dropped."
-	}
-	notice := record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: reason}
+func (r *outbox) tellTaskRefKept(ctx context.Context, issue *record.Issue, allocation int64, branch string, kept keptTaskRef) error {
 	key := taskRefKey(allocation, branch)
 	var fresh bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if len(kept.earlierPulls) != 0 {
-			if err := record.RetireTaskRefPullRequests(ctx, tx, issue, kept.pullRepo, kept.earlierPulls); err != nil {
+			if err := record.RetireTaskRefPullRequests(ctx, tx, issue.Key, kept.pullRepo, kept.earlierPulls); err != nil {
 				return err
 			}
 			if _, err := r.records.MarkProcessed(ctx, tx, taskRefKeptOpenPull, key); err != nil {
 				return err
 			}
+			kept.earlierPulls, err = record.TakeTaskRefPullNotices(ctx, r.records, tx, issue.Key, issue.Generation, kept.pullRepo, kept.earlierPulls)
+			if err != nil || len(kept.earlierPulls) == 0 {
+				return err
+			}
+		} else {
+			take, err := r.records.MarkProcessed(ctx, tx, "task-ref-kept", key)
+			if err != nil || !take {
+				return err
+			}
 		}
-		fresh, err = r.records.MarkProcessed(ctx, tx, "task-ref-kept", key)
-		if err != nil || !fresh {
-			return err
+		reason := fmt.Sprintf("The new task is starting on %s at %s without resetting that ref.", branch, kept.tip)
+		switch {
+		case len(kept.earlierPulls) != 0:
+			reason += " Have an agent close the earlier work's pull requests: " + taskRefPullNumbers(kept.earlierPulls) + ". Legion does not close them."
+		case kept.beforeKnown && kept.before == "":
+			reason += " The ref did not exist at registration."
+		case kept.beforeKnown && kept.tip != kept.before:
+			reason += fmt.Sprintf(" The ref pointed to %s at registration.", kept.before)
+		case len(kept.commits) != 0:
+			reason += " It keeps these commits: " + strings.Join(kept.commits, ", ") + "."
+		default:
+			reason += " GitHub did not show a complete list of commits that would be dropped."
 		}
-		queued, err := record.NewOutboxRow(issue, notice, r.now().UTC())
+		notice := record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: reason}
+		queued, err := record.NewOutboxRow(issue.Key, notice, r.now().UTC())
 		if err != nil {
 			return err
 		}
+		fresh = true
 		return r.records.Enqueue(ctx, tx, queued)
 	}); err != nil {
 		return fmt.Errorf("queue notice for unchanged task ref %s: %w", branch, err)
 	}
 	if fresh {
-		r.log.Warn("starting a task without resetting its ref", "issue", issue, "allocation", allocation,
+		r.log.Warn("starting a task without resetting its ref", "issue", issue.Key, "allocation", allocation,
 			"branch", branch, "tip", kept.tip, "registration_read", kept.beforeKnown, "registration_tip", kept.before, "commits", kept.commits,
 			"comparison_error", kept.comparisonErr, "earlier_pull_requests", kept.earlierPulls)
-		r.wake(issue, notice.OutboxKind())
+		r.wake(issue.Key, record.OutboxKindNotice)
 	}
 	return nil
 }
