@@ -533,7 +533,7 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before it builds three optional indexes
+A server with the step off serves before it builds six optional indexes
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
@@ -869,14 +869,18 @@ its first reading, and after GitHub no longer has the repository it read before.
   that GitHub charged up to that answer.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
-are sent even while the server holds back its other reads of that installation, and GitHub names
-the counter in a refusal too: about 6 + 2N core calls an hour of each such installation from each
-server, N being the App's installations. A secondary limit is different: GitHub asks a client to
-send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
-of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
-`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
-the hold as its `error`. A reading that fails carries
+are sent even while every server holds back its other REST calls of that installation for that
+primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core calls an hour of
+each such installation from each server, N being the App's installations. A secondary limit is
+different: GitHub asks a client to send nothing while one holds, and may ban an integration that
+goes on. So once GitHub answers one of this server's calls with an installation's token with a
+secondary limit, the server sends that installation's reading nothing for the full wait GitHub
+names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
+else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
+on every transport of the installation, the reading sends nothing with the installation's token
+either, and its line carries that hold as its `error`: a secondary limit another server met, or a
+limit a release before migration `20261222194400` recorded, whose kind no server can tell. A
+reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
 gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
@@ -1298,13 +1302,13 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before three optional indexes are built, for unread threads, dismissed threads, and the Legion facts tree walk, and builds them after it starts serving.
+With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
-Before rolling back to a release that builds them at startup, wait until all three migration versions are recorded.
+Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
 What the release passes leave, and how each one fails:
 

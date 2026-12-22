@@ -75,8 +75,13 @@ func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...s
 
 func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testing.T) {
 	t.Parallel()
-	env := map[string]string{"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue"}
-	want := []string{"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown"}
+	env := map[string]string{
+		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+	}
+	want := []string{
+		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
 		want = append(want, row.Name+": removed", row.Replacement)
@@ -152,7 +157,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
 	"DISPATCH_TEST_BROKER_IAM_URL":               {"https://user:secret@iam.example", nil},
-	"DISPATCH_MERGE_BOT_RETRY_RECORD":            {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
@@ -180,6 +184,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
+	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
+	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
@@ -279,6 +285,19 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          {"http://outside.example", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
+
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {"", map[string]string{
+		"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
+	}},
+	"DISPATCH_GITHUB_READ_REPOSITORY": {"invalid-secret", map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
+	}},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE": {"invalid-secret/service", map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo,
+		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
+	}},
 }
 
 // groupWithout is group with the setting name left out, for a case that sets that setting itself.
@@ -386,6 +405,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY": {[]string{"DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_DEV_SIGNIN": "1"},
 		"taken as any key by dev sign-in, and refused as set without it"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
+		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
+	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL"}, map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
 		"unset, it is needed only beside a broker URL"},
