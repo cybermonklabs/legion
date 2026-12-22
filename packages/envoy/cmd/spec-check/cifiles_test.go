@@ -11,13 +11,13 @@ func TestCIFilesThatCompare(t *testing.T) {
 	t.Parallel()
 	expectFiles(t, map[string]string{
 		".github/actions/clean/action.yml": "run: spec-check print --dir spec\n",
-		".github/workflows/clean.yaml": "run: spec-check tree --dir spec\n",
-		"scripts/clean.sh": "spec-check tree --dir spec\n",
+		".github/workflows/clean.yaml":     "run: spec-check tree --dir spec\n",
+		"scripts/clean.sh":                 "spec-check tree --dir spec\n",
 	}, nil)
 	expectFiles(t, map[string]string{
 		".github/actions/report/action.yml": "name: Report\nrun: spec-check compare --dir spec\n",
-		".github/workflows/report.yaml": "run: spec-check compare --dir spec\n",
-		"scripts/report.sh": "#!/bin/sh\nspec-check compare --dir spec\n",
+		".github/workflows/report.yaml":     "run: spec-check compare --dir spec\n",
+		"scripts/report.sh":                 "#!/bin/sh\nspec-check compare --dir spec\n",
 	}, []string{".github/actions/report/action.yml:2", ".github/workflows/report.yaml:1", "scripts/report.sh:2"})
 }
 
