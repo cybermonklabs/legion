@@ -143,7 +143,8 @@ var r3WorkflowCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Cas
 	"Workflow.CaseRules.row_rule",
 	"Workflow.CaseRules.runsAt_rule",
 	"Workflow.CaseRules.runsAt_before",
-	"Workflow.CaseRules.current_needs_run",
+	"Workflow.CaseRules.placed_runs_its_step",
+	"Workflow.CaseRules.reportPlaced_rule",
 	"Workflow.CaseRules.scopeTask_rule",
 	"Workflow.CaseRules.standing_rule",
 	"Workflow.CaseRules.stepAt_rule",
@@ -164,8 +165,12 @@ func TestLean_CaseRules_runsAt_before(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.runsAt_before")
 }
 
-func TestLean_CaseRules_current_needs_run(t *testing.T) {
-	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.current_needs_run")
+func TestLean_CaseRules_placed_runs_its_step(t *testing.T) {
+	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.placed_runs_its_step")
+}
+
+func TestLean_CaseRules_reportPlaced_rule(t *testing.T) {
+	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.reportPlaced_rule")
 }
 
 func TestLean_CaseRules_entryRun_rule(t *testing.T) {
@@ -451,7 +456,7 @@ func TestLean_Faults_RevokeWaitKeepsOwed_control_here(t *testing.T) {
 
 var witnessesRevokeInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RevokeInputs",
 	"Workflow.Witnesses.RevokeInputs.done_input_revoked",
-	"Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+	"Workflow.Witnesses.RevokeInputs.verifying_input_held",
 	"Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
 	"Workflow.Witnesses.RevokeInputs.all_on_main_refused",
 	"Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
@@ -461,8 +466,8 @@ func TestLean_Witnesses_RevokeInputs_done_input_revoked(t *testing.T) {
 	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.done_input_revoked")
 }
 
-func TestLean_Witnesses_RevokeInputs_verifying_input_revoked(t *testing.T) {
-	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.verifying_input_revoked")
+func TestLean_Witnesses_RevokeInputs_verifying_input_held(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.verifying_input_held")
 }
 
 func TestLean_Witnesses_RevokeInputs_on_main_input_skipped(t *testing.T) {
@@ -479,6 +484,33 @@ func TestLean_Witnesses_RevokeInputs_all_on_main_refused_rule(t *testing.T) {
 
 func TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested(t *testing.T) {
 	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested")
+}
+
+var witnessesReviewHold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReviewHold",
+	"Workflow.Witnesses.ReviewHold.rejection_holds_passed_input",
+	"Workflow.Witnesses.ReviewHold.rejection_returns_without_verifier",
+	"Workflow.Witnesses.ReviewHold.held_reviewer_does_not_decide",
+	"Workflow.Witnesses.ReviewHold.held_reviewer_does_not_settle",
+	"Workflow.Witnesses.ReviewHold.unheld_reviewer_settles")
+
+func TestLean_Witnesses_ReviewHold_rejection_holds_passed_input(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.rejection_holds_passed_input")
+}
+
+func TestLean_Witnesses_ReviewHold_rejection_returns_without_verifier(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.rejection_returns_without_verifier")
+}
+
+func TestLean_Witnesses_ReviewHold_held_reviewer_does_not_decide(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_decide")
+}
+
+func TestLean_Witnesses_ReviewHold_held_reviewer_does_not_settle(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_settle")
+}
+
+func TestLean_Witnesses_ReviewHold_unheld_reviewer_settles(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.unheld_reviewer_settles")
 }
 
 var faultsRevokeLoop = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeLoop",
@@ -659,6 +691,8 @@ func TestLean_Faults_MergedHeadProves_refutes(t *testing.T) {
 var lackingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.LackingRules",
 	"Workflow.LackingRules.returnLacking_spec",
 	"Workflow.LackingRules.returnLacking_returns",
+	"Workflow.LackingRules.returnLacking_holds",
+	"Workflow.LackingRules.rejoinAttester_records",
 	"Workflow.LackingRules.gate_shut_on_lacking",
 	"Workflow.LackingRules.inputsDone_holds_no_dependent",
 	"Workflow.LackingRules.merged_outside_stands")
@@ -669,6 +703,14 @@ func TestLean_LackingRules_returnLacking_spec(t *testing.T) {
 
 func TestLean_LackingRules_returnLacking_returns(t *testing.T) {
 	lackingRules.Check(t, "Workflow.LackingRules.returnLacking_returns")
+}
+
+func TestLean_LackingRules_returnLacking_holds(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.returnLacking_holds")
+}
+
+func TestLean_LackingRules_rejoinAttester_records(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.rejoinAttester_records")
 }
 
 func TestLean_LackingRules_gate_shut_on_lacking(t *testing.T) {
@@ -705,6 +747,64 @@ func TestLean_Faults_GateWaits_control(t *testing.T) {
 
 func TestLean_Faults_GateWaits_refutes(t *testing.T) {
 	faultsGateWaits.Check(t, "Workflow.Faults.GateWaits.refutes")
+}
+
+var faultsHeldWithoutWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldWithoutWait",
+	"Workflow.Faults.HeldWithoutWait.control_pass",
+	"Workflow.Faults.HeldWithoutWait.refutes_pass",
+	"Workflow.Faults.HeldWithoutWait.control_rejoin",
+	"Workflow.Faults.HeldWithoutWait.refutes_rejoin")
+
+func TestLean_Faults_HeldWithoutWait_control_pass(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.control_pass")
+}
+
+func TestLean_Faults_HeldWithoutWait_refutes_pass(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.refutes_pass")
+}
+
+func TestLean_Faults_HeldWithoutWait_control_rejoin(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.control_rejoin")
+}
+
+func TestLean_Faults_HeldWithoutWait_refutes_rejoin(t *testing.T) {
+	faultsHeldWithoutWait.Check(t, "Workflow.Faults.HeldWithoutWait.refutes_rejoin")
+}
+
+var faultsReleaseForgotten = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseForgotten",
+	"Workflow.Faults.ReleaseForgotten.control",
+	"Workflow.Faults.ReleaseForgotten.refutes")
+
+func TestLean_Faults_ReleaseForgotten_control(t *testing.T) {
+	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.control")
+}
+
+func TestLean_Faults_ReleaseForgotten_refutes(t *testing.T) {
+	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.refutes")
+}
+
+var faultsFinishDoneUnpassed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishDoneUnpassed",
+	"Workflow.Faults.FinishDoneUnpassed.control",
+	"Workflow.Faults.FinishDoneUnpassed.refutes")
+
+func TestLean_Faults_FinishDoneUnpassed_control(t *testing.T) {
+	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.control")
+}
+
+func TestLean_Faults_FinishDoneUnpassed_refutes(t *testing.T) {
+	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.refutes")
+}
+
+var faultsPassLosesWitness = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PassLosesWitness",
+	"Workflow.Faults.PassLosesWitness.control",
+	"Workflow.Faults.PassLosesWitness.refutes")
+
+func TestLean_Faults_PassLosesWitness_control(t *testing.T) {
+	faultsPassLosesWitness.Check(t, "Workflow.Faults.PassLosesWitness.control")
+}
+
+func TestLean_Faults_PassLosesWitness_refutes(t *testing.T) {
+	faultsPassLosesWitness.Check(t, "Workflow.Faults.PassLosesWitness.refutes")
 }
 
 var faultsOnMainHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHolds",
@@ -1095,6 +1195,48 @@ func TestLean_Faults_PullRequestIgnored_refutes(t *testing.T) {
 	r3WorkflowFaultsPullRequestIgnored.Check(t, "Workflow.Faults.PullRequestIgnored.refutes")
 }
 
+var r3WorkflowFaultsPullRequestOwnRow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PullRequestOwnRow",
+	"Workflow.Faults.PullRequestOwnRow.routes",
+	"Workflow.Faults.PullRequestOwnRow.controls",
+	"Workflow.Faults.PullRequestOwnRow.refutes_atCommit",
+	"Workflow.Faults.PullRequestOwnRow.refutes_closed",
+	"Workflow.Faults.PullRequestOwnRow.refutes_mergedElsewhere",
+	"Workflow.Faults.PullRequestOwnRow.refusalRoute",
+	"Workflow.Faults.PullRequestOwnRow.refutes_closedOff",
+	"Workflow.Faults.PullRequestOwnRow.agrees_where_implementer_steps")
+
+func TestLean_Faults_PullRequestOwnRow_refusalRoute(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refusalRoute")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_closedOff(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_closedOff")
+}
+
+func TestLean_Faults_PullRequestOwnRow_routes(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.routes")
+}
+
+func TestLean_Faults_PullRequestOwnRow_controls(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.controls")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_atCommit(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_atCommit")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_closed(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_closed")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_mergedElsewhere(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_mergedElsewhere")
+}
+
+func TestLean_Faults_PullRequestOwnRow_agrees_where_implementer_steps(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.agrees_where_implementer_steps")
+}
+
 var r3WorkflowProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.returnPlace_eq", "Workflow.no_inputs_runs_its_step_again")
 
@@ -1117,7 +1259,9 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_not_own",
 	"Workflow.PullRequestRules.covers_unjudged",
 	"Workflow.PullRequestRules.covers_untold",
+	"Workflow.PullRequestRules.stepRow_implementer",
 	"Workflow.pull_request_event_rule",
+	"Workflow.pull_request_moves_on_own_row",
 	"Workflow.rule_determines")
 
 func TestLean_PullRequestRules_covers_held_pass(t *testing.T) {
@@ -1162,6 +1306,14 @@ func TestLean_PullRequestRules_covers_untold(t *testing.T) {
 
 func TestLean_PullRequestRules_pull_request_event_rule(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.pull_request_event_rule")
+}
+
+func TestLean_PullRequestRules_pull_request_moves_on_own_row(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.pull_request_moves_on_own_row")
+}
+
+func TestLean_PullRequestRules_stepRow_implementer(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.stepRow_implementer")
 }
 
 func TestLean_PullRequestRules_rule_determines(t *testing.T) {
@@ -2598,4 +2750,242 @@ func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
 
 func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
+}
+
+var settleRepeat = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRepeat",
+	"Workflow.SettleRepeat.settleRounds_stop",
+	"Workflow.SettleRepeat.settle_of_pass_eq")
+
+func TestLean_SettleRepeat_settleRounds_stop(t *testing.T) {
+	settleRepeat.Check(t, "Workflow.SettleRepeat.settleRounds_stop")
+}
+
+func TestLean_SettleRepeat_settle_of_pass_eq(t *testing.T) {
+	settleRepeat.Check(t, "Workflow.SettleRepeat.settle_of_pass_eq")
+}
+
+var settleWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleWaits",
+	"Workflow.SettleWaits.waits_pass",
+	"Workflow.SettleWaits.waits_settle")
+
+func TestLean_SettleWaits_waits_pass(t *testing.T) {
+	settleWaits.Check(t, "Workflow.SettleWaits.waits_pass")
+}
+
+func TestLean_SettleWaits_waits_settle(t *testing.T) {
+	settleWaits.Check(t, "Workflow.SettleWaits.waits_settle")
+}
+
+var rejoinMono = leanlink.NewTheorems("../../lean", "Cores.Workflow.RejoinMono",
+	"Workflow.RejoinMono.joinInputs_rej",
+	"Workflow.RejoinMono.complete_rej",
+	"Workflow.RejoinMono.gateOpen_rej")
+
+func TestLean_RejoinMono_joinInputs_rej(t *testing.T) {
+	rejoinMono.Check(t, "Workflow.RejoinMono.joinInputs_rej")
+}
+
+func TestLean_RejoinMono_complete_rej(t *testing.T) {
+	rejoinMono.Check(t, "Workflow.RejoinMono.complete_rej")
+}
+
+func TestLean_RejoinMono_gateOpen_rej(t *testing.T) {
+	rejoinMono.Check(t, "Workflow.RejoinMono.gateOpen_rej")
+}
+
+var settleFinished = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleFinished",
+	"Workflow.SettleStill.finished_finish",
+	"Workflow.SettleStill.rounds_finished")
+
+func TestLean_SettleStill_finished_finish(t *testing.T) {
+	settleFinished.Check(t, "Workflow.SettleStill.finished_finish")
+}
+
+func TestLean_SettleStill_rounds_finished(t *testing.T) {
+	settleFinished.Check(t, "Workflow.SettleStill.rounds_finished")
+}
+
+var settleStill = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleStill",
+	"Workflow.SettleStill.pass_after_still")
+
+func TestLean_SettleStill_pass_after_still(t *testing.T) {
+	settleStill.Check(t, "Workflow.SettleStill.pass_after_still")
+}
+
+var settleFixpoint = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleFixpoint",
+	"Workflow.SettleFixpoint.settle_pass_quiet",
+	"Workflow.SettleFixpoint.moves_lower_waits",
+	"Workflow.SettleFixpoint.settle_bound",
+	"Workflow.SettleFixpoint.settle_fixpoint",
+	"Workflow.SettleFixpoint.settle_again",
+	"Workflow.SettleFixpoint.settle_repeats",
+	"Workflow.SettleFixpoint.settle_again_still")
+
+func TestLean_SettleFixpoint_settle_pass_quiet(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_pass_quiet")
+}
+
+func TestLean_SettleFixpoint_moves_lower_waits(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.moves_lower_waits")
+}
+
+func TestLean_SettleFixpoint_settle_bound(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_bound")
+}
+
+func TestLean_SettleFixpoint_settle_fixpoint(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_fixpoint")
+}
+
+func TestLean_SettleFixpoint_settle_again(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_again")
+}
+
+func TestLean_SettleFixpoint_settle_repeats(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_repeats")
+}
+
+func TestLean_SettleFixpoint_settle_again_still(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_again_still")
+}
+
+var proofsSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsSettle",
+	"Workflow.SettleFrame.settled_pass",
+	"Workflow.SettleFrame.settled_settle",
+	"Workflow.pass_moves_frame")
+
+func TestLean_SettleFrame_settled_pass(t *testing.T) {
+	proofsSettle.Check(t, "Workflow.SettleFrame.settled_pass")
+}
+
+func TestLean_SettleFrame_settled_settle(t *testing.T) {
+	proofsSettle.Check(t, "Workflow.SettleFrame.settled_settle")
+}
+
+func TestLean_pass_moves_frame(t *testing.T) {
+	proofsSettle.Check(t, "Workflow.pass_moves_frame")
+}
+
+var reportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
+	"Workflow.settle_repeats_to",
+	"Workflow.settleRepeatsTo_iff")
+
+func TestLean_settle_repeats_to(t *testing.T) {
+	reportRuleSettle.Check(t, "Workflow.settle_repeats_to")
+}
+
+func TestLean_settleRepeatsTo_iff(t *testing.T) {
+	reportRuleSettle.Check(t, "Workflow.settleRepeatsTo_iff")
+}
+
+var settlePassesRepeated = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
+	"Workflow.SettlePasses.pass_settled",
+	"Workflow.SettlePasses.copy_repeated",
+	"Workflow.SettlePasses.settled_eq_pass",
+	"Workflow.SettlePasses.AttestationsRepeated.is_the_copy")
+
+func TestLean_SettlePasses_pass_settled(t *testing.T) {
+	settlePassesRepeated.Check(t, "Workflow.SettlePasses.pass_settled")
+}
+
+func TestLean_SettlePasses_copy_repeated(t *testing.T) {
+	settlePassesRepeated.Check(t, "Workflow.SettlePasses.copy_repeated")
+}
+
+func TestLean_SettlePasses_settled_eq_pass(t *testing.T) {
+	settlePassesRepeated.Check(t, "Workflow.SettlePasses.settled_eq_pass")
+}
+
+func TestLean_SettlePasses_AttestationsRepeated_is_the_copy(t *testing.T) {
+	settlePassesRepeated.Check(t, "Workflow.SettlePasses.AttestationsRepeated.is_the_copy")
+}
+
+var witnessesSettleAgain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SettleAgain",
+	"Workflow.Witnesses.SettleAgain.one_pass_leaves",
+	"Workflow.Witnesses.SettleAgain.settle_leaves_nothing",
+	"Workflow.Witnesses.SettleAgain.ids_distinct")
+
+func TestLean_Witnesses_SettleAgain_one_pass_leaves(t *testing.T) {
+	witnessesSettleAgain.Check(t, "Workflow.Witnesses.SettleAgain.one_pass_leaves")
+}
+
+func TestLean_Witnesses_SettleAgain_settle_leaves_nothing(t *testing.T) {
+	witnessesSettleAgain.Check(t, "Workflow.Witnesses.SettleAgain.settle_leaves_nothing")
+}
+
+func TestLean_Witnesses_SettleAgain_ids_distinct(t *testing.T) {
+	witnessesSettleAgain.Check(t, "Workflow.Witnesses.SettleAgain.ids_distinct")
+}
+
+var faultsFinishOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishOwed",
+	"Workflow.Faults.FinishOwed.facts",
+	"Workflow.Faults.FinishOwed.owed_differs",
+	"Workflow.Faults.FinishOwed.refutes")
+
+func TestLean_Faults_FinishOwed_facts(t *testing.T) {
+	faultsFinishOwed.Check(t, "Workflow.Faults.FinishOwed.facts")
+}
+
+func TestLean_Faults_FinishOwed_owed_differs(t *testing.T) {
+	faultsFinishOwed.Check(t, "Workflow.Faults.FinishOwed.owed_differs")
+}
+
+func TestLean_Faults_FinishOwed_refutes(t *testing.T) {
+	faultsFinishOwed.Check(t, "Workflow.Faults.FinishOwed.refutes")
+}
+
+var faultsStaleJoinUnrejoined = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StaleJoinUnrejoined",
+	"Workflow.Faults.StaleJoinUnrejoined.facts",
+	"Workflow.Faults.StaleJoinUnrejoined.stale_differs",
+	"Workflow.Faults.StaleJoinUnrejoined.refutes")
+
+func TestLean_Faults_StaleJoinUnrejoined_facts(t *testing.T) {
+	faultsStaleJoinUnrejoined.Check(t, "Workflow.Faults.StaleJoinUnrejoined.facts")
+}
+
+func TestLean_Faults_StaleJoinUnrejoined_stale_differs(t *testing.T) {
+	faultsStaleJoinUnrejoined.Check(t, "Workflow.Faults.StaleJoinUnrejoined.stale_differs")
+}
+
+func TestLean_Faults_StaleJoinUnrejoined_refutes(t *testing.T) {
+	faultsStaleJoinUnrejoined.Check(t, "Workflow.Faults.StaleJoinUnrejoined.refutes")
+}
+
+var faultsAttestationReleasable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestationReleasable",
+	"Workflow.Faults.AttestationReleasable.facts",
+	"Workflow.Faults.AttestationReleasable.releasable_differs",
+	"Workflow.Faults.AttestationReleasable.refutes")
+
+func TestLean_Faults_AttestationReleasable_facts(t *testing.T) {
+	faultsAttestationReleasable.Check(t, "Workflow.Faults.AttestationReleasable.facts")
+}
+
+func TestLean_Faults_AttestationReleasable_releasable_differs(t *testing.T) {
+	faultsAttestationReleasable.Check(t, "Workflow.Faults.AttestationReleasable.releasable_differs")
+}
+
+func TestLean_Faults_AttestationReleasable_refutes(t *testing.T) {
+	faultsAttestationReleasable.Check(t, "Workflow.Faults.AttestationReleasable.refutes")
+}
+
+var lackingOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.LackingOnce",
+	"Workflow.LackingOnce.RunsAt.returnLacking",
+	"Workflow.LackingOnce.lacking_low",
+	"Workflow.LackingOnce.returnLacking_no_new_case",
+	"Workflow.LackingOnce.returnLacking_again")
+
+func TestLean_LackingOnce_RunsAt_returnLacking(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.RunsAt.returnLacking")
+}
+
+func TestLean_LackingOnce_lacking_low(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.lacking_low")
+}
+
+func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_no_new_case")
+}
+
+func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
+	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }

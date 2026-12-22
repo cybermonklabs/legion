@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -23,9 +24,9 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 		t.Run(quota, func(t *testing.T) {
 			pool := storetest.Open(t).Pool
 			if quota != "free" {
-				count, age := 60, "0 seconds"
+				count, age := mergewindow.PostsPerMinute, "0 seconds"
 				if quota == "hour" {
-					count, age = 400, "30 minutes"
+					count, age = mergewindow.PostsPerHour, "30 minutes"
 				}
 				if _, err := pool.Exec(t.Context(), `insert into merge_window_post_attempts(installation,attempted_at)
     select $1,clock_timestamp()-$3::interval from generate_series(1,$2::int)`, scope, count, age); err != nil {
@@ -59,9 +60,9 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 			want := 1
 			switch quota {
 			case "minute":
-				want = 60
+				want = mergewindow.PostsPerMinute
 			case "hour":
-				want = 400
+				want = mergewindow.PostsPerHour
 			}
 			if reservations != want {
 				t.Fatalf("shared reservations=%d want=%d", reservations, want)

@@ -4,8 +4,8 @@ go_control_test: one control patch of a driver, applied to a copy of the Go pack
 compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
-compile in the build graph, so a pull request that changes the patch, its driver, the package or
-anything the package's compile reads runs it, and fails, naming the control.
+compile in the build graph, so a merge group whose change touches the patch, its driver, the
+package or anything the package's compile reads runs it, and fails, naming the control.
 
 The patch applies to a copy of the package's sources and embedded files, each at its path from the
 repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its

@@ -4,7 +4,7 @@ body: |-
     runs the memory guard that issue pods run. Near the pod's memory limit it ends with SIGKILL a
     process that is not the launcher, the shim, Oh My Pi or one of its helpers (the JavaScript
     `eval` kernel excepted) or the secrets renewer, the one that grows fastest first
-    (docs/kubernetes.md, "What it ends"), so a runaway command or `eval` cell ends alone and the
+    (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "What it ends"), so a runaway command or `eval` cell ends alone and the
     controller's pod and turn go on. The daemon tells the controller of each kill as a
     `memory-guard-kill on <PROJECT>` notice, which names the program, its pid, its size, the pod's
     reading and the limit, and none of the program's arguments. The new block

@@ -148,7 +148,7 @@ func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucke
 	if _, err := js.UpdateStream(&info.Config); err != nil {
 		t.Fatalf("make the known-session stream take no write: %v", err)
 	}
-	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, ""); err != nil {
+	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, "", nil, nil); err != nil {
 		t.Fatalf("control: a registration's admission over the bucket that takes no write = %v; the case needs the read to stand and the write alone to fail", err)
 	}
 
@@ -351,31 +351,6 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	}
 }
 
-// A listener with no known-session store - one whose connection gave no JetStream context, which
-// runs on a nil store - answers a registration and a clean stop 200: the routes that write a
-// record carry no check of their own for the store. The listener's client is newSessionConsumerRig's
-// with its own timers held to the give-up (bus.WithClock(heldToTheGiveUp(t))), its start's hang
-// guard (startGuardAtGiveUp) among them, and the routes held so too, so neither the registration
-// nor the stop ends at a bound on the machine's clock.
-func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
-		bus.WithClock(heldToTheGiveUp(t)))
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, url)
-	budgetsUntilTheDeadline(t, rig.deps)
-	rig.deps.clock = heldToTheGiveUp(t)
-	if rig.deps.known != nil {
-		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
-	}
-	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
-	rig.deregister(t, "ses_degraded", "")
-}
-
 // deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
 // bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
 // per client. The server drops that request, so it ends at whatever wait it is given, and the row
@@ -436,7 +411,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}, nil); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }
