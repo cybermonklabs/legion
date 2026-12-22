@@ -50,10 +50,10 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let (_, ready) := joinInputs settled t
     if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        !joinedCurrent settled t then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -63,7 +63,7 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && !onMain t && (rejected || !joinedCurrent settled t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&

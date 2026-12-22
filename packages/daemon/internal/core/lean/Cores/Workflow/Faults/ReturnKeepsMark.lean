@@ -64,7 +64,7 @@ theorem plant_omits :
     ((returnKeeping (reworkCase aCarriedDone) "a" 1 default default).s.tasks.getD 0 default).endedUnmerged = true ∧
       joinIds (passedAgain returnKeeping (reworkCase aCarriedDone) "a" 1 default default "new-head").tasks xJoining =
         [] ∧
-      joinInputs (passedAgain returnKeeping (reworkCase aCarriedDone) "a" 1 default default "new-head").tasks
+      joinInputs (passedAgain returnKeeping (reworkCase aCarriedDone) "a" 1 default default "new-head")
         xJoining = ([], true) ∧
       attestedInputs (passedAgain returnKeeping (reworkCase aCarriedDone) "a" 1 default default "new-head")
         tTesting 1 = [] ∧
@@ -88,7 +88,7 @@ the same state, where `x` joins `a` at `new-head` and `t` attests `a`. -/
 theorem control :
     passedAgain returnInput (reworkCase aOwn) "a" 1 default default "new-head" =
         passedAgain returnKeeping (reworkCase aOwn) "a" 1 default default "new-head" ∧
-      joinInputs (passedAgain returnInput (reworkCase aOwn) "a" 1 default default "new-head").tasks xJoining =
+      joinInputs (passedAgain returnInput (reworkCase aOwn) "a" 1 default default "new-head") xJoining =
         ([{ key := "a", head := "new-head" }], true) ∧
       attestedInputs (passedAgain returnInput (reworkCase aOwn) "a" 1 default default "new-head") tTesting 1 =
         ["a"] := by

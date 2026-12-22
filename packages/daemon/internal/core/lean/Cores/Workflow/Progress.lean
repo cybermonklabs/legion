@@ -225,6 +225,27 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 
 /-! ## The next move -/
 
+/-- A qualified need can admit a start at its pass (`ready.go:175`, `qualifiedLets`) but holds
+the task's finish until it is done where it runs (`attest.go:1427`, `inputsDone`). -/
+def WaitsForQualified (s : State) (t : Task) : Prop :=
+  ∃ ref ∈ t.qualified, (match qualifiedOf s ref with
+    | none => false
+    | some q => !inputDone q.task) = true
+
+instance (s : State) (t : Task) : Decidable (WaitsForQualified s t) := by
+  unfold WaitsForQualified
+  infer_instance
+
+example :
+    let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
+    let t := { (default : Task) with state := TaskPassed, qualified := [ref] }
+    let q : QualifiedTask :=
+      ⟨ref, { (default : Task) with state := TaskPassed, passedHead := "h1" }, true, true⟩
+    let s := { (default : State) with tasks := [t], qualified := [q] }
+    WaitsForQualified s t ∧
+      ¬ WaitsForQualified { s with qualified := [{ q with task.state := TaskDone }] } t := by
+  decide +kernel
+
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1: its start is owed, including a start the engine refuses because the deployment does not list the step's
@@ -250,6 +271,8 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | join {t : Task} : t.state = TaskRunning → t.wait = WaitJoin → NextMove reaches s t
   /-- M6 -/
   | waitsOn {t u : Task} : Attesting t → WaitsFor s t u → NextMove reaches s u → NextMove reaches s t
+  /-- M6 across issues: the needed occurrence's issue supplies the next move. -/
+  | waitsOnQualified {t : Task} : Attesting t → WaitsForQualified s t → NextMove reaches s t
   /-- M6 for a task that has not started (R7): a need not done, which can move. `NextMove` is inductive, so the chain
   of needs is finite (R29). -/
   | needsWait {t u : Task} : Unstarted t → u ∈ s.tasks → u.id ∈ t.needs → ¬ NeedDone s u → NextMove reaches s u →
@@ -723,7 +746,8 @@ verifying while a task of `s` verifies); where it is not given, `decide +kernel`
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel)
+    (hQ : ¬ WaitsForQualified s t := by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
   cases h with
@@ -733,6 +757,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
+  | waitsOnQualified _ hq => exact hQ hq
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle

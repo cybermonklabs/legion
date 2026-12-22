@@ -61,11 +61,11 @@ theorem forIn_good {α : Type} (l : List α) (f : α → Option Bool × Unit →
     simp only [Bool.false_eq_true, ↓reduceIte]
     exact ih (fun a ha => hf a (List.mem_cons_of_mem _ ha)) (fun a ha => hg a (List.mem_cons_of_mem _ ha))
 
-theorem joinedCurrent_of {tasks : List Task} {t : Task} (hr : (joinInputs tasks t).2 = true)
-    (hi : ∀ i ∈ (joinInputs tasks t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head) :
-    joinedCurrent tasks t = true := by
+theorem joinedCurrent_of {s : State} {t : Task} (hr : (joinInputs s t).2 = true)
+    (hi : ∀ i ∈ (joinInputs s t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head) :
+    joinedCurrent s t = true := by
   unfold joinedCurrent
-  generalize joinInputs tasks t = p at hr hi ⊢
+  generalize joinInputs s t = p at hr hi ⊢
   obtain ⟨inputs, ready⟩ := p
   dsimp only at hr hi
   subst hr
@@ -137,14 +137,16 @@ theorem finishAttested_keeps_read (st : Stepping) :
     ∀ j, ((finishAttested st).s.tasks.getD j default).id = (st.s.tasks.getD j default).id ∧
       ((finishAttested st).s.tasks.getD j default).needs = (st.s.tasks.getD j default).needs ∧
       ((finishAttested st).s.tasks.getD j default).joinedHead = (st.s.tasks.getD j default).joinedHead ∧
-      ((finishAttested st).s.tasks.getD j default).joinedInputs = (st.s.tasks.getD j default).joinedInputs := by
+      ((finishAttested st).s.tasks.getD j default).joinedInputs = (st.s.tasks.getD j default).joinedInputs ∧
+      ((finishAttested st).s.tasks.getD j default).qualified = (st.s.tasks.getD j default).qualified := by
   unfold finishAttested
   refine finishRounds_inv (fun x => x.s.evidence = st.s.evidence ∧ x.s.tasks.map view = st.s.tasks.map view ∧
     ∀ j, (x.s.tasks.getD j default).id = (st.s.tasks.getD j default).id ∧
       (x.s.tasks.getD j default).needs = (st.s.tasks.getD j default).needs ∧
       (x.s.tasks.getD j default).joinedHead = (st.s.tasks.getD j default).joinedHead ∧
-      (x.s.tasks.getD j default).joinedInputs = (st.s.tasks.getD j default).joinedInputs) ?_ _ _
-    ⟨rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
+      (x.s.tasks.getD j default).joinedInputs = (st.s.tasks.getD j default).joinedInputs ∧
+      (x.s.tasks.getD j default).qualified = (st.s.tasks.getD j default).qualified) ?_ _ _
+    ⟨rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
   rintro x ⟨he, hv, hf⟩
   obtain ⟨ht, -⟩ := SettleAttest.finishPass_tasks x
   have hev : (finishPass x).s.evidence = x.s.evidence := by
@@ -153,9 +155,9 @@ theorem finishAttested_keeps_read (st : Stepping) :
   refine ⟨hev.trans he, by rw [ht, map_view_finished, hv], fun j => ?_⟩
   by_cases hj : j < x.s.tasks.length
   · rw [ht, getD_map_task _ _ hj]
-    obtain ⟨f1, f2, f3, f4⟩ := finished_fields x.s (x.s.tasks.getD j default)
-    obtain ⟨g1, g2, g3, g4⟩ := hf j
-    exact ⟨f1.trans g1, f2.trans g2, f3.trans g3, f4.trans g4⟩
+    obtain ⟨f1, f2, f3, f4, fq⟩ := finished_fields x.s (x.s.tasks.getD j default)
+    obtain ⟨g1, g2, g3, g4, gq⟩ := hf j
+    exact ⟨f1.trans g1, f2.trans g2, f3.trans g3, f4.trans g4, fq.trans gq⟩
   · have hlen : (finishPass x).s.tasks.length = x.s.tasks.length := by rw [ht, List.length_map]
     have hx : x.s.tasks.getD j default = default := by
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
@@ -174,8 +176,8 @@ theorem finishAttested_not_lacking (st : Stepping) (j : Nat)
   intro hd
   have hR := finishAttested_reads_own_head st j hd hp
   obtain ⟨he, hv, hf⟩ := finishAttested_keeps_read st
-  obtain ⟨f1, f2, f3, f4⟩ := hf j
-  have hR' := ReadFound.congr hv he f1 f2 f3 f4 hR
+  obtain ⟨f1, f2, f3, f4, fq⟩ := hf j
+  have hR' := ReadFound.congr hv he (finishAttested_qualified st) f1 f2 fq f3 f4 hR
   rw [readFound_not_lacking hR'] at hl
   exact absurd hl (by decide)
 
@@ -545,7 +547,7 @@ def HoldsNoDependent (fn : List Task → Task → Bool) : Prop :=
   ∀ (ts : List Task) (j : Nat) (u : Task), j < ts.length → standsOnMain (ts.getD j default) = true →
     fn (ts.set j { ts.getD j default with state := TaskDone }) u = fn ts u
 
-theorem inputsDone_holds_no_dependent : HoldsNoDependent inputsDone := by
+theorem inputsDone_holds_no_dependent : HoldsNoDependent localInputsDone := by
   intro ts j u hj hs
   have hids : (ts.set j { ts.getD j default with state := TaskDone }).map (·.id) = ts.map (·.id) := by
     refine ids_of_getD (by simp) fun k hk => ?_
@@ -553,7 +555,7 @@ theorem inputsDone_holds_no_dependent : HoldsNoDependent inputsDone := by
     · subst hkj
       rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hk, Option.getD_some]
     · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hkj), ← List.getD_eq_getElem?_getD]
-  unfold inputsDone
+  unfold localInputsDone
   congr 1
   funext id
   unfold taskOf
@@ -570,6 +572,12 @@ theorem inputsDone_holds_no_dependent : HoldsNoDependent inputsDone := by
       simp
     · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hij), ← List.getD_eq_getElem?_getD]
 
+theorem fullInputsDone_holds_no_dependent (s : State) (j : Nat) (u : Task)
+    (hj : j < s.tasks.length) (hs : standsOnMain (s.tasks.getD j default) = true) :
+    inputsDone { s with tasks := s.tasks.set j { s.tasks.getD j default with state := TaskDone } } u =
+      inputsDone s u := by
+  simp only [inputsDone, qualifiedOf, inputsDone_holds_no_dependent s.tasks j u hj hs]
+
 /-- A passed task whose own pull request merged to main, outside Legion or not, and whose own head's read lacks an
 input: the settle does not return it, its finish does not make it done, and it holds no task (LEGION's decision of
 2026-12-16 22:42Z): it counts for the merge's gate as done (`inputDone`), and every task reads its inputs as if it were
@@ -581,8 +589,8 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
     inputDone (st.s.tasks.getD j default) = true ∧
-    ∀ u, inputsDone (st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone }) u =
-      inputsDone st.s.tasks u := by
+    ∀ u, inputsDone { st.s with tasks := st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone } } u =
+      inputsDone st.s u := by
   have hr : returnsLacking st.s (st.s.tasks.getD j default) = false := by
     unfold returnsLacking
     rw [hm]
@@ -596,7 +604,7 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
     rw [hp, hm]
     simp
   refine ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, finishAttested_not_lacking st j (by rw [hp]; decide) hl,
-    inputDone_of_standsOnMain hs, fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
+    inputDone_of_standsOnMain hs, fun u => fullInputsDone_holds_no_dependent st.s j u hj hs⟩
 
 /-- info: 'Workflow.LackingRules.returnLacking_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnLacking_spec

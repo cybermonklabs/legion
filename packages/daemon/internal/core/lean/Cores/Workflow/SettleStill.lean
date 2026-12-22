@@ -66,18 +66,20 @@ structure Keeps (a b : State) : Prop where
   issue : b.issue = a.issue
   generation : b.generation = a.generation
   lingers : b.lingers = a.lingers
+  qualified : b.qualified = a.qualified
 
 theorem Keeps.told3 {a b : Stepping} (h : Told3 a b) : Keeps a.s b.s := by
   obtain ⟨h1, -, -⟩ := h
-  exact ⟨by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1]⟩
+  exact ⟨by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1]⟩
 
 theorem Keeps.trans {a b c : State} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c :=
-  ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5, h2.6.trans h1.6⟩
+  ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5, h2.6.trans h1.6,
+    h2.qualified.trans h1.qualified⟩
 
 theorem keeps_rejoinedFrom {X : Stepping} {k : Nat} {carried : Bool} (hv : aTaskVerifies X.s.tasks = false) :
     Keeps X.s (rejoinedFrom X k carried).s := by
   have hS := (rejoinedFrom_quiet X k (carried := carried) hv).1
-  exact ⟨by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS]⟩
+  exact ⟨by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS]⟩
 
 theorem keeps3_finish (x : Stepping) : Keeps3 x.s (finishAttested x).s :=
   finishRounds_inv (fun y => Keeps3 x.s y.s) (fun y hy => hy.trans (keeps3_finishPass y)) _ _ (Keeps3.refl _)
@@ -85,7 +87,7 @@ theorem keeps3_finish (x : Stepping) : Keeps3 x.s (finishAttested x).s :=
 theorem keeps_finish (x : Stepping) : Keeps x.s (finishAttested x).s := by
   have h3 := keeps3_finish x
   unfold Keeps3 at h3
-  exact ⟨by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3]⟩
+  exact ⟨by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3]⟩
 
 /-- The rows of each task the pass has not rejoined before task `k` are as `x` holds them: a rejoin clears the rows of
 its own task's entered step alone (`rejoinedFrom`). -/
@@ -304,7 +306,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         rw [rejoinedFrom_verifying c k (hcv.trans hvt)]
         have hfr := held_rec c k
         refine ⟨⟨by rw [(waitVerifying_tasks c k).1, hlen], fun j hj => ?_,
-          finished_waitVerifying hF hi, hK.trans (by rw [hfr]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩),
+          finished_waitVerifying hF hi, hK.trans (by rw [hfr]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩),
           fun id hid p r => ?_⟩, fun h => absurd h hnm⟩
         · by_cases hjk : j = k
           · subst hjk
@@ -403,17 +405,19 @@ theorem rejoinLe_claim {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Cla
 theorem keeps_rej {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy : Claim x x.s.tasks.length y) :
     Rej c.s y.s :=
   ⟨rejoinLe_claim hc hy, hy.2.2.2.1.attests.trans hc.2.2.2.1.attests.symm,
-    hy.2.2.2.1.evidence.trans hc.2.2.2.1.evidence.symm⟩
+    hy.2.2.2.1.evidence.trans hc.2.2.2.1.evidence.symm,
+    hy.2.2.2.1.qualified.trans hc.2.2.2.1.qualified.symm⟩
 
 /-- The pass's readers read a task the pass leaves as `x` holds it alike on its output and on `x`. -/
 theorem joinInputs_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
-    (hr : (joinInputs y.s.tasks t).2 = true) : joinInputs y.s.tasks t = joinInputs x.s.tasks t := by
+    (hr : (joinInputs y.s t).2 = true) : joinInputs y.s t = joinInputs x.s t := by
   have hF : Claim x 0 (finishAttested x) := by rw [← settleAt_zero]; exact claim_zero x
-  rw [joinInputs_rej (rejoinLe_claim hF hy) t hr]
-  exact joinInputs_view (finishAttested_rows_view x).2 t
+  have h := keeps_rej hF hy
+  rw [fullJoin_rej h.tasks h.qualified t hr]
+  exact joinInputs_congr_of_parts (joinInputs_view (finishAttested_rows_view x).2 t) (finishAttested_qualified x) rfl
 
 theorem joinedCurrent_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task)
-    (hr : (joinInputs y.s.tasks t).2 = true) : joinedCurrent y.s.tasks t = joinedCurrent x.s.tasks t := by
+    (hr : (joinInputs y.s t).2 = true) : joinedCurrent y.s t = joinedCurrent x.s t := by
   unfold joinedCurrent
   rw [joinInputs_back hy t hr]
 
@@ -670,7 +674,8 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
         have hasked : ReadAsked y.effects y.s (x.s.tasks.getD k default) := by
           have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
           rw [← hq.1 hon] at h1
-          refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.1.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
+          have hre := keeps_rej hck hQy
+          refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.1.runs.symm) (inputsDone_rej hre.tasks hre.qualified _)
             (fun hd h => by
               rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
           rw [hY]

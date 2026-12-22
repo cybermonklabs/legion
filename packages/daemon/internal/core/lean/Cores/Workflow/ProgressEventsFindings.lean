@@ -130,6 +130,7 @@ theorem apart_no_progress (reaches : Notice → Prop) :
   | read ha _ => exact hA ha
   | join _ hj => exact absurd hj (by kdecide)
   | waitsOn ha _ _ => exact hA ha
+  | waitsOnQualified ha _ => exact hA ha
   | notice _ hn _ =>
     cases hn
     all_goals first

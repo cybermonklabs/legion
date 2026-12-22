@@ -21,8 +21,8 @@ open Workflow Workflow.Main9982Rules Workflow.Witnesses.OwnHeadRead Workflow.Wit
 
 /-- The copy's `readLacksInput` before main's 22fa0ba1: a read stands wherever it covered the joined head. -/
 def oldReadLacksInput (s : State) (t : Task) : Bool :=
-  implements t && inputsDone s.tasks t && (joinInputs s.tasks t).2 && ownHeadCovered t &&
-    (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
+  implements t && inputsDone s t && (joinInputs s t).2 && ownHeadCovered t &&
+    (!joinedCurrent s t || !containsAttestationHeads s t)
 
 /-- The copy's `passedHeadCurrent` before main's 22fa0ba1. -/
 def oldPassedHeadCurrent (_ : State) (t : Task) : Bool :=

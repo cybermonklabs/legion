@@ -134,12 +134,12 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 
 /-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, has its read due,
 or is held by a verifying: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it
-unstarted, so idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits
-(M6) has no next move. -/
+unstarted, so idle). Local M6 needs a next move of another task of `s`; qualified M6 needs an external wait.
+By induction on `NextMove`, a cycle of local waits with no qualified wait has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
-      ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying)) :
+      ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) ∧ ¬ WaitsForQualified s x) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
@@ -149,11 +149,12 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
+  | waitsOnQualified _ hq => exact fun hm => (h _ hm).2.2.2.2.2 hq
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
-  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
+  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2.1 ⟨hw, hv⟩
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -174,7 +175,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
                  · exact hnp ha
                  · exact hna ha.2
   | join _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
-  | waitsOn ha _ _ => rcases ha with ha | ha
+  | waitsOn ha _ _ | waitsOnQualified ha _ => rcases ha with ha | ha
                       · exact hnp ha
                       · exact hna ha.2
   | notice _ hn _ =>
@@ -212,7 +213,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
                  · exact hnp ha
                  · exact hna ha.2
   | join _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
-  | waitsOn ha _ _ => rcases ha with ha | ha
+  | waitsOn ha _ _ | waitsOnQualified ha _ => rcases ha with ha | ha
                       · exact hnp ha
                       · exact hna ha.2
   | notice _ hn _ =>
@@ -235,9 +236,10 @@ the concrete state. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
     (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel)
+    (hQ : ¬ WaitsForQualified s t := by decide +kernel) :
     ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW hV
+  fun _ => not_nextMove hI hA hJ hR hW hV hQ
 
 /-! ## The steps -/
 

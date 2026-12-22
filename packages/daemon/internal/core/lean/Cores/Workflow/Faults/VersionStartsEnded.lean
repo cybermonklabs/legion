@@ -48,7 +48,7 @@ starts `x` at its first step, waiting for a join that is never ready, `a`'s pass
 theorem plant_starts_old :
     takeUnguarded (endedGiven (aEnded "")) version2 = .written unguardedWritten ∧ unguardedWritten.generation = 4 ∧
       xUnguarded.«at» = 1 ∧ xUnguarded.wait = WaitJoin ∧
-      joinInputs unguardedWritten.tasks xUnguarded = ([], false) := by
+      joinInputs unguardedWritten xUnguarded = ([], false) := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `version_rule`'s statement refuses the plant: it opens no change, now or later. -/

@@ -57,7 +57,7 @@ needs are done and its join is ready (its read would be due; main's `unreadable`
 main, and no task of `s` verifies (`aTaskVerifies`: nothing returns or re-attests while a task verifies, LEGION's
 rule). -/
 def Unread (s : State) (t : Task) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ (readInputs s t).2 = true ∧
+  s.attests = true ∧ s.lingers = false ∧ inputsDone s t = true ∧ (readInputs s t).2 = true ∧
     readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false ∧
     aTaskVerifies s.tasks = false
 
@@ -255,8 +255,8 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
     inputDone (st.s.tasks.getD j default) = true ∧
-    ∀ u, inputsDone (st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone }) u =
-      inputsDone st.s.tasks u := by
+    ∀ u, inputsDone { st.s with tasks := st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone } } u =
+      inputsDone st.s u := by
   have hr : returnsLacking st.s (st.s.tasks.getD j default) = false := by
     unfold returnsLacking
     rw [hm]
@@ -273,7 +273,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     intro hd
     obtain ⟨h1, h2, -⟩ := finishAttested_reads_own_head st j hd (by rw [hp]; decide)
     obtain ⟨-, -, hf⟩ := finishAttested_keeps_read st
-    obtain ⟨f1, -, f3, f4⟩ := hf j
+    obtain ⟨f1, -, f3, f4, -⟩ := hf j
     have hcov : ownHeadCovered (st.s.tasks.getD j default) = true := by
       unfold ownKey at h2
       rw [f1, f3, f4] at h2
@@ -284,7 +284,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     rw [ho] at hcov
     exact absurd hcov (by decide)
   exact ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, hnd, inputDone_of_standsOnMain hs,
-    fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
+    fun u => fullInputsDone_holds_no_dependent st.s j u hj hs⟩
 
 /-- info: 'Workflow.UnreadRules.unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unread_returns

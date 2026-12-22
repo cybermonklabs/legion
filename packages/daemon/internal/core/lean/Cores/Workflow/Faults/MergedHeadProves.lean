@@ -31,8 +31,8 @@ def oldPassedHeadCurrent (t : Task) : Bool :=
   t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && oldOwnHeadCovered t true
 
 def oldQueueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
-  if !inputsDone s.tasks t ||
-      t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && oldOwnHeadCovered t true then st
+  if !inputsDone s t ||
+      t.joinedHead != "" && joinedCurrent s t && containsAttestationHeads s t && oldOwnHeadCovered t true then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st
@@ -57,7 +57,7 @@ def oldFinishPass (st : Stepping) : Stepping := Id.run do
       i := i + 1
       continue
     st := oldQueueAttestationRead st round t
-    if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
+    if !inputsDone round t || !joinedCurrent round t || !taskAttested round t.id ||
         !attesterCovered round t || !containsAttestationHeads round t || !oldPassedHeadCurrent t then
       i := i + 1
       continue

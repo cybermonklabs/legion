@@ -2,6 +2,7 @@ import Cores.Workflow.ProgressRelease2
 import Cores.Workflow.ReportRuleSettle
 import Cores.Workflow.C5Queue
 import Cores.Workflow.OwnHeadRead
+import Cores.Workflow.Ready
 
 /-!
 # The release lemmas: each next move is a move
@@ -30,7 +31,7 @@ it, and what it leaves of the task:
 - M5 `join_releases`: the join's answer (`EngineWrite.joinAnswer`) ends the wait, and the engine's start of the step
   (`EngineWrite.startRun`) opens its run: idle, its run open (M3). Both writes' premises come from the invariant.
 - M6 `waitsOn_releases`: once the task waited for is finished, no wait on it stands; `needsWait_releases`: once the
-  need is done, an unstarted task's wait on it ends, and once every need is done the task is M9's.
+  need is done, an unstarted task's wait on it ends; at the loaded, unheld ready door it can start once every need lets it.
 - M7, one per `NoticeOwed` constructor:
   `acceptance_releases` (the sign-off: the engine's move to the next step, running, its start left to the fact; the
   acceptance notice is owed no more), `pullRequestElsewhere_releases` (the owner's write of the pull request at the
@@ -159,9 +160,11 @@ theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report)
 /-- The inputs a read of `t`'s head compares (`readInputs`) read of the tasks only their views (`SettleAttest.view`),
 the evidence, and `t`'s id and needs. -/
 theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttest.view = b.tasks.map SettleAttest.view)
-    (he : a.evidence = b.evidence) (hid : t.id = u.id) (hn : t.needs = u.needs) : readInputs a t = readInputs b u := by
-  have hJ : joinInputs a.tasks t = joinInputs b.tasks u := by
+    (he : a.evidence = b.evidence) (hid : t.id = u.id) (hn : t.needs = u.needs)
+    (hq : a.qualified = b.qualified) (htq : t.qualified = u.qualified) : readInputs a t = readInputs b u := by
+  have hLocal : joinLocalInputs a.tasks t = joinLocalInputs b.tasks u := by
     rw [OwnHeadRead.joinInputs_needs hn, SettleAttest.joinInputs_view hv]
+  have hJ : joinInputs a t = joinInputs b u := joinInputs_congr_of_parts hLocal hq htq
   have hI : implementationInputs a.tasks t = implementationInputs b.tasks u := by
     rw [OwnHeadRead.implementationInputs_needs hn, SettleAttest.implementationInputs_view hv]
   have hR : ∀ x y, reads a.tasks x y = reads b.tasks x y := OwnHeadRead.reads_view hv
@@ -183,7 +186,7 @@ state the write leaves. -/
 theorem readInputs_answered (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
     readInputs (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
         (answeredTask s (s.tasks.getD i default) inputs digest compared) = readInputs s (s.tasks.getD i default) := by
-  refine readInputs_view ?_ rfl rfl rfl
+  refine readInputs_view ?_ rfl rfl rfl rfl rfl
   apply List.ext_getElem (by simp [withTask])
   intro k h1 h2
   simp only [withTask, List.getElem_map, List.getElem_set]
@@ -411,12 +414,14 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
   intro h
   cases h <;> simp_all
 
-/-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
-once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
+/-- **M6 for a task that has not started**: a local need's completion ends that wait. M9 is the
+ordinary start only at the loaded ready door: the task waits for its needs, the qualified needs
+let it start, and a qualified selection is not held (`ready.go:276–310`). -/
 theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
     ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), s.lingers = false → Unstarted t →
+      t.waitingForNeeds = true → qualifiedNeedsDone s t = true → readyHeld s "qualified" = false →
       (∀ n ∈ t.needs, ∃ v ∈ s.tasks, v.id = n ∧ NeedDone s v) → NextMove reaches s t :=
-  ⟨fun h => h hu, fun _ hl ht hn => NextMove.startReady hl ht hn⟩
+  ⟨fun h => h hu, fun _ hl ht _ _ _ hn => NextMove.startReady hl ht hn⟩
 
 /-! ## M7 -/
 

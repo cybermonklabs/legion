@@ -190,18 +190,20 @@ theorem stable_rej {sa sb : State} (h : Rej sa sb) (hs : Stable sa) : Stable sb 
 
 /-- Two states whose tasks, evidence and plan agree read every task's attestation alike. -/
 theorem complete_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (t : Task) : AttestationComplete sb t ↔ AttestationComplete sa t :=
-  ⟨complete_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ t,
-   complete_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm⟩ t⟩
+    (ha : sb.attests = sa.attests) (hq : sb.qualified = sa.qualified) (t : Task) :
+    AttestationComplete sb t ↔ AttestationComplete sa t :=
+  ⟨complete_rej ⟨rejoinI_of_eq ht |>.le, ha, he, hq⟩ t,
+   complete_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm, hq.symm⟩ t⟩
 
 theorem stable_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (h : Stable sa) : Stable sb :=
-  stable_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ h
+    (ha : sb.attests = sa.attests) (hq : sb.qualified = sa.qualified) (h : Stable sa) : Stable sb :=
+  stable_rej ⟨rejoinI_of_eq ht |>.le, ha, he, hq⟩ h
 
 theorem gateOpen_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
-    (ha : sb.attests = sa.attests) (t : Task) : GateOpen sb t ↔ GateOpen sa t :=
-  ⟨gateOpen_rej ⟨rejoinI_of_eq ht |>.le, ha, he⟩ t,
-   gateOpen_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm⟩ t⟩
+    (ha : sb.attests = sa.attests) (hq : sb.qualified = sa.qualified) (t : Task) :
+    GateOpen sb t ↔ GateOpen sa t :=
+  ⟨gateOpen_rej ⟨rejoinI_of_eq ht |>.le, ha, he, hq⟩ t,
+   gateOpen_rej ⟨rejoinI_of_eq ht.symm |>.le, ha.symm, he.symm, hq.symm⟩ t⟩
 
 /-! ## What a tell and a read write -/
 
@@ -222,6 +224,7 @@ theorem Told3.tasks {a b : Stepping} (h : Told3 a b) : b.s.tasks = a.s.tasks := 
 theorem Told3.runs {a b : Stepping} (h : Told3 a b) : b.s.runs = a.s.runs := by rw [h.1]
 theorem Told3.evidence {a b : Stepping} (h : Told3 a b) : b.s.evidence = a.s.evidence := by rw [h.1]
 theorem Told3.attests {a b : Stepping} (h : Told3 a b) : b.s.attests = a.s.attests := by rw [h.1]
+theorem Told3.qualified {a b : Stepping} (h : Told3 a b) : b.s.qualified = a.s.qualified := by rw [h.1]
 theorem Told3.issue {a b : Stepping} (h : Told3 a b) : b.s.issue = a.s.issue := by rw [h.1]
 theorem Told3.generation {a b : Stepping} (h : Told3 a b) : b.s.generation = a.s.generation := by rw [h.1]
 
@@ -317,17 +320,17 @@ def readOf (s : State) (t : Task) : ReadInputs :=
 /-- The read of `t`'s head on `s` is asked in `effects` where it is due: its needs done, no read of its own head
 standing for the inputs it needs now (`readStands`, main's `ReadStands`), a run of it at its place. -/
 def ReadAsked (effects : List Effect) (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true → readStands s t = false → (latestRunAt s.runs t.id t.«at»).2 = true →
+  inputsDone s t = true → readStands s t = false → (latestRunAt s.runs t.id t.«at»).2 = true →
     effects.any (fun e => e.kind == EffectReadInputs && e.inputs == readOf s t) = true
 
 theorem queue_noop {st : Stepping} {s : State} {t : Task} (h : ReadAsked st.effects s t) :
     queueAttestationRead st s t = st := by
   unfold queueAttestationRead
-  by_cases h1 : (!inputsDone s.tasks t || readStands s t) = true
+  by_cases h1 : (!inputsDone s t || readStands s t) = true
   · rw [if_pos h1]
   · rw [if_neg h1]
-    have hd : inputsDone s.tasks t = true := by
-      cases hh : inputsDone s.tasks t <;> simp_all
+    have hd : inputsDone s t = true := by
+      cases hh : inputsDone s t <;> simp_all
     have ho : readStands s t = false := by
       cases hh : readStands s t <;> simp_all
     dsimp only
@@ -360,15 +363,15 @@ theorem queue_asks (st : Stepping) (s : State) (t : Task) : ReadAsked (queueAtte
   · assumption
   · simp [emit]
 
-/-- A read stands on states that agree on their tasks and evidence. -/
-theorem readStands_congr {s s' : State} {t : Task} (ht : s'.tasks = s.tasks) (he : s'.evidence = s.evidence) :
-    readStands s' t = readStands s t := by
+/-- A read stands on states that agree on their tasks, evidence and qualified occurrences. -/
+theorem readStands_congr {s s' : State} {t : Task} (ht : s'.tasks = s.tasks) (he : s'.evidence = s.evidence)
+    (hq : s'.qualified = s.qualified) : readStands s' t = readStands s t := by
   unfold readStands readInputs neededAttestationHeads
-  rw [ht, he]
+  rw [joinInputs_congr_of_parts (congrArg (fun tasks => joinLocalInputs tasks t) ht) hq rfl, ht, he]
 
 theorem ReadAsked.mono {e e' : List Effect} {s s' : State} {t : Task} (h : ReadAsked e s t) (he : ∃ l, e' = e ++ l)
-    (hr : s'.runs = s.runs) (hd : inputsDone s'.tasks t = true → inputsDone s.tasks t = true)
-    (hs : inputsDone s'.tasks t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by
+    (hr : s'.runs = s.runs) (hd : inputsDone s' t = true → inputsDone s t = true)
+    (hs : inputsDone s' t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by
   intro h1 h2 h3
   rw [hr] at h3
   have := h (hd h1) (hs h1 h2) h3
@@ -618,13 +621,15 @@ theorem roundReads_marks (s : State) (Y : Stepping) :
 
 /-- Where `b` is `a` but for told messages and effects, `b` is finished where `a` is. -/
 theorem finished_told3 {a b : Stepping} (h : Finished a) (h3 : Told3 a b) : Finished b := by
-  refine ⟨stable_congr h3.tasks h3.evidence h3.attests h.1, fun t ht hi hp x hx h1 h2 h4 => ?_, fun t ht hp => ?_⟩
+  refine ⟨stable_congr h3.tasks h3.evidence h3.attests h3.qualified h.1,
+    fun t ht hi hp x hx h1 h2 h4 => ?_, fun t ht hp => ?_⟩
   · rw [h3.tasks] at ht
     rw [h3.evidence] at hx
     exact TellsIn.congr (h.2.1 t ht hi hp x hx h1 h2 h4) h3.tasks h3.runs h3.issue h3.generation h3.2.1
   · rw [h3.tasks] at ht
-    exact (h.2.2 t ht hp).mono h3.2.2 h3.runs (by rw [h3.tasks]; exact id)
-      (fun _ h => by rw [← readStands_congr h3.tasks h3.evidence]; exact h)
+    exact (h.2.2 t ht hp).mono h3.2.2 h3.runs
+      (by simp only [inputsDone, qualifiedOf, h3.tasks, h3.qualified]; exact id)
+      (fun _ h => by rw [← readStands_congr h3.tasks h3.evidence h3.qualified]; exact h)
 
 /-- A round that makes no task done leaves a finished state. -/
 theorem finished_roundWritten (X : Stepping) (hX : SettleAttest.roundOf X.s X.s.tasks = X.s.tasks) :
@@ -636,14 +641,15 @@ theorem finished_roundWritten (X : Stepping) (hX : SettleAttest.roundOf X.s X.s.
     unfold roundWritten
     rw [hX, ← hXP.tasks]
   rw [hW]
-  refine ⟨stable_congr hXP.tasks hXP.evidence hXP.attests (stable_of_roundOf hX),
+  refine ⟨stable_congr hXP.tasks hXP.evidence hXP.attests hXP.qualified (stable_of_roundOf hX),
     fun t ht hi hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
   · rw [hXP.tasks] at ht
     rw [hXP.evidence] at ha
     exact TellsIn.congr (hT t ht hi hp a ha h1 h2 h4) hXP.tasks hXP.runs hXP.issue hXP.generation hP.2.1
   · rw [hXP.tasks] at ht
-    exact (hR t ht hp).mono ⟨[], by simp⟩ hXP.runs (by rw [hXP.tasks]; exact id)
-      (fun _ h => by rw [← readStands_congr hXP.tasks hXP.evidence]; exact h)
+    exact (hR t ht hp).mono ⟨[], by simp⟩ hXP.runs
+      (by simp only [inputsDone, qualifiedOf, hXP.tasks, hXP.qualified]; exact id)
+      (fun _ h => by rw [← readStands_congr hXP.tasks hXP.evidence hXP.qualified]; exact h)
 
 theorem doneCount_le (ts : List Task) : doneCount ts ≤ ts.length := List.length_filter_le _ _
 
@@ -819,7 +825,7 @@ theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
     rcases waitVerifying_getD c k i with hg | ⟨rfl, -, hh, hg⟩
     · exact Or.inl hg
     · exact Or.inr (Or.inr ⟨hi, hh, hg⟩)
-  have hrej : Rej c.s (waitVerifying c k).s := ⟨hR.le, by rw [hs], by rw [hs]⟩
+  have hrej : Rej c.s (waitVerifying c k).s := ⟨hR.le, by rw [hs], by rw [hs], by rw [hs]⟩
   have himp : ∀ j, (waitVerifying c k).s.tasks.getD j default ≠ c.s.tasks.getD j default →
       implements (c.s.tasks.getD j default) = false := fun j hne => by
     rcases waitVerifying_getD c k j with hg | ⟨rfl, -, -, -⟩
@@ -838,11 +844,11 @@ theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
   · obtain ⟨i, hi', hv⟩ := hR.mem ht
     rcases hv with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
     · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨[], by rw [he, List.append_nil]⟩ (by rw [hs])
-        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+        (inputsDone_rej hrej.tasks hrej.qualified _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · have hA : ReadAsked (waitVerifying c k).effects (waitVerifying c k).s (c.s.tasks.getD i default) :=
         (h.2.2 _ (getD_mem hi') hp).mono ⟨[], by rw [he, List.append_nil]⟩ (by rw [hs])
-        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+        (inputsDone_rej hrej.tasks hrej.qualified _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
       exact hA
 
 /-- A rejoin of a task that implements nothing and is not done keeps a state finished, including when it only holds
@@ -864,7 +870,7 @@ theorem finished_rejoin {c : Stepping} {k : Nat} {carried : Bool} (h : Finished 
       exact ⟨hi, hd, by simp [List.getD_eq_getElem?_getD, hk]⟩
     · left
       simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-  have hrej : Rej c.s (rejoinedFrom c k carried).s := ⟨hR.le, by rw [hS], by rw [hS]⟩
+  have hrej : Rej c.s (rejoinedFrom c k carried).s := ⟨hR.le, by rw [hS], by rw [hS], by rw [hS]⟩
   have himp : ∀ j, (rejoinedFrom c k carried).s.tasks.getD j default ≠ c.s.tasks.getD j default →
       implements (c.s.tasks.getD j default) = false := fun j hne => by
     by_cases hjk : j = k
@@ -884,11 +890,11 @@ theorem finished_rejoin {c : Stepping} {k : Nat} {carried : Bool} (h : Finished 
   · obtain ⟨i, hi', hv'⟩ := hR.mem ht
     rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
     · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
-        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+        (inputsDone_rej hrej.tasks hrej.qualified _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · have hA : ReadAsked (rejoinedFrom c k carried).effects (rejoinedFrom c k carried).s (c.s.tasks.getD i default) :=
         (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
-        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+        (inputsDone_rej hrej.tasks hrej.qualified _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
       exact hA
 
 end SettleStill

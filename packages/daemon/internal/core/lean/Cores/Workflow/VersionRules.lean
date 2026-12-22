@@ -21,7 +21,7 @@ a later version makes the plan's sink (`corerun/workflowcore/line.go` `verifiesO
 - Every other version is taken as the unguarded take takes it (`takeUnguarded`): no task verifies, or no task waits to
   start.
 
-The join's carried-need case is the copy's own `joinInputs` (`Attest.lean`, `joinIds`): a need carried from an ended
+The join's carried-need case is in `joinLocalInputs` (`Attest.lean`, `joinIds`): a need carried from an ended
 change joins only as what of it merged, until a return sends it back to its own work, which ends its mark
 (`returnInput_unmarks`, `returned_pass_read`). `in_change_join` states that every join with no carried need is the
 unfiltered join (`joinInputsUnfiltered`), so the in-change statements that read it are unchanged.
@@ -694,7 +694,7 @@ theorem taskOf_cases (tasks : List Task) (id : String) :
 /-- **The in-change join is unchanged**: where no task is a carried need marked unmerged, the join reads every need and
 implementation input at its passed head, as the unfiltered join does. -/
 theorem in_change_join (tasks : List Task) (t : Task) (h : ∀ u ∈ tasks, u.endedUnmerged = false) :
-    joinInputs tasks t = joinInputsUnfiltered tasks t := by
+    joinLocalInputs tasks t = joinInputsUnfiltered tasks t := by
   have hf : ∀ id, (taskOf tasks id).1.endedUnmerged = false := fun id => by
     rcases taskOf_cases tasks id with hm | hm
     · exact h _ hm
@@ -703,7 +703,7 @@ theorem in_change_join (tasks : List Task) (t : Task) (h : ∀ u ∈ tasks, u.en
     unfold joinIds
     refine List.filter_eq_self.mpr fun id _ => ?_
     simp [carriedUnmerged, hf id]
-  unfold joinInputs joinInputsUnfiltered
+  unfold joinLocalInputs joinInputsUnfiltered
   rw [hids]
 
 /-- The carry keeps whether a task's steps passed: the task the verifying stood over is done. -/
@@ -743,11 +743,11 @@ theorem kept_joined_merged (s : State) (w : List Task) (u : Task) (hu : u ∈ (o
 input. -/
 theorem carried_unmerged_base (tasks : List Task) (t : Task)
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, carriedUnmerged (taskOf tasks id).1 = true) :
-    joinInputs tasks t = ([], true) := by
+    joinLocalInputs tasks t = ([], true) := by
   have hids : joinIds tasks t = [] := by
     unfold joinIds
     exact List.filter_eq_nil_iff.mpr fun id hid => by simp [h id hid]
-  unfold joinInputs
+  unfold joinLocalInputs
   rw [hids]
   rfl
 
@@ -769,7 +769,7 @@ theorem attested_not_carried (s : State) (t : Task) (p : Int64) (id : String) (h
 /-- **The attesters agree with the join on carried needs**: where the join of `t` is ready, the implementation inputs
 its attesting steps attest (those not carried unmerged, `attestedInputs`) are exactly those its join reads (those not
 skipped as carried unmerged needs, `joinIds`). So a tester a version adds attests what it joined. -/
-theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s.tasks t).2 = true) :
+theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s t).2 = true) :
     (implementationInputs s.tasks t).filter (fun id => !(taskOf s.tasks id).1.endedUnmerged) =
       (implementationInputs s.tasks t).filter (fun id => !carriedUnmerged (taskOf s.tasks id).1) := by
   refine List.filter_congr fun id hid => ?_
@@ -780,7 +780,7 @@ theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s.tasks t)
       have hc : carriedUnmerged (taskOf s.tasks id).1 = false := by simp [carriedUnmerged, hs]
       have hmem : id ∈ joinIds s.tasks t :=
         List.mem_filter.mpr ⟨List.mem_append_right _ hid, by simp [hc]⟩
-      have hp := Progress.Close.joinIds_passed s.tasks t hr id hmem
+      have hp := Progress.Close.joinIds_passed s.tasks t ((joinInputs_ready_iff s t).mp hr).1 id hmem
       rw [hs] at hp
       exact Bool.false_ne_true hp
     · simp [carriedUnmerged, he, hs]
@@ -967,7 +967,7 @@ theorem probe_case :
       ((changed (aEnded "")).tasks.getD 0 default).endedUnmerged = true ∧
       (gate (changed (aEnded ""))).generation = 5 ∧ (xAtGate (aEnded "")).«at» = 1 ∧
       (xAtGate (aEnded "")).wait = WaitJoin ∧
-      joinInputs (gate (changed (aEnded ""))).tasks (xAtGate (aEnded "")) = ([], true) := by
+      joinInputs (gate (changed (aEnded ""))) (xAtGate (aEnded "")) = ([], true) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **The gap's case**: the probe's issue as a child of a tree that is not live. The change's run ends, version 2 is kept
@@ -984,7 +984,7 @@ theorem gap_case :
           tasks := written { endChange working with tasks := written (endChange working) version2 } version3 }).generation
         = 5 ∧
       joinInputs (gate (judgeStart { endChange working with
-          tasks := written { endChange working with tasks := written (endChange working) version2 } version3 })).tasks
+          tasks := written { endChange working with tasks := written (endChange working) version2 } version3 }))
         ((gate (judgeStart { endChange working with
           tasks := written { endChange working with tasks := written (endChange working) version2 } version3 })).tasks.getD
           1 default) = ([], true) := by
@@ -994,13 +994,13 @@ theorem gap_case :
 `x` joins the base, not `h1`. -/
 theorem unmerged_control :
     take (endedGiven (aEnded "h1")) version2 = .change (changed (aEnded "h1")) ∧
-      joinInputs (gate (changed (aEnded "h1"))).tasks (xAtGate (aEnded "h1")) = ([], true) := by
+      joinInputs (gate (changed (aEnded "h1"))) (xAtGate (aEnded "h1")) = ([], true) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-- **The merged control**: where `a`'s work merged by its own pull request, `x` joins its merged head. -/
 theorem merged_control :
     ((changed aMerged).tasks.getD 0 default).endedUnmerged = false ∧
-      joinInputs (gate (changed aMerged)).tasks (xAtGate aMerged) = ([{ key := "a", head := "h1" }], true) := by
+      joinInputs (gate (changed aMerged)) (xAtGate aMerged) = ([{ key := "a", head := "h1" }], true) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-- The running change: `a` of the change itself passed at `h1`, `x` at its first step waiting for its join. -/
@@ -1011,8 +1011,9 @@ def inChange : List Task :=
 /-- **The in-change control**: `x` needing `a` of the running change joins `a`'s passed head, as the unfiltered join
 does. -/
 theorem in_change_control :
-    joinInputs inChange (inChange.getD 1 default) = ([{ key := "a", head := "h1" }], true) ∧
-      joinInputs inChange (inChange.getD 1 default) = joinInputsUnfiltered inChange (inChange.getD 1 default) := by
+    joinInputs { default with tasks := inChange } (inChange.getD 1 default) = ([{ key := "a", head := "h1" }], true) ∧
+      joinInputs { default with tasks := inChange } (inChange.getD 1 default) =
+        joinInputsUnfiltered inChange (inChange.getD 1 default) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-- `a` carried from the ended change, done at `old`, its work unmerged there: marked. -/
@@ -1034,7 +1035,7 @@ def reworkCase (a : Task) : Stepping :=
 attests `a`. -/
 theorem rework_case :
     ((returnInput (reworkCase aCarriedDone) "a" 1 default default).s.tasks.getD 0 default).endedUnmerged = false ∧
-      joinInputs (passedAgain returnInput (reworkCase aCarriedDone) "a" 1 default default "new-head").tasks xJoining =
+      joinInputs (passedAgain returnInput (reworkCase aCarriedDone) "a" 1 default default "new-head") xJoining =
         ([{ key := "a", head := "new-head" }], true) ∧
       attestedInputs (passedAgain returnInput (reworkCase aCarriedDone) "a" 1 default default "new-head") tTesting 1 =
         ["a"] := by

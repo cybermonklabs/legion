@@ -73,7 +73,7 @@ instance (s : State) (t : Task) : Decidable (StartOwed s t) := by unfold StartOw
 are done, no read of its own current head stands for the inputs it needs now (`readStands`, main's #9982 rule, a
 REGRESSION fix #10082 carries), and a run of the current generation stands at its place, whose entry the read names. -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 

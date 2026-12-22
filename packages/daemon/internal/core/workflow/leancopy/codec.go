@@ -172,6 +172,7 @@ func PutState(w *leancodec.Writer, s workflow.State) {
 	w.String(s.OwnState)
 	PutStepEntry(w, s.OpenStep)
 	leancodec.List(w, s.LostWorkers, PutLostWorker)
+	leancodec.List(w, s.Qualified, putQualifiedTask)
 }
 
 func PutLostWorker(w *leancodec.Writer, l workflow.LostWorker) {
@@ -285,7 +286,8 @@ func GetState(r *leancodec.Reader) workflow.State {
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool(), MergerOwed: leancodec.ReadList(r, GetMergerDebt),
 		AwaitingPerson: r.Bool(), OwnState: r.String(),
-		OpenStep: GetStepEntry(r), LostWorkers: leancodec.ReadList(r, GetLostWorker)}
+		OpenStep: GetStepEntry(r), LostWorkers: leancodec.ReadList(r, GetLostWorker),
+		Qualified: leancodec.ReadList(r, getQualifiedTask)}
 	return s
 }
 
@@ -316,7 +318,8 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		MergeCannotLand: leancodec.MarkBool(at+35, s.MergeCannotLand), MergerOwed: leancodec.MarkList(at+36, s.MergerOwed, MarkMergerDebt),
 		AwaitingPerson: leancodec.MarkBool(at+37, s.AwaitingPerson),
 		OwnState:       leancodec.MarkString(at+38, s.OwnState), OpenStep: MarkStepEntry(at+39, s.OpenStep),
-		LostWorkers: leancodec.MarkList(at+40, s.LostWorkers, MarkLostWorker)}
+		LostWorkers: leancodec.MarkList(at+40, s.LostWorkers, MarkLostWorker),
+		Qualified:   leancodec.MarkList(at+41, s.Qualified, markQualifiedTask)}
 }
 
 func PutOpenRun(w *leancodec.Writer, o workflow.OpenRun) {
@@ -671,6 +674,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.WaitingForNeeds)
 	w.Bool(t.RecordLeft)
 	w.String(t.FirstStepAvailability)
+	leancodec.List(w, t.Qualified, putTaskRef)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -683,8 +687,9 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool()}
-	t.WaitingForNeeds, t.RecordLeft, t.FirstStepAvailability = r.Bool(), r.Bool(), r.String()
+		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool(),
+		WaitingForNeeds: r.Bool(), RecordLeft: r.Bool(), FirstStepAvailability: r.String(),
+		Qualified: leancodec.ReadList(r, getTaskRef)}
 	return t
 }
 
@@ -711,7 +716,40 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		EndedUnmerged:           leancodec.MarkBool(at+26, t.EndedUnmerged),
 		WaitingForNeeds:         leancodec.MarkBool(at+27, t.WaitingForNeeds),
 		RecordLeft:              leancodec.MarkBool(at+28, t.RecordLeft),
-		FirstStepAvailability:   leancodec.MarkString(at+29, t.FirstStepAvailability)}
+		FirstStepAvailability:   leancodec.MarkString(at+29, t.FirstStepAvailability),
+		Qualified:               leancodec.MarkList(at+30, t.Qualified, markTaskRef)}
+}
+
+func putTaskRef(w *leancodec.Writer, ref workflow.TaskRef) {
+	w.String(ref.Issue)
+	w.String(ref.Block)
+	w.String(ref.Task)
+}
+
+func getTaskRef(r *leancodec.Reader) workflow.TaskRef {
+	return workflow.TaskRef{Issue: r.String(), Block: r.String(), Task: r.String()}
+}
+
+func markTaskRef(at int64, ref workflow.TaskRef) workflow.TaskRef {
+	return workflow.TaskRef{Issue: leancodec.MarkString(at+1, ref.Issue),
+		Block: leancodec.MarkString(at+2, ref.Block), Task: leancodec.MarkString(at+3, ref.Task)}
+}
+
+func putQualifiedTask(w *leancodec.Writer, q workflow.QualifiedTask) {
+	putTaskRef(w, q.Ref)
+	PutTask(w, q.Task)
+	w.Bool(q.Attests)
+	w.Bool(q.SameRepository)
+}
+
+func getQualifiedTask(r *leancodec.Reader) workflow.QualifiedTask {
+	return workflow.QualifiedTask{Ref: getTaskRef(r), Task: GetTask(r), Attests: r.Bool(),
+		SameRepository: r.Bool()}
+}
+
+func markQualifiedTask(at int64, q workflow.QualifiedTask) workflow.QualifiedTask {
+	return workflow.QualifiedTask{Ref: markTaskRef(at+1, q.Ref), Task: MarkTask(at+2, q.Task),
+		Attests: leancodec.MarkBool(at+3, q.Attests), SameRepository: leancodec.MarkBool(at+4, q.SameRepository)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

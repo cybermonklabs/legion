@@ -32,7 +32,7 @@ where the record holds one. A run admitted before the upgrade that moved a cross
 can differ until that run ends; the busy read must use the one the claim actually runs as. -/
 def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : AgentIdentity :=
   let a := agentOfStep step claim
-  if !s.runningAgentsKnown then a
+  if !s.runningAgentsKnown || step.phase == Merging then a
   else match s.runningAgents.find? (fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") with
     | some o => { a with claim := o.claimAgent }
     | none => a
@@ -154,6 +154,30 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
     i := i + 1
   return st
 
+/-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
+to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
+issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
+`Faults/MergeTakenOffMain.lean`): the move into a merge decides from the moving task's own pull request, never from the
+pull request the loader gives the state, which is the pull request of the task the event names (`load.go`'s
+`subjectOf`) and not of a task another task's event moves (the settle's `moveOn`, `settleAttestations`). -/
+def takesMergeAtMove (s : State) (t : Task) : Bool :=
+  onMainByOwnPullRequest t && !s.closeHeld
+
+/-- A merge already made starts no merger (`step.go:559–561`). -/
+def startsNoMerger (s : State) (t : Task) : Bool :=
+  takesMergeAtMove s t || (t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+
+def mergerHolds (s : State) (except : String) (identity : AgentIdentity) (u : Task) : Bool :=
+  let (step, ok) := stepAt u u.«at»
+  u.id != except && ok && step.phase == Merging && (u.state == TaskRunning || u.state == TaskHeld) &&
+    u.wait == "" && !startsNoMerger s u && agentsMatch identity (agentOfStep step (claimOf s u u.«at»))
+
+def mergerHeld (s : State) (except : String) (identity : AgentIdentity) : Bool :=
+  s.tasks.any (mergerHolds s except identity)
+
+def agentHeld (s : State) (except : String) (step : LineStep) (identity : AgentIdentity) : Bool :=
+  if step.phase == Merging then mergerHeld s except identity else agentRunning s except identity
+
 /-- Go's `agentWaitReady` (`agent_wait.go`): the held start at `index` may start. The agent it reads is the one its
 start runs under now (`startIdentity`), not the names the wait recorded: the stored claim of the task's own open run
 is what the busy read held it against, and what it will run as. An earlier waiter is read by the names it recorded,
@@ -166,9 +190,9 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
-  if agentRunning s w.task identity then return false
+  if agentHeld s w.task step identity then return false
   for earlier in s.agentWaiters.take index do
-    if earlier.generation != s.generation || invalidAgentWait s earlier != "" then continue
+    if invalidAgentWait s earlier != "" then continue
     let (ti, ok) := taskIndex s.tasks earlier.task
     if ok && (s.tasks.getD ti default).state == TaskRunning &&
         agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
@@ -183,12 +207,12 @@ registers runs two steps together (README, "The input's contracts": `plan.Refusa
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
     Bool := Id.run do
-  if t.id == "" || claim == "" || step.phase == Merging || step.owner then
+  if t.id == "" || claim == "" || step.owner || (step.phase == Merging && startsNoMerger s t) then
     return false
-  if agentRunning s t.id identity then return true
+  if agentHeld s t.id step identity then return true
   if s.runningAgentsKnown then
     for w in s.agentWaiters do
-      if w.task != t.id && w.generation == s.generation && s.childrenWait.owner != w.task &&
+      if w.task != t.id && s.childrenWait.owner != w.task &&
           invalidAgentWait s w == "" && agentsMatch identity { planned := w.agent, claim := w.claimAgent } then
         return true
     return false
@@ -208,20 +232,24 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
-/-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
-to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
-issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
-`Faults/MergeTakenOffMain.lean`): the move into a merge decides from the moving task's own pull request, never from the
-pull request the loader gives the state, which is the pull request of the task the event names (`load.go`'s
-`subjectOf`) and not of a task another task's event moves (the settle's `moveOn`, `settleAttestations`). -/
-def takesMergeAtMove (s : State) (t : Task) : Bool :=
-  onMainByOwnPullRequest t && !s.closeHeld
+
+/-- `workflow.lastToFinish` (`step.go:618–620`). -/
+def lastToFinish (tasks : List Task) (task : String) : Bool :=
+  !(tasks.any (fun u => u.id != task && !stepsPassed u))
+
+def mergerDebtAfterTake (debts : List MergerDebt) (task : String) (entry : Run × Bool) : List MergerDebt :=
+  let remaining := dropMergerDebt debts task
+  if entry.2 && entry.1.given then
+    put remaining ({ task, entry := entry.1.entry } : MergerDebt) (fun x y => compare x.task y.task)
+  else remaining
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
-  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+  let st := forgetRunningAgent st t.id
+  let entry := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
-  let mut st := { st with s.mergerOwed := ran && entry.given,
-                          s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+  let debt := mergerDebtAfterTake st.s.mergerOwed t.id entry
+  let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
+  let mut st := { st with s.mergerOwed := debt, s.tasks := putTask st.s.tasks ti { t with state } }
   st := tellEnded st ended
   return (emit st { (default : Effect) with
     kind := EffectTakeMerge
@@ -688,7 +716,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let (_, ready) := joinInputs settled t
     -- A stale join rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
     -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
@@ -696,7 +724,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        !joinedCurrent settled t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -722,7 +750,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
@@ -1070,9 +1098,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
+    if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
+      st := mergerCompleted st t r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
@@ -1195,7 +1222,8 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
       since := w.since
   let mut st : Stepping := { s, effects := [], «at» := at_ }
   if !startBusy s t step start.claim then
-    if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+    if !(step.phase == Merging && startsNoMerger s t) &&
+        s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
       return (s, [])
     st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
       start.fresh

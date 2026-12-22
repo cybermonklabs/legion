@@ -1597,6 +1597,7 @@ MODULES = {
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.ProgressRelease2",
+        "Cores.Workflow.Ready",
         "Cores.Workflow.ReportRuleSettle",
     ],
     "Cores.Workflow.ProgressRelease2": [

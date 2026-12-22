@@ -261,12 +261,16 @@ def terminalChildPhase (p : Phase) : Bool := p == Retro || p == Merging
 def terminalChildWait (s : State) (t : Task) : Bool :=
   t.state == TaskAwaitingChildren && s.childrenWait.owner == t.id && terminalChildPhase s.childrenWait.start
 
+/-- `workflow.owesMerger` (`merger.go:29–31`). -/
+def owesMerger (s : State) (task : String) : Bool :=
+  s.mergerOwed.any (fun d => d.task == task)
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
   if terminalChildWait s t then
     return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
       ranUnreported row entry r.claim
   let «at» := stoodAt t
-  if r.role == Merger && «at» == Verifying && s.mergerOwed then
+  if r.role == Merger && («at» == Verifying || «at» == Done) && owesMerger s t.id then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
     return false

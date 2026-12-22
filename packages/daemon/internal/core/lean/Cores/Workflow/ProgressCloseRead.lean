@@ -239,7 +239,7 @@ theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tas
   simp only [Id.run, hI, hR, hok, hph, he]
 
 /-- `readInputs` reads the join and the heads at which the inputs were attested. -/
-theorem readInputs_congr {a b : State} {t : Task} (hj : joinInputs b.tasks t = joinInputs a.tasks t)
+theorem readInputs_congr {a b : State} {t : Task} (hj : joinInputs b t = joinInputs a t)
     (hn : neededAttestationHeads b t = neededAttestationHeads a t) : readInputs b t = readInputs a t := by
   unfold readInputs
   simp only [Id.run, hj, hn]
@@ -263,10 +263,10 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     | done b => rfl
     | yield b => exact ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
 
-/-- `joinInputs` reads the task of each id it joins, but its wait, and the implementation inputs. -/
+/-- The local join reads the task of each id it joins, but its wait, and the implementation inputs. -/
 theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
     (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
-    joinInputs a t = joinInputs b t := by
+    joinLocalInputs a t = joinLocalInputs b t := by
   have hids : joinIds a t = joinIds b t := by
     unfold joinIds
     rw [h1]
@@ -274,7 +274,7 @@ theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs
     obtain ⟨-, w, hw⟩ := h2 id hid
     rw [hw]
     rfl
-  unfold joinInputs
+  unfold joinLocalInputs
   rw [hids]
   simp only [Id.run]
   congr 1
@@ -287,15 +287,15 @@ theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs
     obtain ⟨u, f⟩ := p
     rfl
 
-theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : joinInputs a t = joinInputs b t) :
+theorem joinedCurrent_congr {a b : State} {t : Task} (h : joinInputs a t = joinInputs b t) :
     joinedCurrent a t = joinedCurrent b t := by
   unfold joinedCurrent
   simp only [Id.run, h]
 
 theorem inputsDone_congr {a b : List Task} {t : Task}
     (h : ∀ id ∈ t.needs, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
-    inputsDone a t = inputsDone b t := by
-  unfold inputsDone
+    localInputsDone a t = localInputsDone b t := by
+  unfold localInputsDone
   have key : ∀ l : List String, (∀ id ∈ l, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) →
       l.all (fun id => (Workflow.taskOf a id).2 && inputDone (Workflow.taskOf a id).1) =
         l.all (fun id => (Workflow.taskOf b id).2 && inputDone (Workflow.taskOf b id).1) := by
@@ -308,15 +308,15 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hx.1, hx.done_eq, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
-/-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
+/-- The local join is ready where every id it joins names a task that passed at a head. -/
 theorem joinInputs_ready {tasks : List Task} {t : Task}
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
-    (joinInputs tasks t).2 = true := by
+    (joinLocalInputs tasks t).2 = true := by
   have h' : ∀ id ∈ joinIds tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "" :=
     fun id hid => h id (List.mem_filter.mp hid).1
-  unfold joinInputs
+  unfold joinLocalInputs
   simp only [Id.run]
   generalize joinIds tasks t = L at h'
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
@@ -382,9 +382,9 @@ theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id 
       exact (Option.some.inj hn).symm
 
 /-- Where the join of `t` is ready, each task it joins passed. -/
-theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinLocalInputs tasks t).2 = true) :
     ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  unfold joinLocalInputs at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize joinIds tasks t = L
@@ -411,12 +411,13 @@ theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t)
 
 /-- Where the join of `t` is ready, each need and implementation input of it passed: one the join reads by
 `joinIds_passed`, and a carried need it skips because the carried case reads only a passed need. -/
-theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
-    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+theorem joinInputs_passed (s : State) (t : Task) (hr : (joinInputs s t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs s.tasks t, stepsPassed (Workflow.taskOf s.tasks id).1 = true := by
   intro id hid
-  by_cases hc : carriedUnmerged (Workflow.taskOf tasks id).1 = true
+  by_cases hc : carriedUnmerged (Workflow.taskOf s.tasks id).1 = true
   · exact carriedUnmerged_passed hc
-  · exact joinIds_passed tasks t hr id (List.mem_filter.mpr ⟨hid, by simpa using hc⟩)
+  · exact joinIds_passed s.tasks t ((joinInputs_ready_iff s t).mp hr).1 id
+      (List.mem_filter.mpr ⟨hid, by simpa using hc⟩)
 
 /-! ## What `taskAttested` false names -/
 

@@ -89,7 +89,8 @@ func (g *codecGen) state() workflow.State {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
 		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text(),
-		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker)}
+		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker),
+		Qualified: codecList(g, (*codecGen).qualifiedTask)}
 }
 
 func (g *codecGen) stepEntry() workflow.StepEntry {
@@ -179,7 +180,17 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag(), WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text()}
+		ReadComparedKnown: g.flag(), WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(),
+		Qualified: codecList(g, (*codecGen).taskRef)}
+}
+
+func (g *codecGen) taskRef() workflow.TaskRef {
+	return workflow.TaskRef{Issue: g.text(), Block: g.text(), Task: g.text()}
+}
+
+func (g *codecGen) qualifiedTask() workflow.QualifiedTask {
+	return workflow.QualifiedTask{Ref: g.taskRef(), Task: g.task(), Attests: g.flag(),
+		SameRepository: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
