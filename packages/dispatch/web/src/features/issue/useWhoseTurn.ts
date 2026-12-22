@@ -8,20 +8,17 @@ export interface WhoseTurn {
    *  turn it is: a response without `waiting_on` on every open ask cannot say it, so the
    *  indicator stays off rather than shown wrong. */
   readonly agentsTurn: number;
-  /** What waits on the reader: Dashboard's items, from the one rule and the reads Dashboard reads
-   *  (`dashboard/useWaitingItems.ts`), so the count is the number of Dashboard's items on every
-   *  view, one item for each approval request
-   *  however many documents it covers (root R13). */
-  readonly waitingOnYou: number;
+  /** Dashboard's exact item count, or null when this view has not read enough to know it. */
+  readonly waitingOnYou: number | null;
 }
 
 /** Whose turn `issue` is: what waits on the reader, and how many open asks wait on agents. */
-export function useWhoseTurn(issue: IssueDetails): WhoseTurn {
-  const waitingOnYou = useWaitingItems(issue.key).items.length;
+export function useWhoseTurn(issue: IssueDetails, fetch = true): WhoseTurn {
+  const { items, loaded } = useWaitingItems(issue.key, fetch);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   return {
     agentsTurn: knowsWhoseTurn ? openAsks.length - waitingOnHuman(openAsks).length : 0,
-    waitingOnYou,
+    waitingOnYou: fetch || loaded ? items.length : null,
   };
 }
