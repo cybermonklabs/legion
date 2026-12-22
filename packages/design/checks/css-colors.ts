@@ -6,7 +6,7 @@ import {
 } from "./css-source";
 
 /**
- * Finds the colours a stylesheet writes by hand, for `styles-css-pin.test.ts`.
+ * Finds authored colours in a stylesheet.
  *
  * Uses the shared declaration scanner and checks colour properties, custom properties and
  * paints in SVG data URIs. It checks six-digit hex and `rgb()` in other declarations too.
@@ -299,11 +299,14 @@ function readValue(text: string): ValueContents {
     if (char === "#" || (char === "%" && text.startsWith("%23", index))) {
       const prefix = char === "#" ? 1 : 3;
       let end = index + prefix;
-      while (end < text.length && HEX_DIGIT_PATTERN.test(text[end])) {
+      while (end < text.length && HEX_DIGIT_PATTERN.test(text.charAt(end))) {
         end += 1;
       }
       const hex = NOTATION_BY_HEX_DIGITS[end - index - prefix];
-      if (hex !== undefined && (end === text.length || !HASH_SUFFIX_PATTERN.test(text[end]))) {
+      if (
+        hex !== undefined &&
+        (end === text.length || !HASH_SUFFIX_PATTERN.test(text.charAt(end)))
+      ) {
         colors.push({
           literal: text.slice(index, end),
           notation: char === "#" ? hex : "escaped-hex",
@@ -360,13 +363,15 @@ function readSvgColors(url: string): FoundColor[] {
     url.trim().replace(/^["']|["']$/g, "")
   );
   if (data === null) return [];
+  const [, metadata, body] = data;
+  if (metadata === undefined || body === undefined) return [];
   let svg: string;
   try {
     // Preserve the written `%23` notation and literal percentages such as SVG widths.
     const payload = decodeURIComponent(
-      data[2].replace(/%(?![0-9a-fA-F]{2})/g, "%25").replace(/%23/g, "%2523")
+      body.replace(/%(?![0-9a-fA-F]{2})/g, "%25").replace(/%23/g, "%2523")
     );
-    svg = data[1].toLowerCase().endsWith(";base64")
+    svg = metadata.toLowerCase().endsWith(";base64")
       ? new TextDecoder().decode(Uint8Array.fromBase64(payload))
       : payload;
   } catch {
