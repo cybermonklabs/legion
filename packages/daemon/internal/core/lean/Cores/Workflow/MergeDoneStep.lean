@@ -478,9 +478,10 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mainOut_refuse (kmn_ite (kmn_ite (KeepsMain.emit hk) (KeepsMain.owe hk)) hk)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mainOut_refuse hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact mainOut_refuseSpent hk
     · rw [hw]; exact mainOut_refuse hk
+    · rw [hw]; exact mainOut_refuse (KeepsMain.rejoinAttester hk)
   · obtain ⟨st, hR, hout⟩ := report_rfinishes (t := t) h
     rw [hout]
     exact mainOut_of (KeepsMain.settleAttestations

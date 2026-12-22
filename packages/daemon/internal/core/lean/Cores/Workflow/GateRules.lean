@@ -281,6 +281,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
+  if ready && t.state == TaskRunning && staleListedJoin settled t then
+    return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
@@ -398,6 +400,10 @@ def RejoinsListed (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧
     retriesListedInput s t (stepAt t t.«at»).1.role = true ∧ (completionInputs s t t.«at»).2 = true
 
+/-- A running task joined to a former head rejoins once its listed inputs are ready. -/
+def RejoinsStale (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ JoinReady s t ∧ staleListedJoin s t = true
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
@@ -410,10 +416,11 @@ instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; 
 instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 
 instance (s : State) (t : Task) : Decidable (RejoinsListed s t) := by unfold RejoinsListed; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsStale s t) := by unfold RejoinsStale; infer_instance
 
-/-- A stale, rejected, or first-held join returns to the first attesting place; a listed-input retry rejoins here. -/
+/-- The conditions for a fresh join of the task; `rejoinPlace` chooses its destination. -/
 def Rejoins (s : State) (t : Task) : Prop :=
-  RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t
+  RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t ∨ RejoinsListed s t ∨ RejoinsStale s t
 
 instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
 
@@ -422,10 +429,12 @@ theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoin
 theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t :=
   Or.inr (Or.inr (Or.inl h))
 theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t :=
-  Or.inr (Or.inr (Or.inr h))
+  Or.inr (Or.inr (Or.inr (Or.inl h)))
+theorem Rejoins.stale {s : State} {t : Task} (h : RejoinsStale s t) : Rejoins s t :=
+  Or.inr (Or.inr (Or.inr (Or.inr h)))
 
-/-- An implementing task retries the step it stands at. Other tasks return to their first attesting place. -/
-def rejoinPlace (t : Task) : Int64 := if implements t then t.«at» else firstAttesting t
+/-- The place the copy's rejoin enters. -/
+abbrev rejoinPlace := rejoinTaskPlace
 
 /-- The task runs at its rejoin place, counts a pass and join attempt, and ends its carried mark. -/
 def Rejoined (t : Task) : Task :=

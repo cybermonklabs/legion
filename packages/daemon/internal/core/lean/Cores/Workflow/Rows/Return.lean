@@ -230,8 +230,8 @@ theorem returnWork_held {st pre : Stepping} (ti : Nat) (rt : Int64) (c : Handoff
     (ended : Notice) (worked : StepRecord) (hret : returnAttested st ti c = (true, pre)) :
     returnWork st ti rt c reason ended worked =
       if (st.s.tasks.getD ti default).wait = WaitAttestation then pre
-      else (emit pre { (default : Effect) with kind := EffectEndStep,
-        step := { worked with result := ResultFailed } }).2 := by
+      else (emit pre { (default : Effect) with
+        kind := EffectEndStep, step := { worked with result := ResultFailed } }).2 := by
   by_cases hw : (st.s.tasks.getD ti default).wait = WaitAttestation
   · simp [returnWork, hret, hw]
   · have hb := beq_eq_false_iff_ne.mpr hw

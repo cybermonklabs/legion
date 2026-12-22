@@ -737,9 +737,10 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     exact runsKept_refuse (rf_ite (rf_ite (rf_emit h0) (Rf.owe h0)) h0)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact runsKept_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
+    · rw [hw]; exact runsKept_refuse (Rf.rejoinAttester h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact runsKept_of (Rf.settleAttestations hR.rf)

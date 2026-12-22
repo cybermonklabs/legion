@@ -105,9 +105,10 @@ theorem invAt_refuseSpent {st : Stepping} (h : ProgressEntry.Keeps P st) {r : Re
 
 theorem invAt_refShape {s : State} {t : Core.Time} {r : Report} {out : State × List Effect} (h : InvAt P s)
     (hs : RefShape s t r out) (hp : IdsPositive out.2) : InvAt P out.1 := by
-  rcases hs with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  rcases hs with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, -, rfl⟩
   · exact invAt_refuseSpent (ProgressEntry.Keeps.start h) hp
   · exact invAt_refuse (ProgressEntry.Keeps.start h) hp
+  · exact invAt_refuse (ProgressEntry.rejoinAttester_keeps (ProgressEntry.Keeps.start h) _) hp
 
 /-! ## The run a report behind its entry owes again -/
 

@@ -954,11 +954,13 @@ theorem accOut_report (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).N
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]
     exact accOut_refuse ha
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]
       exact accOut_refuseSpent ha
     · rw [hw]
       exact accOut_refuse ha
+    · rw [hw]
+      exact accOut_refuse (AccIn.rejoinAttester ha)
   · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
     have hti : Case.index s r < s.tasks.length :=
       (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1

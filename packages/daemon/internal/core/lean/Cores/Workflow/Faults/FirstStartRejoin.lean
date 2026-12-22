@@ -18,7 +18,7 @@ attests it (its one step tests), and waits before its first step.
 - `refutes`: the plant (the copy's settle with the rejoin clause as before the decision, unguarded) fails the
   statement: it rejoins `d` with Pass 1 and the rejoin's reason.
 - `control`: where `a` carries no passed head, so `d`'s join is not ready and no clause rejoins it, the plant and the
-  copy agree: the plant differs from the copy only in the guard.
+  copy agree.
 -/
 
 namespace Workflow.Faults.FirstStartRejoin
@@ -43,7 +43,29 @@ def firstStartCase (head : String) : State :=
                completed := 50 }]
     lastEffect := 10 }
 
-/-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`. -/
+/-- The old rejoin chose the first attesting step even before the task's first start. -/
+private def oldRejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if !ok then
+    return st
+  if aTaskVerifies st.s.tasks then
+    return waitVerifying st ti
+  let fromPhase := standing t
+  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1,
+                endedUnmerged := false }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := clearRejoinedRound st t place step
+  st := (emit st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase,
+      «from» := fromPhase, reason := rejoinReason } }).2
+  return st
+
+/-- The settle with an unguarded first rejoin and the old first-attesting selector. -/
 def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -55,7 +77,7 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
     if !implements t && !onMain t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
-      st := rejoinAttester st ti
+      st := oldRejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -65,7 +87,7 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
-      st := rejoinAttester st ti
+      st := oldRejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then

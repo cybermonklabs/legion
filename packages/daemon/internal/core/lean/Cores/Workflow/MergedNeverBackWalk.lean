@@ -1390,13 +1390,15 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 
 /-! ### The settle of the attestations: a pass, again until a pass is quiet -/
 
-/-- The body of `settlePass`'s loop. No rejoin excludes a task whose work is on main. -/
+/-- The body of the settle pass checks a stale listed join before a completion wait. -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
+    return .yield (rejoinAttester st ti)
+  if ready && t.state == TaskRunning && staleListedJoin settled t then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -1434,14 +1436,15 @@ theorem MergedNeverBack.settlePass_eq (st : Stepping) :
   rfl
 
 /-- One pass of the loop leaves the stepping, rejoins a task that is not waiting for its join, or moves on a
-task waiting for attestation at a step of its line. An implementing task rejoins only on the listed-input
-retry with completion inputs ready. The sign-off's move marks the effects from the pass's own on
+task waiting for attestation at a step of its line. An implementing task rejoins on stale listed work
+or a listed-input retry with completion inputs ready. The sign-off's move marks the effects from the pass's own on
 (`acceptedMove`, INFRA-6532 S4). -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ ((implements t = false ∨
           (retriesListedInput settled t (stepAt t t.«at»).1.role = true ∧
-            (completionInputs settled t t.«at»).2 = true)) ∧
+            (completionInputs settled t t.«at»).2 = true) ∨
+          ((joinInputs settled.tasks t).2 = true ∧ t.state = TaskRunning ∧ staleListedJoin settled t = true)) ∧
           ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin) ∧
           ∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
         t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
@@ -1451,6 +1454,12 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
+    | (rename_i hc
+       have hs : ((joinInputs settled.tasks t).2 && t.state == TaskRunning && staleListedJoin settled t) = true := hc
+       simp only [Bool.and_eq_true, beq_iff_eq] at hs
+       refine ⟨_, rfl, Or.inr (Or.inl ⟨Or.inr (Or.inr ⟨hs.1.1, hs.1.2, hs.2⟩), ?_, _, rfl⟩)⟩
+       intro hw
+       exact (by decide : ("" : String) ≠ WaitJoin) ((staleListedJoin_wait hs.2).symm.trans hw.2))
     | (refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, ?_, _, rfl⟩)⟩ <;>
         simp_all (config := { decide := true }) [TaskRunning, TaskPassed, WaitJoin, WaitAttestation] <;>
         (intro hr hw

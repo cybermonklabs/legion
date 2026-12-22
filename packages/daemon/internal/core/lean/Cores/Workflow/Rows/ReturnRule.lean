@@ -47,8 +47,8 @@ def Working (T : Task) (p : Int64) : Prop :=
 entered the wait on this call. -/
 def HeldSuffix (before pre out : Stepping) (ti : Nat) (worked : StepRecord) : Prop :=
   out = if (before.s.tasks.getD ti default).wait = WaitAttestation then pre
-    else (emit pre { (default : Effect) with kind := EffectEndStep,
-      step := { worked with result := ResultFailed } }).2
+    else (emit pre { (default : Effect) with
+      kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
 
 /-- R7, whole, for a failed step of a task that implements. -/
 def ReturnRule (rw : ReturnFn) : Prop :=

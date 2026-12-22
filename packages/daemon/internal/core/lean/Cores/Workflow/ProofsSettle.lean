@@ -924,7 +924,7 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
         rejoinAttester st j c = waitVerifying st j ∧
         (rejoinAttester st j c).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
       ((let t := st.s.tasks.getD j default
-        (stepAt t (if implements t then t.«at» else firstAttesting t)).2) = true ∧
+        (stepAt t (rejoinTaskPlace t)).2) = true ∧
         aTaskVerifies st.s.tasks = false ∧
         (j < st.s.tasks.length → ((rejoinAttester st j c).s.tasks.getD j default).wait = WaitJoin) ∧
         ∃ l, (rejoinAttester st j c).effects = st.effects ++ l ∧
@@ -932,7 +932,7 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
   have fromJoin (out : Stepping) (hv : aTaskVerifies st.s.tasks = false)
       (leaf : Frame j st out ∧ (out = st ∨
         (let t := st.s.tasks.getD j default
-          (stepAt t (if implements t then t.«at» else firstAttesting t)).2) = true ∧
+          (stepAt t (rejoinTaskPlace t)).2) = true ∧
         ∃ l, out.effects = st.effects ++ l ∧
           ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))
       (hw : j < st.s.tasks.length → (out.s.tasks.getD j default).wait = WaitJoin) :
@@ -942,7 +942,7 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
           (st.s.tasks.getD j default).wait ≠ WaitVerifying ∧ out = waitVerifying st j ∧
           out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
         ((let t := st.s.tasks.getD j default
-          (stepAt t (if implements t then t.«at» else firstAttesting t)).2) = true ∧
+          (stepAt t (rejoinTaskPlace t)).2) = true ∧
           aTaskVerifies st.s.tasks = false ∧
           (j < st.s.tasks.length → (out.s.tasks.getD j default).wait = WaitJoin) ∧
           ∃ l, out.effects = st.effects ++ l ∧
@@ -971,9 +971,10 @@ theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
             st.s.tasks := List.set_eq_of_length_le (Nat.le_of_not_lt hj)
         rw [hs]
   · rename_i hc hv
-    have hValid : (let t := st.s.tasks.getD j default
-        (stepAt t (if implements t then t.«at» else firstAttesting t)).2) = true := by
-      simpa only [Bool.not_eq_false'] using Bool.eq_false_iff.mpr hc
+    have hValid : (stepAt (st.s.tasks.getD j default) (rejoinTaskPlace (st.s.tasks.getD j default))).2 = true := by
+      have hn : (!(stepAt (st.s.tasks.getD j default) (rejoinTaskPlace (st.s.tasks.getD j default))).2) ≠ true := hc
+      cases hb : (stepAt (st.s.tasks.getD j default) (rejoinTaskPlace (st.s.tasks.getD j default))).2 <;>
+        simp [hb] at hn ⊢
     have hf : aTaskVerifies st.s.tasks = false := Bool.eq_false_iff.mpr hv
     refine fromJoin _ hf ?_ ?_
     · refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hValid <;> rfl

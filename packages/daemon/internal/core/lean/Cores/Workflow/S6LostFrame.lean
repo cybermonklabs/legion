@@ -702,9 +702,10 @@ theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (repor
     exact lwKept_refuse (lw_ite (lw_ite (lw_emit h0) (Lw.owe h0)) h0)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact lwKept_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact lwKept_refuse (Lw.spend h0)
     · rw [hw]; exact lwKept_refuse h0
+    · rw [hw]; exact lwKept_refuse (Lw.rejoinAttester h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact lwKept_of (Lw.settleAttestations hR.lw)

@@ -1471,9 +1471,8 @@ theorem rejoin_exact_at (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     ∃ l, (rejoinAttester x n c).effects = x.effects ++ l ∧ AsksJoin (x.s.tasks.getD n default) l := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
-  generalize hT : x.s.tasks.getD n default = T at hok
-  change (stepAt T (if implements T then T.«at» else firstAttesting T)).2 = true at hok
-  generalize hS : stepAt T (if implements T then T.«at» else firstAttesting T) = p at hok
+  generalize hT : x.s.tasks.getD n default = T at hok ⊢
+  generalize hS : stepAt T (rejoinTaskPlace T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok
   subst hok
@@ -1536,8 +1535,7 @@ theorem rejoin_verifying_at (x : Stepping) (n : Nat) {c : Bool}
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize x.s.tasks.getD n default = T at hok ⊢
-  unfold rejoinPlace at hok
-  generalize stepAt T (if implements T then T.«at» else firstAttesting T) = p at hok ⊢
+  generalize stepAt T (rejoinTaskPlace T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok ⊢
   subst hok
@@ -1557,10 +1555,10 @@ theorem rejoin_full_at (x : Stepping) (n : Nat) {c : Bool}
     (hok : (stepAt (x.s.tasks.getD n default) (rejoinPlace (x.s.tasks.getD n default))).2 = true) :
     rejoinAttester x n c = rejoinedFrom x n c := by
   cases hv : aTaskVerifies x.s.tasks
-  · unfold rejoinAttester rejoinedFrom Rejoined rejoinPlace at *
+  · unfold rejoinAttester rejoinedFrom Rejoined at *
     dsimp only [Id.run, pure, bind]
     generalize x.s.tasks.getD n default = T at hok ⊢
-    generalize stepAt T (if implements T then T.«at» else firstAttesting T) = p at hok ⊢
+    generalize stepAt T (rejoinTaskPlace T) = p at hok ⊢
     obtain ⟨step, ok⟩ := p
     dsimp only at hok ⊢
     subst hok
@@ -1580,8 +1578,7 @@ theorem rejoin_noop (x : Stepping) (n : Nat) {c : Bool}
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize x.s.tasks.getD n default = T at hok ⊢
-  unfold rejoinPlace at hok
-  generalize stepAt T (if implements T then T.«at» else firstAttesting T) = p at hok ⊢
+  generalize stepAt T (rejoinTaskPlace T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok ⊢
   subst hok

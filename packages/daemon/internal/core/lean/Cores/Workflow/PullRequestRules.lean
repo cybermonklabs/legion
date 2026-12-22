@@ -363,20 +363,6 @@ theorem heldHeadWords_eq (s : State) (T : Task) (row : Row) (pr : PullRequest) :
   unfold heldHeadWords missingWords
   rw [CaseRules.standing_rule, CaseRules.claimOf_rule]
 
-private theorem endingOf_implementationCompletion (s : State) (T : Task) (row : Row) (entry : Run)
-    (h : implementationCompletion T (CaseRules.phaseOf T) row.verdict = true) :
-    endingOf s T (CaseRules.phaseOf T) row entry =
-      (phaseFinished s T row (CaseRules.phaseOf T),
-        { (default : StepRecord) with
-          task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim, entry := entry.entry,
-          record := row.record, commit := row.commit }) := by
-  have hR : (CaseRules.phaseOf T == Reviewing) = false := by
-    apply Bool.eq_false_iff.mpr
-    intro he
-    rw [beq_iff_eq.mp he] at h
-    simp [implementationCompletion, Reviewing, Implementing, StepPhase] at h
-  simp [endingOf, phaseFinished, hR]
-
 theorem letsMove_iff (pr : PullRequest) : LetsMove pr ↔ letsImplementationMove pr = true := by
   unfold LetsMove letsImplementationMove
   simp

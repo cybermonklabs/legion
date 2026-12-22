@@ -1399,7 +1399,8 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
+    · rw [hw]; exact refuse_last _ _ _ _
     · rw [hw]; exact refuse_last _ _ _ _
     · rw [hw]; exact refuse_last _ _ _ _
   · have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } :=
@@ -7745,9 +7746,10 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
     exact numbered_refuse (al_ite (al_ite (al_emit h0) (Al.owe h0)) h0)
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact numbered_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
+    · rw [hw]; exact numbered_refuse (Al.rejoinAttester h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact Al.settleAttestations hR.al

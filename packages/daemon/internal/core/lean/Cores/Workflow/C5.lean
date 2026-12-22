@@ -227,7 +227,7 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
        ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
            g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
            C5Frames.RoleNamed s o.task o.place o.role ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e g.join) ∨
         MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o ∨
@@ -1674,7 +1674,7 @@ def Answered (s : State) (e : Event) (by_ : Core.Withdrawal) (tail : List Effect
       ((∃ g ∈ tail, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
           g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
           C5Frames.RoleNamed s o.task o.place o.role ∨
-        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e g.join) ∨
         MergeTakeCause s tail o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
@@ -2210,11 +2210,13 @@ theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A
   · exact ok_update h (C5Frames.lines_putTask h.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
 
-/-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
-(`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
-theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) (ha : s.attests = true)
-    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
+/-- A rejoin answers for the task's withdrawn work when its exact join has an event cause. -/
+private theorem Ok.rejoinAttester_of {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
+    (cause : let T := st.s.tasks.getD ti default
+      let p := rejoinTaskPlace T
+      ∀ j : Join, j.task = T.id → j.place = p → j.role = (stepAt T p).1.role →
+        (stepAt T p).2 = true → C5Frames.JoinedByEvent s e j) :
+    Ok s e A (rejoinAttester st ti c) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
@@ -2222,22 +2224,10 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
   · rename_i hg
     split
     · exact Ok.waitVerifying h
-    have hg' : implements (st.s.tasks.getD ti default) = false ∧
-        (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
-      revert hg
-      cases implements (st.s.tasks.getD ti default) <;>
-        cases (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 <;> simp
-    have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
-      refine ⟨hev, ha, hl, ?_⟩
-      rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
-      · exfalso
-        have h2 := hg'.2
-        generalize st.s.tasks.getD ti default = T at hnil h2
-        unfold stepAt firstAttesting at h2
-        simp [hnil] at h2
-      · refine ⟨original, ho, hid, ?_, ?_⟩
-        · unfold implements; rw [hline]; exact hg'.1
-        · unfold stepAt firstAttesting; rw [hline]; exact hg'.2
+    have hg' : (stepAt (st.s.tasks.getD ti default) (rejoinTaskPlace (st.s.tasks.getD ti default))).2 = true := by
+      have hn : (!(stepAt (st.s.tasks.getD ti default) (rejoinTaskPlace (st.s.tasks.getD ti default))).2) ≠ true := hg
+      cases hb : (stepAt (st.s.tasks.getD ti default) (rejoinTaskPlace (st.s.tasks.getD ti default))).2 <;>
+        simp [hb] at hn ⊢
     refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
       (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
         (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
@@ -2263,10 +2253,36 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
     case hw =>
       intro o _ hmo
       exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
-        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
+        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, cause _ rfl rfl rfl hg'⟩⟩⟩
     case hlines =>
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
+
+theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff)
+    (ha : s.attests = true) (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
+  apply h.rejoinAttester_of
+  intro j hid hp hr hValid
+  refine Or.inl ⟨hev, ha, hl, ?_⟩
+  rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hId, hline, -, -⟩
+  · unfold stepAt at hValid
+    simp [hnil] at hValid
+  · refine ⟨original, ho, hId.trans hid.symm, ?_, ?_⟩
+    · rw [hp]
+      unfold stepAt
+      rw [hline]
+      exact hValid
+    · rw [hp]
+      unfold stepAt
+      rw [hline]
+      exact hr.symm
+
+private theorem Ok.rejoinStaleRead {t : Core.Time} {code : String} (he : e.kind = EventReport)
+    (hRead : StaleReadRejoins s e.report code) :
+    Ok s e A (rejoinAttester { s, effects := [], «at» := t } (Case.index s e.report)) := by
+  refine (ok_init t he).rejoinAttester_of ?_
+  intro j hid hp hr hValid
+  exact Or.inr ⟨he, ⟨code, hRead⟩, hid, hp, by rw [hp]; exact hValid, by rw [hp]; exact hr⟩
 
 /-! ## The failed input an `owe_task` carries -/
 
@@ -3232,11 +3248,13 @@ theorem good_refuse {st : Stepping} {status : Int64} {code w : String} {unspent 
 theorem good_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : Ok s e A st) :
     Good s e (refuseSpent st r code w).2 := good_refuse (ok_spend h)
 
-theorem good_refShape {t : Core.Time} {r : Report} {out : State × List Effect} (he : e.kind = EventReport) (h : RefShape s t r out) :
+theorem good_refShape {t : Core.Time} {out : State × List Effect} (he : e.kind = EventReport)
+    (h : RefShape s t e.report out) :
     Good s e out.2 := by
-  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, hRead, rfl⟩
   · exact good_refuseSpent (ok_init t he)
   · exact good_refuse (ok_init t he)
+  · exact good_refuse (Ok.rejoinStaleRead he hRead)
 
 theorem paired_closes {issue outcome : String} {L : Core.EffectID} {l : List Owed} :
     Paired s (emitted (closeOf issue outcome) L l) := by
@@ -5093,11 +5111,34 @@ theorem noOpen_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : �
   · rw [hf]
     exact (show EffectRefuse ≠ EffectOpen by decide)
 
+private theorem noOpen_rejoinAttester {st : Stepping} (ti : Nat)
+    (h : ∀ f ∈ st.effects, f.kind ≠ EffectOpen) :
+    ∀ f ∈ (rejoinAttester st ti).effects, f.kind ≠ EffectOpen := by
+  unfold rejoinAttester
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
+  split
+  · exact h
+  · split
+    · rw [(waitVerifying_frame _ _).2.2.2]
+      exact h
+    · intro f hf
+      simp only [emit_eq, mootOwed_eq, List.mem_append, List.mem_singleton] at hf
+      rcases hf with (hf | hf) | rfl
+      · exact h f hf
+      · rw [(mem_emitted_moot hf).1]
+        decide
+      · decide
+
 theorem noOpen_refShape {s : State} {t : Core.Time} {r : Report} {out : State × List Effect} (h : RefShape s t r out) :
     ∀ f ∈ out.2, f.kind ≠ EffectOpen := by
-  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, _, rfl⟩
   · exact noOpen_refuseSpent (by simp)
   · exact noOpen_refuse
+  · intro f hf
+    simp only [refuse, emit_eq, List.mem_append, List.mem_singleton] at hf
+    rcases hf with hf | rfl
+    · exact noOpen_rejoinAttester _ (by simp) f hf
+    · decide
 
 /-- Rule 3's answer to a report that serves no run: a refusal, unspent, whichever its code. -/
 theorem servesNoRun_shape {s : State} {t : Core.Time} {T : Task} {r : Report} :

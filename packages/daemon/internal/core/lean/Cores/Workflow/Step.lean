@@ -792,6 +792,10 @@ def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
+/-- The place corrected inputs return a task to before its rejoin reads the line. -/
+abbrev rejoinTaskPlace (t : Task) : Int64 :=
+  if t.«at» > lastImplementation t then firstAttesting t else t.«at»
+
 /-- Go's `rejoinAttester`: the task joins corrected inputs at its current place at or before its last
 implementation step, or at its first attesting place after that. The rejoin withdraws its owed tasks,
 ends its carried mark (`endedUnmerged`), raises the pass and join attempt, and clears the round as an entry does
@@ -808,7 +812,7 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let place := if t.«at» > lastImplementation t then firstAttesting t else t.«at»
+  let place := rejoinTaskPlace t
   let (step, ok) := stepAt t place
   if !ok then
     return st

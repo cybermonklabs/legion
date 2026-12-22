@@ -308,11 +308,13 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]
     exact doneOut_refuse ha hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]
       exact doneOut_refuseSpent ha hk
     · rw [hw]
       exact doneOut_refuse ha hk
+    · rw [hw]
+      exact doneOut_refuse ha (KeepsDone.rejoinAttester hk)
   · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
     have hti : Case.index s r < s.tasks.length :=
       (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1

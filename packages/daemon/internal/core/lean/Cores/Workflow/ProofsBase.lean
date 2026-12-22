@@ -778,8 +778,8 @@ def runMatch (s : State) (r : Report) (o : Owed) : Bool :=
 
 theorem runMatch_auxiliary_control (s : State) (r : Report) :
     let e := Case.entry s r
-    let o : Owed := { (default : Owed) with task := e.task, place := e.place, role := r.role, entry := e.entry,
-      auxiliary := false }
+    let o : Owed := { (default : Owed) with
+      task := e.task, place := e.place, role := r.role, entry := e.entry, auxiliary := false }
     runMatch s r o = true ∧ runMatch s r { o with auxiliary := true } = false := by
   simp [runMatch]
 
@@ -955,16 +955,47 @@ macro "navigate" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
 
 /-! ## The refusals -/
 
+abbrev Case.attestationCode (s : State) (r : Report) : String :=
+  AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)
+
+/-- The exact refused attestation that requests a fresh join of the reported task. -/
+def StaleReadRejoins (s : State) (r : Report) (code : String) : Prop :=
+  ((code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") &&
+    staleListedJoin s (Case.task s r) && (joinInputs s.tasks (Case.task s r)).2) = true ∧
+    code = Case.attestationCode s r
+
+theorem StaleReadRejoins.code {s : State} {r : Report} {code : String} (h : StaleReadRejoins s r code) :
+    code = "ATTESTATION_STALE_READ" ∨ code = "ATTESTATION_OLD_HEAD" := by
+  have h' := h.1
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc] at h'
+  exact h'.1
+
+theorem staleListedJoin_wait {s : State} {t : Task} (h : staleListedJoin s t = true) :
+    t.wait = "" := by
+  simp only [staleListedJoin, Bool.and_eq_true, beq_iff_eq, and_assoc] at h
+  exact h.2.2.2.1
+
+theorem staleListedJoin_offMain {s : State} {t : Task} (h : staleListedJoin s t = true) :
+    onMain t = false := by
+  simp only [staleListedJoin, Bool.and_eq_true, Bool.not_eq_true', and_assoc] at h
+  exact h.2.1
+
+theorem StaleReadRejoins.offMain {s : State} {r : Report} {code : String} (h : StaleReadRejoins s r code) :
+    onMain (Case.task s r) = false := by
+  have h' := h.1
+  simp only [staleListedJoin, Bool.and_eq_true, Bool.not_eq_true', and_assoc] at h'
+  exact h'.2.2.1
+
 /-- A later refusal can spend its key, leave the stepping unchanged, or rejoin a stale listed read unspent. -/
 def RefShape (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   (∃ code w, out = refuseSpent { s, effects := [], «at» := t } r code w) ∨
   (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w) ∨
-  (∃ code w, ((code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") &&
-      staleListedJoin s (Case.task s r) && (joinInputs s.tasks (Case.task s r)).2) = true ∧
+  (∃ code w, StaleReadRejoins s r code ∧
     out = refuse (rejoinAttester { s, effects := [], «at» := t }
       (taskIndex s.tasks (scopeTask s r)).1) 409 code w)
 
-private theorem attestationRefusal_shape (s : State) (t : Core.Time) (r : Report) (code w : String) :
+private theorem attestationRefusal_shape (s : State) (t : Core.Time) (r : Report) (code w : String)
+    (hc : code = Case.attestationCode s r) :
     let base : Stepping := { s, effects := [], «at» := t }
     let next := if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") &&
           staleListedJoin s (Case.task s r) && (joinInputs s.tasks (Case.task s r)).2 then
@@ -974,7 +1005,7 @@ private theorem attestationRefusal_shape (s : State) (t : Core.Time) (r : Report
   dsimp only
   split
   · rename_i h
-    exact Or.inr (Or.inr ⟨code, w, h, rfl⟩)
+    exact Or.inr (Or.inr ⟨code, w, ⟨h, hc⟩, rfl⟩)
   · exact Or.inr (Or.inl ⟨409, code, w, rfl⟩)
 
 theorem report_invalidReturnTo {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r) :
@@ -1233,7 +1264,8 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF', hAt']
-      exact attestationRefusal_shape s t r _ _
+      apply attestationRefusal_shape s t r
+      simp only [AttestRules.attestationOf_code, Case.attestationCode, Case.late, fc, Bool.true_and]
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
@@ -1275,7 +1307,8 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF', hAt']
-      exact attestationRefusal_shape s t r _ _
+      apply attestationRefusal_shape s t r
+      simp only [AttestRules.attestationOf_code, Case.attestationCode, Case.late, fc, Bool.false_and]
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt

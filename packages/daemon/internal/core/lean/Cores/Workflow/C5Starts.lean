@@ -1133,11 +1133,13 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
   · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ | ⟨code, w, -, hw⟩
     · rw [hw]
       exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
     · rw [hw]
       exact keptBy_refuse (KeepsStarts.refl _) rfl
+    · rw [hw]
+      exact keptBy_refuse (KeepsStarts.rejoinAttester (KeepsStarts.refl _)) rfl
   · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
     rw [hout]
     exact keptBy_of (KeepsStarts.settleAttestations (reachAt_keepsStarts hR)) rfl
