@@ -12,7 +12,7 @@ body: |-
   `events.check_results`, keeps the results by the project and issue each was recorded on, from the
   result columns of `events.issue_facts`. `events.stage_visits_public` shows nothing of a result of
   a private project's check, and `events.issue_intervals` reads no check run, so a private result
-  moves no public visit or segment. Migration `20261222124223_check_attempts`, which Dispatch
+  moves no public visit or segment. Migration `20261222150341_check_attempts`, which Dispatch
   applies at boot, fills nothing from stored events; REFERENCE.md gives the one-time fill.
 time: 2026-12-22T07:35:00Z
 custom:

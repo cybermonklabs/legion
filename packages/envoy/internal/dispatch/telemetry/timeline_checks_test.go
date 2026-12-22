@@ -218,7 +218,7 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 func refillCheckResults(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	statements := append([]string{"TRUNCATE TABLE events.check_results"},
-		referenceSQL(t, "-- The result events stored before 20261222124223_check_attempts.")...)
+		referenceSQL(t, "-- The result events stored before 20261222150341_check_attempts.")...)
 	for _, statement := range statements {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

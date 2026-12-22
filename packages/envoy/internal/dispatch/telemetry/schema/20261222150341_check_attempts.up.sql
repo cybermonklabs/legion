@@ -86,7 +86,7 @@ ALTER TABLE events.issue_timeline_rows
         next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))),
         public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))));
 
--- Each stage visit of each issue, as 20261222120557_handoff_waits' view of this name gives it, with
+-- Each stage visit of each issue, as 20261222145917_handoff_waits' view of this name gives it, with
 -- one change: the results recorded on the issue (events.check_results) are records of its visits.
 --   - A result joins the newest visit that has started and has not ended when it is recorded, of
 --     its role, of its session or of none where it names one, and of its own session where it holds
@@ -108,8 +108,8 @@ ALTER TABLE events.issue_timeline_rows
 --     revision, after the visit ended), and public_next_check is the same read from public
 --     projects' checks alone, which the public twin gives as its next_check.
 -- The rest of the rule, and why the view is written as it is, is as 20261222030000_issue_timeline
--- and 20261222120557_handoff_waits say above their views of this name; its check-run levels follow
--- 20261222120557's rule of computing each large array a level below what reads it.
+-- and 20261222145917_handoff_waits say above their views of this name; its check-run levels follow
+-- 20261222145917's rule of computing each large array a level below what reads it.
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
@@ -536,8 +536,8 @@ ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_returns AS r, next_st
     next_ranks AS next_rank, next_checks AS nc, public_next_checks AS pnc
 );
 
--- Each issue's open time cut into the segments of its work, as 20261222123432_state_unknown_intervals'
--- view of this name gives it (with 20261222123147_design_gate_stepless' design-gate rule and the
+-- Each issue's open time cut into the segments of its work, as 20261222150227_state_unknown_intervals'
+-- view of this name gives it (with 20261222150106_design_gate_stepless' design-gate rule and the
 -- history load's unknown intervals), with one change: it reads no check run (a visit events.stage_visits
 -- makes of results that joined no visit, vid check/...). A check run has no start, so it holds no
 -- time; and a result recorded on a public issue against a private issue's check is a private
