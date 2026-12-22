@@ -176,9 +176,14 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
         "TestIssueCIWaitUnionsManyJobs",
         "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+        "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
         "TestIssueCIWaitMarksStaleOpenUnknown",
+    ],
+    "telemetry_containers_14_test": [
+        "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
+        "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
     ],
     "telemetry_containers_49_test": [
         "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
@@ -273,6 +278,7 @@ go_test(
         "timeline_volume_test.go",
         "timeline_waits_test.go",
         "versions_blockers_test.go",
+        "visit_segments_test.go",
         "visit_versions_test.go",
         "worker_lane_golden_test.go",
     ],
