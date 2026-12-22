@@ -96,6 +96,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_9_test": [
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+        "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
 }
 
@@ -118,6 +119,7 @@ go_test(
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
+        "github_repository_ids_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
         "store_schema_test.go",

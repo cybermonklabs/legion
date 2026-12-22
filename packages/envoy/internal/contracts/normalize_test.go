@@ -3156,9 +3156,9 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 
 // TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
 // push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the ten fields the listener publishes, and none of changed_paths, changed_paths_truncated or
-// forced, which no daemon reads since sjawhar/legion#2354 moved Legion's handoffs onto their
-// Dispatch issues.
+// the twelve fields the listener publishes, the repository's two ids among them, and none of
+// changed_paths, changed_paths_truncated or forced, which no daemon reads since
+// sjawhar/legion#2354 moved Legion's handoffs onto their Dispatch issues.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
@@ -3187,6 +3187,9 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 		"head_subject": "implement: record handoff",
 		"commit_count": "1",
 		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
+		// The repository's ids, as GitHub sent them in the capture (INFRA-979 row 76).
+		"repository_id":      "1146927990",
+		"repository_node_id": "R_kgDORFy7dg",
 	}
 	if !maps.Equal(want, payload) {
 		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)

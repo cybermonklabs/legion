@@ -202,7 +202,7 @@ GitHub's lane: one row for each webhook delivery, whatever subjects the listener
 | `fact_key` | `String` | `github.<delivery GUID>` for a webhook delivery; `event.<event_id>` for any other message of the lane. |
 | `delivery_id` | `String` | GitHub's delivery GUID; empty for a message that is no delivery. |
 | `event_id` | `String` | The envelope's event id, new for each request GitHub sends. |
-| `repository` | `String` | `owner/name`, in lower case. |
+| `repository` | `String` | `owner/name`, in lower case, as the delivery named it: a renamed repository's later rows carry its new name, and a repository made later under an old name carries that name too, so tell repositories apart by `repository_id`. |
 | `kind` | `LowCardinality(String)` | The lane's kind: `pr`, `push`, `review`, `comment`, `checks`, `workflow`, `job` and the others the listener names. |
 | `action` | `LowCardinality(String)` | GitHub's action, such as `opened` or `completed`. |
 | `number` | `UInt64` | The pull request's or issue's number; 0 where the message names none. |
@@ -211,6 +211,8 @@ GitHub's lane: one row for each webhook delivery, whatever subjects the listener
 | `subject` | `String` | One subject it arrived on. |
 | `project_key` | `String` | Always empty: the listener's payload names the repository (`repo`) and no project. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+| `repository_id` | `UInt64` | GitHub's numeric id of the repository, which stays the same across a rename and differs for a new repository under an old name: the payload's `repository_id`, read at each insert by the column's `DEFAULT` (migration `20261222101353_github_repository_ids`). 0 where the payload carries none: a message that is no delivery, such as a checks settlement, and a delivery from a listener older than the field. |
+| `repository_node_id` | `String` | GitHub's GraphQL node id of the repository, the payload's `repository_node_id`, as `repository_id`; empty where the payload carries none. |
 
 ### events.ci_jobs
 
@@ -641,6 +643,8 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `subject` | `String` | As `events.github_deliveries`. |
 | `project_key` | `String` | As `events.github_deliveries`. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
+| `repository_id` | `UInt64` | As `events.github_deliveries`. |
+| `repository_node_id` | `String` | As `events.github_deliveries`. |
 
 ### events.ci_jobs_public
 
@@ -999,6 +1003,7 @@ These numbers need an input that no event or view gives today, so no view gives 
 - **Waiting for CI** (R16, R26). `events.ci_runs` and `events.ci_jobs` are in the store, but no view joins them to an issue's credited pull requests, so CI time falls inside stage visits and the `handover` and `merge` gaps. It needs a join of CI runs by repository and the credited pull request's head commit.
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
 - **Steps, worker launches and prompts, and design gates of a Legion-run issue** come from `step.recorded`, the worker lane and the state lane's `designGate` change. The views read them as those producers write them (cybermonklabs/legion#9599, #9314 and #10057); until a producer publishes, its part of the timeline is empty, and an issue's phases stand for its steps.
+- **Which of two repositories of one name a pull request is.** `events.pull_request_deliveries` keys a pull request by `repository` (`owner/name`) and `number`, and Dispatch's credit events name a pull request's repository by its name alone, so the deliveries of two repositories that held one name in turn (a rename, or a delete, then a new repository under the old name) fold into one pull request of that number. `events.github_deliveries` holds each delivery's `repository_id`; it needs the credit events to name the repository's id, and the table keyed by it.
 
 ### events.dispatch_events_history
 
