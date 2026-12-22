@@ -247,12 +247,12 @@ func testOwnRecoveryUnreachableAgain(t *testing.T) {
 	t.Parallel()
 	r := newOwnRecoveryRig(t)
 	root := r.root(r.issue(923), phase.Admitted)
-	c := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
-	r.seed(root, c)
+	c := seedOwnRecoveryArchitect(t, r, root, false)
 	r.boot()
 	sh := r.dialShim(pauseRigBootToken(c.Token))
 	r.providerError(c.Token, c.Generation, 1, 400)
 	failed := r.awaitState(c.Token, supervise.StateFailed, "the first architect failed")
+	wantOwnRecoveryNoArchitectStart(t, r, root.Key)
 	r.arm(root.Key, record.ArchitectClaimUnreachable, "before the first unreachable recovery")
 	r.pass("first-unreachable-recovery")
 	fresh := r.effects(root.Key).wantStep(t, "the first unreachable recovery", "fresh_session", "claim-unreachable", 1)
@@ -261,6 +261,7 @@ func testOwnRecoveryUnreachableAgain(t *testing.T) {
 	ended := r.wantMark(c.Token, "claim-unreachable", 1, "fresh_session", "ran").ended
 	r.providerError(c.Token, replacement.Generation, 1, 400)
 	r.awaitState(c.Token, supervise.StateFailed, "the replacement architect failed")
+	wantOwnRecoveryNoArchitectStart(t, r, root.Key)
 	r.clock.advanceTo(ended.Add(ownRecoveryStallBound + time.Minute))
 	r.arm(root.Key, record.ArchitectClaimUnreachable, "replacement failed without a controller")
 	r.pass("replacement-failed-without-controller")
@@ -279,21 +280,42 @@ func testOwnRecoveryUnreachableAgain(t *testing.T) {
 func testOwnRecoveryRepeatedWorkerFailure(t *testing.T) {
 	t.Parallel()
 	r := newOwnRecoveryRig(t)
+	const entry = 11
 	root := r.root(r.issue(912), phase.Implementing)
 	c := r.running(root.Key, claim.RoleImplementer, supervise.StateIdle)
-	r.seed(root, c)
+	c.GivenEntry, c.ServedEntry = entry, entry
+	architect := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
+	r.seed(root, c, architect)
+	r.envoy.hold(architect.Token)
+	// Seeding a standing phase opens a run but gives it no numbered entry.
+	run := seedEntryRun(t, r.pool, root.Key, c.Role, record.RunEntry{Entry: entry, Task: "Work the implementation."}, r.clock.Now())
+	var holdCoreRetry atomic.Bool
+	holdRecovery := r.o.holdOutbox
+	r.o.holdOutbox = func(row record.OutboxRow) bool {
+		if holdCoreRetry.Load() && row.Issue == root.Key && row.Kind == record.OutboxKindSupervise {
+			var p struct{ Op string }
+			if json.Unmarshal(row.Payload, &p) == nil && p.Op == "start" {
+				// Inspect the core's owed retry before its start changes the failed launch.
+				return true
+			}
+		}
+		return holdRecovery(row)
+	}
 	r.boot()
 	sh := r.dialShim(pauseRigBootToken(c.Token))
 	r.providerError(c.Token, c.Generation, 1, 400)
 	r.awaitEffect(root.Key, "fresh_session", "worker-died")
 	failed := r.stored(c.Token)
-	if failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseProviderError {
-		t.Fatalf("first failure = %s / %q, want failed / provider_error", failed.State, failed.FailureCause)
+	firstFailure := intake.ClaimFailedOf(failed, r.supervisor().deps.Limits)
+	if failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseProviderError ||
+		firstFailure.Launch != c.Generation || firstFailure.Run != root.Generation || firstFailure.Entry != entry {
+		t.Fatalf("first failure = %+v in state %s, want provider_error on launch %d, run %d, entry %d",
+			firstFailure, failed.State, c.Generation, root.Generation, entry)
 	}
 	fresh := r.effects(root.Key).wantStep(t, "first failed launch", "fresh_session", "failed-worker", 1)
 	// Give the real handler the same failed launch under a different fact ID,
 	// before the first row runs. This bypasses intake's event-ID deduplication.
-	r.applyFact("supervise", "duplicate-failed-launch", intake.ClaimFailedOf(failed, r.supervisor().deps.Limits))
+	r.applyFact("supervise", "duplicate-failed-launch", firstFailure)
 	r.effects(root.Key).want(t, "another report of the first failed launch", []string{"fresh_session"}, nil)
 	if got := r.recordOf(root.Key); got == nil || got.Hold != nil {
 		t.Fatalf("the first failed launch ended the owning work before recovery: %+v", got)
@@ -301,13 +323,28 @@ func testOwnRecoveryRepeatedWorkerFailure(t *testing.T) {
 	launches := len(r.rt.launchesOf(c.Token))
 	newSession := r.fresh(failed, fresh, launches, sh)
 	r.wantMark(c.Token, "failed-worker", 1, "fresh_session", "ran")
+	if got := roleEntryRun(t, r.pool, root.Key, c.Role); got.Ref != run.Ref || got.Mark != record.RunOpen {
+		t.Fatalf("the fresh session's run = %+v, want the same open run %v", got, run.Ref)
+	}
+	r.eventually("the replacement launch to hold the numbered implementation entry", func() bool {
+		identity := intake.ClaimFailedOf(r.stored(c.Token), r.supervisor().deps.Limits)
+		return identity.Launch == newSession.Generation && identity.Run == root.Generation && identity.Entry == entry
+	})
 
+	holdCoreRetry.Store(true)
+	beforeFailure := r.count(`select coalesce(max(id), 0) from outbox_written where issue = $1`, root.Key)
 	r.providerError(c.Token, newSession.Generation, 1, 400)
 	r.awaitEffectAfter(root.Key, "fresh_session", "worker-died", fresh.id)
 	r.sameSessionAndLaunches(newSession, launches+1, "the replacement launch's own failure")
 	rows := r.effects(root.Key)
 	rows.want(t, "the replacement launch's own failure", []string{"fresh_session"}, []string{"notice/worker-died"})
 	failedAgain := r.stored(c.Token)
+	secondFailure := intake.ClaimFailedOf(failedAgain, r.supervisor().deps.Limits)
+	if failedAgain.State != supervise.StateFailed || secondFailure.Cause != firstFailure.Cause ||
+		secondFailure.Launch != newSession.Generation || secondFailure.Run != firstFailure.Run || secondFailure.Entry != entry {
+		t.Fatalf("replacement failure = %+v in state %s, want the same cause, run and entry on launch %d",
+			secondFailure, failedAgain.State, newSession.Generation)
+	}
 	notice := rows.notices[0]
 	if notice.phase != string(phase.Implementing) || notice.cause != string(supervise.CauseProviderError) ||
 		notice.detail != failedAgain.Failure || strings.Contains(notice.reason, "does not work") {
@@ -316,8 +353,46 @@ func testOwnRecoveryRepeatedWorkerFailure(t *testing.T) {
 	if got := r.recordOf(root.Key); got == nil || got.Hold != nil || got.Phase == phase.Held {
 		t.Fatalf("the replacement launch's failure left a held issue: %+v", got)
 	}
-	r.applyFact("supervise", "duplicate-replacement-launch-failure", intake.ClaimFailedOf(failedAgain, r.supervisor().deps.Limits))
+	if n := r.count(`select count(*) from plan_tasks where issue = $1
+		and (state in ('held', 'stopped') or coalesce(hold_reason, '') <> '')`, root.Key); n != 0 {
+		t.Fatalf("the replacement launch's failure wrote %d held or stopped task rows, want none", n)
+	}
+	if n := r.count(`select count(*) from outbox_written where issue = $1 and id > $2 and
+		((kind = 'notice' and payload->>'kind' = 'held') or kind in ('issue_suspend', 'issue_release') or
+		 (kind = 'supervise' and payload->>'op' in ('suspend', 'idle_release', 'release', 'end_session')))`, root.Key, beforeFailure); n != 0 {
+		t.Fatalf("the replacement launch's failure wrote %d held, stop or idle-release effects, want none", n)
+	}
+	key := fmt.Sprintf("worker-failed:%s:%d", c.Token, failedAgain.Generation)
+	place := run.Ref.Place().TaskPlace().Position
+	if n := r.count(`select count(*) from core_events e cross join lateral jsonb_array_elements(e.effects) fx
+		where e.core = 'workflow' and e.subject = $1 and e.key = $2
+		and fx #>> '{Workflow,Kind}' = 'end_step' and fx #>> '{Workflow,Step,Claim}' = $3
+		and fx #>> '{Workflow,Step,Task}' = $4 and (fx #>> '{Workflow,Step,Entry}')::bigint = $5
+		and (fx #>> '{Workflow,Step,Generation}')::bigint = $6 and fx #>> '{Workflow,Step,Result}' = 'failed'
+		and (fx #>> '{Workflow,Step,Place}')::bigint = $7 and (fx #>> '{Workflow,Step,ReturnedTo}')::bigint = $7`,
+		root.Key, key, string(c.Token), run.Ref.Task().String(), entry, root.Generation, place); n != 1 {
+		t.Fatalf("the core recorded %d failed ends returning entry %d to its implementation step, want one", n, entry)
+	}
+	if n := r.count(`select count(*) from core_events e cross join lateral jsonb_array_elements(e.effects) fx
+		where e.core = 'workflow' and e.subject = $1 and e.key = $2
+		and fx #>> '{Workflow,Kind}' in ('owe_task', 'owe_entry') and fx #>> '{Workflow,Owe,Claim}' = $3
+		and fx #>> '{Workflow,Owe,Task}' = $4 and (fx #>> '{Workflow,Owe,Entry}')::bigint = $5
+		and (fx #>> '{Workflow,Owe,Place}')::bigint = $6 and fx #>> '{Workflow,Owe,MovedBack}' = 'true'`,
+		root.Key, key, string(c.Token), run.Ref.Task().String(), entry+1, place); n != 1 {
+		t.Fatalf("the core owed %d retries of the failed implementation at entry %d, want one", n, entry+1)
+	}
+	r.applyFact("supervise", "duplicate-replacement-launch-failure", secondFailure)
 	r.effects(root.Key).want(t, "another report of the replacement launch's failure", []string{"fresh_session"}, []string{"notice/worker-died"})
+	r.awaitFinished(notice)
+	delivered := 0
+	for _, publish := range r.envoy.publishedTo(architect.Token) {
+		if publish.message == noticeSummary("worker-died", root.Key) {
+			delivered++
+		}
+	}
+	if delivered != 1 {
+		t.Fatalf("the owning architect received %d worker-died notices, want one after replay", delivered)
+	}
 }
 
 func testOwnRecoveryPersonWait(t *testing.T) {
@@ -339,13 +414,44 @@ func testOwnRecoveryPersonWait(t *testing.T) {
 	}
 }
 
+// The root holds a real admission slot and its architect has been given the
+// numbered entry. Without that entry, boot writes an ordinary start; while
+// it is the next move, a failed claim is not yet unreachable.
+func seedOwnRecoveryArchitect(t *testing.T, r *ownRecoveryRig, root record.Issue, untaken bool) supervise.Claim {
+	t.Helper()
+	const entry, task = 2, "Take the tree up."
+	at := r.clock.Now()
+	c := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
+	c.LastReady, c.GivenEntry = at, entry
+	if untaken {
+		c.Pending = &supervise.Delivery{ID: "outbox:31", Task: task, QueuedAt: at, Generation: root.TreeRun(), Entry: entry}
+	} else {
+		c.ServedEntry = entry
+	}
+	r.seed(root, c)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: c.Role, Claim: c.Token,
+			Entry: entry, EntryTask: task, EntryRaisedAt: at})
+	}); err != nil {
+		t.Fatalf("seed the architect's current entry: %v", err)
+	}
+	return c
+}
+
+func wantOwnRecoveryNoArchitectStart(t *testing.T, r *ownRecoveryRig, issue string) {
+	t.Helper()
+	if starts := r.startRows(issue, claim.RoleArchitect); len(starts) != 0 {
+		t.Fatalf("UNKNOWN: %s has ordinary architect starts %v, want none", issue, starts)
+	}
+}
+
 func testOwnRecoveryWaitThenAnswer(t *testing.T, controller bool) {
 	t.Parallel()
 	r := newOwnRecoveryRig(t)
 	const ask = "ask-recovery-wait"
 	root := r.root(r.issue(913), phase.AwaitingPerson)
 	root.Awaiting = &record.Awaiting{Ask: ask, Since: record.EventMark{Seq: 11, At: r.clock.Now()}}
-	c := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
+	c := seedOwnRecoveryArchitect(t, r, root, false)
 	// The gate refuses to start the kept session; the ordinary outbox
 	// start records that failure on this claim. A fresh session drops
 	// the kept session before it reaches the gate.
@@ -358,8 +464,8 @@ func testOwnRecoveryWaitThenAnswer(t *testing.T, controller bool) {
 	holdRecovery := r.o.holdOutbox
 	r.o.holdOutbox = func(row record.OutboxRow) bool {
 		if row.Issue == root.Key && row.Kind == record.OutboxKindSupervise && row.Attempts > 0 {
-			var p struct{ Op string }
-			if json.Unmarshal(row.Payload, &p) == nil && p.Op == "start" {
+			var p record.SuperviseRequest
+			if json.Unmarshal(row.Payload, &p) == nil && p.Op == "start" && p.Role == c.Role && p.Awaiting != nil && p.Awaiting.Ask == ask {
 				// Leave the first failed start in backoff while the next
 				// admission pass and the recovery see it.
 				return true
@@ -367,7 +473,6 @@ func testOwnRecoveryWaitThenAnswer(t *testing.T, controller bool) {
 		}
 		return holdRecovery(row)
 	}
-	r.seed(root, c)
 	r.boot()
 	sh := r.dialShim(pauseRigBootToken(c.Token))
 	r.applyFact("dispatch", "recovery-question", intake.DispatchAskOpened{Key: root.Key, Ask: ask, Kind: record.AskQuestion,
@@ -377,6 +482,7 @@ func testOwnRecoveryWaitThenAnswer(t *testing.T, controller bool) {
 	}
 	r.providerError(c.Token, c.Generation, 1, 400)
 	failed := r.awaitState(c.Token, supervise.StateFailed, "the architect failed while the root waits")
+	wantOwnRecoveryNoArchitectStart(t, r, root.Key)
 	failedLaunches := len(r.rt.launchesOf(c.Token))
 	if controller {
 		registerProjectController(t, r.pool, r.cfg.Project)
@@ -391,14 +497,21 @@ func testOwnRecoveryWaitThenAnswer(t *testing.T, controller bool) {
 
 	// Make the ordinary answered-wait start fail to resume the kept session.
 	// This is the start's real outbox attempt, not a new tree run or a planted mark.
-	beforeStart := r.count(`select coalesce(max(id), 0) from outbox_written where issue = $1`, root.Key)
 	r.applyFact("dispatch", "recovery-answer", intake.DispatchAskClosed{Key: root.Key, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: dispatch.Actor{Kind: "user", ID: "person"}, Mark: record.EventMark{Seq: 12, At: r.clock.Now()}})
 	r.pass("answer-person-wait")
-	r.makeDue(record.OutboxKindSupervise, root.Key)
-	r.eventually("the answered wait's start to fail against this architect", func() bool {
-		return r.count(`select count(*) from outbox where issue = $1 and id > $2 and kind = 'supervise'
-				and payload->>'op' = 'start' and attempts > 0`, root.Key, beforeStart) != 0
+	start := r.count(`select coalesce(max(id), 0) from outbox_written where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->'awaiting'->>'Ask' = $2`, root.Key, ask)
+	if start == 0 {
+		t.Fatal("UNKNOWN: the person's answer did not queue its ordinary architect start")
+	}
+	if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2
+		where id = $1 and attempts = 0 and coalesce(lease_token, '') = '' and next_at > $2`, start, r.dueNow()); err != nil {
+		t.Fatalf("make the answer's start %d due: %v", start, err)
+	}
+	r.eventually("the answer's own start to fail against this architect and enter backoff", func() bool {
+		return r.stored(c.Token).LastStartRow == int64(start) &&
+			r.count(`select count(*) from outbox where id = $1 and attempts > 0 and coalesce(lease_token, '') = ''`, start) == 1
 	})
 	if got := r.recordOf(root.Key); got == nil || got.AwaitingPerson() || got.TreeRun() != root.TreeRun() {
 		t.Fatalf("the person's answer did not resume the same run: %+v", got)
@@ -439,8 +552,7 @@ func testOwnRecoveryQueuedBeforeTheWait(t *testing.T, controller bool) {
 	t.Parallel()
 	r := newOwnRecoveryRig(t)
 	root := r.root(r.issue(917), phase.Admitted)
-	c := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
-	r.seed(root, c)
+	c := seedOwnRecoveryArchitect(t, r, root, false)
 	r.boot()
 	sh := r.dialShim(pauseRigBootToken(c.Token))
 	if controller {
@@ -448,6 +560,7 @@ func testOwnRecoveryQueuedBeforeTheWait(t *testing.T, controller bool) {
 	}
 	r.providerError(c.Token, c.Generation, 1, 400)
 	failed := r.awaitState(c.Token, supervise.StateFailed, "the architect failed before the root waited")
+	wantOwnRecoveryNoArchitectStart(t, r, root.Key)
 	r.arm(root.Key, record.ArchitectClaimUnreachable, "before the person wait")
 	r.pass("queue-before-person-wait")
 	fresh := r.effects(root.Key).wantStep(t, "before the person wait", "fresh_session", "claim-unreachable", 1)
@@ -534,6 +647,11 @@ func testOwnRecoveryBlockedGuard(t *testing.T) {
 				attached.Store(runner)
 			}
 			r.boot()
+			// The health endpoint serves before this pass. If the boot sees the
+			// fixture's stop, admission releases the slot and tells the controller.
+			r.eventually("the boot's workflow and admission pass to commit", func() bool {
+				return r.count(`select count(*) from processed_events where source = 'daemon' and event_id like 'boot:%'`) == 1
+			})
 			out := attached.Load()
 			registerProjectController(t, r.pool, r.cfg.Project)
 			failed := r.stored(worker.Token)
@@ -553,7 +671,19 @@ func testOwnRecoveryBlockedGuard(t *testing.T) {
 			// stop also settles work: that would remove the exact open run this
 			// test needs to show the guard did not send to the core.
 			var leased record.OutboxRow
+			var auditBefore int64
+			var coreBefore int
 			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var queued int
+				if err := tx.QueryRow(ctx, `select coalesce(max(id), 0),
+					count(*) filter (where id = $2 and kind = 'supervise' and payload->>'op' = 'fresh_session')
+					from outbox_written where issue = $1`, root.Key, fresh.id).Scan(&auditBefore, &queued); err != nil || queued != 1 {
+					return fmt.Errorf("read the audit before stopping work: %d writes of the queued recovery %d, want one (%v)", queued, fresh.id, err)
+				}
+				if err := tx.QueryRow(ctx, `select count(*) from core_events where core = 'workflow' and subject = $1`,
+					root.Key).Scan(&coreBefore); err != nil {
+					return fmt.Errorf("read the workflow core before stopping work: %w", err)
+				}
 				tag, err := tx.Exec(ctx, `update issues set status = $2 where key = $1 and status = 'in_progress'`, root.Key, stop.status)
 				if err != nil || tag.RowsAffected() != 1 {
 					return fmt.Errorf("record the stop: %v, rows %d", err, tag.RowsAffected())
@@ -591,12 +721,21 @@ func testOwnRecoveryBlockedGuard(t *testing.T) {
 				root.Key, fmt.Sprintf("worker-failed:%s:%d", worker.Token, failed.Generation)); n != 0 {
 				t.Fatalf("the blocked guard recorded %d worker failure core decisions, want none", n)
 			}
+			if n := r.count(`select count(*) from core_events where core = 'workflow' and subject = $1`, root.Key); n != coreBefore {
+				t.Fatalf("the blocked guard changed the issue's workflow core event count from %d to %d", coreBefore, n)
+			}
 			r.effects(root.Key).want(t, "the blocked guard", []string{"fresh_session"}, nil)
-			if n := r.count(`select count(*) from outbox_written where issue = $1 and id > $2
-				and (kind in ('notice', 'controller_notice', 'issue_suspend', 'issue_release') or
-				(kind = 'supervise' and payload->>'op' in ('suspend', 'idle_release', 'release', 'end_session')))`,
-				root.Key, leased.ID); n != 0 {
-				t.Fatalf("the blocked guard wrote %d notices or legacy stop effects, want none", n)
+			var queued, added int
+			if err := r.pool.QueryRow(r.ctx, `select
+				count(*) filter (where id = $3 and kind = 'supervise' and payload->>'op' = 'fresh_session'),
+				count(*) filter (where id > $2 and
+					(kind in ('notice', 'controller_notice', 'issue_suspend', 'issue_release') or
+					 (kind = 'supervise' and payload->>'op' in ('start', 'wake', 'suspend', 'idle_release', 'release', 'end_session'))))
+				from outbox_written where issue = $1`, root.Key, auditBefore, leased.ID).Scan(&queued, &added); err != nil || queued != 1 {
+				t.Fatalf("read the guard's audit: %d writes of recovery %d, want one (%v)", queued, leased.ID, err)
+			}
+			if added != 0 {
+				t.Fatalf("the blocked guard wrote %d new notices, starts or stop effects after audit row %d, want none", added, auditBefore)
 			}
 			if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running'
 				and coalesce(hold_reason, '') = ''`, root.Key); n != 1 {
@@ -608,6 +747,9 @@ func testOwnRecoveryBlockedGuard(t *testing.T) {
 			}
 			if got := r.recordOf(root.Key); got == nil || got.Status != stop.status || got.Hold != nil || got.Phase != phase.Implementing {
 				t.Fatalf("the blocked guard changed the stopped issue's phase or hold: %+v", got)
+			}
+			if got := roleEntryRun(t, r.pool, root.Key, worker.Role); got.Ref != active.Ref || got.Mark != record.RunOpen {
+				t.Fatalf("the blocked guard changed the exact open run %v: %+v", active.Ref, got)
 			}
 			mark := r.wantMark(worker.Token, "failed-worker", 1, "fresh_session", "spent")
 			if !strings.Contains(mark.refusal, stop.reason) {
@@ -707,7 +849,16 @@ func testOwnWorkerRecoveryRefused(t *testing.T) {
 	if lookups.Load() <= before || !strings.Contains(mark.refusal, "the Envoy listener refuses the lookup") {
 		t.Fatalf("spent recovery refusal = %q after %d role lookups, want a real listener refusal", mark.refusal, lookups.Load()-before)
 	}
-	wantRecoveryReason(t, notice.reason, "fresh session refused", "the envoy listener refuses the lookup")
+	// The notice quotes a bounded version of the refusal. The listener's
+	// wording can be beyond the cut; the persisted refusal still carries it.
+	reason, namesRefusal := strings.CutPrefix(notice.reason, "fresh session refused: ")
+	quoted, cut := strings.CutSuffix(reason, "… (cut)")
+	var shown string
+	if _, err := fmt.Sscanf(quoted, "%q", &shown); err != nil || !namesRefusal ||
+		quoted != fmt.Sprintf("%q", shown) || !strings.Contains(shown, "which it does not hold") ||
+		!strings.HasPrefix(mark.refusal, shown) || cut != (shown != mark.refusal) {
+		t.Fatalf("notice reason %q does not report the recorded ownership refusal %q", notice.reason, mark.refusal)
+	}
 
 	key := fmt.Sprintf("worker-failed:%s:%d", c.Token, failed.Generation)
 	place := run.Ref.Place().TaskPlace().Position
@@ -749,31 +900,41 @@ func testOwnRecoveryUnderALegacyLinger(t *testing.T) {
 	t.Parallel()
 	r := newOwnRecoveryRig(t)
 	root := r.root(r.issue(919), phase.Admitted)
-	until := r.clock.Now().Add(time.Hour)
-	root.LingerUntil = &until
 	child := r.root(r.issue(921), phase.Implementing)
 	child.Tree, child.Parent = root.Key, &root.Key
-	c := r.running(child.Key, claim.RoleImplementer, supervise.StateIdle)
-	c.Tree = root.Key
 	r.seed(root)
-	r.seed(child, c)
-	r.board.place(child.Key, child.DispatchStatus, root.Key, true)
+	c, active := seedOpenRecoveryChild(t, r, child)
 	r.boot()
+	r.eventually("the boot's workflow and admission pass to commit", func() bool {
+		return r.count(`select count(*) from processed_events where source = 'daemon' and event_id like 'boot:%'`) == 1
+	})
 	sh := r.dialShim(pauseRigBootToken(c.Token))
-	if got := r.recordOf(root.Key); got == nil || got.Status != "in_progress" || !got.Lingers() {
-		t.Fatalf("legacy root after boot = %+v, want only a linger, not an actual stop", got)
+	if got := r.recordOf(root.Key); got == nil || got.Status != "in_progress" || got.Lingers() {
+		t.Fatalf("root after boot = %+v, want an open tree before the legacy linger appears", got)
 	}
 	if got := r.recordOf(child.Key); got == nil || got.Tree != root.Key || got.Phase != phase.Implementing || got.Status != "in_progress" {
-		t.Fatalf("child under the legacy root = %+v, want an open implementation in its tree", got)
+		t.Fatalf("child after boot = %+v, want an open implementation in its tree", got)
 	}
-	r.providerError(c.Token, c.Generation, 1, 400)
-	r.awaitEffect(child.Key, "fresh_session", "worker-died")
-	fresh := r.effects(child.Key).wantStep(t, "the open child's failed launch under a legacy linger", "fresh_session", "failed-worker", 1)
-	failed := r.stored(c.Token)
+	if n := r.count(`select count(*) from slots where issue = $1`, child.Key); n != 1 {
+		t.Fatalf("the live child has %d admission slots, want one before its worker fails", n)
+	}
 	launches := len(r.rt.launchesOf(c.Token))
-	r.fresh(failed, fresh, launches, sh)
-	r.effects(child.Key).want(t, "after the open child changed sessions under a legacy linger", []string{"fresh_session"}, nil)
-	r.wantMark(c.Token, "failed-worker", 1, "fresh_session", "ran")
+	failed, row := failOpenRecoveryChild(t, r, c, active)
+	// Booting with the linger would take the child's slot before its provider failure.
+	// Leave the linger on the root while the executor handles the already queued recovery.
+	until := r.clock.Now().Add(time.Hour)
+	tag, err := r.pool.Exec(r.ctx, `update issues set linger_until = $2
+		where key = $1 and tree = $1 and status = 'in_progress' and linger_until is null
+		  and exists (select 1 from slots where issue = $3)`, root.Key, until, child.Key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set a legacy linger on %s while %s still holds its slot: wrote %d rows, error %v",
+			root.Key, child.Key, tag.RowsAffected(), err)
+	}
+	if got := r.recordOf(root.Key); got == nil || !got.Lingers() || got.Status != "in_progress" {
+		t.Fatalf("root before executing the recovery = %+v, want only a legacy linger", got)
+	}
+	fresh := r.fresh(failed, row, launches, sh)
+	wantRecoveredOpenChild(t, r, failed, fresh)
 	if got := r.recordOf(root.Key); got == nil || !got.Lingers() || got.Status != "in_progress" {
 		t.Fatalf("the child's new session changed the root's legacy linger: %+v", got)
 	}
@@ -835,36 +996,48 @@ func testOwnRecoveryOnStoppedWork(t *testing.T) {
 			t.Parallel()
 			r := newOwnRecoveryRig(t)
 			root := r.root(r.issue(924), phase.Admitted)
-			c := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
-			const entry = 2
-			if arm == record.ArchitectTookNothing {
-				c.LastReady, c.GivenEntry = r.clock.Now(), entry
-				c.Pending = &supervise.Delivery{ID: "outbox:31", Task: "Take the tree up.", QueuedAt: c.LastReady, Generation: 1, Entry: entry}
-			}
-			r.seed(root, c)
-			if c.Pending != nil {
-				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: c.Role, Claim: c.Token,
-						Entry: entry, EntryTask: c.Pending.Task, EntryRaisedAt: c.LastReady})
-				}); err != nil {
-					t.Fatalf("seed the untaken architect's entry: %v", err)
-				}
-			}
+			// Keep owed passes out of the window between reading a live arm and
+			// recording the stop. This case supplies its own entry sweeps.
+			r.o.owedRest = time.Hour
+			c := seedOwnRecoveryArchitect(t, r, root, arm == record.ArchitectTookNothing)
 			r.boot()
 			r.dialShim(pauseRigBootToken(c.Token))
+			// Health does not mean boot's admission pass has committed. Let it
+			// and the first rank pass finish while this claim is not yet stalled.
+			r.eventually("the boot and first rank admission passes to commit", func() bool {
+				return r.count(`select count(distinct source) from processed_events
+					where (source = 'daemon' and event_id like $1) or (source = 'delivery-rank' and event_id like $2)`,
+					"boot:"+root.Project+":%", "delivery-rank:"+root.Project+":%") == 2
+			})
 			if arm == record.ArchitectClaimUnreachable {
 				r.providerError(c.Token, c.Generation, 1, 400)
 				r.awaitState(c.Token, supervise.StateFailed, "the architect cannot be reached")
+				wantOwnRecoveryNoArchitectStart(t, r, root.Key)
 			} else {
 				r.clock.advance(ownRecoveryStallBound + time.Minute)
 			}
 			r.arm(root.Key, arm, "the same claim before its issue stops")
+			r.effects(root.Key).want(t, "before recording the stop", nil, nil)
+			r.noRecoveryMarks(c.Token, "before recording the stop")
 			r.recordedBacklog(root.Key)
-			r.pass("stopped-architect")
-			if got := r.effects(root.Key).steps; len(got) != 0 {
-				t.Fatalf("stopped architect queued recovery steps %+v, want none", got)
-			}
+			// Converge the entry without also releasing the slot. When the stop
+			// lifts, the same sweep can see the same architect and entry.
+			r.applyFact("test", "stopped-architect-entry-sweep", intake.EntrySweep{})
+			r.effects(root.Key).want(t, "stopped architect", nil, nil)
 			r.noRecoveryMarks(c.Token, "stopped architect")
+
+			r.board.show(root.Key, root.DispatchStatus)
+			tag, err := r.pool.Exec(r.ctx, `update issues set status = $2 where key = $1 and status = 'backlog'`, root.Key, root.Status)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("lift the backlog stop for %s: %v, rows %d", root.Key, err, tag.RowsAffected())
+			}
+			r.arm(root.Key, arm, "the same claim after its issue resumes")
+			r.applyFact("test", "resumed-architect-entry-sweep", intake.EntrySweep{})
+			op := "fresh_session"
+			if arm == record.ArchitectTookNothing {
+				op = "compact"
+			}
+			r.effects(root.Key).wantStep(t, "resumed architect", op, string(arm), 1)
 		})
 	}
 	t.Run("provider errors", func(t *testing.T) {

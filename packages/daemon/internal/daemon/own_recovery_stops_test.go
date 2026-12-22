@@ -212,11 +212,14 @@ func testPartBStoppedAdmission(t *testing.T) {
 	}
 	r.boot()
 	r.dialShim(pauseRigBootToken(architect.Token))
-	r.providerError(architect.Token, architect.Generation, 1, 400)
-	r.awaitState(architect.Token, supervise.StateFailed, "the architect cannot be reached")
-	r.arm(root.Key, record.ArchitectClaimUnreachable, "the architect's live stall before stopping")
+	// The failure itself can run admission. Install the stop first so the
+	// audit cannot see an eligible recovery from before the test's stop.
 	r.putRecoveryParentAboveRoot(root)
 	stopped.Store(true)
+	r.effects(root.Key).want(t, "before the stopped architect fails", nil, nil)
+	r.providerError(architect.Token, architect.Generation, 1, 400)
+	r.awaitState(architect.Token, supervise.StateFailed, "the architect cannot be reached")
+	r.arm(root.Key, record.ArchitectClaimUnreachable, "the stopped architect has a live stall")
 	r.pass("architect-stall-under-part-b-stop")
 	if steps := r.effects(root.Key).steps; len(steps) != 0 {
 		t.Fatalf("admission queued recovery %+v under a Part B stop, want none", steps)
