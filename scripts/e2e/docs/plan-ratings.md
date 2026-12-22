@@ -67,7 +67,8 @@ The four of the library name themselves in their `FAIL` line; a step of the proo
 
 This change of the daemon makes the second step fail while the first passes, which shows the proof can see the fault it is for.
 In `packages/daemon/internal/core/workflow/step.go`, in `report`, put back the refusal of a completion that ends the retro with no rating: after `endsRetro := current && stands == Retro`, return `st.refuse(400, "PLAN_RATING_REQUIRED", …)` when `endsRetro && r.Rating == 0`.
-The step then fails at the retro's completion: the driver's `finish` (`step_records_rig_test.go`) wants `200` and names the status and body the daemon answered instead. The run ends with lines of this shape, the project's key, the times, the line of the driver's call and the body aside:
+The step then fails at the retro's completion: the driver's `finish` (`step_records_rig_test.go`) wants `200` and names the status and body the daemon answered instead.
+The run ends with lines of this shape, the project's key, the times, the line of the driver's call and the body aside:
 
 ```sh
 LEGION_TEST_PG_DSN=… bash scripts/e2e/plan-ratings.sh
