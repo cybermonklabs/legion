@@ -324,3 +324,51 @@ for (const subject of [PI, CLAUDE, CODEX]) {
     await showReasoningOpen(page, subject);
   });
 }
+
+// SLOW(>=2s): a live view of forty turns, opened once and read in place.
+test("a held part and a formatted part each hold their words in the element their toggle controls, at one font size and line height", async ({
+  page,
+}) => {
+  const id = "01a0e0c1-0000-7000-8000-0000000a0e04";
+  const at = Date.parse("2026-12-16T13:00:00Z");
+  // Forty answers with reasoning: those far above the newest screenful hold their words in a held
+  // block, those on it in their formatted body.
+  const frames = Array.from({ length: 40 }, (_, index) =>
+    messageFrame(index + 1, "assistant", `a${at + index * 60_000}`, at + index * 60_000, [
+      {
+        text: `Step ${index} reads the migration.\n\n- it adds a column\n- old readers still work`,
+        type: "reasoning",
+      },
+      { text: `Step ${index} is done.`, type: "text" },
+    ])
+  );
+  await setLiveSessions([sessionOf("Oh My Pi", id)]);
+  await publishAgentStreamFrame(id, { frames, session_id: id, v: 1 }, "replay");
+  await page.goto(`/agents/${id}/live`);
+  const view = frontLiveView(page);
+  const held = view.locator('[data-testid="agent-reasoning"] [data-markdown-held]').first();
+  const formatted = view
+    .locator('[data-testid="agent-reasoning"] .dispatch-markdown:not([data-markdown-pending])')
+    .last();
+  await expect(held).toBeAttached();
+  await expect(formatted).toBeVisible();
+  for (const words of [held, formatted]) {
+    const controls = await view
+      .getByTestId("agent-reasoning")
+      .filter({ has: words })
+      .getByTestId("agent-reasoning-toggle")
+      .getAttribute("aria-controls");
+    expect(
+      await words.evaluate(
+        (element, target) => document.getElementById(target ?? "")?.contains(element) ?? false,
+        controls
+      )
+    ).toBe(true);
+  }
+  const type = (words: Locator) =>
+    words.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+    });
+  expect(await type(held)).toEqual(await type(formatted));
+});

@@ -153,7 +153,17 @@ function holdsTheReader(element: Element): boolean {
  * it stood meanwhile, and a body that formats under the hold keeps no place of its own
  * (`keepsPlace`).
  */
-export function ReasoningBody({ text }: { text: string }): ReactNode {
+export function ReasoningBody({
+  className,
+  id,
+  text,
+}: {
+  /** The words' element: what the part's toggle controls (`aria-controls`), and the classes its
+   *  formatted body inherits. A held block keeps its own classes, which set what it shows. */
+  className?: string;
+  id?: string;
+  text: string;
+}): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
   const turns = useContext(NearTurns);
   const holdLine = useContext(ReadersLine);
@@ -242,6 +252,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
         data-markdown-held="true"
         data-markdown-pending="true"
         {...{ elementtiming: elementTiming }}
+        id={id}
         ref={block}
         style={{ "--held-height": size, contentVisibility: "auto" } as CSSProperties}
       >
@@ -253,7 +264,11 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
     // A body that shows its own text, as while the worker parses it, keeps its line breaks as
     // the held block did, so it moves from the held block's height to its text's, and once more
     // as the parse lands, both under the hold.
-    <div className="[&>[data-markdown-source]]:whitespace-pre-wrap" ref={block}>
+    <div
+      className={`${className ?? ""} [&>[data-markdown-source]]:whitespace-pre-wrap`}
+      id={id}
+      ref={block}
+    >
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         elementTiming={elementTiming}

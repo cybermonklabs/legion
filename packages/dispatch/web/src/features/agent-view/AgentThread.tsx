@@ -265,9 +265,11 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
         onToggle={() => setExpanded((open) => !open)}
         testId="agent-reasoning-toggle"
       />
-      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
-        {expanded ? <ReasoningBody text={text} /> : null}
-      </div>
+      {expanded ? (
+        <ReasoningBody className={`text-xs ${textMutedOnCanvas}`} id={wordsId} text={text} />
+      ) : (
+        <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId} />
+      )}
     </div>
   );
 };
