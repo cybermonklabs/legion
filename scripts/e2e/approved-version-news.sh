@@ -141,6 +141,9 @@
 #     bash scripts/e2e/approved-version-news.sh
 # with the variables of the usage below beside them.
 #
+# Run part one on demand with --part one; it needs no model credentials. The hosted workflow
+# selects a script by name and cannot pass this argument. Running without it also runs part two.
+#
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), tar, awk, bun and python3, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \

@@ -14,7 +14,6 @@
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: the nightly passes over it, and only a `workflow_dispatch` at a",
     "branch runs it on that branch's head. The row's why_hosted says why it needs a dispatch.",
-    "A hosted row's optional `args` array supplies fixed script arguments; a dispatch names only the script.",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts."
@@ -468,19 +467,6 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
-    },
-    {
-      "script": "approved-version-news.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": false,
-      "omp": false,
-      "evidence_variable": "APPROVED_VERSION_NEWS_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "Part one builds the daemon and scratch Dispatch, uses the runner's PostgreSQL and a local broker, and drives the worker protocol without an Oh My Pi pane. The fixed --part one argument keeps the model gateway and its credentials out. Dispatch this proof at the branch or control under test.",
-      "jj": true,
-      "dispatch_only": true,
-      "args": ["--part", "one"]
     },
     {
       "script": "busy-relaunch-delivery.sh",
@@ -1039,6 +1025,10 @@
     {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
+    },
+    {
+      "script": "approved-version-news.sh",
+      "needs": "an on-demand Linux run with Go, Git, jj 0.38 or later, tar, awk, Python 3 and loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN). Run bash scripts/e2e/approved-version-news.sh --part one to test approval news without model credentials; the hosted selector cannot pass that argument. The default also runs part two, which needs the pinned Oh My Pi build and a model gateway credential."
     },
     {
       "script": "next-change-reasons.sh",

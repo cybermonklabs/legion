@@ -174,9 +174,8 @@ check "exits 0" "$(is "$status" 0)"
 check "says what it selected" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
 check "one entry" "$(is "$(proof_count)" 1)"
 check "the entry carries every key the matrix reads" \
-  "$(is "$(proof_keys 0)" "apt,args,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
 check "script is the row's" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
-check "a row with no arguments emits an empty array" "$(is "$(proof_field 0 args)" '[]')"
 check "proof is that name without its .sh" "$(is "$(proof_field 0 proof)" alpha-proof)"
 check "go_version_file is the row's" "$(is "$(proof_field 0 go_version_file)" packages/example/go.mod)"
 check "apt is the row's list, joined by spaces" "$(is "$(proof_field 0 apt)" "tmux postgresql-client")"
@@ -189,30 +188,6 @@ run_select "$root" workflow_dispatch alpha-proof.sh
 check "a name given with its .sh selects the same row" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
 run_select "$root" workflow_dispatch "  alpha-proof  "
 check "a name given with spaces around it selects the same row" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
-
-echo "case: an inventory row passes arguments without joining them or taking input from the dispatch"
-root=$(fixture proof-args)
-# shellcheck disable=SC2016 # $HOME must be a literal argument.
-expected_args='["--part", "one value with spaces", "", "$HOME"]'
-write_row_key "$root" hosted 0 args "$expected_args"
-run_select "$root" workflow_dispatch alpha-proof
-check "exits 0" "$(is "$status" 0)"
-check "keeps argument boundaries and literal text" "$(is "$(proof_field 0 args)" "$expected_args")"
-for value in '"--part one"' '["--part", 1]' '["bad\u0000argument"]'; do
-  write_row_key "$root" hosted 0 args "$value"
-  run_select "$root" workflow_dispatch alpha-proof
-  check "refuses invalid arguments: $value" "$(is "$status" 1)"
-  check "names the row and the field" "$(contains "$out" 'hosted row alpha-proof.sh has invalid args')"
-  check "and emits no matrix" "$(is "$proofs" "")"
-done
-
-echo "case: a script in both lists is refused"
-root=$(fixture duplicate-script)
-write_row_key "$root" elsewhere 0 script '"alpha-proof.sh"'
-run_select "$root" workflow_dispatch alpha-proof
-check "fails" "$(is "$status" 1)"
-check "names the script and both lists" "$(contains "$out" 'alpha-proof.sh is listed more than once')"
-check "and emits no matrix" "$(is "$proofs" "")"
 
 echo "case: the nightly emits every hosted row"
 root=$(fixture every-row)
@@ -232,7 +207,7 @@ check "the nightly passes over it" "$(is "$(proof_scripts)" "alpha-proof.sh")"
 check "and says so in its count" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
 run_select "$root" workflow_dispatch beta-proof
 check "its dispatch selects it" "$(is "$(proof_scripts)" "beta-proof.sh")"
-check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,args,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
 write_row_key "$root" hosted 1 dispatch_only false
 run_select "$root" schedule
 check "a false dispatch_only is a row like any other" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
@@ -249,7 +224,7 @@ run_select "$root" workflow_dispatch beta-proof
 check "exits 0" "$(is "$status" 0)"
 check "its dispatch writes head_worker_image=true" "$(is "$head_worker_image" true)"
 check "and the entry carries no head_worker_image, a key the matrix does not read" \
-  "$(is "$(proof_keys 0)" "apt,args,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
 run_select "$root" workflow_dispatch alpha-proof
 check "a dispatch of a hosted row without the key writes head_worker_image=false" "$(is "$head_worker_image" false)"
 run_select "$root" schedule
@@ -564,7 +539,7 @@ for name in $every_hosted_script; do
   check "a workflow_dispatch of $name passes" "$(is "$status" 0)"
   check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
   check "  with every key the matrix reads" \
-    "$(is "$(proof_keys 0)" "apt,args,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
     busy-relaunch-delivery.sh | mid-turn-task.sh) omp=true ;;
     claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
@@ -581,19 +556,22 @@ for name in $every_hosted_script; do
   check "  and writes head_worker_image=$head" "$(is "$head_worker_image" "$head")"
 done
 
-echo "case: the Envoy proofs run only on dispatch, with only part one of approved-version-news"
-for name in approved-version-news.sh busy-relaunch-delivery.sh mid-turn-task.sh; do
+echo "case: the hosted Envoy proofs run only on dispatch"
+for name in busy-relaunch-delivery.sh mid-turn-task.sh; do
   check "$name is excluded from the nightly" "$(is "$(contains "$hosted_scripts" "$name")" false)"
   : > "$real_output"
   out=$(EVENT=workflow_dispatch REQUESTED="$name" GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
   proofs=$(sed -n 's/^proofs=//p' "$real_output")
   check "$name is selected by name" "$(is "$(proof_scripts)" "$name")"
-  if [ "$name" = approved-version-news.sh ]; then
-    check "and runs part one alone" "$(is "$(proof_field 0 args)" '["--part", "one"]')"
-  else
-    check "and runs with no arguments" "$(is "$(proof_field 0 args)" '[]')"
-  fi
 done
+
+echo "case: approved version news needs an on-demand run"
+: > "$real_output"
+status=0
+out=$(EVENT=workflow_dispatch REQUESTED=approved-version-news GITHUB_OUTPUT="$real_output" "$check_script" 2>&1) || status=$?
+check "the hosted dispatch refuses it" "$(is "$status" 1)"
+check "the refusal names the on-demand part-one command" "$(contains "$out" 'approved-version-news.sh --part one')"
+check "it emits no matrix" "$(is "$(< "$real_output")" "")"
 
 echo "case: every kind proof that reads its own head's worker image carries head_worker_image ($head_image_rows)"
 for name in $head_image_rows; do

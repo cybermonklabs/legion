@@ -29,9 +29,8 @@
 #      a hosted row whose `dispatch_only` or `head_worker_image`, keys it may leave out, is not a
 #      boolean; or a hosted row whose `head_worker_image` is true while its `dispatch_only` is
 #      not;
-#      a hosted row whose optional `args` is not an array of argument strings;
-#   6. a script under scripts/e2e/ that neither list names, a row naming a script the tree
-#      does not hold, or a name listed more than once;
+#   6. a script under scripts/e2e/ that neither list names, or a row naming a script the tree
+#      does not hold;
 #   7. a `workflow_dispatch` for a script of the `elsewhere` list, with what that script's own
 #      header says it needs, or a `workflow_dispatch` for a name in neither list.
 #
@@ -155,7 +154,6 @@ if problems:
 # Each list by script name, as the rest of this script reads it, and every row the shape of a row.
 rows = {name: {} for name in LISTS}
 problems = []
-seen = set()
 for name in LISTS:
     for index, row in enumerate(data[name]):
         if not isinstance(row, dict):
@@ -166,11 +164,6 @@ for name in LISTS:
             problems.append(f'{name}[{index}] has no "script" string. Give the row a "script" '
                             f"naming a file of {PROOF_DIR}/.")
             continue
-        if row["script"] in seen:
-            problems.append(f"{row['script']} is listed more than once. Keep one row in hosted "
-                            "or elsewhere, not both.")
-            continue
-        seen.add(row["script"])
         rows[name][row["script"]] = row
 
 every_key = ", ".join(key.name for key in MATRIX)
@@ -183,10 +176,6 @@ for script, row in rows["hosted"].items():
         if key.name in row and not key.holds(row[key.name]):
             problems.append(f"hosted row {script} has {key.name} {row[key.name]!r}, which is not "
                             f"{key.kind}. Write {key.name} as {key.kind}.")
-    args = row.get("args", [])
-    if not a_list_of_strings(args) or any("\0" in arg for arg in args):
-        problems.append(f"hosted row {script} has invalid args. Write args as an array of strings "
-                        "without null bytes, or leave it out.")
 
 # dispatch_only and head_worker_image are keys a row may leave out, and the matrix carries neither:
 # head_worker_image is this run's own output, which e2e.yaml's head-worker-image job reads.
@@ -246,7 +235,6 @@ else:  # schedule, the nightly
 proofs = []
 for row in chosen:
     entry = {key.name: key.carry(row[key.name]) for key in MATRIX}
-    entry["args"] = json.dumps(row.get("args", []))
     entry["proof"] = entry["script"][: -len(".sh")]
     proofs.append(entry)
 

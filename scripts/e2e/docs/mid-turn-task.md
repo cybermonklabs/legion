@@ -26,12 +26,10 @@ These scripts run by dispatch only:
 ```sh
 gh workflow run e2e.yaml --ref <branch> -f script=mid-turn-task
 gh workflow run e2e.yaml --ref <branch> -f script=busy-relaunch-delivery
-gh workflow run e2e.yaml --ref <branch> -f script=approved-version-news
 ```
 
-The `approved-version-news` dispatch runs only part one.
-Its inventory row supplies the existing `--part one` arguments.
-Part two still needs a model gateway and runs outside this workflow.
+Run the [approved-version-news proof](./approved-version-news.md#approved-version-newssh) on demand with `--part one` to exercise its credential-free approval path.
+The hosted workflow cannot pass that argument, and part two needs a model gateway.
 
 ## Evidence
 

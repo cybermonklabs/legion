@@ -16,7 +16,6 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #
 #   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
 #     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
-#     A hosted row may supply fixed script arguments. The dispatch cannot supply arguments.
 #   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
 #     requested commit, with PostgreSQL and NATS JetStream only by request.
 #   * a nightly schedule, which runs every hosted proof but the `dispatch_only` rows. GitHub starts
@@ -162,7 +161,6 @@ jobs:
     name: ${{ matrix.proof }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes }}
-    cache-mode: none
     strategy:
       # One failing proof hides no other, and the nightly names each one it ran. `include` alone,
       # with no other matrix key: GitHub then makes one job of each entry the select job emitted.
@@ -264,7 +262,6 @@ jobs:
       - name: Run the proof
         env:
           SCRIPT: ${{ matrix.script }}
-          SCRIPT_ARGS: ${{ matrix.args }}
           EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
         run: |
           set -o pipefail
@@ -278,10 +275,7 @@ jobs:
           if [ -n "${LEGION_TEST_OMP:-}" ]; then
             export LEGION_OMP_PATH="$LEGION_TEST_OMP"
           fi
-          # Pass the inventory's argument array as argv, without shell expansion.
-          python3 -c 'import json, os, sys
-          os.execvp("bash", ["bash", sys.argv[1], *json.loads(os.environ["SCRIPT_ARGS"])])
-          ' "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
 
       # `always()`: a failed proof is the run whose evidence a reader wants most.
       - name: Upload this proof's evidence
