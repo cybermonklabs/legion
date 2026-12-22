@@ -127,9 +127,6 @@ func (p planningRun) plan(input Input) (*agentwire.PlanProposal, error) {
 	for _, field := range fieldOperations {
 		if answers.yes(field.question()) {
 			fields = append(fields, field)
-		} else if field.name == "priority" && explicitPriorityAssignment.MatchString(input.Words) {
-			// An explicit literal can contradict a judgment, but cannot select an operation.
-			return nil, askAbout("Should these issues change priority as well?")
 		}
 	}
 	if answers.yes(create) || answers.yes(move) {

@@ -117,8 +117,6 @@ var (
 	personMention  = regexp.MustCompile(`(?i)\bassign\s+[^;\n]+?\s+to\s+([^;,\n]+?)(?:\s+and\s+|[;,\n]|$)`)
 )
 
-var explicitPriorityAssignment = regexp.MustCompile(`(?i)\b(?:make\s+(?:it|them)\s+|set\s+(?:it|them)\s+(?:to\s+)?|priority\s*(?:to\s+|[:=]\s*))p[+-]?[0-9]`)
-
 // A key is a lead to re-read, not a proof that the words ask to change that
 // record. Explicit set language cannot be resolved by a list of named leads.
 func namedFieldTargets(input Input) []string {
