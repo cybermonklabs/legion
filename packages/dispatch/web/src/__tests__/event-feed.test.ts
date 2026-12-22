@@ -2264,6 +2264,12 @@ test("references.published refreshes nothing and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a controller feed copy refreshes no reads and requests no reload", () => {
+  const incoming = eventsByType["controller.feed"];
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
 // Each ownerless type this build knows is read, so none offers the reload a type of a later
 // build gets.
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
@@ -2386,6 +2392,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "controller.feed": event(
+    "controller.feed",
+    {
+      project: "PROJ",
+      write: { event_type: "issue.created", event_id: 41, actor: { kind: "user", id: "alice" } },
+      changes: [{ kind: "created", issue: "PROJ-2", title: "First issue" }],
+      text: "Created PROJ-2: First issue",
+    },
+    { issue_key: null, project: "PROJ" }
+  ),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },

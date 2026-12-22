@@ -127,6 +127,37 @@ describe("a collapsed envoy-message card", () => {
     ]);
   });
 
+  test("shows both changes from a controller feed when the card is folded", () => {
+    const content = card({
+      source: "dispatch",
+      payload: JSON.stringify({
+        id: 42,
+        type: "controller.feed",
+        issue_key: null,
+        project: "CORE",
+        notify: true,
+        actor: { kind: "system", id: "controller-feed" },
+        payload: {
+          project: "CORE",
+          write: {
+            event_type: "issue.created",
+            event_id: 41,
+            actor: { kind: "user", id: "alice" },
+          },
+          changes: [
+            { kind: "created", issue: "CORE-1", title: "Release the guide" },
+            { kind: "membership", issue: "CORE-1", priority: "documentation" },
+          ],
+          text: "Created CORE-1: Release the guide\nCORE-1 now serves documentation.",
+        },
+      }),
+    });
+    const words = content.split("\n").find((line) => line.startsWith("      text:"));
+    expect(words).toContain("Created CORE-1: Release the guide");
+    expect(words).toContain("CORE-1 now serves documentation.");
+    expect(textRows(content, false)).toContain(words?.trim());
+  });
+
   test("shows the text of an agent's message whose sender holds a role", () => {
     const lines = roleHolderMessage("The review is done: two findings.").split("\n");
     const at = lines.indexOf('  message: "The review is done: two findings."');

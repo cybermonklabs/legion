@@ -242,6 +242,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "Controller cleared" : "Controller registered";
+    case "controller.feed":
+      return "";
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":

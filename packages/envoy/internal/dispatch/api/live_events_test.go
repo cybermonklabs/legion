@@ -258,6 +258,44 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 	}
 }
 
+func TestTheGlobalEventFeedOmitsControllerCopiesAndTheirReceipts(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	issue := createPlainIssue(t, rig.handler, "TEST")
+	live := rig.dial(t, withBearer("agent-token"))
+	after := subscribeEvents(t, live, "live", nil)
+	seedExec(t, rig.database, "controller feed and its undelivered record", `
+		insert into events (project_key, seq, type, actor, payload, notify) values
+			('TEST', 100, 'controller.feed', '{"kind":"system","id":"controller-feed"}',
+			 '{"project":"TEST","text":"Controller audience only"}', true),
+			('TEST', 101, 'role.undelivered', '{"kind":"system","id":"outbox"}',
+			 '{"event_type":"controller.feed","role":"legion-test-controller"}', false)`)
+	renameIssue(t, rig.handler, issue, "Visible after the controller copies")
+	replay := rig.dial(t, withBearer("agent-token"))
+	subscribeEvents(t, replay, "replay", &after)
+	for sub, socket := range map[string]*socketClient{"live": live, "replay": replay} {
+		if _, event := nextEvent(t, socket, sub); event.Type != "issue.updated" {
+			t.Errorf("%s sent %s ahead of the visible issue update", sub, event.Type)
+		}
+	}
+	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(after, 10), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read global log: %d %s", response.Code, response.Body.String())
+	}
+	page := decodeBody[[]feedEvent](t, response)
+	if len(page) != 1 || page[0].Type != "issue.updated" {
+		t.Errorf("global log = %+v, want only the issue update", page)
+	}
+	response = dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/events?after="+strconv.FormatInt(after, 10), nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read v2 global log: %d %s", response.Code, response.Body.String())
+	}
+	pageV2 := decodeBody[logPage[feedEvent]](t, response)
+	if len(pageV2.Items) != 1 || pageV2.Items[0].Type != "issue.updated" {
+		t.Errorf("v2 global log = %+v, want only the issue update", pageV2.Items)
+	}
+}
+
 // A person's socket and a bearer's are both served the feed.
 func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()

@@ -4619,6 +4619,34 @@ const (
 	PriorityDeleted = "deleted"
 )
 
+const ControllerFeedEventType = "controller.feed"
+
+var ControllerFeedActor = Actor{Kind: "system", ID: "controller-feed"}
+
+// ControllerFeedEventPayload records the destination and evidence before the issue graph can move.
+type ControllerFeedEventPayload struct {
+	Project string                 `json:"project"`
+	Write   ControllerFeedWrite    `json:"write"`
+	Changes []ControllerFeedChange `json:"changes"`
+	Text    string                 `json:"text"`
+}
+
+type ControllerFeedWrite struct {
+	EventType string `json:"event_type"`
+	EventID   int64  `json:"event_id"`
+	Actor     Actor  `json:"actor"`
+}
+
+type ControllerFeedChange struct {
+	Kind     string  `json:"kind"`
+	Issue    string  `json:"issue,omitempty"`
+	Title    string  `json:"title,omitempty"`
+	Priority string  `json:"priority,omitempty"`
+	Field    string  `json:"field,omitempty"`
+	Before   *string `json:"before,omitempty"`
+	After    *string `json:"after,omitempty"`
+}
+
 // UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
 // threads moved. It names the viewer so their other open tabs and devices drop the row, and the
 // thread when one thread's read mark moved (PUT /api/v1/me/threads/{id}/read, or a thread mark's

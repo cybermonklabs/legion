@@ -239,11 +239,9 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 // appendUndelivered appends, in tx, the role.undelivered record whose payload is record, with the
 // event's own type as its EventType, on that event's own owner - its issue, its document or its
 // project - written by the outbox's own system actor (graphWriter), which notifies nobody
-// (events.Broker.Notify), so the record wakes no route and reaches no role: it is published to its
-// owner's topic alone, where a person reads it in the owner's history and a session that follows
-// that topic is sent it. It also notes the event for the message a person is sent about it
-// (noteUndelivered). It logs the record at Warn and returns it for the caller to publish once tx
-// has committed.
+// (events.Broker.Notify), so the record wakes no route and reaches no role. Other than a
+// controller feed's record, it goes to the owner's topic and may cause a note on the issue
+// (noteUndelivered). The caller publishes the event to the broker after commit.
 //
 // An event the log does not hold records nothing but an Error line, and so does one that names no
 // owner. A role an event's route names (addRoute) is kept a copy of only for an event of an issue
@@ -254,7 +252,7 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 // text names (addAnswerParties) is read from no route, so an answer to an ask on a project
 // document that names a role no session holds ends here too. A project document has no place to
 // post a message on, so this record in the document's history is that event's only notice
-// (noteUndelivered). No write makes an expiry of a project's own event.
+// (noteUndelivered). A controller feed's expiry is recorded on its project.
 func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	event := model.Event{Type: model.RoleUndeliveredEventType, Actor: graphWriter}
 	var about undeliveredEvent
@@ -284,6 +282,9 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	slog.Warn("dispatch outbox: an event's copy for a role reached no session; it is recorded undelivered",
 		"event_id", record.EventID, "event_type", record.EventType, "role", record.Role, "keeps", record.Keeps,
 		"reason", record.Reason, "record_id", appended.ID)
+	if record.EventType == model.ControllerFeedEventType {
+		return &appended, nil
+	}
 	about.issueKey = event.IssueKey
 	if err := noteUndelivered(ctx, tx, record, about); err != nil {
 		return nil, err

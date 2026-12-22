@@ -25,6 +25,7 @@ import type {
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
 } from "./dispatch-api-core";
+import { ActorSchema } from "./dispatch-api-core";
 import type {
   ArtifactCreatedEventPayload,
   ArtifactHumanEditedEventPayload,
@@ -118,6 +119,37 @@ export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
 export type GitHubRepositoryInvalidatedPayload = z.output<
   typeof GitHubRepositoryInvalidatedPayloadSchema
 >;
+
+export const ControllerFeedEventPayloadSchema = z
+  .object({
+    project: z.string(),
+    write: z
+      .object({
+        event_type: z.enum(["issue.created", "issue.updated", "issue.closed", "priority.updated"]),
+        event_id: z.number().int().positive(),
+        actor: ActorSchema,
+      })
+      .readonly(),
+    changes: z
+      .array(
+        z
+          .object({
+            kind: z.enum(["created", "closed", "level", "membership", "priority"]),
+            issue: z.string().optional(),
+            title: z.string().optional(),
+            priority: z.string().optional(),
+            field: z.enum(["priority", "resolved_priority", "title", "rank", "deleted"]).optional(),
+            before: z.string().optional(),
+            after: z.string().optional(),
+          })
+          .readonly()
+      )
+      .readonly(),
+    text: z.string(),
+  })
+  .readonly();
+
+export type ControllerFeedEventPayload = z.output<typeof ControllerFeedEventPayloadSchema>;
 
 interface DispatchEventBase {
   readonly id: number;
@@ -217,6 +249,10 @@ export type DispatchEvent =
         readonly session: string | null;
         readonly written_at: string;
       };
+    })
+  | (DispatchEventBase & {
+      readonly type: "controller.feed";
+      readonly payload: ControllerFeedEventPayload;
     })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
