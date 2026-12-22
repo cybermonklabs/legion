@@ -256,7 +256,7 @@ func backwardWorker(s State, t Task, role string) string {
 // backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
 // places that run as step where to is step and is no one place, in the engine's order: a target
 // named; two earlier steps that run as step; an earlier place that serves the move; the requester
-// running the task's step; work not already merged or on main; the tree not lingering; a worker's move of
+// running the task's step; work whose own merge does not take and is not on main; the tree not lingering; a worker's move of
 // the entry its role stands on, by the claim that works the step.
 func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backwardJudged {
 	t := taskAtIndex(s.Tasks, ti)

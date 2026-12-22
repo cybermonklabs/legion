@@ -17,17 +17,17 @@ import (
 // the one before merged into, or from that branch's joined branch, and the last into a base that
 // is no other issue's branch, the carrier. A join branch's change reaches its joined branch by the
 // daemon's join run, which records no pull request, so the path holds no hop for it.
-type CarrierPath []PullRequest
+type CarrierPath []PullRequestMerge
 
 // Carrier is the last pull request of p, which merged out of other issues' branches.
-func (p CarrierPath) Carrier() PullRequest {
+func (p CarrierPath) Carrier() PullRequestMerge {
 	return p[len(p)-1]
 }
 
 // CarrierPaths is each path of recorded merges that could carry merge, an issue's own merge into
-// another issue's branch, on (CarrierPath): the merged pull requests of merge's repository, under
-// either name of a rename pair (PullRequestRowsOnBranchUnder), walked through the bases they
-// merged into. Different merges into one base can carry different work, so a path may not rule
+// another issue's branch, on (CarrierPath). It reads the durable merges under either name of a
+// rename pair, then walks the bases they merged into. Different merges into one base can carry
+// different work, so a path may not rule
 // out another path to the same branch before GitHub compares their commits.
 // The order is the carrier's merge time, then its number, so the earliest carrier a proof names is
 // the one the close reads; GitHub's comparisons, not this order, decide which path carries the
@@ -36,12 +36,13 @@ func CarrierPaths(ctx context.Context, records Store, renames ghrepo.Renames, tx
 	if merge.Repo == "" || merge.Base == "" {
 		return nil, nil
 	}
+	repos := MergeRepositoryNames(renames, merge.Repo)
 	type arrival struct {
 		branch string
 		merge  string
 	}
 	active := make(map[arrival]bool)
-	rowsByBranch := make(map[string][]PullRequest)
+	rowsByBranch := make(map[string][]PullRequestMerge)
 	var path CarrierPath
 	var paths []CarrierPath
 	var walk func(arrival) error
@@ -60,19 +61,19 @@ func CarrierPaths(ctx context.Context, records Store, renames ghrepo.Renames, tx
 		rows, cached := rowsByBranch[at.branch]
 		if !cached {
 			var err error
-			rows, err = PullRequestRowsOnBranchUnder(ctx, records, renames, tx, merge.Repo, at.branch)
+			rows, err = records.PullRequestMergesFrom(ctx, tx, repos, at.branch)
 			if err != nil {
 				return err
 			}
 			rowsByBranch[at.branch] = rows
 		}
 		for _, row := range rows {
-			if row.State != PullRequestMerged || row.MergeSHA == "" || row.Base == "" {
+			if row.SHA == "" || row.Base == "" {
 				continue
 			}
 			path = append(path, row)
 			if row.MergedIntoIssueBase {
-				if err := walk(arrival{branch: row.Base, merge: row.MergeSHA}); err != nil {
+				if err := walk(arrival{branch: row.Base, merge: row.SHA}); err != nil {
 					return err
 				}
 			} else {
@@ -89,6 +90,43 @@ func CarrierPaths(ctx context.Context, records Store, renames ghrepo.Renames, tx
 		return cmp.Or(a.Carrier().MergedAt.Compare(b.Carrier().MergedAt), cmp.Compare(a.Carrier().Number, b.Carrier().Number))
 	})
 	return paths, nil
+}
+
+// MergeRepositoryNames gives a merge walk all names under which a repository may have recorded a merge.
+func MergeRepositoryNames(renames ghrepo.Renames, repo string) []string {
+	if partner, paired := renames.Partner(repo); paired {
+		return []string{repo, partner.String()}
+	}
+	return []string{repo}
+}
+
+// StackedMergesBehind follows the edges into branch, its join branch, and each of their sources.
+// This identifies candidates to wake, not proof that the carrier contains any of their commits.
+func StackedMergesBehind(ctx context.Context, records Store, renames ghrepo.Renames, tx pgx.Tx, repo, branch string) ([]PullRequestMerge, error) {
+	repos := MergeRepositoryNames(renames, repo)
+	seen := map[string]bool{branch: true}
+	frontier := []string{branch}
+	add := func(branch string) {
+		if branch != "" && !seen[branch] {
+			seen[branch] = true
+			frontier = append(frontier, branch)
+		}
+	}
+	var merges []PullRequestMerge
+	for len(frontier) != 0 {
+		base := frontier[0]
+		frontier = frontier[1:]
+		add(claim.JoinBranchOf(base))
+		hops, err := records.StackedMergesInto(ctx, tx, repos, base)
+		if err != nil {
+			return nil, err
+		}
+		for _, hop := range hops {
+			add(hop.Branch)
+		}
+		merges = append(merges, hops...)
+	}
+	return merges, nil
 }
 
 // PullRequestRowsOnBranchUnder is each pull request row of repo's branch under both names of its

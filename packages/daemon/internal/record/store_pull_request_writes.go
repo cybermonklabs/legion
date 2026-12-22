@@ -153,6 +153,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	if pr.State == PullRequestMerged {
+		if err := keepPullRequestMerge(ctx, tx, pr.Repo, pr.Number, nil); err != nil {
+			return err
+		}
+	}
 	noteIssueWrite(ctx, issue)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)

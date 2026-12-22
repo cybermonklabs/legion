@@ -46,17 +46,6 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	return issues, nil
 }
 
-func (s *Postgres) VerifyingStackedOnBases(ctx context.Context, tx pgx.Tx, project string, repos, bases []string) ([]Issue, error) {
-	if len(repos) == 0 || len(bases) == 0 {
-		return nil, nil
-	}
-	issues, err := queryIssues(ctx, tx, string(verifyingStackedOnBasesSQL), project, repos, bases)
-	if err != nil {
-		return nil, fmt.Errorf("list verifying issues of %s waiting for a merge of %v in %v: %w", project, bases, repos, err)
-	}
-	return issues, nil
-}
-
 // PublicationIssues is every issue of project that Dispatch does not show as done, with each done
 // root that an unfinished issue of its tree still names: the issues the daemon's boot publishes
 // a design-gate verdict for, and the roots whose rows that verdict reads.

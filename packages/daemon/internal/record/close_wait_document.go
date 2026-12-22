@@ -75,9 +75,6 @@ type StoredWait struct {
 	// document asks a read only where the document is known (workflow's verificationChanged); a
 	// read that answers names it itself, and the wait drops it. close-wait.md does not render it.
 	VerificationArtifactID string `json:"verificationArtifactId,omitempty"`
-	// Stacked keeps the child's own merge into another issue's branch. A next change can
-	// clear that merge's row without replacing the merge that still needs proof.
-	Stacked *WaitMerge `json:"stacked,omitempty"`
 	// Carried keeps the merge a read proved carries the child's own stacked merge, even if
 	// the carrier's row is cleared later. close-wait.md does not render it.
 	Carried *WaitCarried `json:"carried,omitempty"`

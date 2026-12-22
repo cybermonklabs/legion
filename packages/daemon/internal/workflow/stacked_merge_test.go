@@ -1050,8 +1050,8 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 // reviewer's move of ACME-1 from reviewing back to implementing after #43 merged into legion/ACME-0
 // is refused BACKWARD_REFUSED, and ACME-1 stays in reviewing.
 //
-// The fault it catches is the refusal read from record.IssueMerged, a merge to the base alone,
-// under which the child's merged work moves back.
+// The fault it catches is a core backwardGuard that checks only work on main and lets
+// the child's own stacked merge move back.
 func TestAChildsOwnMergeIntoItsParentsBranchRefusesAMoveBack(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"

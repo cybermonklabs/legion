@@ -137,25 +137,27 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // stackedCarryOf reads the own merge independently of the current snapshot, which a later
-// linked merge can replace. If a next change clears the merge row without replacing it,
-// the stored wait still names what needs a carrier. A kept proof outlives the carrier's row.
+// linked merge can replace. The durable own take outlives a generation clear, and the proof
+// outlives the carrier's live row.
 func stackedCarryOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored record.StoredWait, answer *record.CheckReadAnswer) (stackedCarry, error) {
 	row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return stackedCarry{}, err
 	}
-	own := stored.Stacked
+	var own record.WaitMerge
 	if row != nil && row.Issue == issue.Key && ownMergeTakes(issue, row) {
-		own = nil
-		if row.MergedIntoIssueBase {
-			snapshot := record.WaitMerge(row.MergeSnapshot())
-			own = &snapshot
+		if !row.MergedIntoIssueBase {
+			return stackedCarry{}, nil
 		}
+		own = record.WaitMerge(row.MergeSnapshot())
+	} else {
+		kept, err := records.LatestOwnMerge(ctx, tx, issue.Key)
+		if err != nil || kept == nil || !kept.MergedIntoIssueBase {
+			return stackedCarry{}, err
+		}
+		own = record.WaitMerge(kept.Merge)
 	}
-	if own == nil {
-		return stackedCarry{}, nil
-	}
-	carry := stackedCarry{own: own}
+	carry := stackedCarry{own: &own}
 	if kept := stored.Carried; kept != nil && kept.Carries(own.SHA) {
 		carry.proof = kept
 	} else if answer != nil && answer.Carried != nil && answer.Carried.Carries(own.SHA) {
@@ -256,8 +258,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // (record.Store.ClearWaitShown), so a write of the wait between the end and that upload loses no
 // end of a change from the document.
 //
-// Stacked and Carried keep the child's own stacked merge and the proof if known. The next
-// change can clear the child's merge row, and the carrier's next change can clear its row.
+// Carried keeps the proof for the issue's own stacked merge, even if the carrier's live row clears.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
@@ -265,7 +266,6 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
 	}
-	stored.Stacked = view.carry.own
 	if proof := view.carry.proof; proof != nil {
 		stored.Carried = proof
 		if proof.Since.IsZero() {
@@ -1541,7 +1541,7 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 }
 
 // writeWait stores changed wait data and queues a close-wait.md version only for a rendered change.
-// Read markers, the stored stacked merge and its proof are not rendered.
+// Read markers and carrier proof are not rendered.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	same, after, err := sameStoredWait(old, stored)
 	if err != nil || same {
@@ -1553,7 +1553,6 @@ func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, o
 	}
 	old.Failed, stored.Failed = nil, nil
 	old.VerificationArtifactID, stored.VerificationArtifactID = "", ""
-	old.Stacked, stored.Stacked = nil, nil
 	old.Carried, stored.Carried = nil, nil
 	if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
 		return err

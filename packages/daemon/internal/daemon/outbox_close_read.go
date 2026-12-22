@@ -576,9 +576,9 @@ func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) (*record.Wa
 		carries := true
 		held := stacked.SHA
 		for _, hop := range path {
-			tip := cmp.Or(hop.HeadSHA, hop.MergeSHA)
-			if !commitid.Valid(tip) || !commitid.Valid(hop.MergeSHA) {
-				return nil, fmt.Errorf("compare the carrier path %s#%d: its final head %q or merge commit %q is not a GitHub commit ID", hop.Repo, hop.Number, tip, hop.MergeSHA)
+			tip := cmp.Or(hop.Head, hop.SHA)
+			if !commitid.Valid(tip) || !commitid.Valid(hop.SHA) {
+				return nil, fmt.Errorf("compare the carrier path %s#%d: its final head %q or merge commit %q is not a GitHub commit ID", hop.Repo, hop.Number, tip, hop.SHA)
 			}
 			github, repository, err := clients.of("the carrier's repository", hop.Repo)
 			if err != nil {
@@ -597,10 +597,10 @@ func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) (*record.Wa
 				carries = false
 				break
 			}
-			held = hop.MergeSHA
+			held = hop.SHA
 		}
 		if carries {
-			return &record.WaitCarried{WaitMerge: record.WaitMerge(path.Carrier().MergeSnapshot()), Holds: stacked.SHA}, nil
+			return &record.WaitCarried{WaitMerge: record.WaitMerge(path.Carrier().Merge), Holds: stacked.SHA}, nil
 		}
 	}
 	return nil, nil
