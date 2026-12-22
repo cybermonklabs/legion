@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -81,7 +82,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	handle := func(m *supervise.Machine, ev supervise.Event) error {
 		t.Helper()
 		err := m.Handle(ctx, ev)
-		m.Wait()
+		testwait.Returns(t, "the decisions in flight of the machine that took the event to end", m.Wait)
 		return err
 	}
 
