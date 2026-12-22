@@ -769,9 +769,9 @@ step_test(
         "$${LEGION_PREVIOUS_RELEASE_SHA}",
     ],
     data = [
-        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
         "//packages/envoy/scripts:edited-migrations-step.sh",
