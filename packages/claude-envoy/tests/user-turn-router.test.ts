@@ -72,6 +72,7 @@ import {
   createChannelDelivery,
 } from "../src/envoy-channel-server"
 import { inboxAttemptUUID } from "../src/inbox-uuid"
+import type { InboxRows } from "../src/legion-inbox"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -266,9 +267,12 @@ async function harness(input: {
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
   readonly dispatch?: () => Promise<DispatchClient | undefined>
-  /** A Legion pane's inbox, on a guarded bridge: the router reads its answers under each
-   *  attempt's own row ids (`InboxRows`). */
+  /** A Legion pane's inbox, on a guarded bridge unless `inboxRows` says otherwise: the router
+   *  reads its answers under each attempt's own row ids (`InboxRows`). */
   readonly inbox?: NonNullable<UserTurnRouterOptions["inbox"]>["notification"]
+  /** The row ids the pane's inbox writes a Send's line under: `message` for a released bridge,
+   *  whose rows only their words tie to a Send; `attempt` where not given. */
+  readonly inboxRows?: InboxRows
   readonly commandWaitingMs?: number
   /** How long a run whose echo row has been claimed waits for the output row behind it; short,
    *  so a test that drives that wait does not sit through the real bound. */
@@ -386,7 +390,7 @@ async function harness(input: {
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
     ...(input.inbox === undefined
       ? {}
-      : { inbox: { notification: input.inbox, rows: "attempt" as const } }),
+      : { inbox: { notification: input.inbox, rows: input.inboxRows ?? "attempt" } }),
   })
   return {
     recover: () => router.recover(),
@@ -1617,8 +1621,9 @@ async function heldAtStop(directory: string): Promise<void> {
 }
 
 /** A channel delivery of the session `session` whose Stop a row presses: it shows no card and
- *  posts no reply of its own (`createChannelDelivery`, `../src/envoy-channel-server`). */
-function stopChannel(session: Harness): ReturnType<typeof createChannelDelivery> {
+ *  posts no reply of its own (`createChannelDelivery`, `../src/envoy-channel-server`). In a pane
+ *  (`inPane`) the bridge's answer names what the Stop withdrew, and no mod's unread rows are read. */
+function stopChannel(session: Harness, inPane = false): ChannelDeliveryPath {
   return createChannelDelivery({
     identity: new SessionIdentity(SESSION, session.directory),
     notifier: {
@@ -1630,7 +1635,7 @@ function stopChannel(session: Harness): ReturnType<typeof createChannelDelivery>
       throw new Error("no reply")
     },
     routing: () => ({ router: session.nativeRouter, state: session.state }),
-    unreadPersonMessages: async () => [],
+    ...(inPane ? {} : { unreadPersonMessages: async () => [] }),
     stderr: (line) => session.warnings.push(line),
   })
 }
@@ -1992,6 +1997,88 @@ test("in a terminal session, a Send a Stop covered while the mod wrote it, a row
   } finally {
     await restarted.session.close()
     write.settle({ as: "prompt" })
+  }
+})
+
+// In a Legion pane beside a released bridge, whose rows only their words tie to a Send, a row of a
+// Send's words comes while the bridge holds its line and is held, linked to it, and the process
+// ends before the bridge answers. The restore's read of the transcript fails. The person's retry,
+// attempt 2, has its line at the bridge when a Stop comes, and the bridge answers that it withdrew
+// a line of the message, which may be either attempt's: the Stop withdraws and names the retry
+// alone, and leaves the restored Send's record handed with the link and no mark, so the link
+// decides it. The pass after the Stop reads the transcript again and answers it with the link's
+// cannot-tell reply, and its frame then gives the bridge no second line and posts nothing more.
+// Controls: a Stop that marks the restored Send unknown despite its link (`linked-send-marked`,
+// `stopleftunknown-link`).
+test("in a Legion pane beside a released bridge, a Stop whose bridge withdrew a line of a message beside its retry leaves a restored Send whose transcript read failed, with a held row linked to it, handed, and the pass gives it the link's cannot-tell reply", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "message",
+  })
+  void first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+  await waitFor(async () => lines.length === 1, "the line to the bridge")
+  first.observe({
+    kind: "append",
+    uuid: "row-held",
+    door: "prompt",
+    origin: { kind: "sdk" },
+    message: { type: "user", content: [{ type: "text", text: "ship it" }] },
+  })
+  await first.close()
+  resetUserTurnAcceptsForTests()
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
+    state: "handed",
+    links: ["row-held"],
+  })
+  const again: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      again.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "message",
+    nativeRows: { read: async () => new Set<string>() },
+  })
+  try {
+    expect(restarted.state.transcriptUnread(key)).toBe(true)
+    void restarted.router
+      .route(
+        frame(personSends("ship it", { messageId: MESSAGE, attempt: 2, eventId: "evt-retry" })),
+      )
+      .catch(() => undefined)
+    await waitFor(async () => again.length === 1, "the retry's line to the bridge")
+    const stop = stopChannel(restarted, true).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 2 }])
+    expect(restarted.state.record(key)).toMatchObject({ state: "handed", links: ["row-held"] })
+    expect(restarted.state.withdrawal(key)).toBeUndefined()
+    await restarted.recover()
+    expect(restarted.state.record(key)).toMatchObject({
+      state: "cannot-tell",
+      cause: "link",
+      posted: true,
+    })
+    const linkReply = [{ delivery: { id: MESSAGE, attempt: 1 }, error: NATIVE_WRITE_UNKNOWN_REPLY }]
+    expect(restarted.replies).toMatchObject(linkReply)
+    expect(await restarted.router.route(frame(personSends("ship it")))).toBe(true)
+    await restarted.router.idle()
+    expect(restarted.replies).toMatchObject(linkReply)
+    expect(again).toHaveLength(1)
+  } finally {
+    await restarted.close()
   }
 })
 
