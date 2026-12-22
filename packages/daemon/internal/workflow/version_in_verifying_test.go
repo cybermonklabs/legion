@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // readyChild stands waitRig's child at at with the owner's plan of two tasks: a (implementer,
@@ -163,15 +161,9 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 			t.Parallel()
 			rig := readyChild(t, at)
 			issue := rig.issue(waitChild)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), corePool(rig.pool),
-				func(ctx context.Context, tx pgx.Tx) error {
-					if err := rig.engine.StartReady(ctx, tx, issue, "a", claim.RoleReviewer); err != nil {
-						return err
-					}
-					return rig.engine.SettleFact(ctx, tx)
-				}); err != nil {
-				t.Fatal(err)
-			}
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.StartReady(ctx, tx, issue, "a", claim.RoleReviewer)
+			})
 			got, after := xStartsOf(t, rig), rig.issue(waitChild)
 			t.Logf("after StartReady in %s: %s in %s; x %s at %+v; starts %d, joins %d", at, waitChild, after.Phase, got.task.State,
 				got.task.Place, got.starts, got.joins)
@@ -450,15 +442,9 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				t.Fatalf("UNKNOWN: the todo was refused: %+v", result.Refusal)
 			}
 			released := rig.issue(waitRoot)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), corePool(rig.pool),
-				func(ctx context.Context, tx pgx.Tx) error {
-					if err := rig.engine.StartReady(ctx, tx, released, "a", claim.RoleImplementer); err != nil {
-						return err
-					}
-					return rig.engine.SettleFact(ctx, tx)
-				}); err != nil {
-				t.Fatal(err)
-			}
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.StartReady(ctx, tx, released, "a", claim.RoleImplementer)
+			})
 			after := rig.issue(waitRoot)
 			task := tasksOf(t, rig.pool, rig.engine, waitRoot)[stopped]
 			queued := statusWrites(t, rig.pool, waitRoot)[writes:]

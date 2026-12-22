@@ -150,6 +150,51 @@ func TestBoundReferenceStartsWithoutAParentLine(t *testing.T) {
 	}
 }
 
+func TestAnIssuePublishesItsPlanWhenOnlyItsBoundReferenceStarts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := stepRoot(t, pool, phase.Admitted)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	const child = "LEGION-209"
+	seedSubOwnerPlan(t, pool, []record.PlanTask{
+		{Task: "f", Owner: "architect", State: record.TaskWaiting},
+		{Task: "neighbor", State: record.TaskWaiting, Needs: []string{"f"}},
+	}, []record.PlanStep{{Task: "neighbor", Position: 1, Role: "planner", Agent: "planner"}}, &record.SubWorkflow{
+		Issue: issue.Key, Generation: issue.Generation, Task: "f", Child: child, Owner: "architect",
+	})
+	promote := func() {
+		t.Helper()
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			if err := engine.startReady(ctx, tx, issue, stored, TriggerGateOpened, ""); err != nil {
+				return err
+			}
+			binding, found, err := engine.store.SubWorkflowForTask(ctx, tx, issue.Key, issue.Generation, "f")
+			if err == nil && (!found || !binding.Started) {
+				t.Fatalf("binding after first-phase promotion = %+v, want started", binding)
+			}
+			return err
+		})
+	}
+	promote()
+	rows := tasksOf(t, pool, engine, issue.Key)
+	assertTask(t, rows, "f", record.TaskWaiting, record.TaskPlace{})
+	assertTask(t, rows, "neighbor", record.TaskWaiting, record.TaskPlace{})
+
+	nodes := planWrites(t, pool, issue.Key)
+	if len(nodes) != 1 || len(nodes[0].Tasks) != 2 || nodes[0].Tasks[0].ID != "f" ||
+		nodes[0].Tasks[0].Issue != child || len(nodes[0].Tasks[0].Steps) != 0 {
+		t.Fatalf("first-phase promotion plan records = %+v, want one plan with the step-less f linked to %s", nodes, child)
+	}
+	promote()
+	if got := planWrites(t, pool, issue.Key); len(got) != 1 {
+		t.Fatalf("repeated promotion queued %d plan records, want one", len(got))
+	}
+}
+
 // The caller alone differs between two sign-offs of F. The parent architect must be refused
 // before acceptance is written; the same visit takes the sub-owner's sign-off.
 func TestOnlyTheSubOwnerCanSignOffItsTask(t *testing.T) {
