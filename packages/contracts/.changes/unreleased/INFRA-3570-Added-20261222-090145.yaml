@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Daemon API contract entry `20261222070037` records that a plan may hold several tasks that each merge by themselves: `register_plan` no longer refuses a plan for the number of such tasks, each such task serves its own wait as `tasks[].mergeWait`, and the issue's `mergeWait` is absent where the plan holds several. The request and response shapes are unchanged.
+time: 2026-12-22T09:01:45Z
+custom:
+  Issue: INFRA-3570

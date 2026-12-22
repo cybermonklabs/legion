@@ -88,7 +88,7 @@ func TestOwnHeadReadTable(t *testing.T) {
 	inputsChanged.Tasks[0].PassedHead = "head-a2"
 	attestationAdded := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
 	attestationAdded.Tasks = append(attestationAdded.Tasks, Task{
-		ID: "x", Needs: []string{"a"}, At: 1, State: TaskDone,
+		ID: "x", Needs: []string{"a"}, AttestationTargets: []string{"a"}, At: 1, State: TaskDone,
 		Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "test-x", Attests: true}},
 	})
 	attestationAdded.Evidence = []Attestation{{Task: "a", Attester: "x", Position: 1, Entry: 1, SourceHead: "head-a",
