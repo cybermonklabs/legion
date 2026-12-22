@@ -16,6 +16,9 @@
         "integer"
       ]
     },
+    "attester_block_id": {
+      "type": "string"
+    },
     "entry": {
       "type": [
         "null",
@@ -45,6 +48,9 @@
         "null",
         "string"
       ]
+    },
+    "task_block_id": {
+      "type": "string"
     },
     "verdict": {
       "enum": [
