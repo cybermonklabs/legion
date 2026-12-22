@@ -910,6 +910,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
 			return issueWriteResult{}, err
 		}
+		if _, err := tx.Exec(ctx, `select public.issue_backlink_mark_issues($1, $2)`, []string{key}, "direct-call control"); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if closing && s.deps.ParentStatusRule.On() {
 		// The close's second read of R24 (openChildrenOfAClose): a create under this issue whose
