@@ -28,9 +28,13 @@ body: |-
     run that the database left with no process recorded, instead of leaving it to the next restart.
     The claim keeps the unfinished launch's origin, exact workflow start row, and work across a
     restart or a refused write. A later start on the same claim cannot authorize an expired task
-    or entry. A retro, retro wake, check look, or checker wake uses its own record, not the
-    issue's status alone. A refused boot release does not reserve an extra pacing turn. A retry
-    during a refused-write window records no restart, even when the claim has nothing to clear.
+    or entry. A workflow start an older daemon queued without its plan task now goes only to the
+    task its entry or its claim's history in the issue's run proves it is for; where it keeps no
+    entry and that claim worked several tasks in the run, it is dropped, instead of going to the
+    task the claim works now. A retro, retro wake, check look, or checker wake uses its own
+    record, not the issue's status alone. A refused boot release does not reserve an extra
+    pacing turn. A retry during a refused-write window records no restart, even when the claim
+    has nothing to clear.
     If an operator takes over a paused launch, the claim records the retry before continuing.
     A launch refused while preparing a new Claude Code profile keeps the old session.
     Launches recorded by an older daemon have no start row the new daemon can trust. On

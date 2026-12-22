@@ -16,6 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// Task A's start is queued, then A's run ends while task B's run on the same claim, role and phase
+// stays open. A's row must finish without recording a start or a delivery, and B's own row must
+// still launch B. The legacy cases cover rows a release before starts named their task wrote. An
+// unnamed row of B that keeps B's entry is bound to B by that entry. An unnamed row of A that keeps
+// neither task nor entry has only its claim's history to bind it, and the claim ran two tasks, so it
+// binds to neither (boundUnnamedTask): neither the outbox nor admission's read of the owed start
+// (record.OwedStarts) may let B's open run stand for it, though that run is the claim's only one.
 func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -31,10 +38,13 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 		name          string
 		order         [2]string
 		legacyCurrent bool
+		legacyStale   bool
 	}{
 		{name: "ended-run-started-first", order: [2]string{stale, live}},
 		{name: "ended-run-started-last", order: [2]string{live, stale}},
 		{name: "unnamed-current-row", order: [2]string{live, stale}, legacyCurrent: true},
+		{name: "unnamed-ended-row-started-first", order: [2]string{stale, live}, legacyStale: true},
+		{name: "unnamed-ended-row-started-last", order: [2]string{live, stale}, legacyStale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -112,7 +122,17 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 					runA = run
 					startA := request(runA, stale, workA)
 					startA.ResendEntry = runA.Entry.Entry == 0
-					if err := workflow.StartOrOwe(ctx, tx, records, key, startA, now); err != nil {
+					if tc.legacyStale {
+						// The release before wrote the start as it stood; no plan read names it.
+						startA.PlanTask, startA.Entry, startA.ResendEntry, startA.NeedsSlot = "", 0, false, true
+						row, err := record.NewOutboxRow(key, startA, now)
+						if err != nil {
+							return err
+						}
+						if _, err := records.EnqueueID(ctx, tx, row); err != nil {
+							return err
+						}
+					} else if err := workflow.StartOrOwe(ctx, tx, records, key, startA, now); err != nil {
 						return err
 					}
 				}
@@ -162,6 +182,19 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 					t.Fatalf("read the shared claim after row %d: found=%t, error=%v", row, found, err)
 				}
 				return row, got
+			}
+			if tc.legacyStale {
+				var owed []record.OwedStart
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					owed, err = records.OwedStarts(ctx, tx, issue.Project)
+					return err
+				}); err != nil {
+					t.Fatalf("read the owed starts as admission does: %v", err)
+				}
+				if len(owed) != 1 || owed[0].Stands {
+					t.Errorf("admission reads the unnamed start of ended task A as %+v; want the one owed row, standing for no task", owed)
+				}
 			}
 
 			rowA, got := runQueued(stale)
