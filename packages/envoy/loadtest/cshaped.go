@@ -108,6 +108,9 @@ type cshapedStartPair struct {
 	Pair      int    `json:"pair"`
 	Form      string `json:"form"`
 	HeadFirst bool   `json:"head_first"`
+	// HeadSlot is the instance that hosts the head in the pair where the plan alternates slots
+	// (cshapedSlotA or cshapedSlotB), and "" where it does not.
+	HeadSlot string `json:"head_slot,omitempty"`
 	// Issue is the one issue a comment start cites where the plan has one a start.
 	Issue  string  `json:"issue,omitempty"`
 	CutRun string  `json:"cut_run,omitempty"`
@@ -127,13 +130,15 @@ type cshapedHeldPair struct {
 	Issue     string `json:"issue"`
 	Form      string `json:"form"`
 	HeadFirst bool   `json:"head_first"`
+	HeadSlot  string `json:"head_slot,omitempty"`
 }
 
 // cshapedMinuteRound is one minute of one pair: every judged set's head read and base read.
 type cshapedMinuteRound struct {
-	Pair   int               `json:"pair"`
-	Minute int               `json:"minute"`
-	Reads  []cshapedHeldPair `json:"reads"`
+	Pair     int               `json:"pair"`
+	Minute   int               `json:"minute"`
+	HeadSlot string            `json:"head_slot,omitempty"`
+	Reads    []cshapedHeldPair `json:"reads"`
 }
 
 type cshapedPlan struct {
@@ -154,6 +159,59 @@ type cshapedPlan struct {
 	Delays          map[string]map[string]int `json:"delays,omitempty"`
 	MaxPassing      int                       `json:"max_passing,omitempty"`
 	DelaysSource    string                    `json:"delays_source,omitempty"`
+	// AlternateSlots is whether the head's instance changes from pair to pair (alternateSlots).
+	AlternateSlots bool `json:"alternate_slots,omitempty"`
+}
+
+// The two instances a pair's sides run on: slot a is the head on the first Postgres (/work/pg) and
+// the base on the second (/work/pg-b), as every Job before the alternation ran; slot b is the head
+// on the second and the base on the first.
+const (
+	cshapedSlotA = "a"
+	cshapedSlotB = "b"
+)
+
+// cshapedSlots is n pairs' head slots: half a and half b (the odd one by a coin), in an order drawn
+// from r, so each instance hosts the head in as many pairs as the other.
+func cshapedSlots(r *rand.Rand, n int) []string {
+	slots := make([]string, n)
+	for i := range slots {
+		slots[i] = cshapedSlotA
+		if i >= n/2 {
+			slots[i] = cshapedSlotB
+		}
+	}
+	if n%2 == 1 && cshapedCoin(r) {
+		slots[n-1] = cshapedSlotA
+	}
+	r.Shuffle(n, func(i, j int) { slots[i], slots[j] = slots[j], slots[i] })
+	return slots
+}
+
+// alternateSlots gives each pair of each kind its head slot, from a stream of its own a kind, so the
+// pairs' order and their within-pair order stay what the seed gave them without the alternation:
+// a start pair's two starts, a warm pair's instances and a minute pair's ten rounds share the slot.
+func (p *cshapedPlan) alternateSlots() {
+	p.AlternateSlots = true
+	slots := cshapedSlots(cshapedStream(p.Seed, 7), len(p.First))
+	for i := range p.First {
+		p.First[i].HeadSlot = slots[i]
+	}
+	slots = cshapedSlots(cshapedStream(p.Seed, 8), len(p.Comment))
+	for i := range p.Comment {
+		p.Comment[i].HeadSlot = slots[i]
+	}
+	slots = cshapedSlots(cshapedStream(p.Seed, 9), p.Sizes.WarmPairs)
+	for i := range p.Warm {
+		p.Warm[i].HeadSlot = slots[p.Warm[i].Pair]
+	}
+	slots = cshapedSlots(cshapedStream(p.Seed, 10), p.Sizes.MinutePairs)
+	for i := range p.Minute {
+		p.Minute[i].HeadSlot = slots[p.Minute[i].Pair]
+		for j := range p.Minute[i].Reads {
+			p.Minute[i].Reads[j].HeadSlot = p.Minute[i].HeadSlot
+		}
+	}
 }
 
 // cshapedDelayFile is the second control's table: for each m, each kind's delay of each issue in
@@ -320,6 +378,7 @@ func runCshapedPlan(args []string) error {
 	dry := fs.Bool("dry-run", false, "the dry run's sizes")
 	delaysPath := fs.String("delays", "", "the second control's delays (the control role)")
 	commentPerStart := fs.String("comment-per-start", cshapedCommentAll, "the issues a comment start comments on: all three in turn, or one")
+	alternate := fs.Bool("alternate-slots", false, "give the head the other instance in about half the pairs, the order drawn from the seed")
 	out := fs.String("out", "", "where the plan is written (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -338,6 +397,9 @@ func runCshapedPlan(args []string) error {
 	plan, err := cshapedMakePlan(*seed, *role, cshapedFields(*issues), cshapedFields(*forms), cshapedFields(*kinds), *dry, delays, *commentPerStart)
 	if err != nil {
 		return err
+	}
+	if *alternate {
+		plan.alternateSlots()
 	}
 	data, err := json.MarshalIndent(plan, "", " ")
 	if err != nil {
@@ -358,6 +420,25 @@ func runCshapedPlan(args []string) error {
 	fmt.Printf("PLAN seed=%d role=%s m=%d alpha=%.6g forms=%s kinds=%s dry_run=%t first_pairs=%d (head first %d) comment_per_start=%s comment_pairs=%d (head first %d) warm_pairs=%d minute_rounds=%d\n",
 		plan.Seed, plan.Role, plan.M, plan.Alpha, strings.Join(plan.Forms, ","), strings.Join(plan.Kinds, ","), plan.DryRun,
 		len(plan.First), headFirst(plan.First), plan.CommentPerStart, len(plan.Comment), headFirst(plan.Comment), len(plan.Warm), len(plan.Minute))
+	if plan.AlternateSlots {
+		var minute []string
+		for _, round := range plan.Minute {
+			if round.Minute == 0 {
+				minute = append(minute, fmt.Sprintf("%d:%s", round.Pair, round.HeadSlot))
+			}
+		}
+		slotB := func(pairs []cshapedStartPair) int {
+			n := 0
+			for _, p := range pairs {
+				if p.HeadSlot == cshapedSlotB {
+					n++
+				}
+			}
+			return n
+		}
+		fmt.Printf("PLAN slots alternate: the head on the second instance in first %d of %d, comment %d of %d; minute pairs %s\n",
+			slotB(plan.First), len(plan.First), slotB(plan.Comment), len(plan.Comment), strings.Join(minute, " "))
+	}
 	if plan.Delays != nil {
 		for _, kind := range cshapedSetKinds {
 			parts := make([]string, 0, len(plan.Issues))
@@ -1123,9 +1204,15 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 				cshapedInstance{byKey[cshapedReadKey{cshapedComment, p.Pair, "base", issue, p.Form, cshapedComment, p.Pair}]})
 		}
 	}
+	// A held kind runs in one start a side, its start pair -1, or, where the plan alternates slots,
+	// in one start a side for each pair, since each pair may put the head on the other instance.
 	held := func(kind string, pairs []cshapedHeldPair) {
-		_, _, ok := ran(kind, -1)
 		for _, p := range pairs {
+			start := -1
+			if plan.AlternateSlots {
+				start = p.Pair
+			}
+			_, _, ok := ran(kind, start)
 			s := set(kind, p.Issue, p.Form)
 			s.Planned++
 			if !ok {
@@ -1133,8 +1220,8 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 				continue
 			}
 			addPair(s, p.Pair,
-				cshapedInstance{byKey[cshapedReadKey{kind, p.Pair, "head", p.Issue, p.Form, kind, -1}]},
-				cshapedInstance{byKey[cshapedReadKey{kind, p.Pair, "base", p.Issue, p.Form, kind, -1}]})
+				cshapedInstance{byKey[cshapedReadKey{kind, p.Pair, "head", p.Issue, p.Form, kind, start}]},
+				cshapedInstance{byKey[cshapedReadKey{kind, p.Pair, "base", p.Issue, p.Form, kind, start}]})
 		}
 	}
 	held(cshapedWarm, plan.Warm)

@@ -143,6 +143,114 @@ func TestCshapedPlanIsTheSeeds(t *testing.T) {
 	}
 }
 
+// TestCshapedPlanAlternatesSlots holds the alternation of the head's instance: off, a plan is
+// byte for byte what it was; on, each kind's pairs split half and half between the two slots in an
+// order the seed fixes, a held pair's instances and a minute pair's ten rounds share one slot, the
+// within-pair orders stay the seed's, and the judge reads a held kind's per-pair starts.
+func TestCshapedPlanAlternatesSlots(t *testing.T) {
+	t.Parallel()
+	plain := cshapedTestPlan(t, "record", cshapedTestForms, nil)
+	data, _ := json.Marshal(plain)
+	if strings.Contains(string(data), "head_slot") || strings.Contains(string(data), "alternate_slots") {
+		t.Fatal("a plan without the alternation names a slot")
+	}
+	alt := cshapedTestPlan(t, "record", cshapedTestForms, nil)
+	alt.alternateSlots()
+	if !slices.Equal(cshapedHeadFirst(alt.First), cshapedHeadFirst(plain.First)) || !slices.Equal(cshapedHeadFirst(alt.Comment), cshapedHeadFirst(plain.Comment)) {
+		t.Error("the alternation changed which side goes first in a start pair")
+	}
+	count := func(pairs []cshapedStartPair) int {
+		n := 0
+		for _, p := range pairs {
+			if p.HeadSlot != cshapedSlotA && p.HeadSlot != cshapedSlotB {
+				t.Fatalf("pair %d's slot is %q", p.Pair, p.HeadSlot)
+			}
+			if p.HeadSlot == cshapedSlotB {
+				n++
+			}
+		}
+		return n
+	}
+	if b := count(alt.First); b != len(alt.First)/2 {
+		t.Errorf("the head on the second instance in %d of %d first pairs, want half", b, len(alt.First))
+	}
+	if b := count(alt.Comment); b != len(alt.Comment)/2 {
+		t.Errorf("the head on the second instance in %d of %d comment pairs, want half", b, len(alt.Comment))
+	}
+	warm := map[int]string{}
+	for i, w := range alt.Warm {
+		if w.HeadFirst != plain.Warm[i].HeadFirst {
+			t.Fatal("the alternation changed a warm instance's order")
+		}
+		if s, ok := warm[w.Pair]; ok && s != w.HeadSlot {
+			t.Fatalf("warm pair %d's instances name slots %s and %s", w.Pair, s, w.HeadSlot)
+		}
+		warm[w.Pair] = w.HeadSlot
+	}
+	minute := map[int]string{}
+	for i, round := range alt.Minute {
+		if s, ok := minute[round.Pair]; ok && s != round.HeadSlot {
+			t.Fatalf("minute pair %d's rounds name slots %s and %s", round.Pair, s, round.HeadSlot)
+		}
+		minute[round.Pair] = round.HeadSlot
+		for j, r := range round.Reads {
+			if r.HeadSlot != round.HeadSlot || r.HeadFirst != plain.Minute[i].Reads[j].HeadFirst {
+				t.Fatalf("minute pair %d round %d: a read's slot or order is not its round's", round.Pair, round.Minute)
+			}
+		}
+	}
+	for name, slots := range map[string]map[int]string{"warm": warm, "minute": minute} {
+		b := 0
+		for _, s := range slots {
+			if s == cshapedSlotB {
+				b++
+			}
+		}
+		if b != len(slots)/2 {
+			t.Errorf("the head on the second instance in %d of %d %s pairs, want half", b, len(slots), name)
+		}
+	}
+	again := cshapedTestPlan(t, "record", cshapedTestForms, nil)
+	again.alternateSlots()
+	ja, _ := json.Marshal(alt)
+	jb, _ := json.Marshal(again)
+	if string(ja) != string(jb) {
+		t.Error("two alternated plans of one seed differ")
+	}
+	other, err := cshapedMakePlan(7291, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil, cshapedCommentAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.alternateSlots()
+	if slices.Equal(cshapedSlotOrder(other.First), cshapedSlotOrder(alt.First)) {
+		t.Error("seeds 7290 and 7291 put the head on the same instance in the same first pairs")
+	}
+
+	alike := &cshapedSynth{plan: alt, elapsed: cshapedAlike}
+	alike.build()
+	j := cshapedJudge(alt, alike.starts, alike.reads)
+	if m := cshapedSetOf(t, j, "minute|PRJC-1|noform"); m.Pairs != 12 || m.BaseReads != 120 || m.Verdict != cshapedPass {
+		t.Errorf("alternated minute|PRJC-1|noform: %d pairs, %d base reads, %s", m.Pairs, m.BaseReads, m.Verdict)
+	}
+	if w := cshapedSetOf(t, j, "warm|PRJB-1|noform"); w.Pairs != 16 || w.Verdict != cshapedPass {
+		t.Errorf("alternated warm|PRJB-1|noform: %d pairs, %s", w.Pairs, w.Verdict)
+	}
+	oneStart := &cshapedSynth{plan: plain, elapsed: cshapedAlike}
+	oneStart.build()
+	j = cshapedJudge(alt, oneStart.starts, oneStart.reads)
+	if m := cshapedSetOf(t, j, "minute|PRJC-1|noform"); m.Verdict != cshapedUnfinished {
+		t.Errorf("an alternated plan judged over one minute start a side: %s, want unfinished", m.Verdict)
+	}
+}
+
+func cshapedSlotOrder(pairs []cshapedStartPair) []string {
+	out := make([]string, len(pairs))
+	for i, p := range pairs {
+		out[i] = p.HeadSlot
+	}
+	return out
+}
+
 func TestCshapedPlanRefuses(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -547,24 +655,40 @@ func (s *cshapedSynth) build() {
 			}
 		}
 	}
-	for _, side := range []string{"head", "base"} {
-		s.starts = append(s.starts, cshapedStartRecord{Kind: cshapedWarm, Pair: -1, Side: side, Qnull: qnull, Ended: true},
-			cshapedStartRecord{Kind: cshapedMinute, Pair: -1, Side: side, Qnull: qnull, Ended: true})
+	// A held kind's start pair: -1 for its one start a side, or the pair where the plan alternates
+	// slots and each pair has a start a side.
+	heldStart := func(pair int) int {
+		if s.plan.AlternateSlots {
+			return pair
+		}
+		return -1
 	}
+	heldPairs := func(kind string, n int) {
+		if !s.plan.AlternateSlots {
+			n = 1
+		}
+		for p := range n {
+			for _, side := range []string{"head", "base"} {
+				s.starts = append(s.starts, cshapedStartRecord{Kind: kind, Pair: heldStart(p), Side: side, Qnull: qnull, Ended: true})
+			}
+		}
+	}
+	heldPairs(cshapedWarm, s.plan.Sizes.WarmPairs)
+	heldPairs(cshapedMinute, s.plan.Sizes.MinutePairs)
 	for _, p := range s.plan.Warm {
 		for _, side := range []string{"head", "base"} {
 			for range s.plan.Sizes.WarmUps {
-				s.read(side, cshapedWarmUp, cshapedWarm, -1, p.Pair, p.Issue, p.Form, 0)
+				s.read(side, cshapedWarmUp, cshapedWarm, heldStart(p.Pair), p.Pair, p.Issue, p.Form, 0)
 			}
 			for range s.plan.Sizes.WarmReads {
-				s.read(side, cshapedWarm, cshapedWarm, -1, p.Pair, p.Issue, p.Form, 0)
+				s.read(side, cshapedWarm, cshapedWarm, heldStart(p.Pair), p.Pair, p.Issue, p.Form, 0)
 			}
 		}
 	}
 	for _, round := range s.plan.Minute {
 		for _, r := range round.Reads {
 			for _, side := range []string{"head", "base"} {
-				s.read(side, cshapedMinute, cshapedMinute, -1, r.Pair, r.Issue, r.Form, 0)
+				s.read(side, cshapedMinute, cshapedMinute, heldStart(r.Pair), r.Pair, r.Issue, r.Form, 0)
 			}
 		}
 	}
@@ -997,10 +1121,17 @@ func TestCshapedScriptOneCommentPerStart(t *testing.T) {
 		t.Fatal("the script defines no live_comment_kind")
 	}
 	end := strings.Index(text[start:], "\n}\n")
-	for _, mode := range []string{cshapedCommentOne, cshapedCommentAll} {
+	for _, c := range []struct {
+		mode      string
+		alternate bool
+	}{{cshapedCommentOne, false}, {cshapedCommentAll, false}, {cshapedCommentOne, true}} {
+		mode := c.mode
 		plan, err := cshapedMakePlan(7290, "record", cshapedTestIssues, cshapedTestForms, []string{cshapedComment}, false, nil, mode)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if c.alternate {
+			plan.alternateSlots()
 		}
 		path := t.TempDir() + "/plan.json"
 		data, err := json.Marshal(plan)
@@ -1011,7 +1142,7 @@ func TestCshapedScriptOneCommentPerStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		fn := strings.ReplaceAll(text[start+1:start+end+3], "/work/plan.json", path)
-		stub := "live_side_start() { echo \"$1 $3 $4 ${7:--}\"; }\n"
+		stub := "live_slot() { SLOT=$1; }\nlive_side_start() { echo \"$1 $3 $4 ${7:--} $SLOT\"; }\n"
 		out, err := exec.Command("bash", "-c", stub+fn+"\nlive_comment_kind").Output()
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
@@ -1022,13 +1153,14 @@ func TestCshapedScriptOneCommentPerStart(t *testing.T) {
 		}
 		for i, p := range plan.Comment {
 			issue := cmp.Or(p.Issue, "-")
+			slot := cmp.Or(p.HeadSlot, cshapedSlotA)
 			first, second := "head", "base"
 			if !p.HeadFirst {
 				first, second = second, first
 			}
-			want := []string{fmt.Sprintf("%s %d %s %s", first, p.Pair, p.Form, issue), fmt.Sprintf("%s %d %s %s", second, p.Pair, p.Form, issue)}
+			want := []string{fmt.Sprintf("%s %d %s %s %s", first, p.Pair, p.Form, issue, slot), fmt.Sprintf("%s %d %s %s %s", second, p.Pair, p.Form, issue, slot)}
 			if got := lines[2*i : 2*i+2]; !slices.Equal(got, want) {
-				t.Fatalf("%s: pair %d started %q, want %q", mode, p.Pair, got, want)
+				t.Fatalf("%s (alternate %t): pair %d started %q, want %q", mode, c.alternate, p.Pair, got, want)
 			}
 		}
 	}
@@ -1242,18 +1374,23 @@ func cshapedSettleOrder(t *testing.T, body, keptStatus string) []string {
 // that ends unsettled fails the Job before the stop, so no timed start follows it.
 func TestCshapedScriptWarmupWaitsForASettledKeptCount(t *testing.T) {
 	t.Parallel()
-	fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_warmup")
-	vars := "HEAD_PASSES_ENV=()\nLIVE_HEAD_DB=live LIVE_BASE_DB=live_b HEAD_BIN=h BASE_BIN=b THREE=A LIVE_FORMS=noform SZ_WARMUP_START=1 LIVE_SEQ=0 KEPT_SETTLE_SECONDS=1800\n"
-	for _, c := range []struct{ side, name, db, port string }{{"head", "h-warmup", "live", "5432"}, {"base", "b-warmup", "live_b", "5433"}} {
-		got := cshapedSettleOrder(t, vars+fn+"live_warmup "+c.side+"\n", "0")
+	fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_slot") + cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_port") +
+		cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_warmup")
+	vars := "HEAD_PASSES_ENV=()\nALT_HEAD_DB=head_b ALT_BASE_DB=base_a HEAD_BIN=h BASE_BIN=b THREE=A LIVE_FORMS=noform SZ_WARMUP_START=1 LIVE_SEQ=0 KEPT_SETTLE_SECONDS=1800\n"
+	for _, c := range []struct{ side, slot, name, db, port string }{
+		{"head", "", "h-warmup", "live", "5432"}, {"base", "", "b-warmup", "live_b", "5433"},
+		{"head", " b", "h-warmup-b", "head_b", "5433"}, {"base", " b", "b-warmup-a", "base_a", "5432"},
+	} {
+		run := vars + fn + "live_warmup " + c.side + c.slot + "\n"
+		got := cshapedSettleOrder(t, run, "0")
 		want := []string{"start " + c.name + " " + c.db, "settle " + c.db,
 			"kept " + c.name + " 1800 -h 127.0.0.1 -p " + c.port + " -U postgres -d " + c.db, "stop " + c.name}
 		if !slices.Equal(got, want) {
-			t.Errorf("%s warm-up: %q, want %q", c.side, got, want)
+			t.Errorf("%s%s warm-up: %q, want %q", c.side, c.slot, got, want)
 		}
-		got = cshapedSettleOrder(t, vars+fn+"live_warmup "+c.side+"\n", "1")
+		got = cshapedSettleOrder(t, run, "1")
 		if len(got) != 4 || !strings.HasPrefix(got[3], "FAILED the ask kept count of "+c.db+" did not settle") {
-			t.Errorf("%s warm-up with an unsettled count: %q, want the Job failed before the stop", c.side, got)
+			t.Errorf("%s%s warm-up with an unsettled count: %q, want the Job failed before the stop", c.side, c.slot, got)
 		}
 	}
 }

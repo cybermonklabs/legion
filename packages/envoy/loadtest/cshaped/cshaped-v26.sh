@@ -51,6 +51,33 @@ LIVE_FORMS="stored_or_live noform"
 LIVE_HEAD_DB=live
 LIVE_BASE_DB=live_b
 PG_B_PORT=5433
+# ALTERNATE_SLOTS=1 gives the head the second Postgres (/work/pg-b) and the base the first
+# (/work/pg) in half the pairs of each kind, the pairs drawn from the seed (cshaped-plan
+# -alternate-slots), so neither instance's own speed sides with the head. Slot a is the record's
+# assignment: the head over live on the first instance, the base over live_b on the second. Slot b
+# is the head over head_b on the second and the base over base_a on the first, each a clone of its
+# instance's restore made before any server migrates it. A held kind (warm, minute) then starts its
+# servers again for each pair, on that pair's slot.
+ALTERNATE_SLOTS=${ALTERNATE_SLOTS:-0}
+case $ALTERNATE_SLOTS in
+  0 | 1) ;;
+  *) fail "ALTERNATE_SLOTS $ALTERNATE_SLOTS is neither 0 nor 1" ;;
+esac
+ALT_HEAD_DB=head_b
+ALT_BASE_DB=base_a
+# live_slot <a|b>: the databases each side reads in a pair of that slot.
+live_slot() {
+  case $1 in
+    a) LIVE_HEAD_DB=live LIVE_BASE_DB=live_b ;;
+    b) LIVE_HEAD_DB=$ALT_HEAD_DB LIVE_BASE_DB=$ALT_BASE_DB ;;
+    *) fail "slot $1 is neither a nor b" ;;
+  esac
+}
+# live_port <db> <port on the first instance>: a server's port by the instance its database is on,
+# the next port on the second, so a port names its instance in either slot.
+live_port() {
+  if [ "$(pg_port "$1")" = 5432 ]; then echo "$2"; else echo $(($2 + 1)); fi
+}
 CSHAPED_DIR=/work/harness/packages/envoy/loadtest/cshaped
 case $ROLE in
   record | rerun | control | calibration | diagnostic) ;;
@@ -228,12 +255,17 @@ dry_copy() {
 # restore_live <db>: the pinned dump restored as restore_copy restores it, into the head's Postgres
 # or, for a name ending _b, the base's; its restore files kept under the database's name.
 restore_live() {
-  local f
+  local f schema
   if [[ $1 == *_b ]]; then
     (export PGPORT=$PG_B_PORT && restore_copy "$1") || fail "restore $1"
   else
     restore_copy "$1"
   fi
+  # Each side's server applies its own migrations from the dump's at the Job's own commit: pgmigrate
+  # records each applied file's name and sha256, and refuses at boot a copy migrated at another
+  # commit whose migration files differ, so no copy may hold a migration newer than DUMP_SCHEMA.
+  schema=$(q "$1" 'select max(version) from schema_migrations')
+  [ "$schema" = "$DUMP_SCHEMA" ] || fail "the restored $1 is at schema $schema, not DUMP_SCHEMA $DUMP_SCHEMA"
   for f in restore.stdout restore.stderr restore.exit restore-catalog.json restore-inventory-result.json restore-server-settings.json restore-session-settings.json; do
     [ -f "/work/$f" ] && cp "/work/$f" "/work/$1-$f"
   done
@@ -248,6 +280,11 @@ restore_live() {
 run_live_sets() {
 restore_live "$LIVE_HEAD_DB"
 restore_live "$LIVE_BASE_DB"
+if [ "$ALTERNATE_SLOTS" = 1 ]; then
+  q postgres "create database $ALT_BASE_DB template $LIVE_HEAD_DB" > /dev/null || fail "clone $LIVE_HEAD_DB as $ALT_BASE_DB"
+  q admin_b "create database $ALT_HEAD_DB template $LIVE_BASE_DB" > /dev/null || fail "clone $LIVE_BASE_DB as $ALT_HEAD_DB"
+  say "SLOTS alternate: slot a head over $LIVE_HEAD_DB (port 5432), base over $LIVE_BASE_DB (port $PG_B_PORT); slot b head over $ALT_HEAD_DB (port $PG_B_PORT), base over $ALT_BASE_DB (port 5432)"
+fi
 [ "$ROLE" = record ] || [ "$DRY_RUN" = 1 ] || copy_gate "$LIVE_HEAD_DB"
 COMMENTED=$(q "$LIVE_HEAD_DB" "select key from public.issues where key not in ($(printf "'%s'," $THREE | sed 's/,$//')) order by key limit 1")
 [ -n "$COMMENTED" ] || fail "the copy holds no issue but the three to comment on"
@@ -257,6 +294,7 @@ COMMENTED=$(q "$LIVE_HEAD_DB" "select key from public.issues where key not in ($
 # ---- the plan
 plan_args=(-seed "$SEED" -role "$ROLE" -issues "$THREE" -forms "$LIVE_FORMS" -kinds "$LIVE_KINDS" -comment-per-start "$COMMENT_PER_START" -out /work/plan.json)
 [ "$DRY_RUN" = 0 ] || plan_args+=(-dry-run)
+[ "$ALTERNATE_SLOTS" = 0 ] || plan_args+=(-alternate-slots)
 if [ "$ROLE" = control ]; then
   : "${CONTROL_DELAYS:?the control role needs CONTROL_DELAYS, the delay table of the second control}"
   printf '%s\n' "$CONTROL_DELAYS" > /work/control-delays.json
@@ -349,10 +387,10 @@ live_done() {
 # live_reset <name>: the head's database put back in a cutover's state in place (reset.sql), its
 # state before and after printed.
 live_reset() {
-  say "RESET $1 found $(psql -X -q -tA -h 127.0.0.1 -p 5432 -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/reset-state.sql")"
-  psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/reset.sql" > "/work/reset-$1.out" 2>&1 ||
+  say "RESET $1 found $(psql -X -q -tA -h 127.0.0.1 -p "$(pg_port "$LIVE_HEAD_DB")" -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/reset-state.sql")"
+  psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$(pg_port "$LIVE_HEAD_DB")" -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/reset.sql" > "/work/reset-$1.out" 2>&1 ||
     { cat "/work/reset-$1.out"; fail "the reset before $1"; }
-  say "RESET $1 state $(psql -X -q -tA -h 127.0.0.1 -p 5432 -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/reset-state.sql")"
+  say "RESET $1 state $(psql -X -q -tA -h 127.0.0.1 -p "$(pg_port "$LIVE_HEAD_DB")" -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/reset-state.sql")"
 }
 
 # live_autovacuum <name> <before|after>: the head Postgres's autovacuum workers and the reset tables'
@@ -360,7 +398,7 @@ live_reset() {
 # reset table of the head's database at either reading or a count moved between them.
 live_autovacuum() {
   local line before workers
-  line=$(psql -X -q -tA -h 127.0.0.1 -p 5432 -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/autovacuum.sql")
+  line=$(psql -X -q -tA -h 127.0.0.1 -p "$(pg_port "$LIVE_HEAD_DB")" -U postgres -d "$LIVE_HEAD_DB" -f "$CSHAPED_DIR/autovacuum.sql")
   printf '%s\n' "$line" > "/work/autovacuum-$1-$2.txt"
   say "AUTOVACUUM $1 $2 $line"
   [ "$2" = after ] || return 0
@@ -373,7 +411,9 @@ live_autovacuum() {
   fi
 }
 
-live_admin() { if [ "$1" = head ]; then echo postgres; else echo admin_b; fi; }
+# live_admin <side>: the admin database of the instance the side's database is on, whose
+# pg_stat_statements the side's traces read.
+live_admin() { if [ "$(pg_port "$(live_db "$1")")" = 5432 ]; then echo postgres; else echo admin_b; fi; }
 live_db() { if [ "$1" = head ]; then echo "$LIVE_HEAD_DB"; else echo "$LIVE_BASE_DB"; fi; }
 live_trace_reset() { q "$(live_admin "$1")" 'select pg_stat_statements_reset()' > /dev/null || fail "reset the $1's statements"; }
 
@@ -415,19 +455,26 @@ live_meta() {
       comment_wait: $waits}'
 }
 
-# live_warmup <side>: before the side's first timed start, a server of that side, the head's with
-# its worker off, starts once on its restored copy (the head's applies its own migrations, the
+# live_warmup <side> [slot]: before the side's first timed start, a server of that side, the head's
+# with its worker off, starts once on its restored copy (the head's applies its own migrations, the
 # base's its migration and its start-up refresh), reads each issue in each form, settles, stays up
 # until the ask kept count is settled (kept_settle), stops; then the database is vacuumed and
-# analyzed. Every timed start after it begins on that settled count.
+# analyzed. Every timed start after it begins on that settled count. With ALTERNATE_SLOTS=1 each
+# side is warmed on slot b's database too (h-warmup-b, b-warmup-a).
 live_warmup() {
-  local side=$1 name binary db port before hz k f n
+  local side=$1 slot=${2:-a} name binary db port before hz k f n suffix=''
   local -a env=()
-  if [ "$side" = head ]; then
-    name=h-warmup binary=$HEAD_BIN db=$LIVE_HEAD_DB port=8875 env=(DISPATCH_TEST_BACKLINK_WORKER=0 "${HEAD_PASSES_ENV[@]}")
-  else
-    name=b-warmup binary=$BASE_BIN db=$LIVE_BASE_DB port=8876
+  live_slot "$slot"
+  if [ "$slot" = b ]; then
+    suffix=-b
+    [ "$side" = head ] || suffix=-a
   fi
+  if [ "$side" = head ]; then
+    name=h-warmup$suffix binary=$HEAD_BIN db=$LIVE_HEAD_DB env=(DISPATCH_TEST_BACKLINK_WORKER=0 "${HEAD_PASSES_ENV[@]}")
+  else
+    name=b-warmup$suffix binary=$BASE_BIN db=$LIVE_BASE_DB
+  fi
+  port=$(live_port "$db" 8875)
   before=$(q "$db" 'select max(version) from schema_migrations')
   : > "/work/client-$name.tsv"
   live_start "$name" "$binary" "$db" "$port" "${env[@]}"
@@ -515,12 +562,13 @@ live_side_start() {
   local -a pids=() env=()
   cuts_from=$(live_cuts_from "$side" "$kind")
   if [ "$side" = head ]; then
-    name="h-$kind-$pair" binary=$HEAD_BIN db=$LIVE_HEAD_DB port=8871
+    name="h-$kind-$pair" binary=$HEAD_BIN db=$LIVE_HEAD_DB
     env=("${HEAD_PASSES_ENV[@]}")
     [ "$DIAG_HEAD_WORKER" = on ] || env+=(DISPATCH_TEST_BACKLINK_WORKER=0)
   else
-    name="b-$kind-$pair" binary=$BASE_BIN db=$LIVE_BASE_DB port=8872
+    name="b-$kind-$pair" binary=$BASE_BIN db=$LIVE_BASE_DB
   fi
+  port=$(live_port "$db" 8871)
   [ "$cuts_from" = plan ] || plan_cuts='[]'
   if [ "$side" = head ] && [ "$ROLE" != calibration ]; then
     live_reset "$name"
@@ -585,9 +633,12 @@ live_last_cut() {
   jq -s --argjson pair "$1" '[.[] | select(.kind == "first" and .side == "head" and .pair == $pair)] | last | .cuts // {} | [.[]] | max // empty' /work/live-starts.jsonl
 }
 
+# live_first_kind and live_comment_kind: each pair's two starts in the seed's order, on the pair's
+# slot (a where the plan does not alternate).
 live_first_kind() {
-  local pair form head_first cuts plan_cuts deadline
-  while IFS=$'\t' read -r pair form head_first cuts; do
+  local pair form head_first slot cuts plan_cuts deadline
+  while IFS=$'\t' read -r pair form head_first slot cuts; do
+    live_slot "$slot"
     plan_cuts="[${cuts}]"
     deadline=$((SZ_BASE_FIRST * 1000))
     if [ "$head_first" = true ]; then
@@ -607,12 +658,14 @@ live_first_kind() {
         live_side_start head first "$pair" "$form" 0
       fi
     fi
-  done < <(jq -r '.first[] | [.pair, .form, .head_first, ((.cuts // []) | map(tostring) | join(","))] | @tsv' /work/plan.json)
+  done < <(jq -r '.first[] | [.pair, .form, .head_first, (.head_slot // "a"), ((.cuts // []) | map(tostring) | join(","))] | @tsv' /work/plan.json)
+  live_slot a
 }
 
 live_comment_kind() {
-  local pair form head_first issue
-  while IFS=$'\t' read -r pair form head_first issue; do
+  local pair form head_first slot issue
+  while IFS=$'\t' read -r pair form head_first slot issue; do
+    live_slot "$slot"
     if [ "$head_first" = true ]; then
       live_side_start head comment "$pair" "$form" 0 '[]' "$issue"
       live_side_start base comment "$pair" "$form" 0 '[]' "$issue"
@@ -620,69 +673,95 @@ live_comment_kind() {
       live_side_start base comment "$pair" "$form" 0 '[]' "$issue"
       live_side_start head comment "$pair" "$form" 0 '[]' "$issue"
     fi
-  done < <(jq -r '.comment[] | [.pair, .form, .head_first, (.issue // "")] | @tsv' /work/plan.json)
+  done < <(jq -r '.comment[] | [.pair, .form, .head_first, (.head_slot // "a"), (.issue // "")] | @tsv' /work/plan.json)
+  live_slot a
 }
 
 # live_held <warm|minute>: the held kinds, with the head's worker off over a cutover's state, so no
-# count of its definition is stored, a head and a base server up at once.
+# count of its definition is stored, a head and a base server up at once: one start a side for the
+# whole kind (start pair -1), or, with ALTERNATE_SLOTS=1, one start a side for each pair on the pair's
+# slot. The minute reads keep one schedule from the kind's first start either way, so a pair's
+# restart falls in the minute after its previous pair's last read.
 live_held() {
-  local kind=$1 hz_h hz_b pair issue form head_first minute t0 at side order n port
-  [ "$ROLE" = calibration ] || { live_reset "h-$kind"; live_autovacuum "h-$kind" before; }
+  local kind=$1 pair slot
+  HELD_T0=
+  if [ "$ALTERNATE_SLOTS" = 1 ]; then
+    while IFS=$'\t' read -r pair slot; do
+      live_slot "$slot"
+      live_held_start "$kind" "$pair"
+    done < <(jq -r --arg kind "$kind" '[.[$kind][] | {pair, head_slot}] | unique_by(.pair) | .[] | [.pair, .head_slot] | @tsv' /work/plan.json)
+    live_slot a
+  else
+    live_held_start "$kind" -1
+  fi
+}
+
+# live_held_start <warm|minute> <start pair>: one held start a side, for every pair of the kind
+# (start pair -1) or for that pair alone, each server on its database's instance's port.
+live_held_start() {
+  local kind=$1 start=$2 sfx='' hz_h hz_b pair issue form head_first minute at side order n port hport bport
+  [ "$start" = -1 ] || sfx="-$start"
+  hport=$(live_port "$LIVE_HEAD_DB" 8873) bport=$(live_port "$LIVE_BASE_DB" 8873)
+  [ "$ROLE" = calibration ] || { live_reset "h-$kind$sfx"; live_autovacuum "h-$kind$sfx" before; }
   live_trace_reset head
   live_trace_reset base
-  : > "/work/client-h-$kind.tsv"
-  : > "/work/client-b-$kind.tsv"
-  live_start "h-$kind" "$HEAD_BIN" "$LIVE_HEAD_DB" 8873 DISPATCH_TEST_BACKLINK_WORKER=0
+  : > "/work/client-h-$kind$sfx.tsv"
+  : > "/work/client-b-$kind$sfx.tsv"
+  live_start "h-$kind$sfx" "$HEAD_BIN" "$LIVE_HEAD_DB" "$hport" DISPATCH_TEST_BACKLINK_WORKER=0
   hz_h=$LIVE_HEALTHZ
-  live_start "b-$kind" "$BASE_BIN" "$LIVE_BASE_DB" 8874
+  live_start "b-$kind$sfx" "$BASE_BIN" "$LIVE_BASE_DB" "$bport"
   hz_b=$LIVE_HEALTHZ
   if [ "$kind" = warm ]; then
     while IFS=$'\t' read -r pair issue form head_first; do
       order="head base"
       [ "$head_first" = true ] || order="base head"
       for side in $order; do
-        port=8873
-        [ "$side" = head ] || port=8874
+        port=$hport
+        [ "$side" = head ] || port=$bport
         for n in $(seq 1 "$SZ_WARM_UPS"); do
           LIVE_SEQ=$((LIVE_SEQ + 1))
-          live_read "${side:0:1}-warm" "$port" warmup "$pair" "$issue" "$form" "${DELAY["warm|$issue"]:-0}" "$LIVE_SEQ"
+          live_read "${side:0:1}-warm$sfx" "$port" warmup "$pair" "$issue" "$form" "${DELAY["warm|$issue"]:-0}" "$LIVE_SEQ"
         done
         for n in $(seq 1 "$SZ_WARM"); do
           LIVE_SEQ=$((LIVE_SEQ + 1))
-          live_read "${side:0:1}-warm" "$port" warm "$pair" "$issue" "$form" "${DELAY["warm|$issue"]:-0}" "$LIVE_SEQ"
+          live_read "${side:0:1}-warm$sfx" "$port" warm "$pair" "$issue" "$form" "${DELAY["warm|$issue"]:-0}" "$LIVE_SEQ"
         done
       done
-    done < <(jq -r '.warm[] | [.pair, .issue, .form, .head_first] | @tsv' /work/plan.json)
+    done < <(jq -r --argjson p "$start" '.warm[] | select($p < 0 or .pair == $p) | [.pair, .issue, .form, .head_first] | @tsv' /work/plan.json)
   else
-    now_ms
-    t0=$NOW_MS
+    [ -n "$HELD_T0" ] || { now_ms; HELD_T0=$NOW_MS; }
     while IFS=$'\t' read -r pair minute issue form head_first; do
-      at=$((t0 + (pair * SZ_MINUTE_READS + minute) * SZ_MINUTE_SECONDS * 1000))
+      at=$((HELD_T0 + (pair * SZ_MINUTE_READS + minute) * SZ_MINUTE_SECONDS * 1000))
       now_ms
       [ "$NOW_MS" -ge "$at" ] || sleep "$(printf '%d.%03d' $(((at - NOW_MS) / 1000)) $(((at - NOW_MS) % 1000)))"
       order="head base"
       [ "$head_first" = true ] || order="base head"
       for side in $order; do
-        port=8873
-        [ "$side" = head ] || port=8874
+        port=$hport
+        [ "$side" = head ] || port=$bport
         LIVE_SEQ=$((LIVE_SEQ + 1))
-        live_read "${side:0:1}-minute" "$port" minute "$pair" "$issue" "$form" "${DELAY["minute|$issue"]:-0}" "$LIVE_SEQ"
+        live_read "${side:0:1}-minute$sfx" "$port" minute "$pair" "$issue" "$form" "${DELAY["minute|$issue"]:-0}" "$LIVE_SEQ"
       done
-    done < <(jq -r '.minute[] | .pair as $p | .minute as $m | .reads[] | [$p, $m, .issue, .form, .head_first] | @tsv' /work/plan.json)
+    done < <(jq -r --argjson p "$start" '.minute[] | select($p < 0 or .pair == $p) | .pair as $q | .minute as $m | .reads[] | [$q, $m, .issue, .form, .head_first] | @tsv' /work/plan.json)
   fi
-  [ "$ROLE" = calibration ] || live_autovacuum "h-$kind" after
-  stop_server "h-$kind"
-  stop_server "b-$kind"
-  live_trace head "h-$kind"
-  live_trace base "b-$kind"
-  live_record "h-$kind" "$(live_meta "$kind" -1 head '' "h-$kind" "$hz_h" 0 '{}' "$(live_qnull "$LIVE_HEAD_DB")" none '[]' 0 true)"
-  live_record "b-$kind" "$(live_meta "$kind" -1 base '' "b-$kind" "$hz_b" 0 '{}' "$(live_qnull "$LIVE_BASE_DB")" none '[]' 0 true)"
+  [ "$ROLE" = calibration ] || live_autovacuum "h-$kind$sfx" after
+  stop_server "h-$kind$sfx"
+  stop_server "b-$kind$sfx"
+  live_trace head "h-$kind$sfx"
+  live_trace base "b-$kind$sfx"
+  live_record "h-$kind$sfx" "$(live_meta "$kind" "$start" head '' "h-$kind$sfx" "$hz_h" 0 '{}' "$(live_qnull "$LIVE_HEAD_DB")" none '[]' 0 true)"
+  live_record "b-$kind$sfx" "$(live_meta "$kind" "$start" base '' "b-$kind$sfx" "$hz_b" 0 '{}' "$(live_qnull "$LIVE_BASE_DB")" none '[]' 0 true)"
 }
 
 : > /work/live-starts.jsonl
 : > /work/live-reads.jsonl
 live_warmup head
 live_warmup base
+if [ "$ALTERNATE_SLOTS" = 1 ]; then
+  live_warmup head b
+  live_warmup base b
+  live_slot a
+fi
 for kind in $LIVE_KINDS; do
   say "LIVE kind=$kind started"
   case $kind in
