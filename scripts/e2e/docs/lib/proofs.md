@@ -16,7 +16,7 @@ The target hands the script each of these instead, so the run builds nothing and
 | the driver | `//packages/daemon/internal/daemon:rig_binary`, in `LEGION_E2E_DRIVER` |
 | the broker | `nats-server` 2.15.4, the release `packages/envoy` pins (`//bazel/tools:nats_server_2_15_4`), in `LEGION_E2E_NATS_BIN` |
 | the broker's address | `//packages/envoy/internal/testnats/cmd/loopbackhost`, in `LEGION_E2E_LOOPBACKHOST` |
-| the Envoy commands the driver starts | Bazel's test builds of Dispatch, the listener, natsd, fixturebuckets and the sign-in issuer, in testbuild's `LEGION_TEST_BUILD_*` |
+| the Envoy commands its driver starts | Bazel's test builds of only the commands that proof's driver starts (`_DAEMON_PROOF_ENVOY`: Dispatch, the listener, fixturebuckets), in testbuild's `LEGION_TEST_BUILD_*`; testbuild refuses any other it starts |
 | the database | a PostgreSQL server of the target's own (the `postgres` service), in `LEGION_TEST_PG_DSN` |
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 

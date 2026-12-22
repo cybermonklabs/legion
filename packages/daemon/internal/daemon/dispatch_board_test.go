@@ -87,9 +87,6 @@ type liveDispatch struct {
 	stepOrder []string
 	// plans is each plan the daemon wrote, by its id, its fields as the first write set them.
 	plans map[string]map[string]any
-	// attestations is each attestation the daemon wrote, by its key under the issue
-	// (<key>/<generation>/<task>/<attester>/<place>), its fields as the last write left them.
-	attestations map[string]map[string]any
 	// logs is the event log a test seeded of each issue (logEvents), oldest first, and reads is
 	// every read the daemon made of an issue's log after a cursor, as key>after, in order.
 	logs  map[string][]json.RawMessage
@@ -1318,20 +1315,14 @@ func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.Respons
 // putAttestation takes one write of an attestation of key, as Dispatch's PUT
 // /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place} does for a credential
 // that proves no session: only the session legion-daemon:<project> writes one (daemonWrite), and
-// the answer is 200 with the attestation as it stands after the write. It does not refuse a write
-// for its values or for an attempt or entry below the one it holds, as Dispatch does: the daemon's
-// outbox sends each attestation as its task_attestations row holds it (record.AttestationRecord).
+// the answer is 200 with the attestation the write holds. It keeps nothing: no proof reads an
+// attestation back, and it does not refuse a write for its values or for an attempt or entry
+// below one Dispatch holds, as Dispatch does.
 func (b *liveDispatch) putAttestation(key, place string, req *http.Request, w http.ResponseWriter) {
 	write, ok := b.daemonWrite(key, "an attestation", req, w)
 	if !ok {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.attestations == nil {
-		b.attestations = map[string]map[string]any{}
-	}
-	b.attestations[key+"/"+place] = write
 	if err := json.NewEncoder(w).Encode(write); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the attestation %s/%s: %v", key, place, err)
 	}

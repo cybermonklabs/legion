@@ -9,7 +9,8 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 - the driver, //packages/daemon/internal/daemon:rig_binary, in LEGION_E2E_DRIVER;
 - nats-server 2.15.4, the release packages/envoy pins and the lib builds, in LEGION_E2E_NATS_BIN;
 - loopbackhost, which claims the broker's loopback address, in LEGION_E2E_LOOPBACKHOST;
-- the Envoy commands the driver starts, Bazel's builds in testbuild's LEGION_TEST_BUILD_* runfiles;
+- the Envoy commands its driver starts (_DAEMON_PROOF_ENVOY), Bazel's builds in testbuild's
+  LEGION_TEST_BUILD_* runfiles;
 - a PostgreSQL server of the target's own (the postgres service, which sets LEGION_TEST_PG_DSN);
 - the pinned jj, which the daemon's boot requires.
 
@@ -31,26 +32,33 @@ _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
-    "LEGION_TEST_BUILD_NATSD": "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
-    "LEGION_TEST_BUILD_OIDC_ISSUER": "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
+}
+
+# The Envoy commands each proof's driver starts (keys of _ENVOY_COMMANDS); a proof not listed starts none.
+_DAEMON_PROOF_ENVOY = {
+    "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
+    "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
+    "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data = [], env = {}, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
       script: the entry script's file name in scripts/e2e.
       size: the test's Bazel size.
       deadline: the hard outer deadline of the run, in seconds (deadline_test).
+      envoy: the Envoy commands its driver starts, as keys of _ENVOY_COMMANDS; testbuild refuses
+        any other the driver starts.
       tools: tools beyond jj (bazel/tools/defs.bzl's TOOLS).
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
       **kwargs: passed to tool_harness_test.
     """
-    given = {variable: _runfile(label) for variable, label in _ENVOY_COMMANDS.items()}
+    given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
         "LEGION_E2E_DRIVER": _runfile(_DRIVER),
         "LEGION_E2E_LOOPBACKHOST": _runfile(_LOOPBACKHOST),
@@ -67,10 +75,10 @@ def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data =
             _DRIVER,
             _LOOPBACKHOST,
             _NATS_SERVER,
-            # The checkout's go.work, which the driver reads to know its root.
-            "//:go_work",
+            # The checkout's go.work, which the driver stats to find its root.
+            "//:go.work",
             "//scripts/e2e/lib:reads_live_daemon_proof",
-        ] + _ENVOY_COMMANDS.values() + data,
+        ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data,
         env = given,
         services = ["postgres"],
         tools = ["jj"] + tools,
@@ -125,15 +133,13 @@ def fixture_proof_test(script, judges, fixtures, size, deadline):
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
     for script, size in DAEMON_PROOFS.items():
-        daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size])
+        daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size], envoy = _DAEMON_PROOF_ENVOY.get(script, []))
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
         fixtures = "consumer-lag",
-        # Its sampler arms wait on the real clock: 7 s of samples, and a read the sampler cuts at
-        # 60 s.
-        size = "medium",
-        deadline = 240,
+        size = "small",
+        deadline = 60,
     )
     fixture_proof_test(
         script = "trees-in-flight-judge-fixtures.sh",
