@@ -1,9 +1,9 @@
 package api
 
 // status_change.go is POST /api/v1/issues/{key}/status-change and the status-change form of PATCH
-// /api/v2/issues/{key} (a body carrying include_children, unlink_children or dry_run): a status
-// change of one issue that names, with an option, what happens to the open issues under it, so
-// that no closed issue keeps an open issue below it (R24, parent_status_rule.go).
+// /api/v2/issues/{key} (a body carrying include_children, unlink_children, include_parent or
+// dry_run set to true): a status change of one issue that can also name what happens to the open
+// issues under it so that no closed issue keeps an open issue below it (R24, parent_status_rule.go).
 //
 // The call is a sequence of single-issue writes, each one the PATCH's own write (writeIssue) in a
 // transaction of its own, in an order where every write keeps the rule: the unlinks of
@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -773,7 +772,7 @@ func (run *statusChangeRun) namedComment() string {
 			options = append(options, move.Option)
 		}
 	}
-	room := itemblocks.Units16("\n" + movesLeftOutLine(len(moves)))
+	room := text.Units16("\n" + movesLeftOutLine(len(moves)))
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
@@ -782,7 +781,7 @@ func (run *statusChangeRun) namedComment() string {
 		if index < len(moves)-1 {
 			bound -= room
 		}
-		if units += itemblocks.Units16(line); units > bound {
+		if units += text.Units16(line); units > bound {
 			left = len(moves) - index
 			break
 		}
