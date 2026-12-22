@@ -104,7 +104,7 @@ set_option maxHeartbeats 1000000 in
 theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
     FinishesStill s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
@@ -116,9 +116,10 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and,
+    Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Bool.and_self, bne_self_eq_false,
+    Id.run_pure, f0, hJ.2.2.2, g1, g2, g3, fc, l1, l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (with_reducible apply finishesStill_ite)
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
   all_goals repeat' still_step
@@ -129,7 +130,7 @@ set_option maxHeartbeats 1000000 in
 theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r)
     (hM : ¬ Moves s r) : FinishesStill s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
@@ -143,10 +144,10 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   simp only [m2, Bool.not_false, Bool.true_and] at l8
   have l8' : (r.rating != 0) = false := l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, f0, f1,
-    f2, f3, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l7, l8', l9, fwk, m1, m2, m3, m4, m5, m6]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and,
+    Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Bool.and_self, bne_self_eq_false,
+    Id.run_pure, f0, hJ.2.2.2, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8', l9, fwk, m1, m2, m3, m4, m5, m6]
   repeat' (with_reducible apply finishesStill_ite)
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
   all_goals repeat' still_step
