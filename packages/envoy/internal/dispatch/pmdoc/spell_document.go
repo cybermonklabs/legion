@@ -374,9 +374,10 @@ func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, e
 		}
 	}
 	spelling.Tree = s.storedTree(taken)
-	// Checked after the losses: a stop at the whole reading cuts no node, so it names none with its
-	// cause (stoppedShort).
-	spelling.Stopped = s.budget.over()
+	// The budget's last check, for the stop it may record (spellBudget.over), which spellWithBudget
+	// reports: after the losses, since a stop at the whole reading cuts no node, so it names none
+	// with its cause (stoppedShort).
+	s.budget.over()
 	return spelling, missed, nil
 }
 

@@ -110,7 +110,7 @@ func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.
 	}
 	defer place.release()
 	s.renderPaths.readSpellings.Add(1)
-	spelling, err := pmdoc.Form{}.Settling().In(place).Spell(seeded)
+	spelling, err := heldForm(readSpellingPath, pmdoc.Form{}).In(place).Spell(seeded)
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, documentSchemaError(err)
 	}

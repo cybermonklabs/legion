@@ -453,7 +453,7 @@ func mainAnswerMismatch(main mainUploadAnswer, markdown, answer string, refusal 
 }
 
 // mainAnswerFields are a line's fields of main's answer and this build's: each one's kind, sha256
-// and length.
+// and length, and a refusal's words in full, so a reader compares the two refusals themselves.
 func mainAnswerFields(main mainUploadAnswer, answer string, refusal error) string {
 	mainText, mainKind := main.Stored, "stored"
 	if main.Error != "" {
@@ -463,8 +463,15 @@ func mainAnswerFields(main mainUploadAnswer, answer string, refusal error) strin
 	if refusal != nil {
 		headKind = "refused"
 	}
-	return fmt.Sprintf("main_answer=%s main_answer_sha256=%s main_answer_len=%d head_answer=%s head_answer_sha256=%s head_answer_len=%d",
+	line := fmt.Sprintf("main_answer=%s main_answer_sha256=%s main_answer_len=%d head_answer=%s head_answer_sha256=%s head_answer_len=%d",
 		mainKind, sha256Hex(mainText), len(mainText), headKind, sha256Hex(headText), len(headText))
+	if main.Error != "" {
+		line += fmt.Sprintf(" main_refusal=%q", main.Error)
+	}
+	if refusal != nil {
+		line += fmt.Sprintf(" head_refusal=%q", refusal.Error())
+	}
+	return line
 }
 
 // withPlantedRefusal is write with the hold path's readings of a document holding the planted

@@ -827,29 +827,26 @@ func (b *blockSpeller) step(verdict blockVerdict) bool {
 			b.reading.done, b.reading.parsed = true, !verdict.crossing && !verdict.refused
 			return false
 		}
-	case b.reading.rounds < spellRounds && b.stepNamed(verdict):
-	case !b.allRemoved():
-		// Past the eighth reading stepNamed did not record what this reading read back.
-		if b.reading.rounds >= spellRounds {
-			b.confirm(b.culprits(verdict))
-		}
-		for _, n := range b.nodes {
-			n.at = max(n.at, n.removal())
-		}
 	default:
-		b.reading.done, b.reading.parsed = true, !verdict.crossing && !verdict.refused
-		return false
+		early, removed := b.reading.rounds < spellRounds, b.allRemoved()
+		var culprits []int
+		if early || !removed {
+			culprits = b.culprits(verdict)
+			b.confirm(culprits)
+		}
+		switch {
+		case early && b.stepNodes(culprits):
+		case !removed:
+			for _, n := range b.nodes {
+				n.at = max(n.at, n.removal())
+			}
+		default:
+			b.reading.done, b.reading.parsed = true, !verdict.crossing && !verdict.refused
+			return false
+		}
 	}
 	b.build()
 	return true
-}
-
-// stepNamed records the rung the reading read each node back at (confirm) and steps the nodes it
-// names (stepNodes).
-func (b *blockSpeller) stepNamed(verdict blockVerdict) bool {
-	culprits := b.culprits(verdict)
-	b.confirm(culprits)
-	return b.stepNodes(culprits)
 }
 
 // confirm records the rung a reading the block took read each node back at (confirmed): where it

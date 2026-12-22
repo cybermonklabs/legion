@@ -471,5 +471,5 @@ func updateClient(t *testing.T, update []byte) crdt.ClientID {
 // text: within the document byte bound where the fallbacks bring it there, and in its faithful
 // spelling otherwise.
 func settlementSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	return settlementForm.Spell(tree)
+	return heldForm(pathSettlement, settlementForm).Spell(tree)
 }

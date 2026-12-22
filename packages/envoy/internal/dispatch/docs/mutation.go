@@ -1019,17 +1019,16 @@ func (s *Service) logUnspelledLosses(w writeSearches, artifactID string, tree *p
 	if len(losses) == 0 {
 		return
 	}
-	staged := make(map[pmdoc.Loss]bool)
+	type lossNode struct{ blockID, writer, shape string }
+	nodeOf := func(loss pmdoc.Loss) lossNode { return lossNode{loss.BlockID, loss.Writer, loss.Shape} }
+	staged := make(map[lossNode]bool)
 	if spelled != nil {
 		for _, loss := range spelled.spelling.Losses {
-			loss.Cause, loss.Cut = "", false
-			staged[loss] = true
+			staged[nodeOf(loss)] = true
 		}
 	}
 	for _, loss := range losses {
-		key := loss
-		key.Cause, key.Cut = "", false
-		if staged[key] {
+		if staged[nodeOf(loss)] {
 			continue
 		}
 		s.log().Error("dispatch: a write stored a tree its writer did not spell, in its nearest spelling",

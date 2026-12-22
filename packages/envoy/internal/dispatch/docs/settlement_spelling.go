@@ -111,11 +111,11 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 }
 
 // settlementForm is the form a room's version stores its document in, a settlement's, a
-// snapshot's and a named version's: this build's own, within the document byte bound, spelled as
-// a room's version (pmdoc.Form.Settling), which past H stores the release before's bytes with no
-// read-back where the hold path finds no rendering the reader takes, as that release versioned
-// every room capture.
-var settlementForm = pmdoc.Form{}.Within(pmdoc.MaxDocumentBytes).Settling()
+// snapshot's and a named version's: this build's own, within the document byte bound. Each of
+// those paths spells it as a room's version (heldForm), which past H stores the release before's
+// bytes with no read-back where the hold path finds no rendering the reader takes, as that release
+// versioned every room capture.
+var settlementForm = pmdoc.Form{}.Within(pmdoc.MaxDocumentBytes)
 
 // spelling is tree as settlement stores it, within the document byte bound where the fallbacks
 // bring it there and in its faithful spelling otherwise: the spelling the settlement made before
@@ -154,7 +154,7 @@ func (st *settlement) splicedSpelling(ctx context.Context, tree *pmdoc.Node) *pm
 	if !pmdoc.HoldsCandidate(tree) || st.seeds.seed(tree) != nil {
 		return nil
 	}
-	if _, ok := spellRunFrom(ctx).made(settlementForm, tree); ok {
+	if _, ok := spellRunFrom(ctx).made(pathSettlement, settlementForm, tree); ok {
 		return nil
 	}
 	base := st.readSpelling
@@ -280,7 +280,7 @@ func (st *settlement) rendering(ctx context.Context, tree *pmdoc.Node) (string, 
 // CauseBoundAndDecodeCap. It is spelled before the settlement's lock as every spelling is: under
 // the lock a form the settlement has not spelled is errSpellBeforeLock.
 func (st *settlement) cappedSpelling(ctx context.Context, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	return st.service.spellInRun(ctx, st.room, pathSettlement, pmdoc.Form{}.Unspelled().Within(pmdoc.MaxDocumentBytes).Settling(), tree)
+	return st.service.spellInRun(ctx, st.room, pathSettlement, pmdoc.Form{}.Unspelled().Within(pmdoc.MaxDocumentBytes), tree)
 }
 
 // spellingRepair is what one settlement's spelling repair (repairSpelling) did: wrote the repair

@@ -228,8 +228,8 @@ func (s *Service) spellWithin(place *spellPlace, path string, form pmdoc.Form, t
 // decisions step's, a read's and a room's version's. An upload, a seed and a rebuild from
 // markdown are the writes whose parse read the caller's markdown back whole in that release and
 // refused what it misread: those take that read-back (pmdoc.BaseOutcome) and answer its refusal as
-// that release did (asWrittenRefusal). A rebuild from the latest version spells in a settling
-// form of its own.
+// that release did (asWrittenRefusal). A rebuild from the latest version spells in
+// rebuildLatestForm.
 func heldForm(path string, form pmdoc.Form) pmdoc.Form {
 	switch path {
 	case pathReplace, pathSeed, pathRebuild:
@@ -237,6 +237,12 @@ func heldForm(path string, form pmdoc.Form) pmdoc.Form {
 	}
 	return form.Settling()
 }
+
+// rebuildLatestForm is the form a rebuild from the latest version spells in. It shares pathRebuild
+// with a rebuild from markdown, which heldForm leaves unsettled, but it restores the server's own
+// text, as the release before rendered it, so past H it takes that release's bytes unread
+// (pmdoc.Form.Settling), as a room's version does.
+var rebuildLatestForm = pmdoc.Form{}.Settling()
 
 // asWrittenRefusal is err, the refusal of a write's spelling of the tree its parse made of the
 // caller's markdown, where it is the release before's refusal that the hold path took
@@ -355,12 +361,13 @@ func (r *spellRun) lookup(form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpel
 	return pmdoc.DocumentSpelling{}, 0, false
 }
 
-// made is the spelling r made of tree in form, where it made one (lookup): it spells nothing and
-// leaves no tree wanted.
-func (r *spellRun) made(form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, bool) {
+// made is the spelling r made of tree in form as a write on path spells it (heldForm), where it
+// made one (lookup): it spells nothing and leaves no tree wanted.
+func (r *spellRun) made(path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, bool) {
 	if r == nil {
 		return pmdoc.DocumentSpelling{}, false
 	}
+	form = heldForm(path, form)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	spelling, _, ok := r.lookup(form, tree)

@@ -816,7 +816,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return retired, nil
 	}
 	if dryRun {
-		savepoint, err := tx.Begin(ctx)
+		savepoint, err := store.BeginSavepoint(ctx, tx)
 		if err != nil {
 			return PremortemReport{}, nil, fmt.Errorf("open the dry run's savepoint: %w", err)
 		}

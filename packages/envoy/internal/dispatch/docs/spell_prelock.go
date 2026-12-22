@@ -223,7 +223,7 @@ func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string,
 	if err != nil {
 		return
 	}
-	_, _, _ = s.spelledSeed(ctx, artifactID, pathRebuild, pmdoc.Form{}.Settling(), tree)
+	_, _, _ = s.spelledSeed(ctx, artifactID, pathRebuild, rebuildLatestForm, tree)
 }
 
 // spellSeededBeforeLock spells tree, a write's whole tree of artifactID, into ctx's run, with the

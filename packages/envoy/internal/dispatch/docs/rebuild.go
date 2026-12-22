@@ -216,8 +216,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// seed is written in and spelled (seedInForm), and past H with no rendering the reader takes it
 	// is answered as the release before answered its parse of that markdown (asWrittenRefusal);
 	// the latest version's own markdown is the server's text, which the rebuild restores whatever
-	// it weighs, spelled with no bound, past H in the release before's bytes unread, as that release
-	// rendered it (pmdoc.Form.Settling).
+	// it weighs, spelled with no bound in rebuildLatestForm.
 	// What either spelling loses is logged once the transaction commits (Ledger.logLosses).
 	form := pmdoc.Form{}
 	var canonical string
@@ -226,7 +225,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	var seeded renderedTree
 	if markdown == nil {
 		var spelling pmdoc.DocumentSpelling
-		seeded, spelling, err = s.spelledSeed(ctx, artifactID, pathRebuild, form.Settling(), tree)
+		seeded, spelling, err = s.spelledSeed(ctx, artifactID, pathRebuild, rebuildLatestForm, tree)
 		losses = spelling.Losses
 	} else if seeded, form, losses, err = s.seedInForm(ctx, artifactID, pathRebuild, tree); err != nil {
 		err = asWrittenRefusal(*markdown, err)
