@@ -212,7 +212,7 @@ func (c *cleanups) run(ctx context.Context) {
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(stopped)
-		timer := time.NewTimer(reportCleanupTimeout)
+		timer := time.NewTimer(reportCleanupTimeout + 500*time.Millisecond)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
