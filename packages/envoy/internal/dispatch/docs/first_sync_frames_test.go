@@ -398,9 +398,9 @@ const chainedClientsSamples = 3
 // both rungs are timed the same number of times, in turn, keeping the fastest of each: a cold start
 // or a load spike reaches the rung it lands on rather than the ratio, and neither side of the ratio
 // draws from more samples than the other.
+//
+//nolint:paralleltest // it stops the collector for the whole process (cputest.TimedWithoutCollections) and times its answers in the process's CPU, which the tests beside it would spend.
 func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *testing.T) {
-	// Not parallel: it stops the collector for the whole process (cputest.TimedWithoutCollections)
-	// and times its answers in the process's CPU, which the tests beside it would spend.
 	service, small := newTestService(t)
 	service.settle = time.Hour
 	large := createDocument(t, service.store, "# A room people append to")
