@@ -374,7 +374,7 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 	const report, reason = "reviewer-failed-a", "The first change missed the malformed input."
 	const shared = "Task r failed task a at head head-a and shares the return already under way."
 	pr := w.pulls["r"]
-	reportR := func() { mustTake(t, "R reports failing A", w.report("r", reviewer, pr.HeadSHA, "", report, "a")) }
+	reportR := func() { mustTake(t, "R reports failing A", w.report("r", reviewer, pr.HeadSHA, "fail", report, "a")) }
 	rejectR := func() {
 		mustTake(t, "R rejects its read of A", w.apply("R-rejects", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
 			State: "changes_requested", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: reason}))

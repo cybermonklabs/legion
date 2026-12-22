@@ -80,6 +80,7 @@ func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	// (keepStart), which is the rerun's wait the task's row holds.
 	from := s.standsAt()
 	s.walk.Place, s.walk.Wait, s.walk.WaitSince = place, record.StepWaitNone, nil
+	s.walk.State = record.TaskRunning
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: from, AgentWaitEffect: agentWaitEffectOf(owed),
 		AgentWaitSince: agentWaitSince},
 		owedStartMarks(owed, obligationGeneration), taskPull{})

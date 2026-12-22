@@ -119,6 +119,7 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	mustTake(t, "read the clean new head", apply("review-head-clean", intake.PullRequestMergeability{
 		Repo: pr.Repo, Number: pr.Number, Base: "main", HeadSHA: pushed,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+		ReadAt: stepClock.Add(2 * time.Minute),
 	}))
 	mustTake(t, "reviewer reports at the new head", apply("rerun-passes", intake.HandoffComplete{
 		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", Role: rerun.Role, Claim: rerun.Claim, Entry: rerun.Entry.Entry,
@@ -440,7 +441,7 @@ func approvedAcceptanceFixture(t *testing.T) *mergesOfMainGate {
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, f.issue.Key, "rev-d"),
 			StepTask: "d", StepPlace: 2, Entry: 1, HandoffCommit: "head-d", HandoffRecord: "rev-d-d", HandoffVersion: 1, Verdict: "pass",
-			CompletedAt: stepClock, Decision: &record.ReviewDecision{State: "approved", Head: "head-d"}}); err != nil {
+			CompletedAt: stepClock, Decision: &record.ReviewDecision{State: "approved", Head: "head-d", Entry: 1}}); err != nil {
 			return err
 		}
 		return records.PutAttestation(ctx, tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "d", Attester: "d", Position: 2,
