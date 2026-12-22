@@ -38,6 +38,17 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
+// migratedStoreWith is migratedStore on servers of its own, which telemetrytest.Start makes with
+// options: for a test whose store needs another size than the shared servers'
+// (telemetrytest.Options.ClickHouseMemory).
+func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
+	t.Helper()
+	store := telemetrytest.Start(t, options)
+	store.Migrate(t)
+	store.GrantReaders(t)
+	return store
+}
+
 // The dirty lease is the control: the probe must see both tables, a retained
 // notification and the CI stream before the next lease removes that state.
 func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
