@@ -241,7 +241,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 
 	// A merge that lands while the tree lingers runs no transition: the take the workflow core makes
 	// of it (its recheck of the task at its merge, recheckMerges) writes the issue into verifying
-	// itself, with its task done at its merge (takeLingering).
+	// itself, with its task done at its merge (writeTake).
 	t.Run("a member of a lingering tree waits in verifying at its merge", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)

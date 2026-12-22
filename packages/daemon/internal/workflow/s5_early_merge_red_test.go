@@ -19,7 +19,7 @@ import (
 // last (several merges, PLANS D2), and lets the issue enter verifying only at the last selected
 // task's merge. The tests below cover the engine's doors to the core's take: the entry into merging
 // (the core's entry take, and the engine-written entry it hands the core: startMove,
-// handMergeEntry), the take of a lingering tree's member (takeLingering), the link recheck
+// handMergeEntry), the take of a lingering tree's member (writeTake in a lingering tree), the link recheck
 // (judgeMergeWait's recheckMerges) and the boot's sweep (sweepMerged). GitHub's merge event itself
 // is several merges' own test.
 
@@ -202,7 +202,7 @@ func TestAMergeEntryBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 }
 
 // A merge that lands while the tree lingers, of the own pull request of a member's task at its merge
-// (takeLingering, which writes the move and the status itself), ends that task alone
+// (writeTake in a lingering tree, where no transition runs), ends that task alone
 // before the last: a done, b where it stood, the member standing where b puts it, its status
 // unwritten. The last task's merge, and that of a plan's one task, stand the member in verifying,
 // its status testing, once.

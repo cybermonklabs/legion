@@ -648,31 +648,15 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	return e.openChecksInVerifying(ctx, tx, ended, after.facts.Production)
 }
 
-// changeMerged ends the issue's open next change at the merge of merging, the task that merged:
-// issues.next_change is cleared and each reason that change carries is marked merged
-// (record.Store.MergeDefects), so a reason a merged change carried holds the close no more and
-// starts no change after it. It answers the issue as the end left it and what the stored wait says
-// of that end. A merge of a generation that is no open change of the issue ends nothing, and
-// neither does a merge before the last of a plan of several tasks: another task of the plan is
-// still unfinished (neither done nor left), so the change still works it. The merge is judged by
-// the task that merged, whatever task the pull request's row names, which may name none (a pull
-// request on the issue's own branch).
-func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merging string, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return issue, nil, err
-	}
-	if stored != nil && len(stored.Tasks) > 1 {
-		for _, task := range stored.Tasks {
-			switch task.State {
-			case record.TaskDone, record.TaskLeft:
-				continue
-			}
-			if task.Task != merging || task.Place.Kind != record.PlaceMerge {
-				return issue, nil, nil
-			}
-		}
-	}
+// changeMerged ends the issue's open next change at the issue-final move, the core's final take
+// (writeTake) or its move with no take (EnterVerifyingAtNoTake): issues.next_change is cleared and
+// each reason that change carries is marked merged (record.Store.MergeDefects), so a reason a merged
+// change carried holds the close no more and starts no change after it. It answers the issue as the
+// end left it and what the stored wait says of that end. A merge of a generation that is no open
+// change of the issue ends nothing. It reads no plan: the workflow core alone decided that the move
+// is the issue's last (lastToFinish, which counts a passed task finished), and a take before the
+// last never calls it, since the change still works the other tasks.
+func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	carried := issue.Generation
 	if issue.NextChange != carried {
 		// The generation that merged is no open change of the issue, so the reasons it carries
@@ -694,46 +678,35 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return issue, &record.WaitChangeEnd{Generation: carried, PullRequest: number, At: at}, nil
 }
 
-// mergedEntry writes the stored issue held by s, the task that merged, as its merge leaves it: the
-// change it merged ended (changeMerged), at GitHub's merged_at where the snapshot holds it and at now
-// otherwise, and the merger's completion that merge owes, on s's task alone
+// mergedEntry writes the merger's completion the merge of s's task owes, on s's task alone
 // (record.Store.SetMergerOwed, record.PlanTask.MergerOwedEntry): the merger was started on its step,
 // the merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed. The issue's mark (Issue.MergerCompletionOwed) is whether any task of the
 // generation still owes one, so another task's debt outlasts this merge's. The check an earlier run
-// of the issue left open closes, replaced by this merge (closeEarlierCheck). Both writers of a take
-// call it, a tree that runs (enterVerifying) and a lingering tree (takeLingering). It answers the
-// change's end (changeMerged), nil where the merge ended no open change.
-func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
+// of the issue left open closes, replaced by this merge (closeEarlierCheck). Every take writes it
+// (writeTake), early or final, in either tree.
+func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue := s.issue
-	at := issue.Merge.MergedAt
-	if at.IsZero() {
-		at = now
-	}
-	issue, ended, err := e.changeMerged(ctx, tx, issue, s.walk.Task, pr, at)
-	if err != nil {
-		return nil, err
-	}
 	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
-		return nil, err
+		return err
 	}
 	merger, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleMerger)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	entry, err := e.entryRunOn(ctx, tx, issue, s.walk, claim.RoleMerger)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var owes int64
 	if entry.Entry.Task != "" && !merger.Completed() {
 		owes = entry.Entry.Entry
 	}
 	if issue.MergerCompletionOwed, err = e.store.SetMergerOwed(ctx, tx, issue.Key, issue.Generation, s.walk.Task, owes); err != nil {
-		return nil, err
+		return err
 	}
 	s.issue = issue
-	return ended, nil
+	return nil
 }
 
 // startChangeIfDue is the judge's start of a next change of issue, once it stands in verifying, where

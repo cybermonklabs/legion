@@ -153,7 +153,7 @@ type moveStart struct {
 //     until a person for a root, or a person or its architect for a child, writes done and ends the
 //     standing step. The issues beneath the issue are a term of what its close waits for
 //     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of its
-//     close wait names them (enterVerifying).
+//     close wait names them (verifyingEntered).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {

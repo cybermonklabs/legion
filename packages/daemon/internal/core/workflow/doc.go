@@ -400,8 +400,8 @@
 //     or nothing while this process's boot has not taken the links. It opens no wait.
 //   - take_merge: the runner takes, at T's move into merging or at the merge place where T stands,
 //     the merge GitHub already made of Merge, the pull request T's run selected (Repo, Number), as
-//     T's own, as the core chose it (the engine's Engine.TakeMerge, which ends in takeCarried, and
-//     in takeLingering where the tree lingers): the merge step's record written whole on Step
+//     T's own, as the core chose it (the engine's Engine.TakeMerge, which ends in takeCarried and its
+//     one writer, writeTake, in either tree): the merge step's record written whole on Step
 //     (Task, Place, Role and Claim of the merge; at a merge place T stands at, the Claim, Entry and
 //     Generation of the merge run the record holds open there, where one is), with the retro beside
 //     the merge where the move or a handed entry gives it; the issue's merge snapshot; the
