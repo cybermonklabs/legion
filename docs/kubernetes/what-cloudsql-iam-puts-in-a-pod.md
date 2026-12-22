@@ -147,7 +147,7 @@ No other process of the role passes the check:
 
 - An orphan that runs `legion worker-shim` is younger than the real shim, and the check takes the oldest.
 
-- The shim's other direct children (the secrets renewer, the working copy's adoption, the CodeGraph warm-up) run other executables.
+- The shim's other direct children (the secrets renewer and the CodeGraph warm-up) run other executables.
   Oh My Pi's own helpers are its children, not the shim's.
 
 The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
