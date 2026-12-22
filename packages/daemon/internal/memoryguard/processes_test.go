@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1229,39 +1228,52 @@ func TestMemoryGuardProcessesLineGivesEachProcessItsCPUTime(t *testing.T) {
 	}
 }
 
-// The line stays under 40,000 bytes at the longest the guard writes it: 64 named processes, each
-// with a pid of 7 digits (Linux's most is 4,194,304), the role `implementer`, the longest of the
-// built-in roles, a size and a CPU time of 13 digits each, and a name of
-// shimwire.MemoryKillExecutableBytes quotes, each of which its JSON doubles; one process of each
-// other built-in role and one of no role in the rest; and a head of the longest trigger and figures
-// of 13 digits. The line reads back whole.
-func TestMemoryGuardProcessesLineOfTheLongestEntriesStaysUnder40000Bytes(t *testing.T) {
-	const big = 9_999_999_999_999
-	name := strings.Repeat(`"`, shimwire.MemoryKillExecutableBytes)
-	var ps []scannedProcess
-	add := func(pid int, role string) {
-		ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: role}, size: big, executable: name, cpuTicks: big / 10, cpuRead: true})
-	}
-	for i := range 64 {
-		add(4_194_000+i, "implementer")
-	}
-	for i, role := range []string{"architect", "planner", "tester", "reviewer", "merger", ""} {
-		add(4_194_100+i, role)
-	}
-	f := processesFieldsOf(ps)
+// The list stops before an entry that would make the line 40,000 bytes or more, in the guard's line
+// and in the guest watch's alike, and counts that process and every one after it in the rest: 64
+// processes of 100 MiB and 1,000,000 ms of CPU, each with a pid of 7 digits and a name of 255
+// quotes, each of which its JSON doubles, beside one process of each of five other roles and one of
+// no role. Of a role of 32 characters, the longest claim.IsRoleName takes, the 64 would make a line
+// of about 40,090 bytes, so it names 63 and counts 7 in the rest, every role's total still over all
+// 70 processes; of the role `tester` the 64 make about 38,400, and it names them all.
+func TestProcessesLinesStopTheirListsBefore40000Bytes(t *testing.T) {
+	name := strings.Repeat(`"`, 255)
 	at := stamp(testStart)
-	line := fmt.Sprintf(processesLine, triggerStopped, at, at, uint64(big), uint64(big), f.named, f.restCount, f.restBytes,
-		99_999, 99_999, f.noRole, f.roles, f.list)
-	t.Logf("the line is %d bytes", len(line))
-	if len(line) >= 40000 {
-		t.Fatalf("the line is %d bytes, want under 40,000", len(line))
+	heads := map[string]string{
+		linePrefix:  fmt.Sprintf(processesLine, triggerStopped, at, at, 3500*mib, podLimit),
+		guestPrefix: fmt.Sprintf(guestProcessesLine, triggerKill, at, at, strconv.FormatUint(3500*mib, 10), strconv.FormatUint(podLimit, 10)),
 	}
-	got := parseProcessesLine(t, linePrefix, line)
-	last := got.processes[len(got.processes)-1]
-	if got.named != 64 || got.restCount != 6 || len(got.roles) != 6 || last.Executable != name ||
-		last.CPUMilliseconds == nil || *last.CPUMilliseconds != big/10*10 {
-		t.Fatalf("the line names %d processes, counts %d in the rest and gives %d roles, its last entry %+v; want 64, 6 and 6, the last with its name whole and cpu_ms %d",
-			got.named, got.restCount, len(got.roles), last, uint64(big/10*10))
+	for _, tc := range []struct {
+		role  string
+		named int
+	}{{"a-role-name-of-thirty-two-letter", 63}, {"tester", 64}} {
+		var ps []scannedProcess
+		add := func(pid int, role string) {
+			ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: role}, size: 100 * mib, executable: name, cpuTicks: 100_000, cpuRead: true})
+		}
+		for i := range 64 {
+			add(4_194_000+i, tc.role)
+		}
+		for i, other := range []string{"architect", "planner", "implementer", "reviewer", "merger", ""} {
+			add(4_194_100+i, other)
+		}
+		for prefix, head := range heads {
+			line := processesLineOf(head, ps, 99_999, 99_999)
+			t.Logf("role %q, prefix %q: the line is %d bytes", tc.role, prefix, len(line))
+			if len(line) >= 40000 {
+				t.Fatalf("role %q, prefix %q: the line is %d bytes, want under 40,000", tc.role, prefix, len(line))
+			}
+			got := parseProcessesLine(t, prefix, line)
+			rest := len(ps) - tc.named
+			last := got.processes[len(got.processes)-1]
+			if got.named != tc.named || len(got.processes) != tc.named || got.restCount != rest || got.restBytes != uint64(rest)*100*mib ||
+				got.roles[tc.role] != (roleSum{Count: 64, Bytes: 64 * 100 * mib}) || got.noRole != (roleSum{Count: 1, Bytes: 100 * mib}) ||
+				last.PID != 4_194_000+tc.named-1 || last.Executable != name || last.CPUMilliseconds == nil || *last.CPUMilliseconds != 1_000_000 {
+				t.Fatalf("role %q, prefix %q: the line names %d (%d entries), counts %d in the rest of %d bytes, gives the role %+v and no role %+v, its last entry %+v; "+
+					"want %d named, %d in the rest of %d bytes, the role's 64 and no role's 1 counted whole, and the last pid %d with its name whole and cpu_ms 1000000",
+					tc.role, prefix, got.named, len(got.processes), got.restCount, got.restBytes, got.roles[tc.role], got.noRole, last,
+					tc.named, rest, uint64(rest)*100*mib, 4_194_000+tc.named-1)
+			}
+		}
 	}
 }
 
