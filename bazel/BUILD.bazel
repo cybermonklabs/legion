@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -146,6 +147,24 @@ harness_test(
         "staged_graph_test.py",
         "//.github/scripts:ci-graph.sh",
     ],
+)
+
+# The selected and excluded names of tree_files in a small source tree.
+tree_files(
+    name = "tree_files_fixture",
+    srcs = glob(["testdata/tree-files/**"]),
+    exclude_name_suffixes = [".skip.keep"],
+    name_suffixes = [
+        ".keep",
+        ".script",
+    ],
+    paths = ["bazel/testdata/tree-files/explicit.skip.keep"],
+)
+
+harness_test(
+    name = "tree_files_test",
+    src = "tree-files.test.sh",
+    data = [":tree_files_fixture"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
