@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -53,4 +54,12 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_upgrade_independent_view",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflowstore",
+    patch = "//scripts:e2e/controls/composed-workflows/upgrade-independent-view.patch",
 )

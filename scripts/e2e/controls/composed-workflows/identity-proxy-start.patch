@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/sub_workflow_test.go b/packages/daemon/internal/daemon/sub_workflow_test.go
+--- a/packages/daemon/internal/daemon/sub_workflow_test.go
++++ b/packages/daemon/internal/daemon/sub_workflow_test.go
+@@ -258,6 +258,9 @@
+ 		p.order = append(p.order, "h")
+ 		p.needs = map[string][]string{"h": {"f"}}
+ 		p.steps = map[string]string{"h": "implementer tester acceptance:owner"}
++		p.order = append(p.order, "proxy-work")
++		p.needs["h"] = append(p.needs["h"], "proxy-work")
++		p.steps["proxy-work"] = "implementer tester"
+ 		r.documentOf(w.child, "verification.md", doneByChecksVerification)
+ 	}
+ 	w.selectParentPlan(p)

@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/workflowstore/plans.go b/packages/envoy/internal/dispatch/workflowstore/plans.go
+--- a/packages/envoy/internal/dispatch/workflowstore/plans.go
++++ b/packages/envoy/internal/dispatch/workflowstore/plans.go
+@@ -80,4 +80,4 @@
+ 	version := write.Document.Version
+-	bindingTasks := write.Tasks
++	var bindingTasks []PlanTask
+ 	written, appended, err := putNode(ctx, tx, nodeWrite{
+ 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+@@ -286,4 +286,8 @@
+ func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
++	tasks = slices.Clone(tasks)
++	for i := range tasks {
++		tasks[i].Issue = ""
++	}
+ 	text, err := json.Marshal(tasks)
+ 	if err != nil {
+ 		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)

@@ -38,7 +38,13 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		cases = "readers"
 	}
 	available := map[string]func(*testing.T){
+		"identity":           composedIdentity,
+		"mixed":              composedMixed,
+		"nested":             composedNested,
+		"upgrade":            composedUpgrade,
+		"views":              composedViews,
 		"readers":            composedReaders,
+		"scoped-view":        composedScopedView,
 		"unplanned-takeover": composedUnplannedTakeover,
 		"handover":           composedHandover,
 	}

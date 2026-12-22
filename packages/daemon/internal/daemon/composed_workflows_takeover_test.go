@@ -42,6 +42,11 @@ type composedTakeover struct {
 
 func composedUnplannedTakeover(t *testing.T) {
 	r, upgrade := newComposedTakeover(t)
+	runComposedUnplannedTakeover(t, r, upgrade)
+}
+
+func runComposedUnplannedTakeover(t *testing.T, r *composedTakeover, upgrade map[string][2]int) {
+	t.Helper()
 	tree, other := r.admitCLI("Compiler"), r.admitCLI("Telemetry")
 	live := r.admitCLI("Instrumentation")
 	silent := r.admitCLI("Scheduler")
@@ -226,8 +231,17 @@ func newComposedTakeover(t *testing.T) (*composedTakeover, map[string][2]int) {
 	t.Cleanup(upgraded.Close)
 	oldDaemon := versions(upgraded.Pool(), "schema_version")
 
-	// The capture rig boots on a clone of the current schema. Its restart can instead bring
-	// the previous daemon's store forward, before any issue is written.
+	r := bootComposedTakeover(t, board, upgraded, dsn)
+	newDaemon := versions(r.pool, "schema_version")
+	if newDispatch <= oldDispatch || newDaemon <= oldDaemon {
+		t.Fatalf("migration did not move both stores forward: Dispatch %d -> %d; daemon %d -> %d", oldDispatch, newDispatch, oldDaemon, newDaemon)
+	}
+	return r, map[string][2]int{"dispatch_migrations": {oldDispatch, newDispatch}, "daemon_migrations": {oldDaemon, newDaemon}}
+}
+
+func bootComposedTakeover(t *testing.T, board *scratchDispatch, upgraded *store.Store, dsn string) *composedTakeover {
+	t.Helper()
+	root := liveCLICheckout(t)
 	r := &composedTakeover{personHandoverRig: composedRig(t, board), root: root}
 	r.pool, r.cfg.PostgresDSN = upgraded.Pool(), dsn
 	r.cfg.Linger = 2 * time.Second
@@ -244,12 +258,8 @@ func newComposedTakeover(t *testing.T) (*composedTakeover, map[string][2]int) {
 		}
 	}
 	r.restart()
-	newDaemon := versions(r.pool, "schema_version")
-	if newDispatch <= oldDispatch || newDaemon <= oldDaemon {
-		t.Fatalf("migration did not move both stores forward: Dispatch %d -> %d; daemon %d -> %d", oldDispatch, newDispatch, oldDaemon, newDaemon)
-	}
 	r.person = cliShell{t: t, dir: t.TempDir(), session: "takeover-person", base: r.baseURL, token: r.mintPersonalToken("composed-takeover", "person", "approve")}
-	return r, map[string][2]int{"dispatch_migrations": {oldDispatch, newDispatch}, "daemon_migrations": {oldDaemon, newDaemon}}
+	return r
 }
 
 func (r *composedTakeover) cli(shell cliShell, args ...string) string {

@@ -1,15 +1,15 @@
 # Control patches
 
-A live proof's negative control is a patch that mutates one rule of the product in a private copy of the tree.
-The driver applies it, builds the copy, runs the mutant and requires the proof's named assertion to fail.
+A live proof's negative control changes one rule or fixture input in a private copy of the tree.
+The driver runs that copy and requires the proof's named assertion to fail.
 When a patch no longer applies, or its mutant no longer compiles, the driver stops at that control, after every step before it ran.
 The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` and `issue-create-receiver.sh` with their controls.
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
-Each control patch has a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
-A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
-The test runs in the test legs of `ci.yaml`, which select it from the graph like any other test.
+Each control patch has a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run, or a reason it needs the live driver instead.
+Where a patch has a build test, a pull request that changes its patch, driver or patched source runs that test.
+The required runtime assertion is checked by the driver, not by the build test.
 
 ## The tests
 
@@ -45,9 +45,15 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `silent-holder`, `live-manager`, `skip-acknowledgement` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
 | | `forget-skipped`, `management-fence` (claim end) | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `nested-ignore-part-cycle` | `//packages/daemon/internal/plan:control_composed_workflows_nested_ignore_part_cycle` |
+| | `upgrade-independent-view` | `//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_upgrade_independent_view` |
+| | `apply-caller-create-scope` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_apply_caller_create_scope` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
-Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+The other patches are listed under `excluded` in the inventory.
+The composed-workflows fixture mutations `identity-proxy-start`, `identity-ready-is-close`, `upgrade-regenerate-step` and `upgrade-unsupported-write` are applied, built and run by their off-box Go driver cases.
+`views-independent-progress` is applied and executed by the standalone Chromium driver, outside the dashboard typecheck.
+The inventory also excludes `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base, and `daemon-go-job-planted.patch`, which adds two test files.
 
 ## Take-in assertions
 

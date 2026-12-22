@@ -1241,16 +1241,26 @@ func logLines[T any](r *stepRecordsRig, msg string) []T {
 
 // stepRecordsRead is the read of an issue's steps, as Dispatch answers it.
 type stepRecordsRead struct {
-	Issue string `json:"issue"`
-	Tasks []struct {
-		Task  string           `json:"task"`
-		Steps []stepRecordRead `json:"steps"`
-	} `json:"tasks"`
+	Issue               string         `json:"issue"`
+	Tasks               []stepTaskRead `json:"tasks"`
+	WorkReady           bool           `json:"work_ready"`
+	VerificationPending bool           `json:"verification_pending"`
+}
+
+type stepTaskRead struct {
+	Task                string           `json:"task"`
+	View                string           `json:"view"`
+	Issue               string           `json:"issue"`
+	Steps               []stepRecordRead `json:"steps"`
+	Children            []stepTaskRead   `json:"children"`
+	WorkReady           bool             `json:"work_ready"`
+	VerificationPending bool             `json:"verification_pending"`
 }
 
 // stepRecordRead is one record of the read.
 type stepRecordRead struct {
 	ID         string     `json:"id"`
+	Issue      string     `json:"issue"`
 	Task       string     `json:"task"`
 	Step       int        `json:"step"`
 	Kind       string     `json:"kind"`

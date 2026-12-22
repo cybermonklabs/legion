@@ -223,8 +223,13 @@ func (r *ownerStepsRig) registerPlan(artifact string, version int) (int, string)
 // status and body.
 func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int, string) {
 	r.t.Helper()
+	return r.registerPlanAs(r.worker(claim.RoleArchitect), issue, artifact, version)
+}
+
+func (r *ownerStepsRig) registerPlanAs(c *stepClaimant, issue, artifact string, version int) (int, string) {
+	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
+		GrantID: c.grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
 	return status, string(body)
 }
 

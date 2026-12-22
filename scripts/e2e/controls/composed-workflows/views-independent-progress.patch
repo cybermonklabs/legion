@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/e2e/canonical-workflow.e2e.ts b/packages/dispatch/e2e/canonical-workflow.e2e.ts
+--- a/packages/dispatch/e2e/canonical-workflow.e2e.ts
++++ b/packages/dispatch/e2e/canonical-workflow.e2e.ts
+@@ -24,4 +24,14 @@
+     const childPage = await context.newPage();
++    let original: Record<string, unknown> | undefined;
++    await childPage.route(`**/issues/${child}/steps*`, async (route) => {
++      if (route.request().isNavigationRequest()) {
++        await route.continue();
++        return;
++      }
++      const upstream = await route.fetch();
++      if (!(await Bun.file(join(evidence, "daemon-retry")).exists())) original = await upstream.json();
++      await route.fulfill({ response: upstream, json: original });
++    });
+     await childPage.goto(parentPage.url());
+     await childPage.getByRole("link", { exact: true, name: child }).click();
+     await expect(childPage).toHaveURL(new RegExp(`/issues/${child}/steps$`));

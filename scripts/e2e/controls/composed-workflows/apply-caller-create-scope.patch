@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/sub_workflow.go b/packages/envoy/internal/dispatch/api/sub_workflow.go
+--- a/packages/envoy/internal/dispatch/api/sub_workflow.go
++++ b/packages/envoy/internal/dispatch/api/sub_workflow.go
+@@ -78,4 +78,8 @@
+ 	ctx := r.Context()
+ 	key := r.PathValue("key")
+ 	project := writer.callerProject
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, project); err != nil {
++		s.writeHandlerError(w, r, err)
++		return
++	}
+ 	if _, present, err := requestKeyHeader(r); err != nil || !present {

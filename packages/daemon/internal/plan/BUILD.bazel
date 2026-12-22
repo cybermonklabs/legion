@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags leancopy
@@ -69,4 +70,12 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_nested_ignore_part_cycle",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":plan",
+    patch = "//scripts:e2e/controls/composed-workflows/nested-ignore-part-cycle.patch",
 )
