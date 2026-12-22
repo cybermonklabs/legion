@@ -808,6 +808,9 @@ It leaves the candidate out in these cases:
   or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
   With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
   `members` names the landed lower layer.
+- An active lower layer anywhere in the stack is itself on a landed pull request. With
+  `base-conflict` and `merge-base-branch`, `members` names that active layer. Once it lands,
+  merge its branch or the current `--base` into the candidate's branch.
 - The candidate forked from an older revision of an active lower layer listed in `members`,
   and the base is a synthetic chain, the lower is itself stacked, or the old revision has no
   single merge base with `--main`. With `base-conflict` and `merge-base-branch`, merge that

@@ -949,9 +949,7 @@ func TestASharedForkBetweenTwoLandedStackLayersRequiresTheCurrentBase(t *testing
 		t.Fatal(err)
 	}
 	assertNeedsCurrentBase(t, got, 4, 2, s3)
-	if s := statusOf(t, got, 5); s.Class != ClassWaits || !slices.Equal(s.Members, []int{4}) {
-		t.Errorf("status %+v, want #5 to wait for the refused layer #4", s)
-	}
+	assertMixedStackRefusal(t, got, 5, 4, 2, "#4's branch")
 	in.Main = s1
 	got, err = Plan(t.Context(), git, in, Options{})
 	if err != nil {
@@ -1045,8 +1043,8 @@ func TestAnUpperLayerKeepsItsRestorationAfterMainRevertedALandedLower(t *testing
 			if test.mixed {
 				parent, branch = active, "middle"
 				candidates = append(candidates, Candidate{Number: 2, Head: active, BaseBranch: "lower", HeadBranch: branch})
-				additions["middle"] = new("active\n")
-				wantMembers = []int{2, 3}
+				additions = map[string]*string{"middle": new("active\n")}
+				wantMembers = []int{2}
 			}
 			adopted := r.commit(map[string]*string{"f": new("main\n"), "audit": new("reverted\n")}, parent, main)
 			upper := r.commit(map[string]*string{"f": new("lower\n"), "own": new("approved\n")}, adopted)
@@ -1055,12 +1053,15 @@ func TestAnUpperLayerKeepsItsRestorationAfterMainRevertedALandedLower(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
+			if test.mixed {
+				assertMixedStackRefusal(t, got, 3, 2, 1, "branch middle")
+			}
 			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, wantMembers) {
 				t.Fatalf("rounds %v, want %v", roundMembers(got), wantMembers)
 			}
 			want := r.git(nil, "", "rev-parse", r.commit(additions, test.base)+"^{tree}")
 			if got.Chain.Tree != want {
-				t.Errorf("tree %s (f=%q), want %s with the upper's restoration", got.Chain.Tree, r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"), want)
+				t.Errorf("tree %s (f=%q), want %s with only the admitted changes", got.Chain.Tree, r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"), want)
 			}
 		})
 	}
@@ -1092,7 +1093,7 @@ func TestASyntheticForkStillFoldsAnActiveAncestorOfALandedHead(t *testing.T) {
 	}
 }
 
-func TestSyntheticFoldUsesTheActiveLowersOwnMeasuredBase(t *testing.T) {
+func TestAnActiveLowerOnALandedHeadCanRideWithoutItsUpper(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []string{"branches", "held heads"} {
 		t.Run(shape, func(t *testing.T) {
@@ -1120,27 +1121,65 @@ func TestSyntheticFoldUsesTheActiveLowersOwnMeasuredBase(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2, 3}) {
-				t.Fatalf("rounds %v, want the active lower before the upper", roundMembers(got))
-			}
-			bOnFork, err := git.Merge(t.Context(), s1, b, a)
-			if err != nil || !bOnFork.Clean() {
-				t.Fatalf("independent lower merge on the fork: %+v, %v", bOnFork, err)
+			assertMixedStackRefusal(t, got, 3, 2, 1, "branch B")
+			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
+				t.Fatalf("rounds %v, want only the active lower", roundMembers(got))
 			}
 			bOnBase, err := git.Merge(t.Context(), base, b, a)
 			if err != nil || !bOnBase.Clean() {
 				t.Fatalf("independent lower merge on the base: %+v, %v", bOnBase, err)
 			}
-			bSquash := r.git(nil, "", "commit-tree", bOnBase.Tree, "-p", base, "-m", "independent lower squash")
-			expected, err := git.Merge(t.Context(), bSquash, c, bOnFork.Tree)
-			if err != nil || !expected.Clean() {
-				t.Fatalf("independent upper replay: %+v, %v", expected, err)
-			}
-			if got.Chain.Tree != expected.Tree {
-				content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f")
-				t.Errorf("chain tree has f=%q, want f=first and independent tree %s", content, expected.Tree)
+			if got.Chain.Tree != bOnBase.Tree {
+				t.Errorf("chain tree %s, want independent lower replay %s", got.Chain.Tree, bOnBase.Tree)
 			}
 		})
+	}
+}
+
+func TestAnUpperLayerAboveAnActiveLayerOnALandedBranchMustWait(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("main\n")})
+	d := r.commit(map[string]*string{"d": new("keep\n")}, root)
+	sd := r.squash(d, root)
+	a0 := r.commit(map[string]*string{"f": new("temporary\n")}, root)
+	a1 := r.commit(map[string]*string{"f": new("main\n"), "a": new("keep\n")}, a0)
+	main := r.commit(map[string]*string{"a": new("keep\n")}, sd)
+	b := r.commit(map[string]*string{"b": new("keep\n")}, a0)
+	merged := r.commit(map[string]*string{"d": new("keep\n")}, b, d, sd)
+	upper := r.commit(map[string]*string{"own": new("approved\n")}, merged)
+	child := r.commit(map[string]*string{"child": new("later\n")}, upper)
+	git := openRepo(t, r)
+	for _, branch := range []string{"B", "main"} {
+		t.Run(branch, func(t *testing.T) {
+			got, err := Plan(t.Context(), git, Input{Main: main, Base: main, DefaultBranch: "main",
+				Landed: []Landed{{Number: 1, Head: d, Commit: sd}, {Number: 2, Head: a1, HeadBranch: "A", Commit: main}},
+				Candidates: []Candidate{
+					{Number: 3, Head: b, BaseBranch: "A", HeadBranch: "B"}, {Number: 4, Head: upper, BaseBranch: branch},
+					{Number: 5, Head: child},
+				},
+			}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertMixedStackRefusal(t, got, 4, 3, 2, "branch B")
+			assertMixedStackRefusal(t, got, 5, 3, 2, "branch B")
+			want := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"b": new("keep\n")}, main)+"^{tree}")
+			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{3}) || len(got.Chain.Links) != 1 || got.Chain.Tree != want {
+				t.Errorf("rounds %v, chain %+v; want only #3 and its tree %s", roundMembers(got), got.Chain, want)
+			}
+		})
+	}
+}
+
+func assertMixedStackRefusal(t *testing.T, got Grouping, upper, active, landed int, branch string) {
+	t.Helper()
+	s := statusOf(t, got, upper)
+	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch ||
+		!slices.Equal(s.Members, []int{active}) || len(s.Files) != 0 ||
+		!strings.Contains(s.Reason, fmt.Sprintf("lower layer #%d is itself on landed #%d", active, landed)) ||
+		!strings.Contains(s.Reason, fmt.Sprintf("once #%d lands, merge %s or the current base", active, branch)) {
+		t.Errorf("status %+v, want #%d to merge %s once #%d lands", s, upper, branch, active)
 	}
 }
 
@@ -1169,7 +1208,7 @@ func TestSyntheticFoldAppliesEveryActiveAncestorBeforeItsDescendants(t *testing.
 	}
 }
 
-func TestHistoricalActiveLowerUsesItsOwnForkOrRequiresAnUpdate(t *testing.T) {
+func TestHistoricalActiveLowerUsesItsOwnForkOnlyOnTheFirstRun(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []string{"first run", "branch layer", "held-head layer", "no shared chain"} {
 		t.Run(shape, func(t *testing.T) {
@@ -1203,27 +1242,27 @@ func TestHistoricalActiveLowerUsesItsOwnForkOrRequiresAnUpdate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantMembers := []int{2, 3}
 			if shape != "first run" {
-				s := statusOf(t, got, 3)
-				if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch ||
-					!slices.Equal(s.Members, []int{2}) || len(s.Files) != 0 ||
-					!strings.Contains(s.Reason, "older revision of #2") || !strings.Contains(s.Reason, "merge branch lower") {
-					t.Errorf("status %+v, want #3 to update from #2 before riding", s)
-				}
+				assertMixedStackRefusal(t, got, 3, 2, 1, "branch lower")
 				if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
 					t.Errorf("rounds %v, chain %+v; want only #2 to ride", roundMembers(got), got.Chain)
 				}
 				if shape == "no shared chain" {
 					return
 				}
-				in.Candidates[1].Head = r.commit(map[string]*string{"b": new("new lower change\n")}, upper, b1)
+				in.Base = got.Chain.Head
+				in.Landed = append(in.Landed, Landed{Number: 2, Head: b1, HeadBranch: "lower", Commit: in.Base})
+				in.Candidates = in.Candidates[1:]
+				in.Candidates[0].Head = r.commit(map[string]*string{"x": new("original\n"), "own": new("approved\n")}, in.Base, upper, b1)
+				wantMembers = []int{3}
 				got, err = Plan(t.Context(), git, in, Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2, 3}) {
-				t.Fatalf("rounds %v, want both approved layers", roundMembers(got))
+			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, wantMembers) {
+				t.Fatalf("rounds %v, want %v", roundMembers(got), wantMembers)
 			}
 			for file, want := range map[string]string{"x": "original", "f": "lower", "b": "new lower change", "own": "approved"} {
 				if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {

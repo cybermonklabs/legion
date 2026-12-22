@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/bits"
 	"slices"
 	"sync"
 
@@ -188,16 +189,16 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	for _, i := range tried.members() {
 		c := p.cands[i]
 		lower := p.lower(i)
-		forkBranch := "the default branch"
-		if lower.Number != 0 {
-			forkBranch = fmt.Sprintf("#%d's head", lower.Number)
-		}
 		switch {
-		case len(p.forks[i]) != 1:
-			statuses[i] = Status{Number: c.Number, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{},
-				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), forkBranch)}
 		case p.stackRefusal[i] != nil:
 			statuses[i] = *p.stackRefusal[i]
+		case len(p.forks[i]) != 1:
+			forkBranch := "the default branch"
+			if lower.Number != 0 {
+				forkBranch = fmt.Sprintf("#%d's head", lower.Number)
+			}
+			statuses[i] = Status{Number: c.Number, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{},
+				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), forkBranch)}
 		case !p.merged[i].Clean():
 			status := Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
 				Reason: "conflicts with the base in " + fileList(p.merged[i].Conflicts)}
@@ -316,13 +317,17 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 // dependents are not probed, so no fold can read a base that was refused.
 func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) {
 	layers := make([][]int, 1)
+	tried, clean := newBitset(p.n), newBitset(p.n)
 	for _, i := range riding {
+		if p.refuseMixedStack(i) {
+			tried.set(i)
+			continue
+		}
 		for len(layers) <= p.depth[i] {
 			layers = append(layers, nil)
 		}
 		layers[p.depth[i]] = append(layers[p.depth[i]], i)
 	}
-	tried, clean := newBitset(p.n), newBitset(p.n)
 	for _, layer := range layers {
 		layer = slices.DeleteFunc(layer, func(i int) bool { return !p.stackAnc[i].subsetOf(clean) })
 		if err := p.each(ctx, len(layer), func(ctx context.Context, k int) error {
@@ -705,15 +710,37 @@ nextHead:
 	return start, nil
 }
 
-func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
-	branch := lower.HeadBranch
-	if branch != "" {
-		branch = "branch " + branch
-	} else {
-		branch = fmt.Sprintf("#%d's branch", lower.Number)
+func (p *planner) refuseMixedStack(i int) bool {
+	if len(p.in.Landed) == 0 || p.depth[i] == 0 {
+		return false
 	}
+	for k, word := range p.stackAnc[i] {
+		for ; word != 0; word &= word - 1 {
+			j := k<<6 + bits.TrailingZeros64(word)
+			landed := p.landedBelow[j]
+			if len(landed) == 0 {
+				continue
+			}
+			lower := p.activeLower(j)
+			p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBaseBranch, Members: []int{lower.Number}, Files: []string{},
+				Reason: fmt.Sprintf("its lower layer #%d is itself on landed #%d: once #%d lands, merge %s or the current base",
+					lower.Number, landed[0].Number, lower.Number, branchToMerge(lower))}
+			return true
+		}
+	}
+	return false
+}
+
+func branchToMerge(lower Landed) string {
+	if lower.HeadBranch != "" {
+		return "branch " + lower.HeadBranch
+	}
+	return fmt.Sprintf("#%d's branch", lower.Number)
+}
+
+func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
 	p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBaseBranch, Members: []int{lower.Number}, Files: []string{},
-		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branch)}
+		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branchToMerge(lower))}
 }
 
 func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (string, error) {
