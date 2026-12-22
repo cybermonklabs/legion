@@ -4374,6 +4374,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, verdict, summary, entry, entry_task)::text as row_text from phases
 			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
 			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
+			union all select 'first_plan_settlements', issue, row(issue, generation)::text from first_plan_settlements
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
 		where issue = $1 order by 1`
 	for _, tc := range []struct {
@@ -4392,6 +4393,13 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 			var beforeCleared, beforeOther []string
 			inTx(t, st, func(tx pgx.Tx) {
 				changeGenerationSeed(t, tx, root, child, at)
+				for _, item := range []Issue{root, child} {
+					newly, err := records.SettleFirstPlan(ctx, tx, item.Key, item.Generation)
+					must(t, err)
+					if !newly {
+						t.Fatalf("first plan settlement of %s at generation %d was already claimed", item.Key, item.Generation)
+					}
+				}
 				beforeCleared, beforeOther = rowsText(t, tx, kept, tc.cleared.Key), rowsText(t, tx, kept, tc.other.Key)
 				_, err := tx.Exec(ctx, "delete from outbox")
 				must(t, err)
@@ -4417,6 +4425,11 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 				}
 				if got := rowsText(t, tx, kept, tc.cleared.Key); !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s's rows after its next change = %v, want %v: the pull request and the run's handoffs gone, the gate and the told rows kept", tc.cleared.Key, got, want)
+				}
+				settled, err := records.FirstPlanSettled(ctx, tx, tc.cleared.Key, tc.cleared.Generation+1)
+				must(t, err)
+				if settled {
+					t.Fatalf("first plan settlement of %s carried into its next generation", tc.cleared.Key)
 				}
 				if got := rowsText(t, tx, `select issue || ' ' || number::text || ' ' || head_updated_at::text from cleared_pull_requests order by number`); len(got) != 1 ||
 					!strings.HasPrefix(got[0], tc.cleared.Key+" ") {

@@ -155,10 +155,8 @@ func (g givenVersion) writesAnew(task string) bool {
 // step is refused where it leaves out a task with implementation work an earlier run left, of the
 // plan that step would carry without it (firstPlanRefusal). An issue recorded with no plan
 // rows whose work started ran before Legion took plans, and walks today's line to its end: its plan
-// is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
-// daemon recorded since, waits at generation 0 only while that issue stands before its first step
-// with no plan rows at its own generation (waitsAtZero); once its first step took a plan, it is of
-// a run that started without it, and is refused PLAN_STALE_GENERATION. A plan given at generation
+// is refused. A plan given at generation 0 for an issue recorded since the route read it is
+// refused PLAN_STALE_GENERATION once the run settled a plan (waitsAtZero). A plan given at generation
 // 0 for an issue the record holds in another tree, by an architect of the tree whose release would
 // take it to a first step (fact.Adopting, releasedToFirstStep), waits there while the record still
 // holds it outside that tree, whatever its own generation holds, and its linger is the giver's
@@ -847,21 +845,18 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 	return ended
 }
 
-// waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded, still
-// waits there for the issue's next first step. An issue the route read unrecorded waits while it
-// stands before that step (beforeItsWork), and its generation has no plan or only a plan from
-// earlier owners. Acceptance of a waiting version is separate from whether it can replace a
-// plan that holds work. A child parked at done waits there for a re-entry at its first step
-// (record.ReentersAtFirstStep), which opens a new generation.
-// versionRefusal reads the group only after this judgement, so a plan given at generation 0 for an
-// issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
-// PLAN_NOT_TAKEN while it still waits.
+// waitsAtZero keeps an offer only while a first plan can still take it. A parked child can
+// reopen in a new generation, so its old settlement does not rule out an offer for that run.
+// An experiment that takes no plan refuses it as stale only once the run has gone on.
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if reenters, err := record.ReentersAtFirstStep(ctx, e.store, tx, issue); err != nil || reenters {
 		return reenters, err
 	}
 	if !beforeItsWork(issue) {
 		return false, nil
+	}
+	if settled, err := e.store.FirstPlanSettled(ctx, tx, issue.Key, issue.Generation); err != nil || settled {
+		return false, err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

@@ -1958,6 +1958,28 @@ var (
 		pods.AgentWaitersColumn("i.key", "i.generation") + ") > 0")
 )
 
+func (s *Postgres) SettleFirstPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into first_plan_settlements (issue, generation) values ($1, $2)
+		on conflict (issue, generation) do nothing`, issue, int64(generation))
+	if err != nil {
+		return false, fmt.Errorf("claim first plan settlement of %s at generation %d: %w", issue, generation, err)
+	}
+	newly := tag.RowsAffected() == 1
+	if newly {
+		noteRecordWrite(ctx)
+	}
+	return newly, nil
+}
+
+func (s *Postgres) FirstPlanSettled(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+	var settled bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from first_plan_settlements where issue = $1 and generation = $2)`,
+		issue, int64(generation)).Scan(&settled); err != nil {
+		return false, fmt.Errorf("read first plan settlement of %s at generation %d: %w", issue, generation, err)
+	}
+	return settled, nil
+}
+
 // HasPlan says whether issue has plan rows at generation.
 func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var has bool

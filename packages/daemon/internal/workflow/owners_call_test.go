@@ -242,15 +242,8 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
-// The route of register_plan judges the giver and the generation on reads it takes before the
-// fact lock (api's planOwner): the record, or, for an issue the daemon has not recorded, Dispatch's
-// parent chain and status, with generation 0. The fact judges both again on the record it reads. A
-// plan given at generation 0 waits there for the first step of an issue the daemon recorded since
-// only while that issue stands before its first step with no plan rows at its own generation; once
-// that step took a plan, the plan is refused PLAN_STALE_GENERATION, and the owner's plan given
-// again at the recorded generation meets the rules of a later version. A giver that owns the issue
-// no longer is refused ISSUE_OUTSIDE_TREE. Each refusal writes nothing and leaves the fact
-// unspent.
+// Generation zero can name a plan for a child recorded after register_plan read it.
+// Once that run settles its first plan, the owner must give later versions at the recorded generation.
 func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	widget := func(t *testing.T) plan.Task { return givenTask(t, "Build the widget.", "implementer", "reviewer") }

@@ -27,11 +27,12 @@ import (
 // an issue whose rows the other project's daemon runs, against its own claims, and this daemon's
 // outbox never does (record's DueRows reads the rows of its own project's keys); and a drop or a
 // write it led to would change that daemon's rows. So each read here that returns issue records
-// and names no project answers this project's alone: Issue and WorkStartOf answer nil, with no
-// error, for another project's issue; TreeIssues, Issues and QueuedRootsUnder leave those issues
-// out. Every read that starts from them is within this filtered set, and so is every path of a
-// claim through the workflow: a claim of another project's issue reads no record at all, as a
-// claim of an issue nobody records reads none. The reads that name a project (LiveIssues,
+// and names no project answers this project's alone: Issue and WorkStartOf answer nil, and
+// FirstPlanSettled answers false, with no error, for another project's issue; TreeIssues, Issues
+// and QueuedRootsUnder leave those issues out. Every read that starts from them is within this
+// filtered set, and so is every path of a claim through the workflow: a claim of another
+// project's issue reads no record at all, as a claim of an issue nobody records reads none. The
+// reads that name a project (LiveIssues,
 // IssuesOf, AncestorsOf, SlottedIssues, UnfilledIssues, UnnamedIssues) are scoped by their own
 // SQL to the project their caller names, which every caller names as this one.
 //
@@ -58,6 +59,8 @@ import (
 // project's own. The rest act on a row by its
 // id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
+//
+// SettleFirstPlan refuses to claim a settlement for an issue this daemon cannot read.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
@@ -225,6 +228,20 @@ func (s projectRecords) WorkStartOf(ctx context.Context, tx pgx.Tx, key string) 
 		return nil, err
 	}
 	return s.Store.WorkStartOf(ctx, tx, key)
+}
+
+func (s projectRecords) FirstPlanSettled(ctx context.Context, tx pgx.Tx, key string, generation uint64) (bool, error) {
+	if issue, err := s.Issue(ctx, tx, key); err != nil || issue == nil {
+		return false, err
+	}
+	return s.Store.FirstPlanSettled(ctx, tx, key, generation)
+}
+
+func (s projectRecords) SettleFirstPlan(ctx context.Context, tx pgx.Tx, key string, generation uint64) (bool, error) {
+	if issue, err := s.Issue(ctx, tx, key); err != nil || issue == nil {
+		return false, err
+	}
+	return s.Store.SettleFirstPlan(ctx, tx, key, generation)
 }
 
 func (s projectRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {

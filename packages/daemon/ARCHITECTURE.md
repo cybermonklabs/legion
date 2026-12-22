@@ -106,7 +106,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
   The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
-  The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
+  The first plan settles once per issue generation: if selection would omit unmerged work from an earlier owner's plan, Legion keeps that plan and tells the receiving owner why.
   Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
   Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
 

@@ -373,7 +373,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		if refusal := stopRefusal(target); refusal != nil {
 			return intake.Result{Refusal: refusal}, nil
 		}
-		if err := e.applyFirstPlan(ctx, tx, target.issue, *first); err != nil {
+		if err := e.applyFirstPlan(ctx, tx, target.issue, first); err != nil {
 			return intake.Result{}, err
 		}
 		if target, err = e.scopeOf(ctx, tx, target.issue, w.Task); err != nil {

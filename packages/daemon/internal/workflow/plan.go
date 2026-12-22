@@ -98,20 +98,28 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
-// planFirstStep settles the chosen plan before the first worker starts, once per generation: at
-// the architect's design report (designCompleted), or at first-phase promotion (gateOpened) for a
-// generation no design report settled, such as a next change or an issue an earlier release
-// started.
+// planFirstStep settles the chosen plan before the first worker starts: at the architect's design
+// report (designCompleted), at first-phase promotion (gateOpened), and at a stop of a task before
+// its first step (stopTask, taskStopped). The first of these in a generation settles it
+// (applyFirstPlan records the settlement); the others find it settled and change nothing, so a
+// plan kept for an earlier owner's work is told to the architect once.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	var work issueWork
-	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
-	if err != nil {
-		return err
-	}
-	return e.applyFirstPlan(ctx, tx, issue, choice)
+	return e.applyFirstPlan(ctx, tx, issue, nil)
 }
 
-func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice firstPlanChoice) error {
+func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice *firstPlanChoice) error {
+	newly, err := e.store.SettleFirstPlan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || !newly {
+		return err
+	}
+	if choice == nil {
+		var work issueWork
+		selected, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
+		if err != nil {
+			return err
+		}
+		choice = &selected
+	}
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
 	}
@@ -166,8 +174,7 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
 // carried), and the generation's own rows kept as they are. It gives no task its branch: each task
-// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
+// takes its own at its start (startTaskCopy).
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -130,11 +132,12 @@ func stalePendingPlan(t *testing.T, anotherGiver bool) {
 func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name             string
-		lostRole, orphan bool
-		want             record.TaskState
+		name                           string
+		lostRole, orphan, designReport bool
+		want                           record.TaskState
 	}{
 		{name: "walks the retained plan", want: record.TaskRunning},
+		{name: "the design report settles the retained plan", designReport: true, want: record.TaskRunning},
 		{name: "an orphan readmitted as a root keeps its plan", orphan: true, want: record.TaskRunning},
 		{name: "holds the retained plan if its role is missing", lostRole: true, want: record.TaskStopped},
 	} {
@@ -164,6 +167,12 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 				seedTreeLifecycle(t, pool, child.Key)
 			}
 
+			if tc.designReport {
+				giveDesign(t, applyFacts(t, pool, engine), child.Key, next)
+				if got := noticesOf(t, pool, child.Key, "plan-not-taken"); len(got) != 1 {
+					t.Fatalf("plan-not-taken notices after the design report = %d %+v, want one", len(got), got)
+				}
+			}
 			firstStep(t, pool, engine, child.Key)
 
 			current := planStandingOf(t, pool, engine, child.Key, next).plan
@@ -176,52 +185,88 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 			if !present || held.Branch != branch {
 				t.Fatalf("the earlier plan = %+v; want b's work on %s retained", previous, branch)
 			}
-			var told bool
-			for _, notice := range noticesOf(t, pool, child.Key, "plan-not-taken") {
-				told = told || strings.Contains(notice.Reason, "task b has implementation work") &&
-					strings.Contains(notice.Reason, branch) && strings.Contains(notice.Reason, "pull request #43")
-			}
-			if !told {
-				t.Fatalf("owner was not told why the first step kept b's work")
+			notices := noticesOf(t, pool, child.Key, "plan-not-taken")
+			if len(notices) != 1 || !strings.Contains(notices[0].Reason, "task b has implementation work") ||
+				!strings.Contains(notices[0].Reason, branch) || !strings.Contains(notices[0].Reason, "pull request #43") {
+				t.Fatalf("plan-not-taken notices after promotion = %d %+v, want one explaining why it kept b's work", len(notices), notices)
 			}
 		})
 	}
 }
 
-// The design report settles an issue's first plan (designCompleted), so the promotion that follows
-// settles nothing again: an earlier owner's plan kept for its unmerged work is told to the issue's
-// architect once, at the report, and the promotion walks the plan the report settled.
-func TestAKeptEarlierOwnersPlanIsToldOnceAcrossTheDesignReportAndThePromotion(t *testing.T) {
-	t.Parallel()
+// stoppedBeforeReportRoot is the root LEGION-208 at admitted with no work-start receipt, whose plan
+// of generation 1 an earlier owner (LEGION-210's architect) gave and whose task b holds a branch,
+// moved on to generation 2, so its first plan keeps that earlier plan for b's work.
+func stoppedBeforeReportRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, uint64) {
+	t.Helper()
 	pool, engine := migratedPool(t), returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
-	child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
+	root := stepRoot(t, pool, phase.Admitted)
 	const parked = "LEGION-210"
 	seedIssue(t, pool, record.Issue{Key: parked, Tree: parked, Project: root.Project,
 		Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
 		Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
-	seedTasks(t, pool, child.Key, child.Generation,
+	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
-	branch := claim.IssueBranch(child.Key)
-	seedTaskBranch(t, pool, child.Key, "b", branch)
-	seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
+	seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
 	execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
-		child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
-	next := child.Generation + 1
-	execSQL(t, pool, `update issues set generation = $2 where key = $1`, child.Key, int64(next))
+		root.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
+	next := root.Generation + 1
+	execSQL(t, pool, `update issues set generation = $2 where key = $1`, root.Key, int64(next))
+	return pool, engine, root, next
+}
 
-	giveDesign(t, applyFacts(t, pool, engine), child.Key, next)
-	if got := noticesOf(t, pool, child.Key, "plan-not-taken"); len(got) != 1 {
-		t.Fatalf("plan-not-taken notices after the design report = %d %+v, want one", len(got), got)
+// keptOnceAndStarted fails unless the issue's architect was told of the kept plan once and the
+// promotion runs the kept task b.
+func keptOnceAndStarted(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, generation uint64, afterStop int) {
+	t.Helper()
+	if got := noticesOf(t, pool, key, "plan-not-taken"); afterStop != 1 || len(got) != 1 {
+		t.Fatalf("plan-not-taken notices: %d after the stop, %d in all %+v; want one", afterStop, len(got), got)
 	}
-	firstStep(t, pool, engine, child.Key)
+	current := planStandingOf(t, pool, engine, key, generation).plan
+	if task, present := current.TaskOf("b"); !present || task.State != record.TaskRunning {
+		t.Fatalf("the plan the promotion walks = %+v, want the kept task b running", current)
+	}
+}
 
-	if got := noticesOf(t, pool, child.Key, "plan-not-taken"); len(got) != 1 ||
-		!strings.Contains(got[0].Reason, "task b has implementation work") || !strings.Contains(got[0].Reason, "pull request #43") {
-		t.Fatalf("plan-not-taken notices after the design report and the promotion = %d %+v, want the one the report told", len(got), got)
+// stop_task before the design report settles the first plan (taskStopped), a person's todo ends the
+// stop at the same generation (waitForFirstStep), and the design report and the promotion find the
+// generation settled.
+func TestAStopBeforeTheDesignReportSettlesTheFirstPlanOnce(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, next := stoppedBeforeReportRoot(t)
+	apply := applyFacts(t, pool, engine)
+	if result := apply("stop-b", ownersStop(t, issueOf(t, pool, engine, root.Key), "b")); result.Refusal != nil {
+		t.Fatalf("the owner's stop of b = %+v, want it taken", result.Refusal)
 	}
-	current := planStandingOf(t, pool, engine, child.Key, next).plan
-	if task, present := current.TaskOf("b"); !present || current.Version.Version != 1 || task.State != record.TaskRunning {
-		t.Fatalf("the plan the promotion walks = %+v, want the kept version 1 with task b running", current)
+	afterStop := len(noticesOf(t, pool, root.Key, "plan-not-taken"))
+	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
+		t.Fatalf("the person's todo = %+v, want it taken", result.Refusal)
 	}
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Admitted || got.Generation != next || got.WorkStart.ReportedByArchitect() {
+		t.Fatalf("root after the todo = %s generation %d receipt %+v, want admitted at %d with no report", got.Phase, got.Generation, got.WorkStart, next)
+	}
+	giveDesign(t, apply, root.Key, next)
+	firstStep(t, pool, engine, root.Key)
+	keptOnceAndStarted(t, pool, engine, root.Key, next, afterStop)
+}
+
+// The same with a receipt an earlier release's upgrade wrote (no claim): the promotion, not a design
+// report, meets the generation the stop settled.
+func TestAStopBeforeThePromotionOfAnUpgradeReceiptSettlesTheFirstPlanOnce(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, next := stoppedBeforeReportRoot(t)
+	execSQL(t, pool, `update issues set work_start = jsonb_build_object('at', now(), 'generation', generation) where key = $1`, root.Key)
+	apply := applyFacts(t, pool, engine)
+	if result := apply("stop-b", ownersStop(t, issueOf(t, pool, engine, root.Key), "b")); result.Refusal != nil {
+		t.Fatalf("the owner's stop of b = %+v, want it taken", result.Refusal)
+	}
+	afterStop := len(noticesOf(t, pool, root.Key, "plan-not-taken"))
+	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
+		t.Fatalf("the person's todo = %+v, want it taken", result.Refusal)
+	}
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Admitted || got.Generation != next || got.WorkStart == nil || got.WorkStart.ReportedByArchitect() {
+		t.Fatalf("root after the todo = %s generation %d receipt %+v, want admitted at %d with an upgrade receipt", got.Phase, got.Generation, got.WorkStart, next)
+	}
+	firstStep(t, pool, engine, root.Key)
+	keptOnceAndStarted(t, pool, engine, root.Key, next, afterStop)
 }

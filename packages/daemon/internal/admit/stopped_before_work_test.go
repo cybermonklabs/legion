@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -217,4 +218,105 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 			t.Fatalf("the implementer's start entries = %v after version 2 (%v before the stop), want its newest start at a raised entry", entries, first)
 		}
 	})
+}
+
+func TestStopAndReleaseKeepsTheFirstPlanSettled(t *testing.T) {
+	t.Parallel()
+	const formerOwner = "LEGION-210"
+	for _, tc := range []struct {
+		name     string
+		legacy   bool
+		giveLate bool
+	}{
+		{name: "a design report and promotion"},
+		{name: "promotion with an upgrade receipt", legacy: true},
+		{name: "a generation zero plan after settlement", giveLate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			lingeringRoot(t, pool)
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx := t.Context()
+				version := record.PlanVersion{Issue: pathsRoot, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+					ArtifactID: pathsArtifact, GivenBy: architectClaim(t, formerOwner), GivenAt: fixedNow}
+				tasks := []record.PlanTask{{Issue: pathsRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Keep the existing work.",
+					State: record.TaskWaiting, Merges: true}}
+				steps := []record.PlanStep{
+					{Issue: pathsRoot, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+					{Issue: pathsRoot, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+				}
+				if err := record.NewStore().PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, `update plan_tasks set branch = $2 where issue = $1 and generation = 1 and task = 'a'`,
+					pathsRoot, claim.IssueBranch(pathsRoot)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			rcPullRequest(t, pool, pathsRoot, 43)
+			confirmNeverMerged(t, pool, pathsRoot)
+			moveTodo := func(id string, seq int64) {
+				t.Helper()
+				apply(t, pool, admission, id, intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: seq,
+					Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
+			}
+			moveTodo("readmit", 2)
+			if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.WorkStart != nil {
+				t.Fatalf("after readmission = %s at generation %d with receipt %v, want admitted at generation 2 without a receipt",
+					got.Phase, got.Generation, got.WorkStart)
+			}
+			apply(t, pool, admission, "admitted-status", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 3,
+				Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "A", HandedOver: handed, DaemonActor: true}, admission.engine)
+			if got := issue(t, pool, pathsRoot); got.Status != "in_progress" || got.DispatchStatus != "in_progress" {
+				t.Fatalf("before the stop: record status %q, Dispatch status %q; want both in_progress", got.Status, got.DispatchStatus)
+			}
+			applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Generation: 2, Task: "a", By: architectClaim(t, pathsRoot)})
+			if got := issue(t, pool, pathsRoot); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted {
+				t.Fatalf("after stop = %s with hold %+v, want held from admitted", got.Phase, got.Hold)
+			}
+			if got := mnwCount(t, pool, pathsRoot, "notice", "plan-not-taken"); got != 1 {
+				t.Fatalf("plan-not-taken notices after the stop = %d, want one", got)
+			}
+			moveTodo("release", 4)
+			if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Hold != nil {
+				t.Fatalf("after release = %s at generation %d with hold %+v, want admitted at generation 2 without a hold",
+					got.Phase, got.Generation, got.Hold)
+			}
+			if starts := workerStarts(t, pool, pathsRoot); len(starts) != 0 {
+				t.Fatalf("worker starts before promotion = %v, want none", starts)
+			}
+			if tc.giveLate {
+				late := ownersVersion(t, pathsRoot, 2, "Keep the existing work and add tests.")
+				late.Generation = 0
+				result, err := applyRankedFact(t, t.Context(), pool, "api", "late-plan", late, admission.engine, admission)
+				if err != nil || result.Refusal == nil || result.Refusal.Code != "PLAN_STALE_GENERATION" {
+					t.Fatalf("generation zero plan after settlement = %+v, refusal %+v (%v), want PLAN_STALE_GENERATION", result, result.Refusal, err)
+				}
+				if stored := storedPlanAt(t, pool, pathsRoot, 0); stored != nil {
+					t.Fatalf("the refused generation zero plan wrote %+v", stored.Version)
+				}
+				return
+			}
+			if tc.legacy {
+				seedLegacyWorkStart(t, pool, pathsRoot)
+			} else {
+				completeDesignBeforePass(t, pool, admission, pathsRoot)
+			}
+			applyFact(t, pool, admission, "gate-open", intake.GateRegistered{Issue: pathsRoot, ArtifactID: "root-spec", Version: 1,
+				ApprovedVersion: 1, ApprovedMark: record.EventMark{Seq: 5, At: reviewedAt}, ReviewedBy: alice})
+
+			current := storedPlanAt(t, pool, pathsRoot, 2)
+			task, ok := current.TaskOf("a")
+			if !ok || current.Version.GivenBy != architectClaim(t, formerOwner) || task.State != record.TaskRunning {
+				t.Fatalf("plan after promotion = %+v, want the former owner's plan with task a running", current)
+			}
+			if got, want := workerStarts(t, pool, pathsRoot), []string{"implementer/implementing@2"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("worker starts after promotion = %v, want %v", got, want)
+			}
+			if got := mnwCount(t, pool, pathsRoot, "notice", "plan-not-taken"); got != 1 {
+				t.Fatalf("plan-not-taken notices after stop, release and promotion = %d, want one", got)
+			}
+		})
+	}
 }
