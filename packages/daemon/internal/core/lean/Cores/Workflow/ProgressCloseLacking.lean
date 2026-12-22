@@ -322,7 +322,7 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
   intro p r
   rw [hT p r, hLr]
 
-/-- **The settle's last pass**, task by task: where no task verifies, each task it returns stands returned
+/-- **The settle's return pass**, task by task: where no task verifies, each task it returns stands returned
 (`ReturnedBy`), each it rejoins stands rejoined (`RejoinedBy`); every other task is as it was; and the rows of each task
 it neither returns nor rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`,
 LEGION 2026-12-19 11:30:16Z). While a task verifies the pass returns and rejoins nothing
@@ -575,7 +575,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           · exact (hall j hj).2.2.1 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
         · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
-/-- **The settle's last pass while a task verifies** (LEGION's rule and ruling (a)): each task as it was, or
+/-- **The settle's return pass while a task verifies** (LEGION's rule and ruling (a)): each task as it was, or
 held for that verifying (`verifyingHeld`); each task it would return, and each it would rejoin into a step, held
 (`SettleAttest.returnLacking_verifying`, `SettleAttest.returnLacking_verifying_rejoin`). -/
 theorem returnLacking_tasks_verifying (st : Stepping) (hc : Rows.Contract st.s) (hv : aTaskVerifies st.s.tasks = true) :
@@ -864,7 +864,7 @@ theorem rejoinBlockingAttesters_grows (st : Stepping) (input : String) (identity
   dsimp only
   split
   · exact hb
-  · exact hb.trans (ProgressEntry.grows_rejoinAttester b ti)
+  · exact hb.trans (ProgressEntry.grows_rejoinAttester b ti false)
 
 /-- The release pass only adds effects. -/
 theorem releaseBlockingAttesters_grows (st : Stepping) :
